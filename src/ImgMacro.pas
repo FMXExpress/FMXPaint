@@ -331,6 +331,10 @@ const
 
 implementation
 
+uses
+  ImgHiFx, (* hifx: 16-bit resampling *)
+  ImgLayers; (* layers: groups, layer masks, clipping *)
+
 var
   GCommands: TObjectList;   (* TMacroCommand, owned *)
   GFS: TFormatSettings;
@@ -2005,13 +2009,26 @@ end;
 procedure ExecObjDuplicate(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   NeedActive(Doc, False);
-  Doc.DuplicateObject(Doc.ActiveIndex);
+  (* layers: a group is duplicated with its contents, a mask with its object *)
+  if Doc.ActiveLayer.IsGroup or (Doc.ActiveLayer.LayerMask <> nil) or (Doc.ActiveLayer.Depth > 0) then
+    DuplicateUnit(Doc, Doc.ActiveIndex)
+  else
+    Doc.DuplicateObject(Doc.ActiveIndex);
 end;
 
 procedure ExecObjDelete(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   if Doc.Count <= 1 then raise EMacroError.Create('The last object cannot be deleted');
-  Doc.DeleteObject(Doc.ActiveIndex);
+  (* layers: a group goes with its contents *)
+  if Doc.ActiveLayer.IsGroup then
+  begin
+    if UnitStart(Doc, Doc.ActiveIndex) = 0 then
+      if Doc.ActiveIndex = Doc.Count - 1 then
+        raise EMacroError.Create('The last object cannot be deleted');
+    DeleteGroup(Doc, Doc.ActiveIndex, True);
+  end
+  else
+    Doc.DeleteObject(Doc.ActiveIndex);
 end;
 
 procedure ExecObjMergeDown(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
@@ -2045,6 +2062,12 @@ begin
   I := Doc.ActiveIndex;
   if I <= 0 then raise EMacroError.Create('The background object stays at the bottom');
   W := P.Str('to');
+  (* layers: with groups, a unit moves among the units of its own group *)
+  if Doc.HasLayerStructure or (GroupCount(Doc) > 0) then
+  begin
+    ArrangeUnit(Doc, I, W);
+    Exit;
+  end;
   if W = 'front' then T := Doc.Count - 1
   else if W = 'back' then T := 1
   else if W = 'forward' then T := I + 1
@@ -2085,17 +2108,144 @@ var
   B: TBlendMode;
 begin
   NeedActive(Doc, False);
-  Obj := Doc.Active;
+  Obj := Doc.ActiveLayer; (* layers: never the mask *)
   if P.Has('name') then Obj.Name := P.Str('name');
   if P.Has('opacity') then Obj.Opacity := P.Int('opacity');
   if P.Has('blend') then
   begin
     BlendFromName(P.Str('blend'), B);
+    if (B = bmPassThrough) and not Obj.IsGroup then
+      raise EMacroError.Create('Pass Through is for groups only');
     Obj.BlendMode := B;
   end;
   if P.Has('visible') then Obj.Visible := P.Bool('visible');
   if P.Has('locked') then Obj.Locked := P.Bool('locked');
 end;
+
+(* ---------- layers: groups, layer masks, clipping masks ---------- *)
+
+procedure ExecObjGroup(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  I: Integer;
+begin
+  NeedActive(Doc, False);
+  I := Doc.ActiveIndex;
+  case Cmd.Tag of
+    0: if not GroupActive(Doc, P.Str('name')) then raise EMacroError.Create('Group: nothing to group');
+    1:
+      begin
+        UngroupAt(Doc, I); (* nothing happens when the active object is not a group *)
+      end;
+    2: NewGroup(Doc, P.Str('name'));
+    3:
+      begin
+        if not Doc.ActiveLayer.IsGroup then Exit;
+        if P.Bool('contents') and (UnitStart(Doc, I) = 0) and (I = Doc.Count - 1) then
+          raise EMacroError.Create('The last object cannot be deleted');
+        DeleteGroup(Doc, I, P.Bool('contents'));
+      end;
+    4:
+      begin
+        if Doc.ActiveLayer.IsGroup then MergeGroup(Doc, I);
+      end;
+    5:
+      (* nothing happens when there is no group to leave or enter *)
+      if P.Str('to') = 'out' then MoveOutOfGroup(Doc, I)
+      else MoveIntoGroup(Doc, I, AdjacentGroup(Doc, I));
+  end;
+end;
+
+procedure ExecObjClip(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  I: Integer;
+  V: Boolean;
+  S: string;
+begin
+  NeedActive(Doc, False);
+  I := Doc.ActiveIndex;
+  S := P.Str('mode');
+  if S = 'create' then V := True
+  else if S = 'release' then V := False
+  else V := not Doc.ActiveLayer.Clipped;
+  if V and (I <= 0) then raise EMacroError.Create('There is no object below to clip to');
+  SetClipped(Doc, I, V);
+end;
+
+procedure ExecObjLayerMask(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  I: Integer;
+  S: string;
+  Init: TMaskInit;
+begin
+  NeedActive(Doc, False);
+  I := Doc.ActiveIndex;
+  (* without a layer mask the mask commands do nothing *)
+  if (Cmd.Tag <> 0) and (Doc.ActiveLayer.LayerMask = nil) then Exit;
+  case Cmd.Tag of
+    0:
+      begin
+        if Doc.ActiveLayer.LayerMask <> nil then raise EMacroError.Create('The active object already has a layer mask');
+        S := P.Str('init');
+        if S = 'hide' then Init := miHideAll
+        else if S = 'selection' then Init := miFromSelection
+        else if S = 'hide-selection' then Init := miHideSelection
+        else Init := miRevealAll;
+        if (Init in [miFromSelection, miHideSelection]) and not Doc.HasSelection then
+          raise EMacroError.Create('There is no selection');
+        AddLayerMask(Doc, I, Init);
+      end;
+    1: DeleteLayerMask(Doc, I);
+    2:
+      begin
+        ApplyLayerMask(Doc, I); (* a group's mask cannot be applied: nothing happens *)
+      end;
+    3: SetMaskEnabled(Doc, I, P.Bool('on'));
+    4: SetMaskLinked(Doc, I, P.Bool('on'));
+    5: MaskToSelection(Doc, I);
+  end;
+end;
+
+procedure RegisterLayerCommands;
+var
+  C: TMacroCommand;
+begin
+  C := RegisterMacroCommand('object.group', 'Group Objects', 'Object',
+    [MPOptional(MPStr('name', 'Name', ''))], ExecObjGroup);
+  C.Tag := 0;
+  C := RegisterMacroCommand('object.ungroup', 'Ungroup', 'Object', [], ExecObjGroup);
+  C.Tag := 1;
+  C := RegisterMacroCommand('object.new-group', 'New Group', 'Object',
+    [MPOptional(MPStr('name', 'Name', ''))], ExecObjGroup);
+  C.Tag := 2;
+  C := RegisterMacroCommand('object.delete-group', 'Delete Group', 'Object',
+    [MPBool('contents', 'With contents', True)], ExecObjGroup);
+  C.Tag := 3;
+  C := RegisterMacroCommand('object.merge-group', 'Merge Group', 'Object', [], ExecObjGroup);
+  C.Tag := 4;
+  C := RegisterMacroCommand('object.move-group', 'Move Into / Out of Group', 'Object',
+    [MPStr('to', 'To', 'out', 'in|out')], ExecObjGroup);
+  C.Tag := 5;
+  RegisterMacroCommand('object.clipping-mask', 'Clipping Mask', 'Object',
+    [MPStr('mode', 'Mode', 'create', 'create|release|toggle')], ExecObjClip);
+  C := RegisterMacroCommand('object.mask-add', 'Add Layer Mask', 'Object',
+    [MPStr('init', 'Start with', 'reveal', 'reveal|hide|selection|hide-selection')], ExecObjLayerMask);
+  C.Tag := 0;
+  C := RegisterMacroCommand('object.mask-delete', 'Delete Layer Mask', 'Object', [], ExecObjLayerMask);
+  C.Tag := 1;
+  C := RegisterMacroCommand('object.mask-apply', 'Apply Layer Mask', 'Object', [], ExecObjLayerMask);
+  C.Tag := 2;
+  C := RegisterMacroCommand('object.mask-enable', 'Enable Layer Mask', 'Object',
+    [MPBool('on', 'Enabled', True)], ExecObjLayerMask);
+  C.Tag := 3;
+  C := RegisterMacroCommand('object.mask-link', 'Link Layer Mask', 'Object',
+    [MPBool('on', 'Linked', True)], ExecObjLayerMask);
+  C.Tag := 4;
+  C := RegisterMacroCommand('object.mask-to-selection', 'Layer Mask to Selection', 'Object', [],
+    ExecObjLayerMask);
+  C.Tag := 5;
+end;
+
+(* ---------- end layers ---------- *)
 
 procedure ExecObjTransform(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 var
@@ -2132,7 +2282,11 @@ begin
       A := P.Float('angle');
       if Abs(A) < 0.01 then
       begin
-        if (W <> Obj.Raster.Width) or (H <> Obj.Raster.Height) then ResizeObject(Obj, W, H, Q);
+        if (W <> Obj.Raster.Width) or (H <> Obj.Raster.Height) then
+        begin
+          if HiDocIs16(Doc) then HiFxResizeObject(Doc, Obj, W, H, Q) (* hifx: 16-bit resample *)
+          else ResizeObject(Obj, W, H, Q);
+        end;
       end
       else
       begin
@@ -2140,7 +2294,7 @@ begin
         T.ScaleX := W / Max(1, Obj.Raster.Width);
         T.ScaleY := H / Max(1, Obj.Raster.Height);
         T.Angle := A;
-        HiTransformObject(Doc, Obj, T, Q); (* hibit: 8-bit result, Hi rebuilt *)
+        HiTransformObject(Doc, Obj, T, Q); (* hibit / hifx: resampled at 16 bits *)
       end;
     end;
   end;
@@ -2169,7 +2323,7 @@ begin
   if not ParamsToEffect(Cmd, P, Idx, V, C) then
     raise EMacroError.CreateFmt('Effect "%s" is not available', [Cmd.Data]);
   Obj := Doc.Active;
-  if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C)) then (* hibit: 16-bit effects *)
+  if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C, Ctx.Progress)) then (* hibit: 16-bit effects *)
     ApplyFilter(Idx, Obj.Raster, Doc.Mask, Obj.Left, Obj.Top, V, C, Ctx.Progress);
 end;
 
@@ -2428,6 +2582,7 @@ begin
   RegisterMacroCommand('object.duplicate', 'Duplicate Object', 'Object', [], ExecObjDuplicate);
   RegisterMacroCommand('object.delete', 'Delete Object', 'Object', [], ExecObjDelete);
   RegisterMacroCommand('object.merge-down', 'Merge Down', 'Object', [], ExecObjMergeDown);
+  RegisterLayerCommands; (* layers *)
   RegisterMacroCommand('object.select', 'Select Object', 'Object',
     [MPStr('which', 'Which', 'top', 'top|bottom|up|down|index'),
      MPInt('index', 'Index (0 = background)', 0, 0, 100000)], ExecObjSelect);

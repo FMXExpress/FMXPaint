@@ -237,6 +237,8 @@ function FmxBatchLoad(const FileName: string): TRaster;
 var
   Bmp: TBitmap;
 begin
+  Result := LoadCmykJpegRaster(FileName); (* CMYK / YCCK JPEG, colour-managed *)
+  if Result <> nil then Exit;
   Bmp := TBitmap.CreateFromFile(FileName);
   try
     if (Bmp.Width < 1) or (Bmp.Height < 1) then
@@ -305,9 +307,10 @@ begin
   try
     Result.Bmp := TBitmap.Create;
     Ext := LowerCase(ExtractFileExt(Path));
-    if CanLoadExt(Ext) then
+    R := LoadCmykJpegRaster(Path); (* CMYK / YCCK JPEG, colour-managed *)
+    if (R <> nil) or CanLoadExt(Ext) then
     begin
-      R := LoadRasterFromFile(Path);
+      if R = nil then R := LoadRasterFromFile(Path);
       try
         Result.W := R.Width;
         Result.H := R.Height;

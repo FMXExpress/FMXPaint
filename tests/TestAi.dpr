@@ -216,6 +216,13 @@ begin
       Result[0].Raster[X, Y] := MakePixel((X * 7) and 255, (Y * 5) and 255, (X * Y) and 255);
 end;
 
+(* layer mask value of Doc[Idx] at object pixel X, Y; -1 = no mask *)
+function MaskVal(Doc: TImgDocument; Idx, X, Y: Integer): Integer;
+begin
+  if Doc[Idx].LayerMask = nil then Result := -1
+  else Result := Doc[Idx].LayerMask.ValueAt(Doc[Idx].Left + X, Doc[Idx].Top + Y);
+end;
+
 (* ---------------------------------------------------------------- *)
 (* JSON                                                              *)
 (* ---------------------------------------------------------------- *)
@@ -607,19 +614,21 @@ begin
     FP.MakeResult := CutoutResult;
     Undo.Push('AI');
     RunAi(Doc, 't-cutout');
-    Check(Doc.Count = 2, 'place cutout: a copy is added');
-    Check(not Doc[0].Visible and Doc[1].Visible and (Doc.ActiveIndex = 1), 'place cutout: original hidden below, copy active');
-    Check(Pos('cut out', Doc[1].Name) > 0, 'place cutout: named');
-    Ok := True;
-    for Y := 0 to 47 do
-      for X := 0 to 63 do
-      begin
-        if (X < 32) and (Doc[1].Raster[X, Y].A <> 0) then Ok := False;
-        if (X >= 32) and (Doc[1].Raster[X, Y].A <> 255) then Ok := False;
-        if (Doc[1].Raster[X, Y].R <> Doc[0].Raster[X, Y].R) then Ok := False;
-      end;
-    Check(Ok, 'place cutout: alpha from the cut-out, colours kept');
-    Check(Doc[0].Raster[5, 5].A = 255, 'place cutout: original untouched');
+    Check((Doc.Count = 1) and (Doc.ActiveIndex = 0), 'place cutout: no object added');
+    Check((Doc[0].LayerMask <> nil) and Doc[0].LayerMask.Enabled, 'place cutout: layer mask added');
+    Ok := Doc[0].LayerMask <> nil;
+    if Ok then
+      for Y := 0 to 47 do
+        for X := 0 to 63 do
+        begin
+          if (X < 32) and (MaskVal(Doc, 0, X, Y) <> 0) then Ok := False;
+          if (X >= 32) and (MaskVal(Doc, 0, X, Y) <> 255) then Ok := False;
+        end;
+    Check(Ok, 'place cutout: mask from the cut-out alpha');
+    Check(CompareMem(@Before.Data[0], @Doc[0].Raster.Data[0], 64 * 48 * 4), 'place cutout: pixels untouched');
+    Doc.Composite(After);
+    Check((After[5, 5].A = 0) and (After[40, 5].A = 255) and (After[40, 5].R = Before[40, 5].R),
+      'place cutout: composite is cut out');
     Undo.Undo;
     Doc.Composite(After);
     Check((Doc.Count = 1) and CompareMem(@Before.Data[0], @After.Data[0], 64 * 48 * 4), 'place cutout: undo restores');
@@ -640,7 +649,15 @@ begin
       for X := 0 to 31 do Doc.Mask[X, Y] := 255;
     RunAi(Doc, 't-matte');
     Check(FP.LastHasMask, 'place matte: selection sent as a mask');
-    Check((Doc[1].Raster[2, 3].A = 8) and (Doc[1].Raster[40, 3].A = 255), 'place matte: limited to the selection');
+    Check((MaskVal(Doc, 0, 2, 3) = 8) and (MaskVal(Doc, 0, 40, 3) = 255), 'place matte: limited to the selection');
+    (* a second matte multiplies into the existing (user-edited) mask *)
+    Doc[0].LayerMask.Raster[50, 3] := MakePixel(128, 128, 128, 255);
+    Doc.Mask.Clear;
+    Doc.Mask.Invert;
+    FP.MakeResult := MatteResult;
+    RunAi(Doc, 't-matte');
+    Check((Doc.Count = 1) and (MaskVal(Doc, 0, 50, 3) = (128 * 200 + 127) div 255) and
+      (MaskVal(Doc, 0, 2, 3) = (8 * 8 + 127) div 255), 'place matte: existing mask kept and multiplied');
   finally
     Doc.Free;
   end;
@@ -722,6 +739,7 @@ procedure TestPlacement16;
 var
   Doc: TImgDocument;
   Hi0, Hi1: TRaster16;
+  Comp: TRaster;
   X, Y: Integer;
   Ok, OkA: Boolean;
   P: TPixel16;
@@ -744,25 +762,32 @@ begin
     Hi0.ToRaster(Doc[0].Raster);
     FP.MakeResult := MatteResult;
     RunAi(Doc, 't-matte');
-    Check(Doc.Count = 2, 'hibit matte: copy added');
-    Hi1 := TRaster16(Doc[1].Hi);
+    Check((Doc.Count = 1) and (Doc[0].LayerMask <> nil), 'hibit matte: layer mask added');
+    Hi1 := TRaster16(Doc[0].Hi);
     Ok := Hi1 <> nil;
     OkA := Ok;
     if Ok then
       for Y := 0 to 29 do
         for X := 0 to 39 do
         begin
-          if (Hi1[X, Y].R <> Hi0[X, Y].R) or (Hi1[X, Y].G <> 30001) or (Hi1[X, Y].B <> Hi0[X, Y].B) then Ok := False;
-          if Hi1[X, Y].A <> Min(255, X * 4) * 257 then OkA := False;
-          if Doc[1].Raster[X, Y].A <> Min(255, X * 4) then OkA := False;
+          if (Hi1[X, Y].R <> 1000 + X * 13 + Y) or (Hi1[X, Y].G <> 30001) or (Hi1[X, Y].B <> 65000 - X) or
+            (Hi1[X, Y].A <> 65535) then Ok := False;
+          if MaskVal(Doc, 0, X, Y) <> Min(255, X * 4) then OkA := False;
         end;
-    Check(Ok, 'hibit matte: 16-bit colour untouched');
-    Check(OkA, 'hibit matte: alpha = matte (16 and 8 bit agree)');
+    Check(Ok, 'hibit matte: 16-bit pixels untouched');
+    Check(OkA, 'hibit matte: mask = matte');
     Check(Doc.HiPrecisionLost = 0, 'hibit matte: no precision lost');
+    Comp := TRaster.Create(1, 1);
+    try
+      Doc.Composite(Comp);
+      Check((Comp[10, 5].A = 40) and (Comp[0, 5].A = 0) and (Comp[39, 5].A = 156), 'hibit matte: composite uses the mask');
+    finally
+      Comp.Free;
+    end;
     (* an image result is widened *)
     FP.MakeResult := InvertResult;
     RunAi(Doc, 't-image');
-    Check((Doc[2].Hi <> nil) and (TRaster16(Doc[2].Hi)[4, 4].R = Doc[2].Raster[4, 4].R * 257),
+    Check((Doc[1].Hi <> nil) and (TRaster16(Doc[1].Hi)[4, 4].R = Doc[1].Raster[4, 4].R * 257),
       'hibit image: result widened');
     Check(FP.LastImage.Width = 40, 'hibit: 8-bit proxy sent');
   finally
@@ -1201,8 +1226,8 @@ begin
     Fake.AddText('POST', '/predictions', 201, Pred('pb', 'succeeded', '"' + OutUrl + '"', 'null', ''));
     Fake.AddBytes('GET', OutUrl, 200, CutoutPng(48, 32));
     RunAi(Big, 'remove-bg-fast', 'threshold=0.5');
-    Check((Big.Count = 2) and (Big[1].Raster[2, 2].A = 0) and (Big[1].Raster[40, 2].A = 255) and
-      (Big[1].Raster[40, 2].R = Big[0].Raster[40, 2].R), 'ai.run replicate: cut-out applied to a copy');
+    Check((Big.Count = 1) and (Big[0].LayerMask <> nil) and (MaskVal(Big, 0, 2, 2) = 0) and
+      (MaskVal(Big, 0, 40, 2) = 255) and (Big[0].Raster[2, 2].A = 255), 'ai.run replicate: cut-out as a layer mask');
     J := JsonParse(Fake.Find('POST', '/predictions').BodyText);
     try
       Check(J.FindPath('input.threshold').AsNumber = 0.5, 'ai.run replicate: macro params sent');
@@ -1251,7 +1276,7 @@ begin
     AiSetPendingResult(AiResultKey(Doc, 't-cutout', ''), Res);
     RunAi(Doc, 't-cutout');
     Check(FP.Calls = Calls, 'pending: provider not called again');
-    Check(Doc[1].Raster[10, 10].A = 0, 'pending: prepared result placed');
+    Check(MaskVal(Doc, 0, 10, 10) = 0, 'pending: prepared result placed');
     Check(AiTakePendingResult(AiResultKey(Doc, 't-cutout', '')) = nil, 'pending: consumed');
     (* macro text round trip *)
     P := TMacroParams.Create;

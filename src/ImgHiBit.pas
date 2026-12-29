@@ -14,6 +14,9 @@ unit ImgHiBit;
     document geometry, merge / flatten (ImgCore), tone (levels, curves,
     auto enhance, grayscale, sepia), the Adjust effects that are pure
     per-pixel maps, colour fill, and exact quarter turns / flips of objects.
+    (hifx) Every other effect of ImgFilters, scaled / free-angle object
+    transforms, perspective / skew / mesh / lens warps and Straighten run
+    at 16 bits through ImgHiFx.
   - Every other operation changes the 8-bit Raster only. Doc.SyncHi then
     rebuilds, channel by channel, the 16-bit samples whose rounding no
     longer matches the proxy; those samples lose their extra precision and
@@ -197,18 +200,19 @@ procedure HiFillObject(Doc: TImgDocument; Obj: TImgObject; const C: TPixel);
 (* Edit > Clear in 16 bits: the background object (FillBg) is filled with
    Bg, any other object loses alpha by the selection *)
 procedure HiClearObject(Doc: TImgDocument; Obj: TImgObject; FillBg: Boolean; const Bg: TPixel);
-(* True when ImgFilters effect Index has a 16-bit implementation *)
+(* True when ImgFilters effect Index has a 16-bit implementation (hifx:
+   every effect of ImgFilters has one, see ImgHiFx) *)
 function HiFilterSupported(Index: Integer): Boolean;
 (* Runs effect Index on R in 16 bits, mask-blended like ImgFilters.ApplyFilter.
    False (R untouched) when there is no 16-bit implementation. *)
 function HiApplyFilterRaster(Index: Integer; R: TRaster16; Mask: TMask; MaskOffX, MaskOffY: Integer;
-  const P: array of Single; const Color: TPixel): Boolean;
+  const P: array of Single; const Color: TPixel; Progress: TFilterProgress = nil): Boolean;
 (* the same on Obj of a 16-bit document: SyncHi, filter Hi, regenerate the proxy *)
 function HiApplyFilter(Doc: TImgDocument; Obj: TImgObject; Index: Integer;
-  const P: array of Single; const Color: TPixel): Boolean;
-(* ImgTransform.TransformObject keeping 16 bits when T is an exact quarter
-   turn / flip at unit scale (otherwise the 8-bit result is used and Hi is
-   rebuilt by the next SyncHi). Doc may be nil for an object of no document. *)
+  const P: array of Single; const Color: TPixel; Progress: TFilterProgress = nil): Boolean;
+(* ImgTransform.TransformObject keeping 16 bits (hifx: at any scale and
+   angle, resampled by ImgHiFx; quarter turns / flips stay bit exact).
+   Doc may be nil for an object of no document. *)
 procedure HiTransformObject(Doc: TImgDocument; Obj: TImgObject; const T: TObjTransform;
   Quality: TResampleQuality);
 function HiIsExactTransform(const T: TObjTransform): Boolean;
@@ -230,6 +234,10 @@ procedure HiEncodeObjectChunk(Obj: TImgObject; Index: Integer; M: TStream);
 procedure HiDecodeObjectChunk(Doc: TImgDocument; const Payload: TBytes);
 
 implementation
+
+uses
+  ImgBlend, (* blend modes added for Photoshop parity *)
+  ImgHiFx; (* hifx: the other effects and resampling transforms at 16 bits *)
 
 type
   TSingleArr = array of Single;
@@ -319,10 +327,13 @@ begin
     bmDifference: Result := Abs(D - S);
     bmAdd: Result := Min(Int64(65535), D + S);
     bmSubtract: Result := Max(Int64(0), D - S);
+    (* backdrop extremes first, as Photoshop (see ImgBlend) *)
     bmColorDodge:
-      if S >= 65535 then Result := 65535 else Result := Min(Int64(65535), (D * 65535) div (65535 - S));
+      if D <= 0 then Result := 0
+      else if S >= 65535 then Result := 65535 else Result := Min(Int64(65535), (D * 65535) div (65535 - S));
     bmColorBurn:
-      if S <= 0 then Result := 0 else Result := Max(Int64(0), 65535 - ((65535 - D) * 65535) div S);
+      if D >= 65535 then Result := 65535
+      else if S <= 0 then Result := 0 else Result := Max(Int64(0), 65535 - ((65535 - D) * 65535) div S);
   else
     Result := S;
   end;
@@ -335,6 +346,7 @@ const
 var
   SAx, DA: Int64;          (* SAx: source alpha * coverage, in 1/65535^2 *)
   SR, SG, SB: Int64;
+  BR, BG, BB: Integer;     (* ImgBlend result of the extended modes *)
   WS, WD, WO: Double;      (* weights of source / destination, out alpha *)
 
   function Mix(D, S: Int64): Word;
@@ -355,9 +367,17 @@ begin
   SAx := Int64(Src.A) * Coverage;
   if SAx = 0 then Exit;
   DA := Dst.A;
-  if Mode = bmNormal then
+  if (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough) then
   begin
     SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else if BlendIsExtended(Mode) then
+  begin
+    (* blend modes added for Photoshop parity: the shared maths of ImgBlend *)
+    BlendRGB16(Mode, Dst.R, Dst.G, Dst.B, Src.R, Src.G, Src.B, BR, BG, BB);
+    SR := Src.R + ((Int64(BR) - Src.R) * DA) div 65535;
+    SG := Src.G + ((Int64(BG) - Src.G) * DA) div 65535;
+    SB := Src.B + ((Int64(BB) - Src.B) * DA) div 65535;
   end
   else
   begin
@@ -492,6 +512,7 @@ procedure TRaster16.Draw(Source: TRaster16; DX, DY: Integer; Opacity: Word; Mode
 var
   X, Y, X0, Y0, X1, Y1: Integer;
   S, D: PPixel16;
+  Px: TPixel16;
 begin
   X0 := Max(0, DX); Y0 := Max(0, DY);
   X1 := Min(FWidth, DX + Source.FWidth);
@@ -502,7 +523,18 @@ begin
     D := PixelPtr(X0, Y);
     for X := X0 to X1 - 1 do
     begin
-      BlendPixel16(D^, S^, Mode, Opacity);
+      if Mode = bmDissolve then
+      begin
+        (* drawn fully where the position's hash is below the alpha *)
+        if DissolveKeep16(X, Y, (Int64(S^.A) * Opacity + 32767) div 65535) then
+        begin
+          Px := S^;
+          Px.A := 65535;
+          BlendPixel16(D^, Px, bmNormal, 65535);
+        end;
+      end
+      else
+        BlendPixel16(D^, S^, Mode, Opacity);
       Inc(S);
       Inc(D);
     end;
@@ -1040,7 +1072,7 @@ var
 begin
   Doc.SyncHi;
   Dest.SetSize(Doc.Width, Doc.Height);
-  if Doc.HasVisibleAdjustment then
+  if Doc.NeedsGeneralCompositor then (* layers: groups, masks, clipping too *)
   begin
     (* adjustment layers are applied by the 8-bit compositor only: widen
        its result (the image is exact to 8 bits) *)
@@ -1452,7 +1484,7 @@ end;
 
 function HiFilterSupported(Index: Integer): Boolean;
 begin
-  Result := FilterKind(Index) <> hfNone;
+  Result := (FilterKind(Index) <> hfNone) or HiFxSupported(Index); (* hifx *)
 end;
 
 (* RGB (0..1) <-> HSL like ImgCore.RGBToHSL / HSLToRGB, in floating point *)
@@ -1555,7 +1587,8 @@ var
   N: Integer;
 begin
   N := Round(P[0]);
-  Result := Round(X * (N - 1) / 255) * 255 / (N - 1);
+  (* N equal bands of the input, as Photoshop (and the 8-bit filter) *)
+  Result := Min(N - 1, Floor(X * N / 256)) * 255 / (N - 1);
 end;
 
 procedure BuildFuncLut(F: THiChannelFunc; const P: array of Double; Ch: Integer; out L: THiLut);
@@ -1567,7 +1600,7 @@ begin
 end;
 
 function HiApplyFilterRaster(Index: Integer; R: TRaster16; Mask: TMask; MaskOffX, MaskOffY: Integer;
-  const P: array of Single; const Color: TPixel): Boolean;
+  const P: array of Single; const Color: TPixel; Progress: TFilterProgress): Boolean;
 var
   Kind: THiFilterKind;
   Info: TFilterInfo;
@@ -1583,6 +1616,12 @@ var
   Lum: Word;
 begin
   Kind := FilterKind(Index);
+  (* hifx: every other effect runs on the depth-generic kernels *)
+  if Kind = hfNone then
+  begin
+    Result := HiFxApplyFilter(Index, R, Mask, MaskOffX, MaskOffY, P, Color, Progress);
+    Exit;
+  end;
   Result := Kind <> hfNone;
   if (not Result) or (R = nil) or (R.Width = 0) or (R.Height = 0) then Exit;
   Info := FilterInfo(Index);
@@ -1753,7 +1792,7 @@ begin
 end;
 
 function HiApplyFilter(Doc: TImgDocument; Obj: TImgObject; Index: Integer;
-  const P: array of Single; const Color: TPixel): Boolean;
+  const P: array of Single; const Color: TPixel; Progress: TFilterProgress): Boolean;
 var
   M: TMask;
 begin
@@ -1762,7 +1801,7 @@ begin
   Doc.SyncHi;
   if ObjHi(Obj) = nil then Exit;
   if Doc.HasSelection then M := Doc.Mask else M := nil;
-  Result := HiApplyFilterRaster(Index, ObjHi(Obj), M, Obj.Left, Obj.Top, P, Color);
+  Result := HiApplyFilterRaster(Index, ObjHi(Obj), M, Obj.Left, Obj.Top, P, Color, Progress);
   if Result then HiUpdateProxy(Obj);
 end;
 
@@ -1787,71 +1826,10 @@ end;
 
 procedure HiTransformObject(Doc: TImgDocument; Obj: TImgObject; const T: TObjTransform;
   Quality: TResampleQuality);
-var
-  Hi: TRaster16;
-  Parts: array[0..2] of TRaster;
-  Outs: array[0..2] of TRaster;
-  OldL, OldT, NL, NT, I, K, N: Integer;
-  S: PPixel16;
-  Ok: Boolean;
 begin
-  if Doc <> nil then Doc.SyncHi;
-  Hi := ObjHi(Obj);
-  OldL := Obj.Left;
-  OldT := Obj.Top;
-  if (Hi = nil) or not HiIsExactTransform(T) then
-  begin
-    TransformObject(Obj, T, Quality);
-    Exit;
-  end;
-  (* An exact quarter turn / flip copies pixels one to one, so the 16 bits
-     can travel through the 8-bit transform as three opaque byte rasters:
-     high bytes of B, G, R; low bytes of B, G, R; high and low byte of A. *)
-  for K := 0 to 2 do
-  begin
-    Parts[K] := nil;
-    Outs[K] := nil;
-  end;
-  try
-    N := Hi.Width * Hi.Height;
-    for K := 0 to 2 do Parts[K] := TRaster.Create(Hi.Width, Hi.Height);
-    S := Hi.DataPtr;
-    for I := 0 to N - 1 do
-    begin
-      Parts[0].Data[I] := MakePixel(S^.R shr 8, S^.G shr 8, S^.B shr 8, 255);
-      Parts[1].Data[I] := MakePixel(S^.R and $FF, S^.G and $FF, S^.B and $FF, 255);
-      Parts[2].Data[I] := MakePixel(S^.A shr 8, S^.A and $FF, 0, 255);
-      Inc(S);
-    end;
-    TransformObject(Obj, T, Quality);
-    Ok := True;
-    for K := 0 to 2 do
-    begin
-      Outs[K] := TransformRaster(Parts[K], OldL, OldT, T, rqNearest, NL, NT);
-      if (Outs[K].Width <> Obj.Raster.Width) or (Outs[K].Height <> Obj.Raster.Height) then Ok := False;
-    end;
-    if Ok then
-    begin
-      Hi.SetSize(Obj.Raster.Width, Obj.Raster.Height);
-      S := Hi.DataPtr;
-      for I := 0 to Hi.Width * Hi.Height - 1 do
-      begin
-        S^.R := (Outs[0].Data[I].R shl 8) or Outs[1].Data[I].R;
-        S^.G := (Outs[0].Data[I].G shl 8) or Outs[1].Data[I].G;
-        S^.B := (Outs[0].Data[I].B shl 8) or Outs[1].Data[I].B;
-        S^.A := (Outs[2].Data[I].R shl 8) or Outs[2].Data[I].G;
-        Inc(S);
-      end;
-      (* pixels the transform could not copy exactly are picked up by SyncHi *)
-    end;
-  finally
-    for K := 0 to 2 do
-    begin
-      Parts[K].Free;
-      Outs[K].Free;
-    end;
-  end;
-  if Doc <> nil then Doc.SyncHi;
+  (* hifx: the 16-bit instance of ImgTransform's kernels; quarter turns and
+     flips are copied one to one there, exactly as at 8 bits *)
+  HiFxTransformObject(Doc, Obj, T, Quality);
 end;
 
 (* ====================================================================== *)

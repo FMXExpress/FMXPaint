@@ -14,7 +14,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Edit,
   FMX.ListBox, FMX.Layouts, FMX.SpinBox, FMX.Colors, FMX.Objects, FMX.Memo,
   FMX.Dialogs,
-  ImgCore, ImgFilters, ImgGif, ImgTransform, FPBridge;
+  ImgCore, ImgFilters, ImgGif, ImgTransform, FPBridge,
+  ImgBlend; (* layers: blend mode order *)
 
 type
   TSingleArray = array of Single;
@@ -1154,6 +1155,8 @@ end;
 
 type
   TObjPropsDlg = class(TFPDialog)
+  public
+    FMap: array of TBlendMode; (* layers: combo item -> mode *)
   private
     FName: TEdit;
     FOpacity: TTrackBar;
@@ -1168,6 +1171,7 @@ type
 constructor TObjPropsDlg.Create(Obj: TImgObject);
 var
   M: TBlendMode;
+  I: Integer;
 begin
   inherited CreateDlg('Object Properties', 380, 250);
   AddLabel('Name', 12, 14);
@@ -1179,8 +1183,17 @@ begin
   FOpLbl := AddLabel('', 320, 50, 50);
   AddLabel('Merge mode', 12, 86);
   FBlend := AddCombo(110, 84, 180, [], -1);
-  for M := Low(TBlendMode) to High(TBlendMode) do FBlend.Items.Add(BlendModeName(M));
-  FBlend.ItemIndex := Ord(Obj.BlendMode);
+  (* layers: Photoshop's order; Pass Through for groups only *)
+  SetLength(FMap, 0);
+  for I := 0 to BlendMenuCount - 1 do
+  begin
+    M := BlendMenuOrder[I];
+    if (M = bmPassThrough) and not Obj.IsGroup then Continue;
+    SetLength(FMap, Length(FMap) + 1);
+    FMap[High(FMap)] := M;
+    FBlend.Items.Add(BlendModeName(M));
+    if M = Obj.BlendMode then FBlend.ItemIndex := High(FMap);
+  end;
   FVisible := AddCheck('Visible', 110, 120, Obj.Visible);
   FLocked := AddCheck('Locked (protect from editing)', 110, 146, Obj.Locked, 250);
   AddOkCancel;
@@ -1204,7 +1217,8 @@ begin
     begin
       AName := D.FName.Text;
       AOpacity := EnsureRange(Round(D.FOpacity.Value * 255 / 100), 0, 255);
-      if D.FBlend.ItemIndex >= 0 then ABlend := TBlendMode(D.FBlend.ItemIndex);
+      if (D.FBlend.ItemIndex >= 0) and (D.FBlend.ItemIndex <= High(D.FMap)) then
+        ABlend := D.FMap[D.FBlend.ItemIndex];
       AVisible := D.FVisible.IsChecked;
       ALocked := D.FLocked.IsChecked;
     end;

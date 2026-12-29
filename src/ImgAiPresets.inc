@@ -14,7 +14,7 @@ begin
     L.Add('      "id": "remove-bg-fast",');
     L.Add('      "name": "Remove Background (fast)",');
     L.Add('      "category": "Background",');
-    L.Add('      "description": "Quick, low-cost background removal. The result is a cut-out copy of the object above the hidden original.",');
+    L.Add('      "description": "Quick, low-cost background removal. The matte becomes the object''s layer mask; paint on it to refine.",');
     L.Add('      "provider": "replicate",');
     L.Add('      "model": "851-labs/background-remover",');
     L.Add('      "version": "a029dff38972b5fda4ec5d75d7d1cd25aeff621d2cf4946a41055d7db66b80bc",');
@@ -35,7 +35,7 @@ begin
     L.Add('      "id": "remove-bg-hq",');
     L.Add('      "name": "Remove Background (high quality)",');
     L.Add('      "category": "Background",');
-    L.Add('      "description": "Bria RMBG 2.0 (BiRefNet architecture): fine hair and edge detail. The result is a cut-out copy above the hidden original.",');
+    L.Add('      "description": "Bria RMBG 2.0 (BiRefNet architecture): fine hair and edge detail. The matte becomes the object''s layer mask; paint on it to refine.",');
     L.Add('      "provider": "replicate",');
     L.Add('      "model": "bria/remove-background",');
     L.Add('      "official": true,');

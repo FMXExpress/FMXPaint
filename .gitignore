@@ -7,3 +7,7 @@ app/Win64/
 *.exe
 *.local
 *.identcache
+
+# test output folders (TestPdf / TestSvg)
+pdftest/
+svgtest/

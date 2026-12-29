@@ -47,7 +47,7 @@ unit ImgAdjust;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters;
+  SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgBlend;
 
 type
   TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
@@ -597,6 +597,7 @@ begin
   O.Visible := Visible;
   O.Locked := Locked;
   O.BlendMode := BlendMode;
+  O.CopyLayerProps(Self); (* layers: depth, clipping, PSD data *)
   Result := O;
 end;
 
@@ -669,7 +670,7 @@ var
 begin
   Op := Opacity;
   if Op = 0 then Exit;
-  Normal := BlendMode = bmNormal;
+  Normal := (BlendMode = bmNormal) or (BlendMode = bmDissolve) or (BlendMode = bmPassThrough);
   MW := Raster.Width;
   for Y := R.Top to R.Bottom - 1 do
   begin
@@ -698,7 +699,12 @@ begin
           Res.G := Bo.G;
           Res.B := Bo.B;
         end;
-        if C = 255 then D^ := Res
+        if BlendMode = bmDissolve then
+        begin
+          (* whole pixels, where the position's hash is below the coverage *)
+          if DissolveKeep(X + DestLeft, Y + DestTop, C) then D^ := Res;
+        end
+        else if C = 255 then D^ := Res
         else D^ := LerpPixel(D^, Res, C);
       end;
       Inc(D);
@@ -778,7 +784,7 @@ begin
     S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
     for X := OR_.Left to OR_.Right - 1 do
     begin
-      if S^.A <> 0 then BlendPixel(P^, S^, Obj.BlendMode, Obj.Opacity);
+      if S^.A <> 0 then BlendPixelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y);
       Inc(P);
       Inc(S);
     end;

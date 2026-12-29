@@ -18,6 +18,7 @@ uses
   ImgMask in '..\src\ImgMask.pas',
   ImgFilters in '..\src\ImgFilters.pas',
   ImgPaint in '..\src\ImgPaint.pas',
+  ImgHeal in '..\src\ImgHeal.pas',
   ImgUndo in '..\src\ImgUndo.pas',
   ImgGif in '..\src\ImgGif.pas',
   ImgFile in '..\src\ImgFile.pas',
@@ -26,6 +27,9 @@ uses
   ImgZlib in '..\src\ImgZlib.pas',
   ImgPng in '..\src\ImgPng.pas',
   ImgPsd in '..\src\ImgPsd.pas',
+  ImgBlend in '..\src\ImgBlend.pas',  (* layers: blend modes *)
+  ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
+  ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',
@@ -39,6 +43,9 @@ uses
   ImgTone in '..\src\ImgTone.pas',
   ImgAdjust in '..\src\ImgAdjust.pas',
   ImgHiBit in '..\src\ImgHiBit.pas',
+  ImgHiPaint in '..\src\ImgHiPaint.pas',
+  ImgHiHeal in '..\src\ImgHiHeal.pas',
+  ImgHiFx in '..\src\ImgHiFx.pas',  (* hifx: effects and resampling at 16 bits *)
   ImgBatch in '..\src\ImgBatch.pas',
   ImgMacro in '..\src\ImgMacro.pas',
   ImgWarp in '..\src\ImgWarp.pas',
@@ -59,6 +66,16 @@ uses
   ImgWia in '..\src\ImgWia.pas',
   ImgIcc in '..\src\ImgIcc.pas',
   ImgIccIO in '..\src\ImgIccIO.pas',
+  ImgJpegDec in '..\src\ImgJpegDec.pas',
+  ImgCmyk in '..\src\ImgCmyk.pas',
+  ImgJpegCmyk in '..\src\ImgJpegCmyk.pas',
+  ImgDisplayProfile in '..\src\ImgDisplayProfile.pas',
+  ImgJpegEnc in '..\src\ImgJpegEnc.pas',
+  ImgPdfCrypt in '..\src\ImgPdfCrypt.pas',
+  ImgPdfParser in '..\src\ImgPdfParser.pas',
+  ImgPdf in '..\src\ImgPdf.pas',
+  ImgSvgRaster in '..\src\ImgSvgRaster.pas',
+  ImgSvg in '..\src\ImgSvg.pas',
   (* AI (Effects > AI) *)
   ImgJson in '..\src\ImgJson.pas',
   ImgAi in '..\src\ImgAi.pas',
@@ -89,6 +106,8 @@ uses
   FPWiaCom in 'FPWiaCom.pas',
   FPAcquire in 'FPAcquire.pas',
   FPColour in 'FPColour.pas',
+  FPHeal in 'FPHeal.pas',
+  FPPdfSvg in 'FPPdfSvg.pas',
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
   FPMain in 'FPMain.pas';

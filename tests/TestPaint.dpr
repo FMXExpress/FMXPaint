@@ -136,7 +136,7 @@ begin
       E.Settings.Opacity := 255;
       E.Settings.Flow := 200;
       E.Settings.Color := MakePixel(220, 30, 30);
-      if T = tkClone then E.SetCloneSource(30, 40);
+      if T in [tkClone, tkHeal] then E.SetCloneSource(30, 40);
       if T = tkColorReplace then E.ReplaceTolerance := 80;
       Before := Doc[0].Raster.Clone;
       try

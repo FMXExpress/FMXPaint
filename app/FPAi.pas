@@ -389,10 +389,10 @@ begin
     'FMXPaint uploads the active object''s pixels (and the selection, for models that use a mask) ' +
     'to Replicate, which runs the model and sends the result back. Uploaded images and results ' +
     'are kept by Replicate for a limited time under its own terms and privacy policy.' + sLineBreak +
-    sLineBreak +
+    ' ' + sLineBreak +
     'Runs cost money: they are billed to the Replicate account of your API token. The run dialog ' +
     'shows the estimated price when it is known; some models (the upscalers) are billed by the ' +
-    'size of the result.' + sLineBreak + sLineBreak +
+    'size of the result.' + sLineBreak + ' ' + sLineBreak +
     'Nothing is uploaded until you click Run. The local models (marked "local") never upload anything.',
     ['I understand', 'Cancel'], 330);
   Result := R = 0;
@@ -457,10 +457,10 @@ begin
     Info := Format('Runs on %s (%s). The image is uploaded when you click Run.', [Pr.Caption, M.ModelRef])
   else
     Info := 'Runs on this computer (' + M.ModelRef + '). Nothing is uploaded.';
-  L := AddWrapLabel(Self, Info, 16, Y, 528, 20);
+  L := AddWrapLabel(Self, Info, 16, Y, 528, 36);
   L.StyledSettings := L.StyledSettings - [TStyledSetting.FontColor];
   L.TextSettings.FontColor := $FF505050;
-  Y := Y + 24;
+  if Length(Info) > 85 then Y := Y + 38 else Y := Y + 24;
   if M.Notice <> '' then
   begin
     L := AddWrapLabel(Self, M.Notice, 16, Y, 528, 36);
@@ -896,6 +896,25 @@ end;
 (* Run any Replicate model                                                *)
 (* ====================================================================== *)
 
+function AskModelRef(var S: string): Boolean;
+var
+  D: TFPDialog;
+  E: TEdit;
+begin
+  D := TFPDialog.CreateDlg('Run Any Replicate Model', 520, 170);
+  try
+    AddWrapLabel(D, 'The model, as owner/name (latest version), owner/name:version, or its ' +
+      'replicate.com page. Its inputs are read from Replicate and shown as a form; ' +
+      'you can save the form as a preset.', 16, 12, 488, 54);
+    E := TFPDialogAccess(D).AddEdit(16, 72, 488, S);
+    TFPDialogAccess(D).AddOkCancel('Next');
+    Result := D.ShowModal = mrOk;
+    if Result then S := Trim(E.Text);
+  finally
+    D.Free;
+  end;
+end;
+
 procedure CmdAiRunAny(Host: TFPHost);
 var
   S, Err, Ref, Ver: string;
@@ -904,9 +923,8 @@ var
   Existing: TAiModel;
 begin
   if Host.Doc = nil then Exit;
-  S := IniStr('LastAnyModel', 'owner/model');
-  if not DlgString('Run Any Replicate Model',
-    'Model (owner/name or owner/name:version, or its replicate.com URL):', S) then Exit;
+  S := IniStr('LastAnyModel', '');
+  if not AskModelRef(S) then Exit;
   S := Trim(S);
   if not ParseReplicateRef(S, Ref, Ver) then
   begin
@@ -1036,7 +1054,7 @@ var
   I: Integer;
   M: TAiModel;
 begin
-  inherited CreateDlg('AI Settings', 660, 640);
+  inherited CreateDlg('AI Settings', 660, 660);
   FHost := Host;
   FDlIds := TStringList.Create;
   Y := 10;
@@ -1044,8 +1062,8 @@ begin
   Y := Y + 26;
   AddWrapLabel(Self, 'An API token from your Replicate account (replicate.com > Account > API tokens). ' +
     'It is stored encrypted for your Windows user (DPAPI), never in plain text. ' +
-    'REPLICATE_API_TOKEN in the environment is used instead when set.', 16, Y, 628, 40);
-  Y := Y + 44;
+    'REPLICATE_API_TOKEN in the environment is used instead when set.', 16, Y, 628, 48);
+  Y := Y + 52;
   AddLabel('API token', 16, Y + 2, 80);
   FToken := AddEdit(100, Y, 330, '');
   FToken.Password := True;
@@ -1057,10 +1075,10 @@ begin
   B := AddButton('Test', 578, Y - 2, 64);
   B.OnClick := TestClick;
   Y := Y + 32;
-  FTokenInfo := AddWrapLabel(Self, '', 16, Y, 520, 22);
+  FTokenInfo := AddWrapLabel(Self, '', 16, Y, 512, 36);
   B := AddButton('Get a token...', 538, Y - 4, 106);
   B.OnClick := TokenPageClick;
-  Y := Y + 34;
+  Y := Y + 40;
 
   AddHeading(Self, 'Local models (ONNX Runtime, nothing is uploaded)', Y);
   Y := Y + 26;
@@ -1300,7 +1318,7 @@ begin
         F := TFileStream.Create(Tmp, fmCreate);
         try
           C.HandleRedirects := True;
-          AiApplyProxy(C);
+          AiApplyProxy(C, M.DownloadUrl);
           W.Job := J;
           W.Total := Total;
           C.OnReceiveData := W.OnData;
@@ -1451,6 +1469,9 @@ begin
   GRep := TReplicateProvider.Create(THttpAiTransport.Create);
   GRep.PreferWaitSec := StrToIntDef(IniStr('PreferWait', '5'), 5);
   GRep.TimeoutSec := StrToIntDef(IniStr('TimeoutSec', '600'), 600);
+  (* ai.ini [AI] BaseUrl= : another endpoint with the same API (a gateway
+     or a local test server) *)
+  if IniStr('BaseUrl', '') <> '' then GRep.BaseUrl := IniStr('BaseUrl', '');
   ApplyToken;
   AiRegisterProvider(GRep);
   GOnnx := TOnnxProvider.Create;

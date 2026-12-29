@@ -24,8 +24,9 @@ type
     function Send(Req: TAiHttpRequest; Job: TAiJob): TAiHttpResponse; override;
   end;
 
-(* HTTPS_PROXY / HTTP_PROXY from the environment, when set *)
-procedure AiApplyProxy(C: THTTPClient);
+(* HTTPS_PROXY / HTTP_PROXY from the environment, when set (never for
+   localhost) *)
+procedure AiApplyProxy(C: THTTPClient; const Url: string);
 
 (* <settings>\AI\ (created on demand) *)
 function AiDir: string;
@@ -84,10 +85,12 @@ begin
   if Result = '' then Result := GetEnvironmentVariable('HTTP_PROXY');
 end;
 
-procedure AiApplyProxy(C: THTTPClient);
+procedure AiApplyProxy(C: THTTPClient; const Url: string);
 var
-  Px: string;
+  Px, H: string;
 begin
+  H := LowerCase(TURI.Create(Url).Host);
+  if (H = 'localhost') or (H = '127.0.0.1') then Exit;
   Px := ProxyFromEnv;
   if Px <> '' then C.ProxySettings := TProxySettings.Create(Px);
 end;
@@ -114,7 +117,7 @@ begin
     C.ConnectionTimeout := 30000;
     if Req.TimeoutMs > 0 then C.ResponseTimeout := Req.TimeoutMs else C.ResponseTimeout := 120000;
     C.HandleRedirects := True;
-    AiApplyProxy(C);
+    AiApplyProxy(C, Req.Url);
     N := 0;
     SetLength(H, Req.Headers.Count);
     for I := 0 to Req.Headers.Count - 1 do

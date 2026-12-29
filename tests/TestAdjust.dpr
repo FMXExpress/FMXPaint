@@ -643,9 +643,9 @@ begin
       S.Position := 0;
       L := LoadPsdFromStream(S);
       Got := Comp(L);
-      Check(SameRaster(Got, Want), 'PSD export: layers look the same (adjustment merged)');
+      Check(SameRaster(Got, Want), 'PSD export: layers look the same (adjustment layer)');
       Ok := True;
-      Check(Ok and not DocHasAdjustmentObjects(L), 'PSD layers are plain');
+      Check(Ok and DocHasAdjustmentObjects(L), 'PSD keeps the adjustment layer');
       Got.Free;
       L.Free;
       S.Clear;

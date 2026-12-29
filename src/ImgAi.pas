@@ -21,9 +21,9 @@ unit ImgAi;
   - The macro command 'ai.run' (model=<id> params="<name=value ...>"), so
     a recorded macro or a batch job runs a model on many files.
 
-  Background removal is non-destructive: AiApplyMatte duplicates the
-  object, applies the matte to the copy's alpha and hides the original
-  below it.
+  Background removal is non-destructive: AiApplyMatte puts the matte into
+  the object's layer mask (ImgLayers); the pixels stay as they were and
+  the mask can be painted on.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -35,7 +35,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgJson, ImgMacro, ImgIcc, ImgHiBit,
-  ImgPng, ImgWebP, ImgFile, ImgBatch;
+  ImgPng, ImgWebP, ImgFile, ImgBatch, ImgLayers;
 
 type
   EAiError = class(Exception);
@@ -280,11 +280,10 @@ function AiBuildRequest(Doc: TImgDocument; M: TAiModel; Values: TStrings): TAiRe
 procedure AiPlaceResult(Doc: TImgDocument; Req: TAiRequest; Res: TAiResult;
   Placement: TAiPlacement; AllowNewDoc: Boolean; out NewDoc: TImgDocument);
 (* Background removal: the single place where a matte meets the document.
-   Duplicates Doc[ObjIndex] above itself, multiplies the copy's alpha by
-   Matte (object coordinates, object size; 16-bit colour is left untouched)
-   and hides the original. Sel (optional) limits the change to the
-   selection. Returns the new object.
-   (feat/psd adds real layer masks: switch this to "add a layer mask".) *)
+   Gives Doc[ObjIndex] a layer mask holding Matte (object coordinates,
+   object size); an existing mask is multiplied by the matte instead, so
+   earlier mask edits survive. The pixels (8- and 16-bit) are not touched.
+   Sel (optional) limits the change to the selection. Returns the object. *)
 function AiApplyMatte(Doc: TImgDocument; ObjIndex: Integer; Matte: TMask;
   Sel: TMask = nil): TImgObject;
 (* a matte from a cut-out (its alpha) or a grey matte image (its luminance) *)
@@ -344,7 +343,7 @@ const
   PlacementNames: array[TAiPlacement] of string = ('new-object', 'replace', 'mask',
     'new-document');
   PlacementCaptions: array[TAiPlacement] of string = ('New object above',
-    'Replace object pixels', 'Object transparency (non-destructive)', 'New image');
+    'Replace object pixels', 'Layer mask (non-destructive)', 'New image');
   KindNames: array[TAiParamKind] of string = ('string', 'text', 'number', 'integer',
     'boolean', 'enum', 'image', 'images');
   SourceNames: array[TAiImageSource] of string = ('none', 'image', 'composite',
@@ -1866,29 +1865,23 @@ end;
 
 function AiApplyMatte(Doc: TImgDocument; ObjIndex: Integer; Matte: TMask; Sel: TMask): TImgObject;
 var
-  Orig, Dup: TImgObject;
-  X, Y, W, H: Integer;
-  P: PPixelArray;
-  Q: PPixel16Array;
+  Obj: TImgObject;
+  LM, NewLM: TLayerMask;
+  X, Y, W, H, M, DX, DY, UW: Integer;
   Row, SRow: PByte;
-  M: Integer;
-  Hi: TRaster16;
+  Values, Old: TBytes;
+  R, U: TIntRect;
 begin
-  Orig := Doc[ObjIndex];
-  W := Orig.Raster.Width;
-  H := Orig.Raster.Height;
+  Obj := Doc[ObjIndex];
+  W := Obj.Raster.Width;
+  H := Obj.Raster.Height;
   if (Matte.Width <> W) or (Matte.Height <> H) then
     raise EAiError.Create('Matte size does not match the object');
-  Dup := Orig.Clone;
-  Dup.Name := Orig.Name + ' (cut out)';
-  Dup.Visible := True;
-  if Dup.Hi is TRaster16 then Hi := TRaster16(Dup.Hi) else Hi := nil;
+  SetLength(Values, W * H);
   for Y := 0 to H - 1 do
   begin
-    P := Dup.Raster.Scanline(Y);
     Row := Matte.RowPtr(Y);
     if Sel <> nil then SRow := Sel.RowPtr(Y) else SRow := nil;
-    if Hi <> nil then Q := Hi.Scanline(Y) else Q := nil;
     for X := 0 to W - 1 do
     begin
       M := Row^;
@@ -1899,19 +1892,49 @@ begin
         M := 255 - ((255 - M) * SRow^ + 127) div 255;
         Inc(SRow);
       end;
-      if Q <> nil then
-      begin
-        Q^[X].A := (Cardinal(Q^[X].A) * Cardinal(M) + 127) div 255;
-        P^[X].A := To8(Q^[X].A);
-      end
-      else
-        P^[X].A := (P^[X].A * M + 127) div 255;
+      Values[Y * W + X] := M;
     end;
   end;
-  Orig.Visible := False;
+  R := IntRect(Obj.Left, Obj.Top, Obj.Left + W, Obj.Top + H);
+  LM := Obj.LayerMask;
+  if LM = nil then
+  begin
+    LM := MakeLayerMask(Values, R, 255);
+    LM.Name := Obj.Name + ' mask';
+    LM.OwnerLeft := Obj.Left;
+    LM.OwnerTop := Obj.Top;
+    Obj.LayerMask := LM;
+  end
+  else
+  begin
+    (* keep the user's mask: its values over the object and the mask,
+       times the matte inside the object *)
+    LM.SyncToOwner(Obj);
+    U := IntRect(Min(R.Left, LM.Left), Min(R.Top, LM.Top),
+      Max(R.Right, LM.Left + LM.Raster.Width), Max(R.Bottom, LM.Top + LM.Raster.Height));
+    Old := LayerMaskValues(LM, U);
+    UW := U.Right - U.Left;
+    for Y := 0 to H - 1 do
+    begin
+      DY := Obj.Top + Y - U.Top;
+      for X := 0 to W - 1 do
+      begin
+        DX := Obj.Left + X - U.Left;
+        Old[DY * UW + DX] := (Old[DY * UW + DX] * Values[Y * W + X] + 127) div 255;
+      end;
+    end;
+    NewLM := MakeLayerMask(Old, U, LM.DefaultColor);
+    NewLM.Name := LM.Name;
+    NewLM.Enabled := True;
+    NewLM.Linked := LM.Linked;
+    NewLM.OwnerLeft := Obj.Left;
+    NewLM.OwnerTop := Obj.Top;
+    LM.Free;
+    Obj.LayerMask := NewLM;
+  end;
   Doc.ActiveIndex := ObjIndex;
-  Doc.AddObject(Dup);     (* above the original, becomes active *)
-  Result := Dup;
+  Doc.Changed;
+  Result := Obj;
 end;
 
 (* result image -> object size and the document's colour space *)

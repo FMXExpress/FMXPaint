@@ -715,6 +715,7 @@ begin
     for Fi := 0 to FilterCount - 1 do
     begin
       if not HiFilterSupported(Fi) then Continue;
+      if FilterInfo(Fi).Category <> 'Adjust' then Continue; (* hifx: the other effects: TestHiFx *)
       Info := FilterInfo(Fi);
       Params := FilterDefaults(Fi);
       Out8.Assign(R8);

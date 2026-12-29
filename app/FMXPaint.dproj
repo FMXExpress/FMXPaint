@@ -72,6 +72,7 @@
         <DCCReference Include="..\src\ImgMask.pas"/>
         <DCCReference Include="..\src\ImgFilters.pas"/>
         <DCCReference Include="..\src\ImgPaint.pas"/>
+        <DCCReference Include="..\src\ImgHeal.pas"/>
         <DCCReference Include="..\src\ImgUndo.pas"/>
         <DCCReference Include="..\src\ImgGif.pas"/>
         <DCCReference Include="..\src\ImgFile.pas"/>
@@ -80,6 +81,9 @@
         <DCCReference Include="..\src\ImgZlib.pas"/>
         <DCCReference Include="..\src\ImgPng.pas"/>
         <DCCReference Include="..\src\ImgPsd.pas"/>
+        <DCCReference Include="..\src\ImgBlend.pas"/>
+        <DCCReference Include="..\src\ImgLayers.pas"/>
+        <DCCReference Include="..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
         <DCCReference Include="..\src\ImgFormatsExtra.pas"/>
@@ -93,6 +97,9 @@
         <DCCReference Include="..\src\ImgTone.pas"/>
         <DCCReference Include="..\src\ImgAdjust.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>
+        <DCCReference Include="..\src\ImgHiPaint.pas"/>
+        <DCCReference Include="..\src\ImgHiHeal.pas"/>
+        <DCCReference Include="..\src\ImgHiFx.pas"/>
         <DCCReference Include="..\src\ImgBatch.pas"/>
         <DCCReference Include="..\src\ImgMacro.pas"/>
         <DCCReference Include="..\src\ImgWarp.pas"/>
@@ -113,6 +120,16 @@
         <DCCReference Include="..\src\ImgWia.pas"/>
         <DCCReference Include="..\src\ImgIcc.pas"/>
         <DCCReference Include="..\src\ImgIccIO.pas"/>
+        <DCCReference Include="..\src\ImgJpegDec.pas"/>
+        <DCCReference Include="..\src\ImgCmyk.pas"/>
+        <DCCReference Include="..\src\ImgJpegCmyk.pas"/>
+        <DCCReference Include="..\src\ImgDisplayProfile.pas"/>
+        <DCCReference Include="..\src\ImgJpegEnc.pas"/>
+        <DCCReference Include="..\src\ImgPdfCrypt.pas"/>
+        <DCCReference Include="..\src\ImgPdfParser.pas"/>
+        <DCCReference Include="..\src\ImgPdf.pas"/>
+        <DCCReference Include="..\src\ImgSvgRaster.pas"/>
+        <DCCReference Include="..\src\ImgSvg.pas"/>
         <DCCReference Include="..\src\ImgJson.pas"/>
         <DCCReference Include="..\src\ImgAi.pas"/>
         <DCCReference Include="..\src\ImgAiReplicate.pas"/>
@@ -142,6 +159,8 @@
         <DCCReference Include="FPWiaCom.pas"/>
         <DCCReference Include="FPAcquire.pas"/>
         <DCCReference Include="FPColour.pas"/>
+        <DCCReference Include="FPHeal.pas"/>
+        <DCCReference Include="FPPdfSvg.pas"/>
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPMain.pas"/>

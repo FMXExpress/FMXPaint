@@ -38,8 +38,12 @@ uses
   SysUtils, Classes, Math, Contnrs, ImgCore;
 
 type
+  (* tkHeal: like tkClone while dragging, then a Poisson heal of the whole
+     stroke at StrokeEnd. tkSpotHeal: needs no source; the stroke shows a
+     grey tint while dragging and is healed from its surroundings at StrokeEnd. *)
   TToolKind = (tkPaint, tkAirbrush, tkEraser, tkClone, tkSmudge, tkBlurBrush, tkSharpenBrush,
-               tkLighten, tkDarken, tkTint, tkColorReplace);
+               tkLighten, tkDarken, tkTint, tkColorReplace,
+               tkHeal, tkSpotHeal);  (* healing brushes: see ImgHeal *)
   TBrushShape = (bsRound, bsSquare, bsHorzSlash, bsVertSlash, bsDiagSlash);
 
   TBrushSettings = record
@@ -53,6 +57,8 @@ type
   end;
 
   TByteDynArray = array of Byte;
+
+  TPaintTarget = class; (* hipaint *)
 
   TBrushEngine = class
   private
@@ -86,12 +92,14 @@ type
     FTintH, FTintS: Single;
     (* dab geometry *)
     FR, FT, FHard: Single;
+    FTarget: TPaintTarget;   (* hipaint: depth-specific pixel target, nil = the 8-bit code below *)
     procedure AddDirty(const R: TIntRect);
     function DabCoverage(DX, DY: Single): Integer;
     procedure Dab(CX, CY: Single);
     procedure ApplyPixel(Idx, X, Y, C: Integer);
     procedure PrepareTemp(X0, Y0, X1, Y1: Integer);
     procedure FreeBuffers;
+    procedure FinishHeal;
   public
     Tool: TToolKind;
     Settings: TBrushSettings;
@@ -113,11 +121,68 @@ type
     function IsStroking: Boolean;
     function HasCloneSource: Boolean;
     procedure GetCloneOffset(out DX, DY: Integer); (* source minus destination; fixed at the first clone StrokeBegin after SetCloneSource *)
+    (* source point state for drawing the source cursor: Pending = the
+       source point (SrcX, SrcY) is set but no stroke has fixed the offset
+       yet; otherwise (DX, DY) is the aligned offset. False = no source *)
+    function GetCloneState(out Pending: Boolean; out SrcX, SrcY, DX, DY: Integer): Boolean;
     function SpacingPx: Single;    (* distance between dabs for the current Settings *)
     property Document: TImgDocument read FDoc;
   end;
 
   TGradientKind = (gkLinear, gkRadial, gkConical, gkSquare, gkDiamond, gkMirrorLinear);
+
+  (* ---- hipaint: depth-specific targets ----
+     TBrushEngine owns everything that does not depend on the pixel format:
+     the frozen tool and settings, the dab spacing along the stroke, the dab
+     rectangle clipped to the object and the selection, and the dirty
+     rectangle. Per-pixel work is done by the built-in 8-bit code, unless
+     PaintTargetFactory returns a target at StrokeBegin (ImgHiPaint does for
+     16-bit documents): the engine then hands every dab to Target.Dab and
+     allocates none of its 8-bit buffers. The protected accessors give a
+     subclass in another unit read access to the engine's stroke state. *)
+  TPaintTarget = class
+  protected
+    FEngine: TBrushEngine;
+    function Doc: TImgDocument;
+    function Obj: TImgObject;
+    function Tool: TToolKind;                 (* frozen at StrokeBegin *)
+    function Settings: TBrushSettings;        (* frozen and clamped at StrokeBegin *)
+    function Radius: Single;                  (* FS.Size / 2 *)
+    function SlashHalfWidth: Single;          (* half thickness of the slash shapes *)
+    function Hardness: Single;
+    function HasSel: Boolean;
+    function SelMask: TMask;
+    function IsBackground: Boolean;
+    function EraseColor: TPixel;
+    function ReplaceTolerance: Integer;
+    procedure CloneOffset(out DX, DY: Integer);
+    procedure TintHS(out H, S: Single);
+    procedure AddDirtyRaster(X0, Y0, X1, Y1: Integer); (* raster coords, inclusive *)
+  public
+    constructor Create(AEngine: TBrushEngine); virtual;
+    (* one dab centred at raster (RX, RY); X0..X1 / Y0..Y1 (inclusive, raster
+       coordinates) is the clipped area it may touch (empty when X0 > X1) *)
+    procedure Dab(RX, RY: Single; X0, Y0, X1, Y1: Integer); virtual; abstract;
+    (* at StrokeEnd, after the last dab, while the stroke state is still
+       valid (the healing brushes solve here) *)
+    procedure StrokeFinished; virtual;
+  end;
+  (* returns nil to use the 8-bit code (also for tools the target does not know) *)
+  TPaintTargetFactory = function(Engine: TBrushEngine): TPaintTarget;
+  (* the stand-alone fills and shapes: True when the hook did the work *)
+  TPaintCoverageHook = function(Doc: TImgDocument; X0, Y0, W, H: Integer;
+    const Data: TByteDynArray; const Color: TPixel; Opacity: Byte): Boolean;
+  TPaintFloodHook = function(Doc: TImgDocument; const Region: TIntRect;
+    const Filled: TByteDynArray; const Color: TPixel; Opacity: Byte): Boolean;
+  TPaintGradientHook = function(Doc: TImgDocument; X1, Y1, X2, Y2: Single; const C1, C2: TPixel;
+    Kind: TGradientKind; Opacity: Byte; Repeats: Integer): Boolean;
+
+var
+  PaintTargetFactory: TPaintTargetFactory = nil;
+  PaintCoverageHook: TPaintCoverageHook = nil;   (* lines, rectangles, ellipses, polygons *)
+  PaintFloodHook: TPaintFloodHook = nil;         (* flood fill, after the region is found *)
+  PaintGradientHook: TPaintGradientHook = nil;
+  (* ---- end hipaint ---- *)
 
 function DefaultBrushSettings: TBrushSettings;
 
@@ -143,6 +208,9 @@ function CompositePixelAt(Doc: TImgDocument; X, Y: Integer): TPixel;
 function CanPaintActive(Doc: TImgDocument): Boolean;
 
 implementation
+
+uses
+  ImgHeal;
 
 type
   TByteArr = array[0..MaxInt - 1] of Byte;
@@ -172,7 +240,8 @@ end;
 function ToolKindName(T: TToolKind): string;
 const
   Names: array[TToolKind] of string = ('Paint', 'Airbrush', 'Eraser', 'Clone',
-    'Smudge', 'Blur', 'Sharpen', 'Lighten', 'Darken', 'Tint', 'Color Replace');
+    'Smudge', 'Blur', 'Sharpen', 'Lighten', 'Darken', 'Tint', 'Color Replace',
+    'Healing', 'Spot Healing');
 begin
   Result := Names[T];
 end;
@@ -317,6 +386,10 @@ var
   MRow: PByteArr;
 begin
   if (Cov.W <= 0) or (Cov.H <= 0) or (Opacity = 0) or (Color.A = 0) then Exit;
+  (* ---- hipaint ---- *)
+  if Assigned(PaintCoverageHook) and
+    PaintCoverageHook(Doc, Cov.X0, Cov.Y0, Cov.W, Cov.H, Cov.Data, Color, Opacity) then Exit;
+  (* ---- end hipaint ---- *)
   Obj := Doc.Active;
   HasSel := Doc.HasSelection;
   Any := False;
@@ -700,6 +773,9 @@ begin
       ScanRow(YY - 1);
       ScanRow(YY + 1);
     end;
+    (* ---- hipaint ---- *)
+    if Assigned(PaintFloodHook) and PaintFloodHook(Doc, Region, Filled, Color, Opacity) then Exit;
+    (* ---- end hipaint ---- *)
     (* composite *)
     Any := False;
     for J := 0 to RH - 1 do
@@ -755,6 +831,10 @@ var
 begin
   if not CanPaintActive(Doc) or (Opacity = 0) then Exit;
   if Repeats < 1 then Repeats := 1;
+  (* ---- hipaint ---- *)
+  if Assigned(PaintGradientHook) and
+    PaintGradientHook(Doc, X1, Y1, X2, Y2, C1, C2, Kind, Opacity, Repeats) then Exit;
+  (* ---- end hipaint ---- *)
   Obj := Doc.Active;
   HasSel := Doc.HasSelection;
   Area := Obj.DocRect;
@@ -854,6 +934,7 @@ begin
   FTmp := nil;
   FSmudge := nil;
   FSmudgeValid := nil;
+  FreeAndNil(FTarget); (* hipaint *)
 end;
 
 procedure TBrushEngine.SetDocument(ADoc: TImgDocument);
@@ -862,9 +943,13 @@ begin
   FActive := False;
   FObj := nil;
   FreeBuffers;
+  (* re-attaching the same document keeps the clone / healing source *)
+  if ADoc <> FDoc then
+  begin
+    FClonePending := False;
+    FCloneValid := False;
+  end;
   FDoc := ADoc;
-  FClonePending := False;
-  FCloneValid := False;
   ResetDirty;
 end;
 
@@ -873,6 +958,14 @@ begin
   FCloneSrcX := DocX;
   FCloneSrcY := DocY;
   FClonePending := True;
+end;
+
+function TBrushEngine.GetCloneState(out Pending: Boolean; out SrcX, SrcY, DX, DY: Integer): Boolean;
+begin
+  Pending := FClonePending;
+  SrcX := FCloneSrcX; SrcY := FCloneSrcY;
+  DX := FCloneDX; DY := FCloneDY;
+  Result := FCloneValid or FClonePending;
 end;
 
 function TBrushEngine.HasCloneSource: Boolean;
@@ -988,7 +1081,7 @@ var
 begin
   Raster := FObj.Raster;
   case FTool of
-    tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace:
+    tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace, tkHeal, tkSpotHeal:
       begin
         if FTool = tkAirbrush then
         begin
@@ -1014,7 +1107,7 @@ begin
               BlendPixel(P, EraseColor, bmNormal, NC)
             else
               P.A := (P.A * (255 - NC) + 127) div 255;
-          tkClone:
+          tkClone, tkHeal:
             begin
               TX := X + FCloneDX; TY := Y + FCloneDY;
               if (TX < 0) or (TY < 0) or (TX >= FW) or (TY >= FH) then
@@ -1024,6 +1117,8 @@ begin
               end;
               P := MixPixelPremul(P, FOrig[TY * FW + TX], NC);
             end;
+          tkSpotHeal:
+            P := MixPixelPremul(P, MakePixel(96, 96, 96, 255), NC div 2);
           tkColorReplace:
             begin
               Tol := ReplaceTolerance;
@@ -1149,6 +1244,13 @@ begin
     X0 := Max(X0, -FOX); X1 := Min(X1, FDocW - 1 - FOX);
     Y0 := Max(Y0, -FOY); Y1 := Min(Y1, FDocH - 1 - FOY);
   end;
+  (* ---- hipaint ---- *)
+  if FTarget <> nil then
+  begin
+    FTarget.Dab(RX, RY, X0, Y0, X1, Y1);
+    Exit;
+  end;
+  (* ---- end hipaint ---- *)
   if FTool = tkSmudge then
   begin
     (* the carry buffer travels with the dab *)
@@ -1201,7 +1303,7 @@ begin
   FS := Settings;
   FLastX := X; FLastY := Y;
   FCarry := 0;
-  if FTool = tkClone then
+  if FTool in [tkClone, tkHeal] then
   begin
     if FClonePending then
     begin
@@ -1228,7 +1330,11 @@ begin
   FHasSel := FDoc.HasSelection;
   FMask := FDoc.Mask;
   FIsBackground := FObj = FDoc[0];
-  if FTool in [tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace] then
+  (* ---- hipaint ---- *)
+  FreeAndNil(FTarget);
+  if Assigned(PaintTargetFactory) then FTarget := PaintTargetFactory(Self);
+  (* ---- end hipaint ---- *)
+  if (FTarget = nil) and (FTool in [tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace, tkHeal, tkSpotHeal]) then
   begin
     FOrig := Copy(FObj.Raster.Data);
     FCov := nil;
@@ -1240,7 +1346,7 @@ begin
     P := FS.Color;
     RGBToHSL(P.R, P.G, P.B, FTintH, FTintS, TintL);
   end;
-  if FTool = tkSmudge then
+  if (FTarget = nil) and (FTool = tkSmudge) then
   begin
     FSmudgeW := Ceil(FS.Size) + 5;
     L := FSmudgeW * FSmudgeW;
@@ -1290,6 +1396,109 @@ begin
   end;
 end;
 
+(* ---------- hipaint: TPaintTarget ---------- *)
+
+constructor TPaintTarget.Create(AEngine: TBrushEngine);
+begin
+  inherited Create;
+  FEngine := AEngine;
+end;
+
+function TPaintTarget.Doc: TImgDocument;
+begin
+  Result := FEngine.FDoc;
+end;
+
+function TPaintTarget.Obj: TImgObject;
+begin
+  Result := FEngine.FObj;
+end;
+
+function TPaintTarget.Tool: TToolKind;
+begin
+  Result := FEngine.FTool;
+end;
+
+function TPaintTarget.Settings: TBrushSettings;
+begin
+  Result := FEngine.FS;
+end;
+
+function TPaintTarget.Radius: Single;
+begin
+  Result := FEngine.FR;
+end;
+
+function TPaintTarget.SlashHalfWidth: Single;
+begin
+  Result := FEngine.FT;
+end;
+
+function TPaintTarget.Hardness: Single;
+begin
+  Result := FEngine.FHard;
+end;
+
+function TPaintTarget.HasSel: Boolean;
+begin
+  Result := FEngine.FHasSel;
+end;
+
+function TPaintTarget.SelMask: TMask;
+begin
+  Result := FEngine.FMask;
+end;
+
+function TPaintTarget.IsBackground: Boolean;
+begin
+  Result := FEngine.FIsBackground;
+end;
+
+function TPaintTarget.EraseColor: TPixel;
+begin
+  Result := FEngine.EraseColor;
+end;
+
+function TPaintTarget.ReplaceTolerance: Integer;
+begin
+  Result := FEngine.ReplaceTolerance;
+end;
+
+procedure TPaintTarget.CloneOffset(out DX, DY: Integer);
+begin
+  DX := FEngine.FCloneDX;
+  DY := FEngine.FCloneDY;
+end;
+
+procedure TPaintTarget.TintHS(out H, S: Single);
+begin
+  H := FEngine.FTintH;
+  S := FEngine.FTintS;
+end;
+
+procedure TPaintTarget.StrokeFinished;
+begin
+end;
+
+procedure TPaintTarget.AddDirtyRaster(X0, Y0, X1, Y1: Integer);
+begin
+  FEngine.AddDirty(IntRect(X0 + FEngine.FOX, Y0 + FEngine.FOY, X1 + 1 + FEngine.FOX, Y1 + 1 + FEngine.FOY));
+end;
+
+(* ---------- end hipaint ---------- *)
+
+procedure TBrushEngine.FinishHeal;
+var
+  R: TIntRect;
+begin
+  if FTool = tkHeal then
+    R := HealRaster(FObj.Raster, FOrig, FCov, FCloneDX, FCloneDY)
+  else
+    R := SpotHealRaster(FObj.Raster, FOrig, FCov, FS.Size, 1);
+  if not RectIsEmpty(R) then
+    AddDirty(IntRect(R.Left + FOX, R.Top + FOY, R.Right + FOX, R.Bottom + FOY));
+end;
+
 procedure TBrushEngine.StrokeEnd;
 var
   WasActive: Boolean;
@@ -1298,6 +1507,12 @@ begin
   WasActive := FActive;
   (* finish the stroke at its end point when the last dab lags behind *)
   if FActive and (FCarry >= 1) then Dab(FLastX, FLastY);
+  (* healing brushes: solve over the whole stroke *)
+  (* ---- hipaint: a target finishes its own stroke ---- *)
+  if FActive and (FTarget <> nil) then FTarget.StrokeFinished
+  else
+  (* ---- end hipaint ---- *)
+  if FActive and (FTool in [tkHeal, tkSpotHeal]) then FinishHeal;
   FStroking := False;
   FActive := False;
   FObj := nil;
