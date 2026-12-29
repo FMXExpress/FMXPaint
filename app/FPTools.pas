@@ -15,7 +15,7 @@ uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   System.Math.Vectors,
   FMX.Types, FMX.Controls, FMX.Graphics,
-  ImgCore, ImgMask, ImgPaint, ImgUndo, ImgTransform, FPBridge, FPCanvas;
+  ImgCore, ImgMask, ImgPaint, ImgUndo, ImgTransform, ImgGuides, FPBridge, FPCanvas;
 
 type
   TFPTool = (ltPicker, ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon,
@@ -76,11 +76,19 @@ type
     FXWasVisible: Boolean;
     (* zoom tool *)
     FZoomOut: Boolean;
+    (* ---- snapping and fixed ratio / size marquee (guides workstream) ---- *)
+    FDownShift: TShiftState;   (* modifier keys at mouse-down *)
+    FRawCur: TPointF;          (* pointer in document coordinates, not snapped *)
+    (* ---- end snapping / marquee fields ---- *)
     FOnStatus: TStatusEvent;
     FOnColorsChanged: TNotifyEvent;
     FOnActiveChanged: TNotifyEvent;
     FOnTextRequest: TTextRequestEvent;
     procedure Status(const S: string);
+    (* ---- snapping and fixed ratio / size marquee (guides workstream) ---- *)
+    function DocPt(const S: TPointF): TPointF;
+    function MarqueeRect: TIntRect;
+    procedure MarqueeStatus(const R: TIntRect);
     function OpFromShift(Shift: TShiftState): TMaskOp;
     function DragRect(Constrain: Boolean): TIntRect;
     function ConstrainEnd(const A, B: TPointF; Shift: TShiftState): TPointF;
@@ -192,8 +200,8 @@ function ToolHint(T: TFPTool): string;
 begin
   case T of
     ltPicker: Result := 'Object Picker (V) - click to pick an object, drag to move it; handles resize and rotate';
-    ltMaskRect: Result := 'Rectangle Mask (M) - drag; Shift adds, Alt subtracts, Ctrl makes a square';
-    ltMaskEllipse: Result := 'Ellipse Mask - drag; Shift adds, Alt subtracts, Ctrl makes a circle';
+    ltMaskRect: Result := 'Rectangle Mask (M) - drag; Shift/Alt at the start add/subtract, then Shift (or Ctrl) makes a square, Alt draws from the centre';
+    ltMaskEllipse: Result := 'Ellipse Mask - drag; Shift/Alt at the start add/subtract, then Shift (or Ctrl) makes a circle, Alt draws from the centre';
     ltMaskLasso: Result := 'Freehand Mask (L) - drag around an area';
     ltMaskPolygon: Result := 'Polygon Mask - click points, double-click or Enter to close';
     ltMagicWand: Result := 'Magic Wand (W) - mask similar colours';
@@ -348,6 +356,8 @@ end;
 procedure TToolController.UpdateCursor;
 begin
   if FView = nil then Exit;
+  (* guides are dragged with the Object Picker *)
+  FView.AllowGuideGrab := FTool = ltPicker;
   case FTool of
     ltHand: FView.Cursor := crHandPoint;
     ltPicker: FView.Cursor := crArrow;
@@ -462,6 +472,7 @@ begin
   if RectIsEmpty(R) then Exit;
   FUndo.Push('Crop');
   FDoc.CropTo(R);
+  GuidesOffset(FDoc, -R.Left, -R.Top); (* guides stay on the same content *)
   if FView <> nil then FView.InvalidateAll;
   Status(Format('Cropped to %d x %d', [FDoc.Width, FDoc.Height]));
 end;
@@ -572,10 +583,11 @@ var
   B: TBrushSettings;
 begin
   if (FDoc = nil) or (FView = nil) or FBusy then Exit;
-  P := FView.ScreenToDoc(S);
+  P := DocPt(S);
   FDown := True;
   FButton := Button;
   FShift := Shift;
+  FDownShift := Shift;
   FStartS := S; FCurS := S;
   FStart := P; FCur := P; FLast := P;
   PX := Floor(P.X); PY := Floor(P.Y);
@@ -722,7 +734,8 @@ begin
           Exit;
         end;
         FHasCrop := True;
-        FCropRect := IntRect(Round(P.X), Round(P.Y), Round(P.X), Round(P.Y));
+        if MarqueeOpts.Style = msFixedSize then FCropRect := MarqueeRect
+        else FCropRect := IntRect(Round(P.X), Round(P.Y), Round(P.X), Round(P.Y));
       end;
     ltMaskLasso:
       begin
@@ -768,9 +781,10 @@ var
   P: TPointF;
   DX, DY: Integer;
   B: TBrushSettings;
+  SL, SW, SD: Double;
 begin
   if (FDoc = nil) or (FView = nil) then Exit;
-  P := FView.ScreenToDoc(S);
+  P := DocPt(S);
   if FPolyActive then
   begin
     FCur := P;
@@ -797,6 +811,18 @@ begin
       begin
         DX := Round(P.X - FStart.X);
         DY := Round(P.Y - FStart.Y);
+        (* snap the object's edges or centre to guides, grid and image edges *)
+        if FView.SnapActive then
+        begin
+          SL := FMoveOrig.X + (P.X - FStart.X);
+          SW := FMoveObj.Raster.Width;
+          if FView.SnapDocSpan(0, [SL, SL + SW / 2, SL + SW], SD) then
+            DX := RoundHalfUp(SL + SD) - FMoveOrig.X;
+          SL := FMoveOrig.Y + (P.Y - FStart.Y);
+          SW := FMoveObj.Raster.Height;
+          if FView.SnapDocSpan(1, [SL, SL + SW / 2, SL + SW], SD) then
+            DY := RoundHalfUp(SL + SD) - FMoveOrig.Y;
+        end;
         if not FMovePushed and ((DX <> 0) or (DY <> 0)) then
         begin
           FUndo.Push('Move Object');
@@ -833,10 +859,16 @@ begin
       end;
     ltCrop:
       begin
-        FCropRect := DragRect(ssShift in Shift);
+        FCropRect := MarqueeRect;
+        MarqueeStatus(FCropRect);
         FView.Repaint;
       end;
-    ltMaskRect, ltMaskEllipse, ltGradient, ltLine, ltRectShape, ltEllipseShape:
+    ltMaskRect, ltMaskEllipse:
+      begin
+        MarqueeStatus(MarqueeRect);
+        FView.Repaint;
+      end;
+    ltGradient, ltLine, ltRectShape, ltEllipseShape:
       FView.Repaint;
   else
     if FStroking then
@@ -857,8 +889,9 @@ begin
   if (FDoc = nil) or (FView = nil) then Exit;
   if not FDown then Exit;
   FDown := False;
-  P := FView.ScreenToDoc(S);
+  P := DocPt(S);
   FCur := P;
+  FShift := Shift;
   case FTool of
     ltHand:
       begin
@@ -896,11 +929,11 @@ begin
       end;
     ltMaskRect, ltMaskEllipse:
       begin
-        R := DragRect(ssCtrl in Shift);
+        R := MarqueeRect;
         if (RectWidth(R) < 1) or (RectHeight(R) < 1) then
         begin
           (* a simple click with the replace op clears the mask *)
-          if (OpFromShift(Shift) = moReplace) and FDoc.HasSelection then
+          if (OpFromShift(FDownShift) = moReplace) and FDoc.HasSelection then
           begin
             FUndo.Push('Mask None');
             FDoc.SelectNone;
@@ -909,11 +942,14 @@ begin
         else
         begin
           FUndo.Push(ToolName(FTool));
+          (* the mask op comes from the keys held at mouse-down; keys pressed
+             during the drag constrain (Shift square, Alt from centre) *)
           if FTool = ltMaskRect then
-            MaskRect(FDoc.Mask, R, OpFromShift(FShift), Options.Feather)
+            MaskRect(FDoc.Mask, R, OpFromShift(FDownShift), Options.Feather)
           else
-            MaskEllipse(FDoc.Mask, R, OpFromShift(FShift), Options.Feather);
+            MaskEllipse(FDoc.Mask, R, OpFromShift(FDownShift), Options.Feather);
           FDoc.Changed;
+          Status(Format('Mask %d x %d px at %d, %d', [RectWidth(R), RectHeight(R), R.Left, R.Top]));
         end;
         FView.MaskChanged;
       end;
@@ -936,7 +972,7 @@ begin
       end;
     ltCrop:
       begin
-        FCropRect := DragRect(ssShift in Shift);
+        FCropRect := MarqueeRect;
         FHasCrop := (RectWidth(FCropRect) > 1) and (RectHeight(FCropRect) > 1);
         if FHasCrop then
           Status('Press Enter or double-click to crop, Esc to cancel');
@@ -1057,6 +1093,69 @@ begin
     Result := True;
   end;
   if Result then Key := 0;
+end;
+
+(* ---------- snapping and fixed ratio / size marquee (guides workstream) ---------- *)
+
+const
+  (* tools whose points snap to guides, grid lines and image edges *)
+  SnapTools: set of TFPTool = [ltMaskRect, ltMaskEllipse, ltMaskPolygon, ltCrop,
+    ltLine, ltRectShape, ltEllipseShape, ltPolygonShape, ltGradient, ltText];
+
+function TToolController.DocPt(const S: TPointF): TPointF;
+begin
+  FRawCur := FView.ScreenToDoc(S);
+  if FTool in SnapTools then Result := FView.SnapDocPoint(FRawCur)
+  else Result := FRawCur;
+end;
+
+function TToolController.MarqueeRect: TIntRect;
+var
+  Square, Centre: Boolean;
+  W, H: Integer;
+  D: Double;
+begin
+  if FTool = ltCrop then
+  begin
+    Square := ssShift in FShift;
+    Centre := ssAlt in FShift;
+  end
+  else
+  begin
+    (* Shift / Alt held at mouse-down pick the mask op; pressed later they constrain *)
+    Square := (ssCtrl in FShift) or ((ssShift in FShift) and not (ssShift in FDownShift));
+    Centre := (ssAlt in FShift) and not (ssAlt in FDownShift);
+  end;
+  if MarqueeOpts.Style = msFixedSize then
+  begin
+    FixedSizePixels(MarqueeOpts, FDoc.DPI, W, H);
+    Result := MarqueeFixedRect(W, H, FRawCur.X, FRawCur.Y, Centre);
+    (* snapping moves the rectangle; the size never changes *)
+    if FView.SnapDocSpan(0, [Result.Left, (Result.Left + Result.Right) / 2, Result.Right], D) then
+    begin
+      Inc(Result.Left, RoundHalfUp(D));
+      Result.Right := Result.Left + W;
+    end;
+    if FView.SnapDocSpan(1, [Result.Top, (Result.Top + Result.Bottom) / 2, Result.Bottom], D) then
+    begin
+      Inc(Result.Top, RoundHalfUp(D));
+      Result.Bottom := Result.Top + H;
+    end;
+  end
+  else
+    Result := MarqueeDragRect(MarqueeOpts, FStart.X, FStart.Y, FCur.X, FCur.Y, Square, Centre);
+end;
+
+procedure TToolController.MarqueeStatus(const R: TIntRect);
+var
+  U: TRulerUnit;
+  S: string;
+begin
+  U := GuidePrefs.Units;
+  S := Format('%s x %s %s', [FormatUnitValue(PixelsToUnits(RectWidth(R), U, FDoc.DPI), 2),
+    FormatUnitValue(PixelsToUnits(RectHeight(R), U, FDoc.DPI), 2), RulerUnitAbbrev[U]]);
+  if U <> ruPixels then S := S + Format('  (%d x %d px)', [RectWidth(R), RectHeight(R)]);
+  Status(S + Format('  at %d, %d', [R.Left, R.Top]));
 end;
 
 (* ---------- zoom marquee ---------- *)
@@ -1387,7 +1486,7 @@ begin
         DualRect(RectF(Round(Min(FStartS.X, FCurS.X)) + 0.5, Round(Min(FStartS.Y, FCurS.Y)) + 0.5,
           Round(Max(FStartS.X, FCurS.X)) + 0.5, Round(Max(FStartS.Y, FCurS.Y)) + 0.5), False);
     ltMaskRect, ltMaskEllipse:
-      DualRect(ScreenRect(DragRect(ssCtrl in FShift)), FTool = ltMaskEllipse);
+      DualRect(ScreenRect(MarqueeRect), FTool = ltMaskEllipse);
     ltRectShape, ltEllipseShape:
       begin
         R := ScreenRect(DragRect(ssShift in FShift));

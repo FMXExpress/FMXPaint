@@ -51,6 +51,7 @@ uses
   ImgAv1Enc in '..\src\ImgAv1Enc.pas',
   ImgHeif in '..\src\ImgHeif.pas',
   ImgAvif in '..\src\ImgAvif.pas',
+  ImgGuides in '..\src\ImgGuides.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
   FPTools in 'FPTools.pas',
@@ -70,6 +71,7 @@ uses
   FPPrint in 'FPPrint.pas',
   FP8bf in 'FP8bf.pas',
   FPOsCodecs in 'FPOsCodecs.pas',
+  FPGuides in 'FPGuides.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

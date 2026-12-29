@@ -19,7 +19,8 @@ uses
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
   ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
-  ImgMacro, FPMacro;
+  ImgMacro, FPMacro,
+  ImgGuides, FPGuides;
 
 type
   TDocTab = class
@@ -156,6 +157,27 @@ type
     FAvifQuality: Integer;
     FNeedCmds: Boolean;
     FXformQuality: TResampleQuality;
+    (* ---- rulers, guides and grid (guides workstream) ---- *)
+    FRulerItem, FGuideShowItem, FGuideLockItem, FGuideSnapItem, FGridSnapItem: TMenuItem;
+    FEditKeySC: TShortCut;     (* last editing key typed into a text field ... *)
+    FEditKeyTick: Cardinal;    (* ... and when (menu shortcuts run after KeyDown) *)
+    procedure SyncGuideMenu;
+    procedure GuidePrefsApply;
+    procedure ViewGuideEdit(Sender: TObject; const Desc: string);
+    procedure ViewGuidesChanged(Sender: TObject);
+    procedure ViewRulerMenu(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+    procedure ViewGuideStatus(Sender: TObject; const Desc: string);
+    procedure RulerUnitsChanged(Sender: TObject);
+    procedure MarqueeOptionsChanged(Sender: TObject);
+    procedure CmdRulers(Sender: TObject);
+    procedure CmdShowGuides(Sender: TObject);
+    procedure CmdLockGuides(Sender: TObject);
+    procedure CmdSnapToGuides(Sender: TObject);
+    procedure CmdSnapToGrid(Sender: TObject);
+    procedure CmdNewGuide(Sender: TObject);
+    procedure CmdClearGuides(Sender: TObject);
+    procedure CmdGuideSettings(Sender: TObject);
+    (* ---- end rulers, guides and grid ---- *)
     (* construction *)
     procedure BuildMenu;
     procedure BuildToolbox;
@@ -355,6 +377,7 @@ type
     procedure CmdAbout(Sender: TObject);
   public
     function TextInputFocused: Boolean;
+    procedure ForwardEditShortcut(SC: TShortCut);
     procedure KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
     procedure KeyUp(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
     constructor Create(AOwner: TComponent); override;
@@ -510,6 +533,7 @@ begin
   FHost := TMainHost.Create(Self);
   LoadRecent;
   LoadSettings;
+  LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
   BuildMenu;
   BuildStatusBar;
   BuildRecIndicator;
@@ -582,6 +606,20 @@ begin
   Result.Parent := Parent;
 end;
 
+(* ---- editing keys in text fields (guides workstream) ---- *)
+
+(* the shortcut a key press forms when it is one a focused text field uses
+   for editing (Delete, Backspace, Ctrl+A/C/V/X/Z/Y), else 0 *)
+function EditingShortcutOf(Key: Word; Shift: TShiftState): TShortCut;
+begin
+  Result := 0;
+  if (Shift * [ssShift, ssAlt, ssCtrl] = []) and ((Key = vkDelete) or (Key = vkBack)) then
+    Result := Key
+  else if (Shift * [ssShift, ssAlt, ssCtrl] = [ssCtrl]) and ((Key = vkA) or (Key = vkC) or
+    (Key = vkV) or (Key = vkX) or (Key = vkZ) or (Key = vkY)) then
+    Result := scCtrl or Key;
+end;
+
 procedure TMainForm.MenuDispatch(Sender: TObject);
 var
   I: Integer;
@@ -589,6 +627,15 @@ begin
   if FBusy then Exit;
   I := TMenuItem(Sender).Tag;
   if (I < 0) or (I > High(FHandlers)) then Exit;
+  (* a shortcut typed into a text field edits the text, not the image: the
+     menu command arrives just after KeyDown recorded the key *)
+  if (FEditKeySC <> 0) and (TMenuItem(Sender).ShortCut = FEditKeySC) and
+    (TThread.GetTickCount - FEditKeyTick < 1000) and TextInputFocused then
+  begin
+    ForwardEditShortcut(FEditKeySC);
+    FEditKeySC := 0;
+    Exit;
+  end;
   try
     FHandlers[I](Sender);
   except
@@ -809,6 +856,20 @@ begin
   NeedItem(AddMenu(M, '&Actual Pixels (100%)', CmdZoom100, scCtrl or Ord('1')), cnDoc);
   AddMenu(M, '-', nil);
   FGridItem := AddMenu(M, 'Show &Grid', CmdShowGrid, scCtrl or $DE);
+  (* ---- rulers, guides and grid (guides workstream) ---- *)
+  FGridItem.IsChecked := GuidePrefs.ShowGrid;
+  FGridSnapItem := AddMenu(M, 'Snap to Gr&id', CmdSnapToGrid);
+  FRulerItem := AddMenu(M, '&Rulers', CmdRulers, scCtrl or Ord('R'));
+  Sub := AddMenu(M, 'G&uides', nil);
+  FGuideShowItem := AddMenu(Sub, '&Show Guides', CmdShowGuides, scCtrl or $BA);
+  FGuideLockItem := AddMenu(Sub, '&Lock Guides', CmdLockGuides);
+  FGuideSnapItem := AddMenu(Sub, 'S&nap to Guides', CmdSnapToGuides);
+  AddMenu(Sub, '-', nil);
+  NeedItem(AddMenu(Sub, '&New Guide...', CmdNewGuide), cnDoc);
+  NeedItem(AddMenu(Sub, '&Clear Guides', CmdClearGuides), cnDoc);
+  AddMenu(M, 'Rulers, Guides && Grid Se&ttings...', CmdGuideSettings);
+  SyncGuideMenu;
+  (* ---- end rulers, guides and grid ---- *)
   FObjPalItem := AddMenu(M, 'Show &Objects Palette', CmdShowObjects);
   FObjPalItem.IsChecked := True;
   FHistItem2 := AddMenu(M, 'Show &History', CmdShowHistory);
@@ -1365,7 +1426,16 @@ begin
           PBTrack('Hardness', 0, 100, B.Hardness * 100, PT_HARD, 70);
           PBLabel('Paint adds to the mask, Alt or right button removes');
         end;
-      ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon:
+      ltMaskRect, ltMaskEllipse:
+        begin
+          PBCombo('Mode', ['New', 'Add', 'Subtract', 'Intersect'], Ord(FTools.Options.MaskOp), PT_MASKOP, 90);
+          PBTrack('Feather', 0, 100, FTools.Options.Feather, PT_FEATHER, 70);
+          (* fixed ratio / fixed size (FPGuides) *)
+          if CurDoc <> nil then I := CurDoc.DPI else I := 96;
+          FPropX := AddMarqueeOptions(FPropBar, FPropX, I, MarqueeOptionsChanged);
+          PBLabel('Start with Shift/Alt: add/subtract; then Shift: square, Alt: from centre');
+        end;
+      ltMaskLasso, ltMaskPolygon:
         begin
           PBCombo('Mode', ['New', 'Add', 'Subtract', 'Intersect'], Ord(FTools.Options.MaskOp), PT_MASKOP, 90);
           PBTrack('Feather', 0, 100, FTools.Options.Feather, PT_FEATHER, 90);
@@ -1416,6 +1486,8 @@ begin
         begin
           PBButton('Crop', PT_CROPOK);
           PBButton('Cancel', PT_CROPCANCEL);
+          if CurDoc <> nil then I := CurDoc.DPI else I := 96;
+          FPropX := AddMarqueeOptions(FPropBar, FPropX, I, MarqueeOptionsChanged);
           PBLabel('Drag a rectangle; Enter or double-click crops');
         end;
       ltPicker: PBLabel('Drag to move, handles resize (Shift keeps aspect, Alt from centre), ' +
@@ -1521,6 +1593,10 @@ begin
   Result.View.OnViewMouseMove := ViewMouseMove;
   Result.View.OnViewMouseUp := ViewMouseUp;
   Result.View.OnZoomChanged := ViewZoomChanged;
+  Result.View.OnGuideEdit := ViewGuideEdit;
+  Result.View.OnGuidesChanged := ViewGuidesChanged;
+  Result.View.OnRulerMenu := ViewRulerMenu;
+  Result.View.OnGuideStatus := ViewGuideStatus;
   Result.View.SetDocument(D);
   if FGridItem <> nil then Result.View.ShowGrid := FGridItem.IsChecked;
   FDocs.Add(Result);
@@ -2424,6 +2500,37 @@ end;
 
 (* ---------- keyboard ---------- *)
 
+(* The menu took a text-editing shortcut that was typed into a focused text
+   field: do what the field would have done, so Ctrl+A/C/X/V still work in
+   number boxes and edits instead of acting on the image *)
+procedure TMainForm.ForwardEditShortcut(SC: TShortCut);
+var
+  O: TFmxObject;
+begin
+  if Focused = nil then Exit;
+  O := Focused.GetObject;
+  while (O <> nil) and not ((O is TCustomEdit) or (O is TCustomMemo)) do
+  begin
+    if O is TCommonCustomForm then Exit;
+    O := O.Parent;
+  end;
+  if O = nil then Exit;
+  if O is TCustomEdit then
+    case SC of
+      scCtrl or vkA: TCustomEdit(O).SelectAll;
+      scCtrl or vkC: TCustomEdit(O).CopyToClipboard;
+      scCtrl or vkX: TCustomEdit(O).CutToClipboard;
+      scCtrl or vkV: TCustomEdit(O).PasteFromClipboard;
+    end
+  else
+    case SC of
+      scCtrl or vkA: TCustomMemo(O).SelectAll;
+      scCtrl or vkC: TCustomMemo(O).CopyToClipboard;
+      scCtrl or vkX: TCustomMemo(O).CutToClipboard;
+      scCtrl or vkV: TCustomMemo(O).PasteFromClipboard;
+    end;
+end;
+
 function TMainForm.TextInputFocused: Boolean;
 var
   O: TFmxObject;
@@ -2475,6 +2582,12 @@ var
 
 begin
   FRowSettle := False;
+  (* guides workstream: remember editing keys typed into a text field *)
+  if TextInputFocused then
+  begin
+    FEditKeySC := EditingShortcutOf(Key, Shift);
+    FEditKeyTick := TThread.GetTickCount;
+  end;
   if FRowDragging and (Key = vkEscape) then
   begin
     ObjRowDragEnd(False);
@@ -3803,6 +3916,8 @@ var
 begin
   FGridItem.IsChecked := not FGridItem.IsChecked;
   for T in FDocs do T.View.ShowGrid := FGridItem.IsChecked;
+  GuidePrefs.ShowGrid := FGridItem.IsChecked;
+  SaveGuidePrefs(SettingsFileName);
 end;
 
 procedure TMainForm.CmdShowObjects(Sender: TObject);
@@ -4314,6 +4429,150 @@ begin
     BottomTabsChange(FBottomTabs);
   end;
   SaveSettings;
+end;
+
+(* ====================================================================== *)
+(* rulers, guides and grid (guides workstream)                             *)
+(* ====================================================================== *)
+
+procedure TMainForm.SyncGuideMenu;
+begin
+  if FRulerItem = nil then Exit;
+  FRulerItem.IsChecked := GuidePrefs.ShowRulers;
+  FGuideShowItem.IsChecked := GuidePrefs.ShowGuides;
+  FGuideLockItem.IsChecked := GuidePrefs.LockGuides;
+  FGuideSnapItem.IsChecked := GuidePrefs.SnapToGuides;
+  FGridSnapItem.IsChecked := GuidePrefs.SnapToGrid;
+end;
+
+(* GuidePrefs changed: menus, every view, settings.ini *)
+procedure TMainForm.GuidePrefsApply;
+var
+  T: TDocTab;
+begin
+  SyncGuideMenu;
+  for T in FDocs do T.View.GuidePrefsChanged;
+  SaveGuidePrefs(SettingsFileName);
+end;
+
+procedure TMainForm.ViewGuideEdit(Sender: TObject; const Desc: string);
+var
+  T: TDocTab;
+begin
+  T := Current;
+  if (T <> nil) and (Sender = T.View) then T.Undo.Push(Desc);
+end;
+
+procedure TMainForm.ViewGuidesChanged(Sender: TObject);
+var
+  T: TDocTab;
+begin
+  T := Current;
+  if (T = nil) or (Sender <> T.View) then Exit;
+  (* guides are document data, but no pixels changed: no recomposite *)
+  T.Doc.Modified := True;
+  SyncGuideMenu;
+  FNeedStatus := True;
+  FNeedCmds := True;
+end;
+
+procedure TMainForm.ViewRulerMenu(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+begin
+  PopupRulerUnits(Self, TControl(Sender).LocalToScreen(S), RulerUnitsChanged);
+end;
+
+procedure TMainForm.ViewGuideStatus(Sender: TObject; const Desc: string);
+begin
+  Msg(Desc);
+end;
+
+procedure TMainForm.RulerUnitsChanged(Sender: TObject);
+begin
+  GuidePrefsApply;
+  (* the marquee size fields show the current unit *)
+  if FTools.Tool in [ltMaskRect, ltMaskEllipse, ltCrop] then SelectTool(FTools.Tool);
+  Msg('Ruler units: ' + RulerUnitNames[GuidePrefs.Units]);
+end;
+
+procedure TMainForm.MarqueeOptionsChanged(Sender: TObject);
+begin
+  SaveGuidePrefs(SettingsFileName);
+end;
+
+procedure TMainForm.CmdRulers(Sender: TObject);
+begin
+  GuidePrefs.ShowRulers := not GuidePrefs.ShowRulers;
+  GuidePrefsApply;
+end;
+
+procedure TMainForm.CmdShowGuides(Sender: TObject);
+begin
+  GuidePrefs.ShowGuides := not GuidePrefs.ShowGuides;
+  GuidePrefsApply;
+end;
+
+procedure TMainForm.CmdLockGuides(Sender: TObject);
+begin
+  GuidePrefs.LockGuides := not GuidePrefs.LockGuides;
+  GuidePrefsApply;
+end;
+
+procedure TMainForm.CmdSnapToGuides(Sender: TObject);
+begin
+  GuidePrefs.SnapToGuides := not GuidePrefs.SnapToGuides;
+  GuidePrefsApply;
+end;
+
+procedure TMainForm.CmdSnapToGrid(Sender: TObject);
+begin
+  GuidePrefs.SnapToGrid := not GuidePrefs.SnapToGrid;
+  GuidePrefsApply;
+end;
+
+procedure TMainForm.CmdNewGuide(Sender: TObject);
+var
+  P: TNewGuideParams;
+  L: TGuideList;
+begin
+  if not RequireDoc then Exit;
+  L := DocGuides(CurDoc);
+  P.Orientation := goHorizontal;
+  P.Units := GuidePrefs.Units;
+  (* default: the middle of the image *)
+  P.Position := StrToFloatDef(FormatUnitValue(PixelsToUnits(CurDoc.Height / 2 - L.OriginY,
+    P.Units, CurDoc.DPI), 2), 0);
+  if not DlgNewGuide(CurDoc, P) then Exit;
+  Current.Undo.Push('New Guide');
+  ApplyNewGuide(CurDoc, P);
+  GuidePrefs.ShowGuides := True;
+  GuidePrefsApply;
+  CurDoc.Modified := True;
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.CmdClearGuides(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if DocGuideCount(CurDoc) = 0 then
+  begin
+    Msg('There are no guides');
+    Exit;
+  end;
+  Current.Undo.Push('Clear Guides');
+  DocGuides(CurDoc).Clear;
+  CurDoc.Modified := True;
+  Current.View.Repaint;
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.CmdGuideSettings(Sender: TObject);
+var
+  P: TGuidePrefs;
+begin
+  P := GuidePrefs;
+  if not DlgGuideSettings(CurDoc, P) then Exit;
+  GuidePrefs := P;
+  RulerUnitsChanged(nil);
 end;
 
 end.

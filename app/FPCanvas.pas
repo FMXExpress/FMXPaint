@@ -14,8 +14,9 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
+  System.Math.Vectors,
   FMX.Types, FMX.Controls, FMX.Graphics, FMX.StdCtrls,
-  ImgCore, ImgMask, FPBridge;
+  ImgCore, ImgMask, ImgGuides, FPBridge;
 
 type
   TOverlayEvent = procedure(Sender: TObject; ACanvas: TCanvas) of object;
@@ -23,6 +24,8 @@ type
     Shift: TShiftState; const ScreenPt: TPointF) of object;
   TViewMoveEvent = procedure(Sender: TObject; Shift: TShiftState;
     const ScreenPt: TPointF) of object;
+  (* rulers / guides: Desc is the undo step name of a guide edit about to happen *)
+  TViewTextEvent = procedure(Sender: TObject; const Desc: string) of object;
 
   TFPView = class(TControl)
   private
@@ -57,6 +60,36 @@ type
     FOnViewMouseMove: TViewMoveEvent;
     FOnViewMouseUp: TViewMouseEvent;
     FOnZoomChanged: TNotifyEvent;
+    (* ---- rulers, guides, grid (guides workstream) ---- *)
+    FRulerH, FRulerV: TBitmap;   (* cached ruler strips *)
+    FRulerKey: string;
+    FGDrag: Integer;             (* gdNone, gdNew, gdMove, gdOrigin *)
+    FGOrient: TGuideOrientation;
+    FGIndex: Integer;
+    FGPos, FGOrig: Double;
+    FGOriginPt: TPointF;         (* origin drag: document point *)
+    FAllowGuideGrab: Boolean;
+    FHoverCursor: TCursor;       (* cursor set by guide / ruler hover *)
+    FHoverActive: Boolean;
+    FOnGuideEdit: TViewTextEvent;
+    FOnGuidesChanged: TNotifyEvent;
+    FOnRulerMenu: TViewMouseEvent;
+    FOnGuideStatus: TViewTextEvent;
+    function RulerPx: Single;
+    function Guides: TGuideList;
+    procedure RenderRulers;
+    procedure DrawRulers;
+    procedure DrawGuides;
+    procedure DrawUnitGrid(const ViewR: TRectF);
+    function GuideAtScreen(const P: TPointF): Integer;
+    function GuideMouseDown(Button: TMouseButton; Shift: TShiftState; const P: TPointF): Boolean;
+    procedure GuideMouseMove(const P: TPointF);
+    procedure GuideMouseUp(const P: TPointF);
+    procedure GuideHover(const P: TPointF);
+    procedure GuideEdit(const Desc: string);
+    procedure GuidesChanged;
+    procedure GuideStatus(const S: string);
+    (* ---- end rulers, guides, grid ---- *)
     procedure AntTick(Sender: TObject);
     procedure BarChange(Sender: TObject);
     procedure UpdateBars;
@@ -134,6 +167,32 @@ type
     property OnViewMouseMove: TViewMoveEvent read FOnViewMouseMove write FOnViewMouseMove;
     property OnViewMouseUp: TViewMouseEvent read FOnViewMouseUp write FOnViewMouseUp;
     property OnZoomChanged: TNotifyEvent read FOnZoomChanged write FOnZoomChanged;
+    (* ---- rulers, guides, grid, snapping (guides workstream) ----
+       Visibility, units and colours come from ImgGuides.GuidePrefs (shared
+       by every view); the guides themselves from DocGuides(Document). *)
+    (* view centre in control coordinates *)
+    function ViewCentre: TPointF;
+    (* call after GuidePrefs changed (units, colours, rulers on/off) *)
+    procedure GuidePrefsChanged;
+    (* True when any snapping applies (snap to guides with guides shown, or
+       snap to grid) *)
+    function SnapActive: Boolean;
+    procedure BuildSnapContext(out C: TSnapContext; WithGuides: Boolean = True);
+    (* snaps a document point to guides, grid lines and document edges
+       (within SnapScreenPx screen pixels); unchanged when snapping is off *)
+    function SnapDocPoint(const P: TPointF): TPointF;
+    (* shift that puts one of Vals (document X when Axis = 0, Y when 1) on a
+       snap target; False when snapping is off or nothing is close *)
+    function SnapDocSpan(Axis: Integer; const Vals: array of Double; out Delta: Double): Boolean;
+    (* guides can be grabbed and dragged in the image (the Object Picker) *)
+    property AllowGuideGrab: Boolean read FAllowGuideGrab write FAllowGuideGrab;
+    (* before a guide edit (push undo with Desc) / after guides or the ruler origin changed *)
+    property OnGuideEdit: TViewTextEvent read FOnGuideEdit write FOnGuideEdit;
+    property OnGuidesChanged: TNotifyEvent read FOnGuidesChanged write FOnGuidesChanged;
+    (* right click on a ruler *)
+    property OnRulerMenu: TViewMouseEvent read FOnRulerMenu write FOnRulerMenu;
+    property OnGuideStatus: TViewTextEvent read FOnGuideStatus write FOnGuideStatus;
+    (* ---- end rulers, guides, grid, snapping ---- *)
   end;
 
 const
@@ -151,6 +210,11 @@ const
   ohInside = 9;
   (* screen distance of the rotate handle above the top edge *)
   RotateHandleGap = 22;
+  (* rulers and snapping *)
+  RulerSize = 18;
+  SnapScreenPx = 6;
+  GuideGrabPx = 4;
+  gdNone = 0; gdNew = 1; gdMove = 2; gdOrigin = 3;
 
 implementation
 
@@ -288,6 +352,8 @@ begin
   FAntTimer.Enabled := False;
   FComp.Free;
   FBmp.Free;
+  FRulerH.Free;
+  FRulerV.Free;
   inherited;
 end;
 
@@ -332,8 +398,12 @@ begin
 end;
 
 function TFPView.ViewRect: TRectF;
+var
+  R: Single;
 begin
-  Result := RectF(0, 0, Max(1, Width - BarSize), Max(1, Height - BarSize));
+  (* rulers take a strip at the top and on the left *)
+  R := RulerPx;
+  Result := RectF(R, R, Max(R + 1, Width - BarSize), Max(R + 1, Height - BarSize));
 end;
 
 function TFPView.OriginX: Single;
@@ -343,8 +413,8 @@ begin
   if FDoc = nil then Exit(0);
   IW := FDoc.Width * FZoom;
   VW := ViewRect.Width;
-  if IW <= VW then Result := Round((VW - IW) / 2)
-  else Result := -Round(FScrollX);
+  if IW <= VW then Result := ViewRect.Left + Round((VW - IW) / 2)
+  else Result := ViewRect.Left - Round(FScrollX);
 end;
 
 function TFPView.OriginY: Single;
@@ -354,8 +424,8 @@ begin
   if FDoc = nil then Exit(0);
   IH := FDoc.Height * FZoom;
   VH := ViewRect.Height;
-  if IH <= VH then Result := Round((VH - IH) / 2)
-  else Result := -Round(FScrollY);
+  if IH <= VH then Result := ViewRect.Top + Round((VH - IH) / 2)
+  else Result := ViewRect.Top - Round(FScrollY);
 end;
 
 function TFPView.DocToScreen(const P: TPointF): TPointF;
@@ -458,7 +528,7 @@ end;
 
 procedure TFPView.SetZoomValue(Z: Single);
 begin
-  ZoomAt(Z, PointF(ViewRect.Width / 2, ViewRect.Height / 2));
+  ZoomAt(Z, ViewCentre);
 end;
 
 procedure TFPView.ZoomAt(NewZoom: Single; const ScreenPt: TPointF);
@@ -473,8 +543,8 @@ begin
   end;
   D := ScreenToDoc(ScreenPt);
   FZoom := NewZoom;
-  FScrollX := D.X * FZoom - ScreenPt.X;
-  FScrollY := D.Y * FZoom - ScreenPt.Y;
+  FScrollX := D.X * FZoom - (ScreenPt.X - ViewRect.Left);
+  FScrollY := D.Y * FZoom - (ScreenPt.Y - ViewRect.Top);
   UpdateBars;
   Repaint;
   if Assigned(FOnZoomChanged) then FOnZoomChanged(Self);
@@ -506,12 +576,12 @@ end;
 
 procedure TFPView.ZoomIn;
 begin
-  ZoomInAt(PointF(ViewRect.Width / 2, ViewRect.Height / 2));
+  ZoomInAt(ViewCentre);
 end;
 
 procedure TFPView.ZoomOut;
 begin
-  ZoomOutAt(PointF(ViewRect.Width / 2, ViewRect.Height / 2));
+  ZoomOutAt(ViewCentre);
 end;
 
 procedure TFPView.ZoomFit;
@@ -551,7 +621,7 @@ end;
 
 procedure TFPView.ZoomActual;
 begin
-  ZoomAt(1, PointF(ViewRect.Width / 2, ViewRect.Height / 2));
+  ZoomAt(1, ViewCentre);
 end;
 
 procedure TFPView.ScrollBy(DX, DY: Single);
@@ -813,9 +883,8 @@ var
   X0, Y0, X1, Y1, I: Integer;
   TL, BR: TPointF;
   S: Single;
-  Step: Integer;
 begin
-  TL := ScreenToDoc(PointF(0, 0));
+  TL := ScreenToDoc(PointF(ViewR.Left, ViewR.Top));
   BR := ScreenToDoc(PointF(ViewR.Right, ViewR.Bottom));
   X0 := Max(0, Floor(TL.X));
   Y0 := Max(0, Floor(TL.Y));
@@ -838,26 +907,8 @@ begin
       Canvas.DrawLine(PointF(Max(0, OriginX), S), PointF(Min(ViewR.Right, OriginX + FDoc.Width * FZoom), S), 1);
     end;
   end;
-  if FShowGrid and (FGridSize > 0) then
-  begin
-    Step := FGridSize;
-    while Step * FZoom < 6 do Step := Step * 2;
-    Canvas.Stroke.Color := $A00078D7;
-    I := (X0 div Step) * Step;
-    while I <= X1 do
-    begin
-      S := Round(OriginX + I * FZoom) + 0.5;
-      Canvas.DrawLine(PointF(S, Max(0, OriginY)), PointF(S, Min(ViewR.Bottom, OriginY + FDoc.Height * FZoom)), 0.6);
-      Inc(I, Step);
-    end;
-    I := (Y0 div Step) * Step;
-    while I <= Y1 do
-    begin
-      S := Round(OriginY + I * FZoom) + 0.5;
-      Canvas.DrawLine(PointF(Max(0, OriginX), S), PointF(Min(ViewR.Right, OriginX + FDoc.Width * FZoom), S), 0.6);
-      Inc(I, Step);
-    end;
-  end;
+  (* the user grid (spacing in ruler units, from the ruler origin) *)
+  if FShowGrid then DrawUnitGrid(ViewR);
 end;
 
 procedure TFPView.DrawObjectBox;
@@ -936,7 +987,7 @@ begin
   try
     Canvas.IntersectClipRect(VR);
     (* visible part of the document, snapped to whole pixels *)
-    TL := ScreenToDoc(PointF(0, 0));
+    TL := ScreenToDoc(PointF(VR.Left, VR.Top));
     BR := ScreenToDoc(PointF(VR.Right, VR.Bottom));
     SX0 := Max(0, Floor(TL.X));
     SY0 := Max(0, Floor(TL.Y));
@@ -957,6 +1008,7 @@ begin
     Dst := DocRectToScreen(IntRect(0, 0, FDoc.Width, FDoc.Height));
     Canvas.DrawRect(RectF(Dst.Left - 0.5, Dst.Top - 0.5, Dst.Right + 0.5, Dst.Bottom + 0.5), 0, 0, AllCorners, 1);
     DrawGrid(VR);
+    DrawGuides;
     if FShowObjectBox then DrawObjectBox;
     DrawAnts;
     if Assigned(FOnOverlay) then FOnOverlay(Self, Canvas);
@@ -964,6 +1016,7 @@ begin
   finally
     Canvas.RestoreState(St);
   end;
+  DrawRulers;
 end;
 
 (* ---------- mouse ---------- *)
@@ -973,6 +1026,13 @@ begin
   inherited;
   if CanFocus and not IsFocused then SetFocus;
   FMouse := PointF(X, Y);
+  (* rulers and guides take the click before tools do *)
+  if (FDoc <> nil) and not FSpaceDown and (Button <> TMouseButton.mbMiddle) and
+    GuideMouseDown(Button, Shift, FMouse) then
+  begin
+    FToolOwnsMouse := False;
+    Exit;
+  end;
   if (Button = TMouseButton.mbMiddle) or FSpaceDown then
   begin
     FToolOwnsMouse := False;
@@ -988,19 +1048,31 @@ begin
   inherited;
   FMouse := PointF(X, Y);
   FMouseInside := True;
+  if FGDrag <> gdNone then
+  begin
+    GuideMouseMove(FMouse);
+    Exit;
+  end;
   if FPanning and not FToolOwnsMouse then
   begin
     PanTo(FMouse);
     Exit;
   end;
   if Assigned(FOnViewMouseMove) then FOnViewMouseMove(Self, Shift, FMouse);
-  if FBrushRadius > 0 then Repaint;
+  if not FToolOwnsMouse then GuideHover(FMouse);
+  (* the ruler cursor markers follow the mouse *)
+  if (FBrushRadius > 0) or GuidePrefs.ShowRulers then Repaint;
 end;
 
 procedure TFPView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 begin
   inherited;
   FMouse := PointF(X, Y);
+  if FGDrag <> gdNone then
+  begin
+    GuideMouseUp(FMouse);
+    Exit;
+  end;
   if FPanning and not FToolOwnsMouse then
   begin
     EndPan;
@@ -1031,6 +1103,640 @@ begin
   inherited;
   FMouseInside := False;
   Repaint;
+end;
+
+(* ====================================================================== *)
+(* rulers, guides, grid and snapping (guides workstream)                  *)
+(* ====================================================================== *)
+
+function TFPView.RulerPx: Single;
+begin
+  if GuidePrefs.ShowRulers then Result := RulerSize else Result := 0;
+end;
+
+function TFPView.ViewCentre: TPointF;
+var
+  VR: TRectF;
+begin
+  VR := ViewRect;
+  Result := PointF((VR.Left + VR.Right) / 2, (VR.Top + VR.Bottom) / 2);
+end;
+
+function TFPView.Guides: TGuideList;
+begin
+  Result := DocGuides(FDoc);
+end;
+
+procedure TFPView.GuidePrefsChanged;
+begin
+  FRulerKey := '';
+  UpdateBars;
+  Repaint;
+end;
+
+procedure TFPView.GuideEdit(const Desc: string);
+begin
+  if Assigned(FOnGuideEdit) then FOnGuideEdit(Self, Desc);
+end;
+
+procedure TFPView.GuidesChanged;
+begin
+  FRulerKey := '';
+  if Assigned(FOnGuidesChanged) then FOnGuidesChanged(Self);
+  Repaint;
+end;
+
+procedure TFPView.GuideStatus(const S: string);
+begin
+  if Assigned(FOnGuideStatus) then FOnGuideStatus(Self, S);
+end;
+
+(* ---------- snapping ---------- *)
+
+function TFPView.SnapActive: Boolean;
+begin
+  Result := (FDoc <> nil) and ((GuidePrefs.SnapToGuides and GuidePrefs.ShowGuides) or
+    GuidePrefs.SnapToGrid);
+end;
+
+procedure TFPView.BuildSnapContext(out C: TSnapContext; WithGuides: Boolean);
+var
+  L: TGuideList;
+begin
+  InitSnapContext(C);
+  if not SnapActive then Exit;
+  C.Tolerance := SnapScreenPx / FZoom;
+  C.UseEdges := True;
+  C.DocW := FDoc.Width;
+  C.DocH := FDoc.Height;
+  L := DocGuides(FDoc, False);
+  if WithGuides and GuidePrefs.SnapToGuides and GuidePrefs.ShowGuides and (L <> nil) then
+    SnapContextAddGuides(C, L);
+  if GuidePrefs.SnapToGrid then
+  begin
+    C.UseGrid := True;
+    C.GridStep := GridStepPixels(GuidePrefs, FDoc.DPI);
+    if L <> nil then
+    begin
+      C.GridOX := L.OriginX;
+      C.GridOY := L.OriginY;
+    end;
+  end;
+end;
+
+function TFPView.SnapDocPoint(const P: TPointF): TPointF;
+var
+  C: TSnapContext;
+  X, Y: Double;
+begin
+  Result := P;
+  if not SnapActive then Exit;
+  BuildSnapContext(C);
+  X := P.X;
+  Y := P.Y;
+  if SnapPoint(C, X, Y) <> 0 then Result := PointF(X, Y);
+end;
+
+function TFPView.SnapDocSpan(Axis: Integer; const Vals: array of Double; out Delta: Double): Boolean;
+var
+  C: TSnapContext;
+begin
+  Delta := 0;
+  Result := False;
+  if not SnapActive then Exit;
+  BuildSnapContext(C);
+  Result := SnapSpan(C, Axis, Vals, Delta);
+end;
+
+(* ---------- drawing ---------- *)
+
+procedure TFPView.DrawUnitGrid(const ViewR: TRectF);
+var
+  Step, OX, OY, X0, X1, Y0, Y1, V: Double;
+  Sub, K, K0, K1: Integer;
+  L: TGuideList;
+  TL, BR: TPointF;
+  S, Top, Bot, Lft, Rgt: Single;
+  Major, Minor: TAlphaColor;
+begin
+  Sub := Max(1, GuidePrefs.GridSubdiv);
+  Step := GridStepPixels(GuidePrefs, FDoc.DPI);
+  if not (Step > 0) then Exit;
+  (* thin out lines that would be closer than 5 screen pixels *)
+  if Step * FZoom < 5 then
+  begin
+    Step := Step * Sub;
+    Sub := 1;
+    while Step * FZoom < 5 do Step := Step * 2;
+  end;
+  L := DocGuides(FDoc, False);
+  OX := 0; OY := 0;
+  if L <> nil then
+  begin
+    OX := L.OriginX;
+    OY := L.OriginY;
+  end;
+  TL := ScreenToDoc(PointF(ViewR.Left, ViewR.Top));
+  BR := ScreenToDoc(PointF(ViewR.Right, ViewR.Bottom));
+  X0 := Max(0, TL.X); X1 := Min(FDoc.Width, BR.X);
+  Y0 := Max(0, TL.Y); Y1 := Min(FDoc.Height, BR.Y);
+  if (X1 < X0) or (Y1 < Y0) then Exit;
+  Lft := Max(ViewR.Left, OriginX);
+  Rgt := Min(ViewR.Right, OriginX + FDoc.Width * FZoom);
+  Top := Max(ViewR.Top, OriginY);
+  Bot := Min(ViewR.Bottom, OriginY + FDoc.Height * FZoom);
+  Major := GuidePrefs.GridColor;
+  Minor := (((Major shr 24) div 2) shl 24) or (Major and $FFFFFF);
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Dash := TStrokeDash.Solid;
+  Canvas.Stroke.Thickness := 1;
+  K0 := Ceil((X0 - OX) / Step);
+  K1 := Floor((X1 - OX) / Step);
+  if K1 - K0 < 4000 then
+    for K := K0 to K1 do
+    begin
+      V := OX + K * Step;
+      S := Round(OriginX + V * FZoom) + 0.5;
+      if K mod Sub = 0 then Canvas.Stroke.Color := Major else Canvas.Stroke.Color := Minor;
+      Canvas.DrawLine(PointF(S, Top), PointF(S, Bot), 1);
+    end;
+  K0 := Ceil((Y0 - OY) / Step);
+  K1 := Floor((Y1 - OY) / Step);
+  if K1 - K0 < 4000 then
+    for K := K0 to K1 do
+    begin
+      V := OY + K * Step;
+      S := Round(OriginY + V * FZoom) + 0.5;
+      if K mod Sub = 0 then Canvas.Stroke.Color := Major else Canvas.Stroke.Color := Minor;
+      Canvas.DrawLine(PointF(Lft, S), PointF(Rgt, S), 1);
+    end;
+end;
+
+procedure TFPView.DrawGuides;
+var
+  L: TGuideList;
+  I: Integer;
+  VR: TRectF;
+  S: Single;
+  G: TGuide;
+
+  procedure Line(O: TGuideOrientation; Pos: Double; Dashed: Boolean);
+  begin
+    if Dashed then Canvas.Stroke.Dash := TStrokeDash.Dash
+    else Canvas.Stroke.Dash := TStrokeDash.Solid;
+    if O = goHorizontal then
+    begin
+      S := Round(OriginY + Pos * FZoom) + 0.5;
+      if (S >= VR.Top) and (S <= VR.Bottom) then
+        Canvas.DrawLine(PointF(VR.Left, S), PointF(VR.Right, S), 1);
+    end
+    else
+    begin
+      S := Round(OriginX + Pos * FZoom) + 0.5;
+      if (S >= VR.Left) and (S <= VR.Right) then
+        Canvas.DrawLine(PointF(S, VR.Top), PointF(S, VR.Bottom), 1);
+    end;
+  end;
+
+begin
+  VR := ViewRect;
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Thickness := 1;
+  Canvas.Stroke.Color := GuidePrefs.GuideColor;
+  L := DocGuides(FDoc, False);
+  if GuidePrefs.ShowGuides and (L <> nil) then
+    for I := 0 to L.Count - 1 do
+    begin
+      G := L[I];
+      (* a guide being dragged off the view is about to be deleted: dashed *)
+      Line(G.Orientation, G.Position, (FGDrag = gdMove) and (I = FGIndex) and
+        not VR.Contains(FMouse));
+    end;
+  if FGDrag = gdNew then
+    Line(FGOrient, FGPos, not VR.Contains(FMouse));
+  if FGDrag = gdOrigin then
+  begin
+    Canvas.Stroke.Color := $C0000000;
+    Line(goHorizontal, FGOriginPt.Y, True);
+    Line(goVertical, FGOriginPt.X, True);
+  end;
+  Canvas.Stroke.Dash := TStrokeDash.Solid;
+end;
+
+procedure TFPView.RenderRulers;
+const
+  BgColor = $FFF2F2F2;
+  TickColor = $FF505050;
+var
+  VR: TRectF;
+  Sc, PPU, Major, Minor, U0, U1, U, OrgX, OrgY, Len: Double;
+  Sub, K, K0, K1, Pass: Integer;
+  L: TGuideList;
+  B: TBitmap;
+  Cv: TCanvas;
+  P, Ext: Single;
+  Saved: TMatrix;
+  Txt: string;
+begin
+  VR := ViewRect;
+  Sc := Canvas.Scale;
+  if Sc <= 0 then Sc := 1;
+  L := DocGuides(FDoc, False);
+  OrgX := 0; OrgY := 0;
+  if L <> nil then
+  begin
+    OrgX := L.OriginX;
+    OrgY := L.OriginY;
+  end;
+  PPU := PixelsPerUnit(GuidePrefs.Units, FDoc.DPI);
+  RulerSteps(GuidePrefs.Units, PPU * FZoom, 50, 4, Major, Sub);
+  Minor := Major / Sub;
+  if FRulerH = nil then FRulerH := TBitmap.Create;
+  if FRulerV = nil then FRulerV := TBitmap.Create;
+  for Pass := 0 to 1 do
+  begin
+    if Pass = 0 then
+    begin
+      B := FRulerH;
+      B.SetSize(Max(1, Round(VR.Width * Sc)), Max(1, Round(RulerSize * Sc)));
+      Ext := VR.Width;
+    end
+    else
+    begin
+      B := FRulerV;
+      B.SetSize(Max(1, Round(RulerSize * Sc)), Max(1, Round(VR.Height * Sc)));
+      Ext := VR.Height;
+    end;
+    B.BitmapScale := Sc;
+    Cv := B.Canvas;
+    if not Cv.BeginScene then Continue;
+    try
+      Cv.Fill.Kind := TBrushKind.Solid;
+      Cv.Fill.Color := BgColor;
+      Cv.FillRect(RectF(0, 0, B.Width / Sc, B.Height / Sc), 0, 0, AllCorners, 1);
+      Cv.Stroke.Kind := TBrushKind.Solid;
+      Cv.Stroke.Dash := TStrokeDash.Solid;
+      Cv.Stroke.Thickness := 1;
+      Cv.Stroke.Color := TickColor;
+      Cv.Fill.Color := $FF202020;
+      Cv.Font.Size := 9;
+      (* units visible along this ruler *)
+      if Pass = 0 then
+      begin
+        U0 := ((VR.Left - OriginX) / FZoom - OrgX) / PPU;
+        U1 := ((VR.Right - OriginX) / FZoom - OrgX) / PPU;
+      end
+      else
+      begin
+        U0 := ((VR.Top - OriginY) / FZoom - OrgY) / PPU;
+        U1 := ((VR.Bottom - OriginY) / FZoom - OrgY) / PPU;
+      end;
+      K0 := Floor(U0 / Minor) - 1;
+      K1 := Ceil(U1 / Minor) + 1;
+      if K1 - K0 < 20000 then
+        for K := K0 to K1 do
+        begin
+          U := K * Minor;
+          (* the same document -> screen mapping as the image itself *)
+          if Pass = 0 then
+            P := Round(OriginX + (OrgX + U * PPU) * FZoom - VR.Left) + 0.5
+          else
+            P := Round(OriginY + (OrgY + U * PPU) * FZoom - VR.Top) + 0.5;
+          if (P < -1) or (P > Ext + 1) then Continue;
+          if K mod Sub = 0 then Len := RulerSize
+          else if (Sub mod 2 = 0) and (K mod (Sub div 2) = 0) then Len := 8
+          else Len := 4;
+          if Pass = 0 then
+            Cv.DrawLine(PointF(P, RulerSize - Len), PointF(P, RulerSize), 1)
+          else
+            Cv.DrawLine(PointF(RulerSize - Len, P), PointF(RulerSize, P), 1);
+          if K mod Sub = 0 then
+          begin
+            Txt := FormatUnitValue(U, 3);
+            if Pass = 0 then
+              Cv.FillText(RectF(P + 2, 0, P + 70, 11), Txt, False, 1, [],
+                TTextAlign.Leading, TTextAlign.Leading)
+            else
+            begin
+              (* left ruler: text reads bottom to top, ending at the tick *)
+              Saved := Cv.Matrix;
+              Cv.SetMatrix(TMatrix.CreateRotation(-Pi / 2) *
+                TMatrix.CreateTranslation(0, P - 2) * Saved);
+              Cv.FillText(RectF(0, 0, 68, 11), Txt, False, 1, [],
+                TTextAlign.Leading, TTextAlign.Leading);
+              Cv.SetMatrix(Saved);
+            end;
+          end;
+        end;
+      (* edge towards the image *)
+      Cv.Stroke.Color := $FF909090;
+      if Pass = 0 then
+        Cv.DrawLine(PointF(0, RulerSize - 0.5), PointF(Ext, RulerSize - 0.5), 1)
+      else
+        Cv.DrawLine(PointF(RulerSize - 0.5, 0), PointF(RulerSize - 0.5, Ext), 1);
+    finally
+      Cv.EndScene;
+    end;
+  end;
+end;
+
+procedure TFPView.DrawRulers;
+var
+  VR: TRectF;
+  L: TGuideList;
+  OX, OY: Double;
+  Key: string;
+  M: Single;
+  C: TPointF;
+begin
+  if not GuidePrefs.ShowRulers or (FDoc = nil) then Exit;
+  VR := ViewRect;
+  L := DocGuides(FDoc, False);
+  OX := 0; OY := 0;
+  if L <> nil then
+  begin
+    OX := L.OriginX;
+    OY := L.OriginY;
+  end;
+  (* re-render the strips only when what they show changes *)
+  Key := Format('%g|%g|%g|%g|%g|%g|%g|%d|%d|%g', [FZoom, OriginX, OriginY, VR.Width,
+    VR.Height, OX, OY, Ord(GuidePrefs.Units), FDoc.DPI, Canvas.Scale]);
+  if (Key <> FRulerKey) or (FRulerH = nil) then
+  begin
+    RenderRulers;
+    FRulerKey := Key;
+  end;
+  Canvas.DrawBitmap(FRulerH, RectF(0, 0, FRulerH.Width, FRulerH.Height),
+    RectF(VR.Left, 0, VR.Right, RulerSize), 1, True);
+  Canvas.DrawBitmap(FRulerV, RectF(0, 0, FRulerV.Width, FRulerV.Height),
+    RectF(0, VR.Top, RulerSize, VR.Bottom), 1, True);
+  (* corner box: drag from here to move the origin, double-click resets *)
+  Canvas.Fill.Kind := TBrushKind.Solid;
+  Canvas.Fill.Color := $FFE4E4E4;
+  Canvas.FillRect(RectF(0, 0, RulerSize, RulerSize), 0, 0, AllCorners, 1);
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Dash := TStrokeDash.Solid;
+  Canvas.Stroke.Thickness := 1;
+  Canvas.Stroke.Color := $FF707070;
+  Canvas.DrawLine(PointF(4, 9.5), PointF(15, 9.5), 1);
+  Canvas.DrawLine(PointF(9.5, 4), PointF(9.5, 15), 1);
+  Canvas.DrawRect(RectF(6.5, 6.5, 12.5, 12.5), 0, 0, AllCorners, 1);
+  Canvas.Stroke.Color := $FF909090;
+  Canvas.DrawLine(PointF(RulerSize - 0.5, 0), PointF(RulerSize - 0.5, RulerSize), 1);
+  Canvas.DrawLine(PointF(0, RulerSize - 0.5), PointF(RulerSize, RulerSize - 0.5), 1);
+  (* cursor markers *)
+  if FMouseInside or (FGDrag <> gdNone) then
+  begin
+    Canvas.Stroke.Color := $FFD02020;
+    M := Round(FMouse.X) + 0.5;
+    if (M >= VR.Left) and (M <= VR.Right) then
+      Canvas.DrawLine(PointF(M, 0), PointF(M, RulerSize - 1), 1);
+    M := Round(FMouse.Y) + 0.5;
+    if (M >= VR.Top) and (M <= VR.Bottom) then
+      Canvas.DrawLine(PointF(0, M), PointF(RulerSize - 1, M), 1);
+  end;
+  (* origin marks on the rulers *)
+  C := DocToScreen(OX, OY);
+  Canvas.Fill.Color := $FF0078D7;
+  if (C.X >= VR.Left) and (C.X <= VR.Right) then
+    Canvas.FillRect(RectF(Round(C.X) - 1, RulerSize - 3, Round(C.X) + 2, RulerSize), 0, 0, AllCorners, 1);
+  if (C.Y >= VR.Top) and (C.Y <= VR.Bottom) then
+    Canvas.FillRect(RectF(RulerSize - 3, Round(C.Y) - 1, RulerSize, Round(C.Y) + 2), 0, 0, AllCorners, 1);
+end;
+
+(* ---------- mouse ---------- *)
+
+function TFPView.GuideAtScreen(const P: TPointF): Integer;
+var
+  L: TGuideList;
+  D: TPointF;
+begin
+  Result := -1;
+  L := DocGuides(FDoc, False);
+  if (L = nil) or not GuidePrefs.ShowGuides then Exit;
+  D := ScreenToDoc(P);
+  Result := L.HitTest(D.X, D.Y, GuideGrabPx / FZoom);
+end;
+
+function TFPView.GuideMouseDown(Button: TMouseButton; Shift: TShiftState; const P: TPointF): Boolean;
+var
+  VR: TRectF;
+  RS: Single;
+  L: TGuideList;
+  I: Integer;
+  D: TPointF;
+begin
+  Result := False;
+  VR := ViewRect;
+  RS := RulerPx;
+  if RS > 0 then
+  begin
+    if (P.X < RS) and (P.Y < RS) then
+    begin
+      Result := True;
+      if ssDouble in Shift then
+      begin
+        L := Guides;
+        L.OriginX := 0;
+        L.OriginY := 0;
+        FGDrag := gdNone;
+        GuidesChanged;
+        GuideStatus('Ruler origin reset');
+      end
+      else if Button = TMouseButton.mbLeft then
+      begin
+        FGDrag := gdOrigin;
+        FGOriginPt := ScreenToDoc(P);
+      end;
+      Exit;
+    end;
+    if ((P.Y < RS) and (P.X < VR.Right)) or ((P.X < RS) and (P.Y < VR.Bottom)) then
+    begin
+      Result := True;
+      if Button = TMouseButton.mbRight then
+      begin
+        if Assigned(FOnRulerMenu) then FOnRulerMenu(Self, Button, Shift, P);
+        Exit;
+      end;
+      if Button <> TMouseButton.mbLeft then Exit;
+      if not GuidePrefs.ShowGuides then
+      begin
+        GuidePrefs.ShowGuides := True;
+        GuidesChanged;
+      end;
+      D := ScreenToDoc(P);
+      FGDrag := gdNew;
+      FGIndex := -1;
+      (* the top ruler gives a horizontal guide, the left one a vertical guide *)
+      if P.Y < RS then
+      begin
+        FGOrient := goHorizontal;
+        FGPos := D.Y;
+      end
+      else
+      begin
+        FGOrient := goVertical;
+        FGPos := D.X;
+      end;
+      Repaint;
+      Exit;
+    end;
+  end;
+  if FAllowGuideGrab and (Button = TMouseButton.mbLeft) and VR.Contains(P) and
+    GuidePrefs.ShowGuides and not GuidePrefs.LockGuides then
+  begin
+    I := GuideAtScreen(P);
+    if I >= 0 then
+    begin
+      L := Guides;
+      FGDrag := gdMove;
+      FGIndex := I;
+      FGOrient := L[I].Orientation;
+      FGOrig := L[I].Position;
+      FGPos := FGOrig;
+      Result := True;
+    end;
+  end;
+end;
+
+procedure TFPView.GuideMouseMove(const P: TPointF);
+var
+  D: TPointF;
+  C: TSnapContext;
+  V, S: Double;
+  X, Y: Double;
+  Ax: Integer;
+  VR: TRectF;
+begin
+  VR := ViewRect;
+  D := ScreenToDoc(P);
+  case FGDrag of
+    gdNew, gdMove:
+      begin
+        if FGOrient = goHorizontal then
+        begin
+          V := D.Y;
+          Ax := 1;
+        end
+        else
+        begin
+          V := D.X;
+          Ax := 0;
+        end;
+        (* a guide snaps to grid lines and the image edges, not to other guides *)
+        BuildSnapContext(C, False);
+        if SnapActive and SnapAxis(C, Ax, V, S) then V := S;
+        FGPos := V;
+        if FGDrag = gdMove then Guides.SetPosition(FGIndex, V);
+        if not VR.Contains(P) and (FGDrag = gdMove) then
+          GuideStatus('Release to delete the guide')
+        else if not VR.Contains(P) then
+          GuideStatus('Drag into the image to place the guide')
+        else
+          GuideStatus(Format('Guide at %s %s', [FormatUnitValue(PixelsToUnits(V -
+            IfThen(FGOrient = goHorizontal, Guides.OriginY, Guides.OriginX),
+            GuidePrefs.Units, FDoc.DPI), 2), RulerUnitAbbrev[GuidePrefs.Units]]));
+      end;
+    gdOrigin:
+      begin
+        X := D.X;
+        Y := D.Y;
+        BuildSnapContext(C);
+        if SnapActive then SnapPoint(C, X, Y);
+        FGOriginPt := PointF(X, Y);
+        GuideStatus(Format('Ruler origin at %s, %s px', [FormatUnitValue(X, 2), FormatUnitValue(Y, 2)]));
+      end;
+  end;
+  Repaint;
+end;
+
+procedure TFPView.GuideMouseUp(const P: TPointF);
+var
+  Inside: Boolean;
+  L: TGuideList;
+  Kind: Integer;
+begin
+  Kind := FGDrag;
+  FGDrag := gdNone;
+  Inside := ViewRect.Contains(P);
+  L := Guides;
+  case Kind of
+    gdNew:
+      if Inside then
+      begin
+        GuideEdit('New Guide');
+        L.Add(FGOrient, FGPos);
+        GuidesChanged;
+      end;
+    gdMove:
+      begin
+        (* back to the old position first, so the undo step records it *)
+        L.SetPosition(FGIndex, FGOrig);
+        if not Inside then
+        begin
+          GuideEdit('Delete Guide');
+          L.Delete(FGIndex);
+          GuidesChanged;
+          GuideStatus('Guide deleted');
+        end
+        else if FGPos <> FGOrig then
+        begin
+          GuideEdit('Move Guide');
+          L.SetPosition(FGIndex, FGPos);
+          GuidesChanged;
+        end;
+      end;
+    gdOrigin:
+      begin
+        L.OriginX := FGOriginPt.X;
+        L.OriginY := FGOriginPt.Y;
+        GuidesChanged;
+      end;
+  end;
+  FGIndex := -1;
+  Repaint;
+end;
+
+procedure TFPView.GuideHover(const P: TPointF);
+var
+  C: TCursor;
+  Want: Boolean;
+  I: Integer;
+  RS: Single;
+begin
+  Want := False;
+  C := crDefault;
+  RS := RulerPx;
+  if (FDoc <> nil) and (RS > 0) and ((P.X < RS) or (P.Y < RS)) then
+  begin
+    Want := True;
+    C := crArrow;
+  end
+  else if (FDoc <> nil) and FAllowGuideGrab and not GuidePrefs.LockGuides and ViewRect.Contains(P) then
+  begin
+    I := GuideAtScreen(P);
+    if I >= 0 then
+    begin
+      Want := True;
+      if Guides.Items[I].Orientation = goHorizontal then C := crSizeNS else C := crSizeWE;
+    end;
+  end;
+  if Want then
+  begin
+    if not FHoverActive then
+    begin
+      FHoverActive := True;
+      FHoverCursor := Cursor;
+    end;
+    if Cursor <> C then Cursor := C;
+  end
+  else if FHoverActive then
+  begin
+    FHoverActive := False;
+    (* restore unless a tool changed the cursor meanwhile *)
+    if (Cursor = crArrow) or (Cursor = crSizeNS) or (Cursor = crSizeWE) then
+      Cursor := FHoverCursor;
+  end;
 end;
 
 end.

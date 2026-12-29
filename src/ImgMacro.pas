@@ -72,7 +72,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgFilters, ImgGif, ImgTone, ImgFile,
-  ImgMask, ImgTransform;
+  ImgMask, ImgTransform, ImgGuides;
 
 type
   EMacroError = class(Exception);
@@ -1772,6 +1772,7 @@ begin
       raise EMacroError.CreateFmt('Image size %d x %d is too large', [W, H]);
   end;
   if (W = Doc.Width) and (H = Doc.Height) then Exit;
+  GuidesScale(Doc, W / Doc.Width, H / Doc.Height);
   Doc.ResizeImage(W, H);
 end;
 
@@ -1792,6 +1793,7 @@ begin
   OX := ((W - Doc.Width) * (A mod 3)) div 2;
   OY := ((H - Doc.Height) * (A div 3)) div 2;
   if (W = Doc.Width) and (H = Doc.Height) then Exit;
+  GuidesOffset(Doc, OX, OY);
   Doc.ResizeCanvas(W, H, OX, OY);
 end;
 
@@ -1799,9 +1801,9 @@ procedure ExecRotate(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx
 begin
   case ((P.Int('angle') mod 360) + 360) mod 360 of
     0: ;
-    90: Doc.RotateImage90CW;
-    180: Doc.RotateImage180;
-    270: Doc.RotateImage90CCW;
+    90: begin GuidesRotate90(Doc, True, Doc.Width, Doc.Height); Doc.RotateImage90CW; end;
+    180: begin GuidesRotate180(Doc, Doc.Width, Doc.Height); Doc.RotateImage180; end;
+    270: begin GuidesRotate90(Doc, False, Doc.Width, Doc.Height); Doc.RotateImage90CCW; end;
   else
     raise EMacroError.CreateFmt('Rotate: angle %d is not a multiple of 90', [P.Int('angle')]);
   end;
@@ -1809,7 +1811,16 @@ end;
 
 procedure ExecFlip(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
-  if P.Str('direction') = 'vertical' then Doc.FlipImageVertical else Doc.FlipImageHorizontal;
+  if P.Str('direction') = 'vertical' then
+  begin
+    GuidesFlip(Doc, False, Doc.Height);
+    Doc.FlipImageVertical;
+  end
+  else
+  begin
+    GuidesFlip(Doc, True, Doc.Width);
+    Doc.FlipImageHorizontal;
+  end;
 end;
 
 procedure ExecCrop(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
@@ -1818,12 +1829,15 @@ var
 begin
   R := IntersectIntRect(P.Rect('rect'), IntRect(0, 0, Doc.Width, Doc.Height));
   if RectIsEmpty(R) then raise EMacroError.Create('Crop: the rectangle is outside the image');
+  GuidesOffset(Doc, -R.Left, -R.Top);
   Doc.CropTo(R);
 end;
 
 procedure ExecCropToMask(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   if not Doc.HasSelection then raise EMacroError.Create('Crop to Mask needs a mask');
+  if not RectIsEmpty(Doc.Mask.Bounds) then
+    GuidesOffset(Doc, -Doc.Mask.Bounds.Left, -Doc.Mask.Bounds.Top);
   CropDocToMask(Doc);
 end;
 

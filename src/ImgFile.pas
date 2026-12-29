@@ -66,6 +66,18 @@ function RegisteredFormatCount: Integer;
 (* '*.fxp;*.bmp;...' - every extension LoadImageFile accepts *)
 function AllLoadMask: string;
 
+(* ---- Extra .fxp chunks ----
+   Feature units add their own document data to .fxp files without
+   changing ImgFile: Save writes the chunk payload for Doc into Data (write
+   nothing to omit the chunk); Load receives the payload of a chunk with
+   that id (Data[Ofs .. Ofs + Len - 1]) after the header has been read and
+   should ignore data it does not understand. Id is exactly 4 characters.
+   Registered chunks are written after the objects and the mask. *)
+type
+  TFxpChunkSave = procedure(Doc: TImgDocument; Data: TStream);
+  TFxpChunkLoad = procedure(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+procedure RegisterFxpChunk(const Id: string; Save: TFxpChunkSave; Load: TFxpChunkLoad);
+
 (* Individual codecs (S is read from its current position to the end) *)
 function ReadBMP(S: TStream; out DPI: Integer): TRaster;
 procedure WriteBMP(R: TRaster; S: TStream; DPI: Integer = 96);
@@ -361,6 +373,7 @@ end;
              (u32 len + PackBits data). The object's own OBJ chunk then
              holds a 1x1 transparent raster, so a reader that skips ADJL
              still loads every object and shows nothing for this one.
+      chunks registered with RegisterFxpChunk (e.g. 'GUID': ImgGuides)
       'END '  (length 0)
     Unknown chunks are skipped; a file with a newer major version is refused.
 *)
@@ -396,6 +409,54 @@ begin
   WAscii(S, Id);
   WU32(S, Cardinal(M.Size));
   if M.Size > 0 then S.WriteBuffer(M.Memory^, M.Size);
+end;
+
+(* ---- extra chunks registered by feature units ---- *)
+
+type
+  TFxpChunkHandler = record
+    Id: string;
+    Save: TFxpChunkSave;
+    Load: TFxpChunkLoad;
+  end;
+  TFxpChunkHandlerArray = array of TFxpChunkHandler;
+
+var
+  GFxpChunks: TFxpChunkHandlerArray;
+
+procedure RegisterFxpChunk(const Id: string; Save: TFxpChunkSave; Load: TFxpChunkLoad);
+var
+  N: Integer;
+begin
+  if Length(Id) <> 4 then raise EImgFormat.Create('fxp chunk id must have 4 characters');
+  N := Length(GFxpChunks);
+  SetLength(GFxpChunks, N + 1);
+  GFxpChunks[N].Id := Id;
+  GFxpChunks[N].Save := Save;
+  GFxpChunks[N].Load := Load;
+end;
+
+procedure WriteExtraFxpChunks(Doc: TImgDocument; S: TStream; M: TMemoryStream);
+var
+  I: Integer;
+begin
+  for I := 0 to High(GFxpChunks) do
+    if Assigned(GFxpChunks[I].Save) then
+    begin
+      M.Clear;
+      GFxpChunks[I].Save(Doc, M);
+      if M.Size > 0 then WriteChunk(S, GFxpChunks[I].Id, M);
+    end;
+end;
+
+procedure ReadExtraFxpChunk(const Id: string; Doc: TImgDocument; const Data: TBytes;
+  Ofs, Len: Integer);
+var
+  I: Integer;
+begin
+  for I := 0 to High(GFxpChunks) do
+    if (GFxpChunks[I].Id = Id) and Assigned(GFxpChunks[I].Load) then
+      GFxpChunks[I].Load(Doc, Data, Ofs, Len);
 end;
 
 procedure WritePlane(M: TMemoryStream; const Plane: TBytes; Count: Integer);
@@ -564,6 +625,8 @@ begin
       WritePlane(M, Plane, N);
       WriteChunk(S, 'MASK', M);
     end;
+
+    WriteExtraFxpChunks(Doc, S, M);
 
     M.Clear;
     WriteChunk(S, 'END ', M);
@@ -783,7 +846,9 @@ begin
       end
       (* ---- end adjustment layers ---- *)
       else if Id = 'END ' then
-        Done := True;
+        Done := True
+      else if HaveHead then
+        ReadExtraFxpChunk(Id, Result, B.Data, B.Pos, Integer(ChunkLen));
       (* anything else: unknown chunk, skipped *)
       B.Pos := ChunkEnd;
       B.Limit := Length(B.Data);
