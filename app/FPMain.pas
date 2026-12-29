@@ -146,6 +146,8 @@ type
     FClipLine: TRectangle;           (* Alt-hover: the line a click would clip across *)
     FClipGapRow: Integer;            (* that line is above this row, -1 = none *)
     FRowClickKeep: Boolean;          (* the list's reselection after this click is ignored *)
+    FListPrevActive: TImgObject;     (* active object before the list's last reselection *)
+    FListPrevTick: Cardinal;         (* when that reselection happened *)
     (* ---- end layers ---- *)
     (* a shortcut was handled from a bare key code: skip its character twin *)
     FKeyTwin: Boolean;
@@ -2275,6 +2277,10 @@ begin
   if (D = nil) or (FObjList.Selected = nil) then Exit;
   if D.ActiveIndex <> FObjList.Selected.Tag then
   begin
+    (* layers: the list box can select the row before the row's MouseDown
+       runs; a Ctrl / Shift / Alt click then puts this one back *)
+    FListPrevActive := D.ActiveLayer;
+    FListPrevTick := TThread.GetTickCount;
     D.ActiveIndex := FObjList.Selected.Tag;
     FOpacitySession := nil;
     if (D.Active <> nil) and D.Active.IsAdjustment then Msg(AdjustActiveHint); (* adjustment layers *)
@@ -5552,6 +5558,17 @@ begin
     FSelObjs.Clear;
     FSelDoc := D;
   end;
+  (* the list box may already have made the clicked row active (it selects
+     on its own mouse-down, before this handler): for a modifier click,
+     undo that, so the active object stays where it was *)
+  if (Shift * [ssCtrl, ssShift, ssAlt] <> []) and (FListPrevActive <> nil) and
+    (TThread.GetTickCount - FListPrevTick < 500) and (D.ActiveLayer = FObjRows[Row].Obj) then
+  begin
+    for I := 0 to D.Count - 1 do
+      if D[I] = FListPrevActive then D.ActiveIndex := I;
+    FNeedObj := True;
+  end;
+  FListPrevActive := nil;
   if ssAlt in Shift then
   begin
     G := LayerClipGapAt(AbsPt);
