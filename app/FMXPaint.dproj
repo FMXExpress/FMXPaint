@@ -115,6 +115,10 @@
         <DCCReference Include="..\src\ImgWia.pas"/>
         <DCCReference Include="..\src\ImgIcc.pas"/>
         <DCCReference Include="..\src\ImgIccIO.pas"/>
+        <DCCReference Include="..\src\ImgJpegDec.pas"/>
+        <DCCReference Include="..\src\ImgCmyk.pas"/>
+        <DCCReference Include="..\src\ImgJpegCmyk.pas"/>
+        <DCCReference Include="..\src\ImgDisplayProfile.pas"/>
         <DCCReference Include="..\src\ImgJpegEnc.pas"/>
         <DCCReference Include="..\src\ImgPdfCrypt.pas"/>
         <DCCReference Include="..\src\ImgPdfParser.pas"/>
