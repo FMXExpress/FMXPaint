@@ -499,6 +499,7 @@ var
   It: TListBoxItem;
   Info: TPdfPageInfo;
   Th: TRaster;
+  Img: TImage;
   S: string;
 begin
   FCanRender := Assigned(PdfPageRenderer) and PdfPageRenderingAvailable;
@@ -528,7 +529,14 @@ begin
       Th := PageThumb(FReader, I, FCanRender);
       if Th <> nil then
       try
-        RasterToBitmap(Th, It.ItemData.Bitmap);
+        Img := TImage.Create(It);
+        Img.Parent := It;
+        Img.Align := TAlignLayout.Right;
+        Img.Width := 100;
+        Img.Margins.Rect := RectF(4, 4, 8, 4);
+        Img.HitTest := False;
+        Img.WrapMode := TImageWrapMode.Fit;
+        RasterToBitmap(Th, Img.Bitmap);
       finally
         Th.Free;
       end;
@@ -543,7 +551,7 @@ begin
       'Render the whole page', 'Extract the images only'], Ord(P.Import.Mode))
   else
   begin
-    FMode := AddCombo(325, 54, 285, ['Extract the images (page rendering needs Windows 10)'], 0);
+    FMode := AddCombo(325, 54, 285, ['Extract the images'], 0);
     FMode.Enabled := False;
   end;
   FMode.OnChange := OptChange;
@@ -584,7 +592,7 @@ begin
       if Info.HasText then S := S + #10'Contains text';
       if Info.HasVector then S := S + #10'Contains drawings';
       if not FCanRender and (Info.HasText or Info.HasVector) then
-        S := S + #10'Only the images of this page can be imported here.';
+        S := S + #10'Only the images of this page can be imported: rendering whole pages needs Windows 10 or later.';
     end;
     if Info.Unsupported <> '' then S := S + #10'Skipped: ' + Info.Unsupported;
   except
@@ -836,12 +844,12 @@ var
   D: TSvgExportDlg;
   C: TComboBox;
 begin
-  D := TSvgExportDlg.CreateDlg('SVG Options', 400, 130);
+  D := TSvgExportDlg.CreateDlg('SVG Options', 470, 130);
   try
     D.AddLabel('Content', 10, 12, 80);
-    C := D.AddCombo(90, 10, 300, ['Each object as an image (keeps opacity, blend modes)',
+    C := D.AddCombo(90, 10, 370, ['Each object as an image (keeps opacity and blend modes)',
       'One flattened image'], Ord(O.Flatten));
-    D.AddLabel('SVG keeps the pixels: objects are embedded as PNG images.', 10, 46, 380);
+    D.AddLabel('The pixels are embedded as PNG images.', 10, 46, 450);
     D.AddOkCancel('Save');
     Result := D.Execute;
     if Result then O.Flatten := C.ItemIndex = 1;
