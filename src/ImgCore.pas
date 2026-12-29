@@ -171,6 +171,17 @@ type
 
   TLayerMask = class;
 
+  (* ---- fxpsd ----
+     Per-object data a feature unit owns (ImgLayerFx: layer effects). The
+     object frees it and CopyLayerProps clones it. *)
+  TImgObjectExtra = class
+  public
+    function CloneExtra: TImgObjectExtra; virtual; abstract;
+    (* draws something: the object needs the general compositor *)
+    function IsActive: Boolean; virtual; abstract;
+  end;
+  (* ---- end fxpsd ---- *)
+
   TImgObject = class
   public
     Name: string;
@@ -220,6 +231,9 @@ type
     (* anti-aliased text: the coverage is mixed in gamma space with the
        document's TextGamma (Photoshop's "Blend Text Colors Using Gamma") *)
     TextGammaBlend: Boolean;
+    (* ---- fxpsd ---- layer effects (ImgLayerFx.TLayerFx), nil = none *)
+    LayerFx: TImgObjectExtra;
+    (* ---- end fxpsd ---- *)
     (* ---- labmix ---- an adjustment's own data for a CMYK / Lab working
        space (ImgWorkSpaceAdj; e.g. the C, M, Y, K curves of a CMYK file),
        with a signature of the parameters it belongs to *)
@@ -321,6 +335,10 @@ type
     (* the document's colour space for mixing: True = Lab (a Lab file);
        the pixels are still RGB, semi-transparent ones mix in Lab *)
     LabBlend: Boolean;
+    (* ---- fxpsd ---- Photoshop's "global light" of the layer effects
+       (degrees; defaults 120 / 30) *)
+    FxGlobalAngle, FxGlobalAltitude: Double;
+    (* ---- end fxpsd ---- *)
     (* ---- labmix ---- the CMYK working space (ImgWorkSpace): True = a
        CMYK file; blending and semi-transparent mixing happen in CMYK
        through CmykBlendIcc (empty = FMXPaint's generic CMYK profile).
@@ -1171,6 +1189,7 @@ end;
 destructor TImgObject.Destroy;
 begin
   LayerMask.Free; (* layers *)
+  LayerFx.Free; (* fxpsd *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1229,6 +1248,10 @@ begin
   PsdKind := Source.PsdKind;
   PsdKeep := Copy(Source.PsdKeep, 0, Length(Source.PsdKeep));
   TextGammaBlend := Source.TextGammaBlend;
+  (* ---- fxpsd ---- *)
+  FreeAndNil(LayerFx);
+  if Source.LayerFx <> nil then LayerFx := Source.LayerFx.CloneExtra;
+  (* ---- end fxpsd ---- *)
   WsAdjust := Copy(Source.WsAdjust, 0, Length(Source.WsAdjust)); (* labmix *)
 end;
 
@@ -1355,6 +1378,8 @@ begin
   DPI := 96;
   BitDepth := 8;
   TextGamma := 1; (* layers *)
+  FxGlobalAngle := 120; (* fxpsd *)
+  FxGlobalAltitude := 30; (* fxpsd *)
   Base := TImgObject.Create('Background', FWidth, FHeight);
   Base.Raster.Clear(Background);
   FObjects.Add(Base);
@@ -1390,6 +1415,8 @@ begin
   PsdGlobalKeep := Copy(Source.PsdGlobalKeep, 0, Length(Source.PsdGlobalKeep)); (* layers *)
   TextGamma := Source.TextGamma; (* layers *)
   LabBlend := Source.LabBlend; (* layers *)
+  FxGlobalAngle := Source.FxGlobalAngle; (* fxpsd *)
+  FxGlobalAltitude := Source.FxGlobalAltitude; (* fxpsd *)
   CmykBlend := Source.CmykBlend; (* labmix *)
   CmykBlendIcc := Source.CmykBlendIcc; (* labmix: shared, never written in place *)
 end;
@@ -1442,6 +1469,7 @@ begin
     if O.IsGroup or (O.Depth > 0) or O.Clipped then Exit;
     if (O.LayerMask <> nil) and O.LayerMask.Enabled then Exit;
     if O.TextGammaBlend and (Abs(TextGamma - 1) > 0.001) then Exit;
+    if (O.LayerFx <> nil) and O.LayerFx.IsActive then Exit; (* fxpsd *)
   end;
   if LabBlend and (FObjects.Count > 1) then Exit;
   if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)

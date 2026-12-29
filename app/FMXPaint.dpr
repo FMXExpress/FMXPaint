@@ -138,6 +138,12 @@ uses
   FPTextRender in 'FPTextRender.pas',
   FPTextEdit in 'FPTextEdit.pas',
   (* ---- end livetext ---- *)
+  (* ---- fxpsd: layer effects ---- *)
+  ImgLayerFx in '..\src\ImgLayerFx.pas',
+  ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
+  ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
+  FPLayerFx in 'FPLayerFx.pas',
+  (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

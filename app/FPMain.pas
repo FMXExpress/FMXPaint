@@ -402,6 +402,12 @@ type
     procedure CmdObjAlignCenter(Sender: TObject);
     (* ---- layers: groups, layer masks, clipping masks ---- *)
     procedure CmdLayerItem(Sender: TObject);
+    (* ---- fxpsd: layer effects ---- *)
+    procedure CmdLayerFx(Sender: TObject);
+    procedure CmdLayerFxCopy(Sender: TObject);
+    procedure CmdLayerFxPaste(Sender: TObject);
+    procedure CmdLayerFxClear(Sender: TObject);
+    (* ---- end fxpsd ---- *)
     procedure CmdMaskEditToggle(Sender: TObject);
     procedure CmdMaskViewToggle(Sender: TObject);
     procedure ObjDiscloseClick(Sender: TObject);
@@ -455,7 +461,10 @@ uses
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
-  FPTextEdit; (* ---- livetext: editing text objects ---- *)
+  FPTextEdit, (* ---- livetext: editing text objects ---- *)
+  (* ---- fxpsd ---- *)
+  ImgLayerFx, FPLayerFx;
+  (* ---- end fxpsd ---- *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -942,6 +951,14 @@ begin
   AddMenu(Sub, '&Apply', CmdLayerItem).TagFloat := 15;
   AddMenu(Sub, '&Delete', CmdLayerItem).TagFloat := 16;
   (* ---- end layers ---- *)
+  (* ---- fxpsd ---- *)
+  Sub := AddMenu(M, 'Layer E&ffects', nil);
+  AddMenu(Sub, 'Layer &Effects...', CmdLayerFx);
+  AddMenu(Sub, '-', nil);
+  AddMenu(Sub, '&Copy Effects', CmdLayerFxCopy);
+  AddMenu(Sub, '&Paste Effects', CmdLayerFxPaste);
+  AddMenu(Sub, 'C&lear Effects', CmdLayerFxClear);
+  (* ---- end fxpsd ---- *)
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
   NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
@@ -2360,6 +2377,32 @@ begin
   CmdObjProps(Sender);
 end;
 
+(* ---- fxpsd: layer effects ---- *)
+procedure TMainForm.CmdLayerFx(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxDialog(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxCopy(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxCopy(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxPaste(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxPaste(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxClear(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxClear(FHost);
+end;
+(* ---- end fxpsd ---- *)
+
 (* ---- adjustment layers: Objects-palette button ---- *)
 procedure TMainForm.ObjAdjustBtnClick(Sender: TObject);
 begin
@@ -2403,6 +2446,18 @@ begin
   if FRowDragging then Exit;
   FRowSettle := False;
   FRowPress := -1;
+  (* ---- fxpsd ---- right-click: the row's layer-effects menu *)
+  if (Button = TMouseButton.mbRight) and not FBusy and (CurDoc <> nil) and (Sender is TControl) then
+  begin
+    Row := ObjRowAt(TControl(Sender).LocalToAbsolute(PointF(X, Y)));
+    if Row >= 0 then
+    begin
+      FNeedObj := True;
+      PopupLayerFxMenu(FHost, FObjRows[Row].Obj, TControl(Sender).LocalToScreen(PointF(X, Y)));
+    end;
+    Exit;
+  end;
+  (* ---- end fxpsd ---- *)
   if (Button <> TMouseButton.mbLeft) or (ssDouble in Shift) or FBusy then Exit;
   if (CurDoc = nil) or not (Sender is TControl) then Exit;
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
@@ -3207,6 +3262,7 @@ begin
         PsdKindPreview: S := S + '  appearance';
       end;
       if (Obj.LayerMask <> nil) and not Obj.LayerMask.Enabled then S := S + '  mask off';
+      if LayerFxActive(Obj) then S := S + '  fx'; (* fxpsd *)
       if FObjRows[I].InfoLbl.Text <> S then FObjRows[I].InfoLbl.Text := S;
       if FObjRows[I].MaskBox <> nil then
       begin
@@ -5712,7 +5768,9 @@ begin
     #13#10#13#10 + StringReplace(Trim(Reasons), #10, #13#10, [rfReplaceAll]) + #13#10#13#10 +
     'Yes: use Photoshop''s flattened preview for the appearance (the editable layers come too, ' +
     'in a hidden group).'#13#10 +
-    'No: editable layers (the effects are not shown).',
+    (* ---- fxpsd ---- layer effects are drawn now; what is listed differs *)
+    'No: editable layers (what is listed above is left out or drawn differently).',
+    (* ---- end fxpsd ---- *)
     TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0,
     procedure(const AResult: TModalResult)
     begin
