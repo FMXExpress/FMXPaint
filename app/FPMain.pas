@@ -22,7 +22,8 @@ uses
   ImgMacro, FPMacro,
   ImgGuides, FPGuides,
   ImgIcc, FPColour,
-  ImgHiBit, FPHiBit; (* hibit *)
+  ImgHiBit, FPHiBit, (* hibit *)
+  FPMixing; (* layers: Lab mixing, text gamma *)
 
 type
   TDocTab = class
@@ -599,6 +600,7 @@ begin
   FColourParams.Intent := iiRelative; (* colour management: Convert default *)
   FHost := TMainHost.Create(Self);
   HiBitAttach(FHost); (* hibit: keeps 16-bit images in step, tool warning *)
+  MixingAttach(FHost); (* layers: text gamma preference for PSD files *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)

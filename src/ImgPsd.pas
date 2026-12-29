@@ -50,6 +50,24 @@ var
   (* hibit: True = SavePsdToStream writes 8 bits per channel even for a
      16-bit document *)
   PsdSave8: Boolean = False;
+  (* Photoshop's colour setting "Blend Text Colors Using Gamma", which a
+     PSD does not store: the gamma text layers' anti-aliased edges are
+     mixed with (TImgDocument.TextGamma). 0 = from the file: the value that
+     makes the layers match the file's own flattened image, else
+     PsdDefaultTextGamma; 1 = plain mixing. Preferences / open options. *)
+  PsdTextGamma: Single = 0;
+
+const
+  (* Photoshop's default, and the value most files of the test corpus
+     were saved with *)
+  PsdDefaultTextGamma = 1.45;
+  (* the image resource FMXPaint keeps its mixing options in *)
+  PsdDocOptionsResource = 4800;
+
+(* the text gamma that makes Doc's composite closest to Merged (a picture
+   the size of the document, straight alpha) at the anti-aliased edges of
+   its text objects; False when there are too few such pixels *)
+function PsdFitTextGamma(Doc: TImgDocument; Merged: TRaster; out Gamma: Single): Boolean;
 
 function LoadPsdFromStream(S: TStream): TImgDocument;
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
@@ -1245,8 +1263,121 @@ begin
   if Result > Channels then Result := Channels;
 end;
 
+type
+  TBoolArr = array of Boolean;
+
+function PsdFitTextGamma(Doc: TImgDocument; Merged: TRaster; out Gamma: Single): Boolean;
+const
+  Grid: array[0..5] of Single = (1.0, 1.2, 1.45, 1.7, 1.95, 2.2);
+  MaxArea = 4 * 1024 * 1024;
+var
+  Mark: TBoolArr;
+  I, X, Y, N, Best: Integer;
+  O: TImgObject;
+  BB: TIntRect;
+  Err, BestErr: Double;
+  G, G0, Saved: Single;
+
+  procedure Measure(Gm: Single; out E: Double);
+  var
+    T: TRaster;
+    XX, YY, Cnt: Integer;
+    P, Q: TPixel;
+  begin
+    Doc.TextGamma := Gm;
+    T := RenderRange(Doc, 0, Doc.Count - 1, 0, BB);
+    try
+      E := 0;
+      Cnt := 0;
+      for YY := BB.Top to BB.Bottom - 1 do
+        for XX := BB.Left to BB.Right - 1 do
+          if Mark[YY * Doc.Width + XX] then
+          begin
+            P := T.PixelPtr(XX - BB.Left, YY - BB.Top)^;
+            Q := Merged.PixelPtr(XX, YY)^;
+            if (P.A <> 255) or (Q.A <> 255) then Continue;
+            E := E + Max(Abs(P.R - Q.R), Max(Abs(P.G - Q.G), Abs(P.B - Q.B)));
+            Inc(Cnt);
+          end;
+      if Cnt > 0 then E := E / Cnt else E := 1E9;
+    finally
+      T.Free;
+    end;
+  end;
+
+begin
+  Result := False;
+  Gamma := PsdDefaultTextGamma;
+  if (Merged = nil) or (Merged.Width <> Doc.Width) or (Merged.Height <> Doc.Height) then Exit;
+  Mark := nil;
+  SetLength(Mark, Doc.Width * Doc.Height);
+  BB := IntRect(0, 0, 0, 0);
+  N := 0;
+  for I := 0 to Doc.Count - 1 do
+  begin
+    O := Doc[I];
+    if not O.TextGammaBlend or not O.Visible then Continue;
+    for Y := Max(0, -O.Top) to Min(O.Raster.Height, Doc.Height - O.Top) - 1 do
+      for X := Max(0, -O.Left) to Min(O.Raster.Width, Doc.Width - O.Left) - 1 do
+        if (O.Raster.PixelPtr(X, Y)^.A > 0) and (O.Raster.PixelPtr(X, Y)^.A < 255) then
+        begin
+          if N = 0 then BB := IntRect(X + O.Left, Y + O.Top, X + O.Left + 1, Y + O.Top + 1)
+          else BB := UnionIntRect(BB, IntRect(X + O.Left, Y + O.Top, X + O.Left + 1, Y + O.Top + 1));
+          if (Int64(RectWidth(BB)) * RectHeight(BB) <= MaxArea) or
+            ((Y + O.Top >= BB.Top) and (Y + O.Top < BB.Bottom) and (X + O.Left >= BB.Left) and
+            (X + O.Left < BB.Right)) then
+          begin
+            Mark[(Y + O.Top) * Doc.Width + X + O.Left] := True;
+            Inc(N);
+          end;
+        end;
+  end;
+  if N < 16 then Exit;
+  (* a very large area: the rows from the top that fit *)
+  if Int64(RectWidth(BB)) * RectHeight(BB) > MaxArea then
+    BB.Bottom := BB.Top + Max(1, MaxArea div RectWidth(BB));
+  Saved := Doc.TextGamma;
+  try
+    Best := 2;
+    BestErr := 1E30;
+    for I := 0 to High(Grid) do
+    begin
+      Measure(Grid[I], Err);
+      (* a tie keeps the earlier (plainer) value *)
+      if Err < BestErr - 0.001 then
+      begin
+        BestErr := Err;
+        Best := I;
+      end;
+    end;
+    if BestErr >= 1E9 then Exit;
+    G0 := Grid[Best];
+    Gamma := G0;
+    (* refined in steps of 0.05 around the best *)
+    for I := -2 to 2 do
+    begin
+      G := G0 + I * 0.05;
+      if (I = 0) or (G < 1) or (G > 2.2) then Continue;
+      Measure(G, Err);
+      if Err < BestErr - 0.001 then
+      begin
+        BestErr := Err;
+        Gamma := G;
+      end;
+    end;
+    Gamma := Round(Gamma * 100) / 100;
+    Result := True;
+  finally
+    Doc.TextGamma := Saved;
+  end;
+end;
+
 function LoadPsdBytes(const Data: TBytes): TImgDocument;
 var
+  SoftText, Fitted, FileLab: Boolean;
+  FileGamma: Single;
+  Merged: TImgObject;
+  FitG: Single;
   R, Sub, LRd: TRd;
   Channels, W, H, Depth, Mode, Bps, Len, LMEnd, LILen, I, J, K, Comp, BlkLen, NColor, NOut, NAlpha: Integer;
   Pal: array[0..767] of Byte;
@@ -1269,6 +1400,46 @@ var
   Depths: TIntArray;
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
+
+  (* the merged composite as an object (reads it: once) *)
+  procedure BuildMerged(out M: TImgObject);
+  var
+    II: Integer;
+  begin
+    ReadMerged(R, Channels, W, H, Bps, Planes, Planes16);
+    NOut := 1;
+    if Mode <> 2 then
+    begin
+      SetLength(P8, NColor);
+      SetLength(P16, NColor);
+      for II := 0 to NColor - 1 do
+      begin
+        P8[II] := Planes[II];
+        P16[II] := Planes16[II];
+      end;
+      NOut := PsdConvertColour(Mode, Depth, P8, P16, NColor, W * H, Icc);
+      for II := 0 to NOut - 1 do
+      begin
+        Planes[II] := P8[II];
+        Planes16[II] := P16[II];
+      end;
+    end;
+    (* without layers the first extra channel is taken as transparency
+       (as PIL and psd-tools do); Photoshop marks it with a negative
+       layer count. CMYK / Lab: only when marked. *)
+    NAlpha := -1;
+    if (Added > 0) and (Channels > NColor) then
+    begin
+      (* Photoshop names its saved channels (resources 1006 / 1045); the
+         transparency channel is called "Transparency", and a file that
+         names none has nothing but transparency there *)
+      if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames then NAlpha := NColor;
+    end
+    else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
+    else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
+    M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal);
+  end;
+
 begin
   R.D := Data;
   R.P := 0;
@@ -1283,6 +1454,10 @@ begin
   HasAlphaNames := False;
   FirstAlphaName := '';
   PsdLastReasons := '';
+  SoftText := False;
+  Merged := nil;
+  FileLab := False;
+  FileGamma := 0;
   PsdLastUsedPreview := False;
   PsdLastModeNote := '';
   if Key4(R) <> '8BPS' then Fail('Not a Photoshop file');
@@ -1350,6 +1525,15 @@ begin
       if (RId = 1006) and (FirstAlphaName = '') then
         for I := 1 to Min(Sub.D[Sub.P], RSize - 1) do
           FirstAlphaName := FirstAlphaName + Char(Sub.D[Sub.P + I]);
+    end
+    else if (RId = PsdDocOptionsResource) and (RSize >= 8) and (Key4(Sub) = 'FXPD') then
+    begin
+      (* written by FMXPaint: the document's mixing options *)
+      if U8(Sub) >= 1 then
+      begin
+        FileLab := (U8(Sub) and 1) <> 0;
+        FileGamma := U16(Sub) / 100;
+      end;
     end
     else if (RId = 1039) and (RSize > 128) then
       Icc := Copy(Sub.D, Sub.P, RSize)
@@ -1487,11 +1671,6 @@ begin
           if Why <> '' then PsdAddReason(Reasons, Why);
           if Mode <> 3 then
             PsdAddReason(Reasons, 'adjustment layers work in the file''s own colour mode');
-          (* layers with adjustments are composited at 8 bits: in a 16- or
-             32-bit file the hard band edges of these move by a level *)
-          if (Depth >= 16) and (Obj is TAdjustmentObject) and
-            (TAdjustmentObject(Obj).Kind in [akPosterize, akThreshold]) then
-            PsdAddReason(Reasons, 'Posterize / Threshold on a 16-bit file are composited at 8 bits here');
           if (Obj is TAdjustmentObject) and not PsdAdjustmentMatchesPhotoshop(TAdjustmentObject(Obj).Params) then
             PsdAddReason(Reasons, AdjustKindNames[TAdjustmentObject(Obj).Kind] + ' is computed differently');
         end
@@ -1503,14 +1682,18 @@ begin
         end;
         if (Mode <> 3) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
           PsdAddReason(Reasons, 'blend modes work in the file''s own colour mode');
-        (* even Normal: Photoshop mixes semi-transparent pixels in Lab or
-           CMYK, the image here is mixed after conversion to RGB *)
-        if (Mode in [4, 9]) and (I > 0) and HasSoftEdges(Obj.Raster) then
+        (* even Normal: Photoshop mixes semi-transparent pixels in CMYK, the
+           image here is mixed after conversion to RGB (a Lab file mixes in
+           Lab here too: Doc.LabBlend) *)
+        if (Mode = 4) and (I > 0) and HasSoftEdges(Obj.Raster) then
           PsdAddReason(Reasons, 'semi-transparent pixels mix in the file''s own colour mode, not RGB');
-        (* Photoshop's colour setting "Blend Text Colors Using Gamma 1.45"
-           (not stored in the file) changes how anti-aliased text edges mix *)
-        if (Obj.PsdKind = PsdKindText) and HasSoftEdges(Obj.Raster) then
-          PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
+        (* text layers: Photoshop's colour setting "Blend Text Colors Using
+           Gamma" (Doc.TextGamma, set below) *)
+        if Obj.PsdKind = PsdKindText then
+        begin
+          Obj.TextGammaBlend := True;
+          if HasSoftEdges(Obj.Raster) then SoftText := True;
+        end;
         Objs[I] := Obj;
         Obj.Depth := Depths[I];
         Obj.Clipped := Layers[I].Clipping <> 0;
@@ -1557,42 +1740,48 @@ begin
       HasMerged := False;
     end;
     PsdLastMergedValid := HasMerged;
+    if Added > 0 then
+    begin
+      (* a Lab file: Normal pixels mix in Lab, as in Photoshop *)
+      Doc.LabBlend := (Mode = 9) or FileLab;
+      (* text gamma: the setting's value is not in the file; the one that
+         matches the file's flattened image (the Photoshop that saved it),
+         else the default *)
+      Fitted := False;
+      if PsdTextGamma > 0 then
+      begin
+        Doc.TextGamma := PsdTextGamma;
+        Fitted := True;
+      end
+      else if FileGamma > 0 then
+      begin
+        Doc.TextGamma := FileGamma;
+        Fitted := True;
+      end
+      else
+      begin
+        Doc.TextGamma := PsdDefaultTextGamma;
+        if SoftText and HasMerged then
+        begin
+          BuildMerged(Merged);
+          if PsdFitTextGamma(Doc, Merged.Raster, FitG) then
+          begin
+            Doc.TextGamma := FitG;
+            Fitted := True;
+          end;
+        end;
+      end;
+      if SoftText and not Fitted then
+        PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
+      PsdLastReasons := Reasons;
+    end;
     if (Added = 0) or (HasMerged and (PsdForcePreview or
       ((Reasons <> '') and Assigned(PsdAppearanceHook) and PsdAppearanceHook('', Reasons)))) then
     begin
       (* merged composite *)
-      ReadMerged(R, Channels, W, H, Bps, Planes, Planes16);
-      NOut := 1;
-      if Mode <> 2 then
-      begin
-        SetLength(P8, NColor);
-        SetLength(P16, NColor);
-        for I := 0 to NColor - 1 do
-        begin
-          P8[I] := Planes[I];
-          P16[I] := Planes16[I];
-        end;
-        NOut := PsdConvertColour(Mode, Depth, P8, P16, NColor, W * H, Icc);
-        for I := 0 to NOut - 1 do
-        begin
-          Planes[I] := P8[I];
-          Planes16[I] := P16[I];
-        end;
-      end;
-      (* without layers the first extra channel is taken as transparency
-         (as PIL and psd-tools do); Photoshop marks it with a negative
-         layer count. CMYK / Lab: only when marked. *)
-      NAlpha := -1;
-      if (Added > 0) and (Channels > NColor) then
-      begin
-        (* Photoshop names its saved channels (resources 1006 / 1045); the
-           transparency channel is called "Transparency", and a file that
-           names none has nothing but transparency there *)
-        if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames then NAlpha := NColor;
-      end
-      else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
-      else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
-      Obj := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal);
+      if Merged = nil then BuildMerged(Merged);
+      Obj := Merged;
+      Merged := nil;
       if Added = 0 then
         Doc.ReplaceObject(0, Obj)
       else
@@ -1620,9 +1809,11 @@ begin
     end;
     Doc.ActiveIndex := Doc.Count - 1;
     Doc.Modified := False;
+    FreeAndNil(Merged);
     Result := Doc;
   except
     for I := 0 to High(Objs) do Objs[I].Free;
+    Merged.Free;
     Doc.Free;
     raise;
   end;
@@ -1921,6 +2112,7 @@ end;
 procedure WritePsd(Doc: TImgDocument; S: TStream; Big: Boolean);
 var
   LI, Extra, Cnt, Dat, Body: TMemoryStream;
+  DocOpts: Boolean;
   Chan: array of TBytesArray;
   ChIds: array of TIntArray;
   Recs: TRecItemArray;
@@ -1966,8 +2158,9 @@ begin
   if Use16 then W16(S, 16) else W16(S, 8);
   W16(S, 3);
   W32(S, 0); (* colour mode data *)
-  (* image resources: resolution info *)
-  W32(S, 28);
+  (* image resources: resolution info; FMXPaint's mixing options *)
+  DocOpts := Doc.LabBlend or (Abs(Doc.TextGamma - 1) > 0.001);
+  if DocOpts then W32(S, 28 + 20) else W32(S, 28);
   WKey(S, '8BIM');
   W16(S, $03ED);
   W16(S, 0); (* empty name, padded *)
@@ -1975,6 +2168,20 @@ begin
   DPIFixed := Cardinal(Max(1, Doc.DPI)) shl 16;
   W32(S, DPIFixed); W16(S, 1); W16(S, 1);
   W32(S, DPIFixed); W16(S, 1); W16(S, 1);
+  if DocOpts then
+  begin
+    (* a plug-in resource (ids 4000-4999, which Photoshop keeps and does
+       not interpret): 'FXPD', version 1, flags (1 = Lab mixing), text
+       gamma * 100 *)
+    WKey(S, '8BIM');
+    W16(S, PsdDocOptionsResource);
+    W16(S, 0);
+    W32(S, 8);
+    WKey(S, 'FXPD');
+    W8(S, 1);
+    W8(S, Ord(Doc.LabBlend));
+    W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
+  end;
 
   LI := TMemoryStream.Create;
   Extra := TMemoryStream.Create;

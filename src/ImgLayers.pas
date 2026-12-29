@@ -161,7 +161,9 @@ function RenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TI
 implementation
 
 uses
-  ImgAdjust, ImgFile;
+  ImgAdjust, ImgFile,
+  ImgPsdLayers, (* Lab mixing *)
+  ImgLayersHi;  (* 16-bit documents *)
 
 type
   TIntArr = array of Integer;
@@ -568,6 +570,7 @@ begin
   SetLength(Mark, Doc.Count);
   for I := 0 to Length(Sel) - 1 do
     if (Sel[I] >= 0) and (Sel[I] < Doc.Count) then Mark[Sel[I]] := True;
+  Result := nil;
   SetLength(Result, Doc.Count);
   N := 0;
   for I := Doc.Count - 1 downto 0 do
@@ -681,7 +684,7 @@ var
   I, T: Integer;
 begin
   Tops := SelectedUnits(Doc, Sel);
-  SetLength(Result, 0);
+  Result := nil;
   if Length(Tops) = 0 then Exit;
   Refs := UnitRefs(Doc, Tops);
   Copies := TList.Create;
@@ -783,7 +786,7 @@ var
   I, J, K, N, P: Integer;
   Rest, T: string;
 begin
-  SetLength(Result, 0);
+  Result := nil;
   N := 0;
   Rest := S;
   while Rest <> '' do
@@ -1032,15 +1035,50 @@ begin
   if Result <> nil then Result.SyncToOwner(O);
 end;
 
-(* blends Src (its pixel (0,0) at document SrcL, SrcT) onto Buf *)
+(* text gamma: Src over Dst with the coverage mixed in gamma space *)
+procedure GammaMixPixel(var Dst: TPixel; const Src: TPixel; Cov: Integer; G: Single);
+var
+  WS, WD, WO: Double;
+
+  function Ch(D, S: Byte): Byte;
+  begin
+    Ch := ClampF255(255 * Power((Power(S / 255, G) * WS + Power(D / 255, G) * WD) / WO, 1 / G));
+  end;
+
+begin
+  WS := Src.A * Cov / (255.0 * 255.0);
+  if WS <= 0 then Exit;
+  if (WS >= 1) or (Dst.A = 0) then
+  begin
+    BlendPixel(Dst, Src, bmNormal, Cov);
+    Exit;
+  end;
+  WD := Dst.A / 255 * (1 - WS);
+  WO := WS + WD;
+  Dst.R := Ch(Dst.R, Src.R);
+  Dst.G := Ch(Dst.G, Src.G);
+  Dst.B := Ch(Dst.B, Src.B);
+  Dst.A := Clamp255(Round(WO * 255));
+end;
+
+(* blends Src (its pixel (0,0) at document SrcL, SrcT) onto Buf; Gamma > 0
+   (and not 1): a text object's coverage mixed in gamma space; a Lab
+   document mixes Normal pixels in Lab *)
 procedure BlendLayer(const C: TCtx; Buf, Src: TRaster; SrcL, SrcT: Integer;
-  Mode: TBlendMode; Opacity: Byte; M: TLayerMask);
+  Mode: TBlendMode; Opacity: Byte; M: TLayerMask; Gamma: Single = 0);
 var
   R: TIntRect;
   X, Y, Cov: Integer;
   S, D: PPixel;
+  Special: Integer; (* 0 plain, 1 text gamma, 2 Lab *)
 begin
   if Opacity = 0 then Exit;
+  Special := 0;
+  if (Mode = bmNormal) or (Mode = bmPassThrough) then
+  begin
+    if (Gamma > 0) and (Abs(Gamma - 1) > 0.001) then Special := 1
+    else if C.Doc.LabBlend then Special := 2;
+  end;
   R := IntersectIntRect(C.CR, IntRect(SrcL, SrcT, SrcL + Src.Width, SrcT + Src.Height));
   if RectIsEmpty(R) then Exit;
   for Y := R.Top to R.Bottom - 1 do
@@ -1053,7 +1091,13 @@ begin
       begin
         if M = nil then Cov := Opacity
         else Cov := (Opacity * M.ValueAt(X, Y) + 127) div 255;
-        if Cov > 0 then BlendPixelAt(D^, S^, Mode, Cov, X, Y);
+        if Cov > 0 then
+          case Special of
+            1: GammaMixPixel(D^, S^, Cov, Gamma);
+            2: PsdLabMixPixel(D^, S^, Cov);
+          else
+            BlendPixelAt(D^, S^, Mode, Cov, X, Y);
+          end;
       end;
       Inc(S);
       Inc(D);
@@ -1102,6 +1146,13 @@ begin
       Inc(P);
     end;
   end;
+end;
+
+(* the gamma a text object's coverage is mixed with (0 = plain) *)
+function ObjGamma(const C: TCtx; O: TImgObject): Single;
+begin
+  Result := 0;
+  if O.TextGammaBlend and (C.Doc.TextGamma > 0) then Result := C.Doc.TextGamma;
 end;
 
 function NewBuf(const C: TCtx): TRaster;
@@ -1208,7 +1259,7 @@ begin
       end;
     end
     else
-      BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O));
+      BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
     Exit;
   end;
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
@@ -1374,12 +1425,18 @@ begin
     Exit;
   end;
   if NeedsWholeImage(Doc) then C.CR := IntRect(0, 0, Doc.Width, Doc.Height);
-  Buf := NewBuf(C);
-  try
-    RenderLevel(C, 0, Doc.Count - 1, 0, Buf);
-    Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
-  finally
-    Buf.Free;
+  if Doc.IsHiBit then
+    (* 16-bit documents: composited at 16 bits, rounded *)
+    HiLayersCompositeTo8(Doc, Dest, C.CR)
+  else
+  begin
+    Buf := NewBuf(C);
+    try
+      RenderLevel(C, 0, Doc.Count - 1, 0, Buf);
+      Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
+    finally
+      Buf.Free;
+    end;
   end;
   if Checker then
     for Y := C.CR.Top to C.CR.Bottom - 1 do
@@ -1679,6 +1736,49 @@ begin
   Doc.NormalizeDepths;
 end;
 
+(* 'LMIX': how the document mixes: version, flags (1 = Lab mixing), text
+   gamma * 1000, then the objects whose edges use the text gamma *)
+procedure SaveMixChunk(Doc: TImgDocument; Data: TStream);
+var
+  I, N: Integer;
+begin
+  N := 0;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].TextGammaBlend then Inc(N);
+  if not Doc.LabBlend and (N = 0) and (Abs(Doc.TextGamma - 1) < 0.0005) then Exit;
+  PutU8(Data, 1);
+  PutU8(Data, Ord(Doc.LabBlend));
+  PutI32(Data, Round(Doc.TextGamma * 1000));
+  PutI32(Data, N);
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].TextGammaBlend then PutI32(Data, I);
+end;
+
+procedure LoadMixChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  R: TChunkRd;
+  V, F, G, N, I, Idx: Integer;
+begin
+  R.D := Data;
+  R.P := Ofs;
+  R.Lim := Ofs + Len;
+  R.Ok := True;
+  V := GetU8(R);
+  if V < 1 then Exit;
+  F := GetU8(R);
+  G := GetI32(R);
+  N := GetI32(R);
+  if not R.Ok then Exit;
+  Doc.LabBlend := (F and 1) <> 0;
+  if (G >= 100) and (G <= 10000) then Doc.TextGamma := G / 1000;
+  for I := 0 to N - 1 do
+  begin
+    Idx := GetI32(R);
+    if not R.Ok then Break;
+    if (Idx >= 0) and (Idx < Doc.Count) then Doc[Idx].TextGammaBlend := True;
+  end;
+end;
+
 procedure SaveMasksChunk(Doc: TImgDocument; Data: TStream);
 var
   I: Integer;
@@ -1756,5 +1856,6 @@ initialization
   LayerMergeDownProc := LayerMergeDown;
   RegisterFxpChunk('LGRP', SaveGroupsChunk, LoadGroupsChunk);
   RegisterFxpChunk('LMSK', SaveMasksChunk, LoadMasksChunk);
+  RegisterFxpChunk('LMIX', SaveMixChunk, LoadMixChunk);
 
 end.

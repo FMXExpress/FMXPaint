@@ -21,7 +21,7 @@ program TestLayers;
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgUndo, ImgFile, ImgAdjust,
-  ImgPaint, ImgMacro, ImgHiBit;
+  ImgPaint, ImgMacro, ImgHiBit, ImgLayersHi, ImgPsd, ImgPsdLayers;
 
 var
   Passed, Failed: Integer;
@@ -481,6 +481,548 @@ begin
   end;
 end;
 
+(* ---------- 16 bits, text gamma, Lab mixing ---------- *)
+
+(* the 8-bit composite A against the 16-bit one B rounded: the largest
+   channel difference, the mean and the share of channel differences above
+   2, over pixels with alpha >= MinA in either (at lower alpha an 8-bit
+   colour is too coarse to compare) *)
+function Diff16To8(A: TRaster; B: TRaster16; MinA: Integer; out Mean, Over2: Double; out At: string): Integer;
+var
+  X, Y, D, N, Big: Integer;
+  P, Q: TPixel;
+  Sum: Double;
+
+  procedure Add(V: Integer);
+  begin
+    Sum := Sum + V;
+    Inc(N);
+    if V > 2 then Inc(Big);
+  end;
+
+begin
+  Result := 0;
+  At := '';
+  Sum := 0;
+  N := 0;
+  Big := 0;
+  for Y := 0 to A.Height - 1 do
+    for X := 0 to A.Width - 1 do
+    begin
+      P := A[X, Y];
+      Q := Px16To8(B.PixelPtr(X, Y)^);
+      if (P.A < MinA) and (Q.A < MinA) then Continue;
+      if (P.A = 0) and (Q.A = 0) then Continue;
+      Add(Abs(P.R - Q.R));
+      Add(Abs(P.G - Q.G));
+      Add(Abs(P.B - Q.B));
+      Add(Abs(P.A - Q.A));
+      D := Max(Abs(P.A - Q.A), Max(Abs(P.R - Q.R), Max(Abs(P.G - Q.G), Abs(P.B - Q.B))));
+      if D > Result then
+      begin
+        Result := D;
+        At := Format('%d,%d: 8-bit %d,%d,%d,%d 16-bit %d,%d,%d,%d', [X, Y, P.R, P.G, P.B, P.A, Q.R, Q.G, Q.B, Q.A]);
+      end;
+    end;
+  if N > 0 then
+  begin
+    Mean := Sum / N;
+    Over2 := Big * 100.0 / N;
+  end
+  else
+  begin
+    Mean := 0;
+    Over2 := 0;
+  end;
+end;
+
+(* the 8-bit composite of D, then D made 16-bit and composited at 16 bits;
+   D is freed *)
+function CompareDepths(D: TImgDocument; MinA: Integer; out Mean, Over2: Double; out At: string): Integer;
+var
+  A: TRaster;
+  H: TRaster16;
+begin
+  A := nil;
+  H := nil;
+  try
+    A := Comp(D);
+    HiSetDocumentDepth(D, 16);
+    H := TRaster16.Create(0, 0);
+    HiComposite(D, H);
+    Result := Diff16To8(A, H, MinA, Mean, Over2, At);
+  finally
+    A.Free;
+    H.Free;
+    D.Free;
+  end;
+end;
+
+function SmallDoc(TransparentBg: Boolean): TImgDocument;
+begin
+  Result := TImgDocument.Create(20, 16, clWhitePx);
+  Result.ReplaceObject(0, NoiseObj('Background', 20, 16, 0, 0, TransparentBg));
+end;
+
+function NoiseMask(O: TImgObject): TRaster;
+var
+  T: TImgObject;
+begin
+  T := NoiseObj('m', O.LayerMask.Raster.Width, O.LayerMask.Raster.Height, 0, 0, False);
+  O.LayerMask.Raster.Assign(T.Raster);
+  T.Free;
+  Result := O.LayerMask.Raster;
+end;
+
+(* a random structured document: groups (isolated and Pass Through, with
+   opacity and masks), layer masks (also disabled and unlinked), clipping
+   (onto layers, groups, Pass Through groups and adjustments), adjustment
+   layers and blend modes *)
+function RandomStructDoc(S: Cardinal; Modes: Boolean): TImgDocument;
+const
+  Kinds: array[0..9] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
+    akExposure, akInvert, akGradientMap, akChannelMixer, akPhotoFilter);
+var
+  I, N, K, X, Y: Integer;
+  O: TImgObject;
+  P: TAdjustParams;
+  A: TAdjustmentObject;
+begin
+  Seed := S;
+  Result := TImgDocument.Create(24, 20, clWhitePx);
+  Result.ReplaceObject(0, NoiseObj('Background', 24, 20, 0, 0, Rnd(3) = 0));
+  N := 4 + Rnd(5);
+  for I := 1 to N do
+  begin
+    if Rnd(4) = 0 then
+    begin
+      P := AdjustDefaults(Kinds[Rnd(Length(Kinds))]);
+      case P.Kind of
+        akBrightContrast: begin P.Brightness := 20; P.Contrast := 15; end;
+        akHueSat: begin P.Hue := 40; P.Saturation := -20; end;
+        akExposure: P.Exposure := 0.4;
+        akColorBalance: P.Balance[1][0] := 30;
+        akPhotoFilter: P.PhotoDensity := 40;
+      end;
+      Result.ActiveIndex := Result.Count - 1;
+      A := AddAdjustmentLayer(Result, P);
+      A.Opacity := 128 + Rnd(128);
+      for Y := 0 to A.Raster.Height - 1 do
+        for X := 0 to A.Raster.Width - 1 do
+          if (X + Y) mod 5 = 0 then A.Raster[X, Y] := MakePixel(120, 120, 120, 255);
+      Continue;
+    end;
+    O := NoiseObj('L' + IntToStr(I), 6 + Rnd(14), 6 + Rnd(12), Rnd(14) - 2, Rnd(12) - 2, True);
+    if Modes then O.BlendMode := TBlendMode(Rnd(Ord(bmDissolve)))
+    else O.BlendMode := bmNormal;
+    O.Opacity := 100 + Rnd(156);
+    Result.AddObject(O);
+    if Rnd(3) = 0 then
+    begin
+      AddLayerMask(Result, Result.Count - 1, miRevealAll);
+      NoiseMask(O);
+      if Rnd(4) = 0 then O.LayerMask.Enabled := False;
+      if Rnd(4) = 0 then O.LayerMask.Linked := False;
+    end;
+    if (Result.Count > 2) and (Rnd(3) = 0) then SetClipped(Result, Result.Count - 1, True);
+  end;
+  (* one or two groups *)
+  for K := 0 to Rnd(2) do
+  begin
+    I := 1 + Rnd(Result.Count - 2);
+    if GroupRange(Result, I, Min(Result.Count - 1, I + Rnd(3)), 'G' + IntToStr(K)) then
+    begin
+      for I := 0 to Result.Count - 1 do
+        if Result[I].IsGroup and (Result[I].Name = 'G' + IntToStr(K)) then
+        begin
+          O := Result[I];
+          if Rnd(2) = 0 then O.BlendMode := bmPassThrough
+          else if Modes then O.BlendMode := TBlendMode(Rnd(Ord(bmDissolve)));
+          O.Opacity := 150 + Rnd(106);
+          if Rnd(3) = 0 then
+          begin
+            AddLayerMask(Result, I, miRevealAll);
+            O.LayerMask.Raster[3, 3] := MakePixel(0, 0, 0);
+            O.LayerMask.Raster[4, 3] := MakePixel(90, 90, 90);
+          end;
+          if (I + 1 < Result.Count) and (Rnd(2) = 0) then SetClipped(Result, I + 1, True);
+        end;
+    end;
+  end;
+end;
+
+procedure TestHiCompositor;
+const
+  (* Posterize is left out: at 16 bits it follows Photoshop's 16-bit bands
+     (checked below) *)
+  Kinds: array[0..10] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
+    akExposure, akInvert, akThreshold, akGradientMap, akChannelMixer, akPhotoFilter);
+var
+  D, D2: TImgDocument;
+  B8: TRaster;
+  H, H2: TRaster16;
+  I, E, Worst, Worst2, X, Y, T: Integer;
+  At, WorstAt, Worst2At: string;
+  Mean, Over2, MaxMean, MaxOver: Double;
+  PP: TAdjustParams;
+  O: TImgObject;
+  M: TBlendMode;
+  Ok: Boolean;
+begin
+  (* one compositing step at a time: every blend mode with opacity and
+     through a layer mask: within 2 (the 8-bit formulas of the steep modes,
+     e.g. Color Burn, truncate; the 8-bit compositor also rounds the mask
+     times the opacity); Normal within 1 *)
+  Seed := 4242;
+  Worst := 0;
+  Worst2 := 0;
+  WorstAt := '';
+  Worst2At := '';
+  for M := bmNormal to bmDissolve do
+    for T := 0 to 1 do
+    begin
+      D := SmallDoc(False);
+      O := NoiseObj('L', 14, 12, 2, 2, True);
+      O.BlendMode := M;
+      O.Opacity := 170;
+      D.AddObject(O);
+      if T = 1 then
+      begin
+        AddLayerMask(D, 1, miRevealAll);
+        NoiseMask(O);
+      end;
+      E := CompareDepths(D, 255, Mean, Over2, At);
+      if (M = bmNormal) and (E > 1) then
+      begin
+        Worst := 99;
+        WorstAt := 'Normal ' + At;
+      end;
+      if E > Worst2 then
+      begin
+        Worst2 := E;
+        Worst2At := BlendModeName(M) + ' ' + At;
+      end;
+    end;
+  Check(Worst <= 1, Format('16 bits = 8 bits within 1: Normal with opacity and a layer mask %s', [WorstAt]));
+  Check(Worst2 <= 2, Format('16 bits = 8 bits within 2: every blend mode with opacity and through a layer mask (max %d %s)',
+    [Worst2, Worst2At]));
+  (* groups (one step) within 1; steps the 8-bit compositor rounds two or
+     three times (clipping: the clip, then the base, a Pass Through base's
+     colour; adjustments: the kernel, then the mix by opacity and mask)
+     within 3 *)
+  Worst := 0;
+  Worst2 := 0;
+  WorstAt := '';
+  Worst2At := '';
+  for I := 0 to 7 + High(Kinds) + 1 do
+  begin
+    D := SmallDoc(False);
+    D.AddObject(NoiseObj('A', 10, 10, 1, 1, True));
+    D.AddObject(NoiseObj('B', 10, 10, 6, 5, True));
+    D[2].BlendMode := bmMultiply;
+    T := 1;
+    case I of
+      0, 1, 2:
+        begin
+          GroupRange(D, 1, 2, 'G');
+          if I < 2 then D[3].BlendMode := bmPassThrough;
+          D[3].Opacity := 160;
+          if I = 1 then
+          begin
+            AddLayerMask(D, 3, miRevealAll);
+            NoiseMask(D[3]);
+          end;
+        end;
+      3:
+        begin
+          (* a disabled and an unlinked mask *)
+          AddLayerMask(D, 1, miRevealAll);
+          NoiseMask(D[1]).Clear(MakePixel(0, 0, 0));
+          D[1].LayerMask.Enabled := False;
+          AddLayerMask(D, 2, miRevealAll);
+          NoiseMask(D[2]);
+          D[2].LayerMask.Linked := False;
+          D[2].Left := D[2].Left + 3;
+        end;
+      4:
+        begin
+          T := 2;
+          D[2].Opacity := 150;
+          SetClipped(D, 2, True);
+        end;
+      5:
+        begin
+          T := 2;
+          GroupRange(D, 1, 2, 'G');
+          D[3].BlendMode := bmPassThrough;
+          D.AddObject(NoiseObj('C', 14, 10, 4, 5, True));
+          SetClipped(D, 4, True);
+        end;
+      6:
+        begin
+          T := 2;
+          D.ActiveIndex := 0;
+          AddAdjustmentLayer(D, AdjustDefaults(akInvert)).Opacity := 200;
+          SetClipped(D, 2, True);
+        end;
+      7:
+        begin
+          T := 2;
+          GroupRange(D, 1, 2, 'G');
+          D.AddObject(NoiseObj('C', 14, 10, 4, 5, True));
+          SetClipped(D, 4, True);
+        end;
+    else
+      begin
+        T := 2;
+        PP := AdjustDefaults(Kinds[I - 8]);
+        case PP.Kind of
+          akBrightContrast: begin PP.Brightness := 20; PP.Contrast := 15; end;
+          akHueSat: begin PP.Hue := 40; PP.Saturation := -20; end;
+          akExposure: PP.Exposure := 0.4;
+          akColorBalance: PP.Balance[1][0] := 30;
+          akPhotoFilter: PP.PhotoDensity := 40;
+          akThreshold: PP.Threshold := 120;
+        end;
+        D.ActiveIndex := 2;
+        AddAdjustmentLayer(D, PP).Opacity := 180;
+        AddLayerMask(D, 3, miRevealAll);
+      end;
+    end;
+    E := CompareDepths(D, 255, Mean, Over2, At);
+    if T = 1 then
+    begin
+      if E > Worst then begin Worst := E; WorstAt := Format('case %d %s', [I, At]); end;
+    end
+    else if E > Worst2 then
+    begin
+      Worst2 := E;
+      Worst2At := Format('case %d %s', [I, At]);
+    end;
+  end;
+  Check(Worst <= 1, Format('16 bits = 8 bits within 1: Pass Through and isolated groups, group masks, disabled and unlinked masks (max %d %s)',
+    [Worst, WorstAt]));
+  Check(Worst2 <= 3, Format('16 bits = 8 bits within 3: clipping (onto layers, groups, Pass Through groups, adjustments), ' +
+    'every adjustment kind (max %d %s)', [Worst2, Worst2At]));
+
+  (* whole random documents: the 8-bit compositor's roundings add up; the
+     results stay close *)
+  MaxMean := 0;
+  MaxOver := 0;
+  WorstAt := '';
+  for I := 1 to 60 do
+  begin
+    D := RandomStructDoc(1000 + I, I mod 3 <> 0);
+    E := CompareDepths(D, 64, Mean, Over2, At);
+    if Mean > MaxMean then MaxMean := Mean;
+    if Over2 > MaxOver then
+    begin
+      MaxOver := Over2;
+      WorstAt := Format('doc %d max %d at %s', [I, E, At]);
+    end;
+  end;
+  Check((MaxMean < 1) and (MaxOver < 2.5), Format('16 bits close to 8 bits on 60 random structured documents ' +
+    '(worst mean %.2f, worst share above 2: %.2f%% %s)', [MaxMean, MaxOver, WorstAt]));
+
+  (* the display of a 16-bit document is its 16-bit composite, rounded *)
+  E := 0;
+  for I := 1 to 10 do
+  begin
+    D := RandomStructDoc(2000 + I, True);
+    try
+      HiSetDocumentDepth(D, 16);
+      H := TRaster16.Create(0, 0);
+      HiComposite(D, H);
+      B8 := Comp(D);
+      E := Max(E, Diff16To8(B8, H, 1, Mean, Over2, At));
+      B8.Free;
+      H.Free;
+    finally
+      D.Free;
+    end;
+  end;
+  Check(E = 0, Format('the 16-bit display shows the 16-bit composite (max %d)', [E]));
+
+  (* Photoshop's 16-bit posterize: bands of 65536 / levels *)
+  D := TImgDocument.Create(4, 1, clWhitePx);
+  try
+    D.BitDepth := 16;
+    D.SyncHi;
+    H := ObjHi(D[0]) as TRaster16;
+    H.PixelPtr(0, 0)^ := Px8To16(MakePixel(0, 0, 0, 255));
+    H.PixelPtr(1, 0)^.R := 16383; H.PixelPtr(1, 0)^.G := 16384; H.PixelPtr(1, 0)^.B := 32767;
+    H.PixelPtr(1, 0)^.A := 65535;
+    H.PixelPtr(2, 0)^.R := 32768; H.PixelPtr(2, 0)^.G := 49151; H.PixelPtr(2, 0)^.B := 49152;
+    H.PixelPtr(2, 0)^.A := 65535;
+    D[0].Raster[1, 0] := Px16To8(H.PixelPtr(1, 0)^);
+    D[0].Raster[2, 0] := Px16To8(H.PixelPtr(2, 0)^);
+    D.ActiveIndex := 0;
+    PP := AdjustDefaults(akPosterize);
+    PP.PosterizeLevels := 4;
+    AddAdjustmentLayer(D, PP);
+    H := TRaster16.Create(0, 0);
+    try
+      HiComposite(D, H);
+      Ok := (H.PixelPtr(1, 0)^.R = 0) and (H.PixelPtr(1, 0)^.G = 21845) and (H.PixelPtr(1, 0)^.B = 21845) and
+        (H.PixelPtr(2, 0)^.R = 43690) and (H.PixelPtr(2, 0)^.G = 43690) and (H.PixelPtr(2, 0)^.B = 65535);
+      Check(Ok, Format('16-bit posterize (4 levels) as Photoshop: %d %d %d / %d %d %d',
+        [H.PixelPtr(1, 0)^.R, H.PixelPtr(1, 0)^.G, H.PixelPtr(1, 0)^.B,
+         H.PixelPtr(2, 0)^.R, H.PixelPtr(2, 0)^.G, H.PixelPtr(2, 0)^.B]));
+    finally
+      H.Free;
+    end;
+  finally
+    D.Free;
+  end;
+
+  (* a pixel an 8-bit tool changed (its 16-bit sample no longer rounds to
+     it) is drawn from the 8-bit pixel, as Doc.SyncHi would make it *)
+  D := RandomStructDoc(77, False);
+  try
+    HiSetDocumentDepth(D, 16);
+    for Y := 0 to D[0].Raster.Height - 1 do
+      for X := 0 to D[0].Raster.Width - 1 do
+        if (X + Y) mod 3 = 0 then D[0].Raster[X, Y] := MakePixel(10, 200, 30, 255);
+    H := TRaster16.Create(0, 0);
+    HiLayersRender(D, H, IntRect(0, 0, D.Width, D.Height));
+    D2 := TImgDocument.Create(1, 1, clWhitePx);
+    D2.AssignFrom(D);
+    D2.SyncHi;
+    H2 := TRaster16.Create(0, 0);
+    HiLayersRender(D2, H2, IntRect(0, 0, D.Width, D.Height));
+    Ok := (H.Width = H2.Width) and (H.Height = H2.Height) and
+      CompareMem(H.PixelPtr(0, 0), H2.PixelPtr(0, 0), H.Width * H.Height * SizeOf(TPixel16));
+    Check(Ok, 'pixels an 8-bit tool changed are drawn as SyncHi would make them');
+    H.Free;
+    H2.Free;
+    D2.Free;
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestTextGammaAndLab;
+var
+  D, D2: TImgDocument;
+  O: TImgObject;
+  R: TRaster;
+  H: TRaster16;
+  S: TMemoryStream;
+  U: TUndoStack;
+  Exp, Got: Integer;
+  L, A, B, RR, GG, BB: Double;
+  L1, A1, B1, L2, A2, B2: Double;
+  E: TPixel;
+begin
+  (* text gamma: half coverage of black text on white mixes in gamma space *)
+  D := TImgDocument.Create(4, 4, clWhitePx);
+  try
+    O := TImgObject.Create('Text', 4, 4);
+    O.Raster.Clear(MakePixel(0, 0, 0, 128));
+    O.TextGammaBlend := True;
+    D.AddObject(O);
+    D.TextGamma := 2;
+    R := Comp(D);
+    Exp := Round(255 * Power(1 - 128 / 255, 1 / 2));
+    Check(Abs(R[1, 1].R - Exp) <= 1, Format('text gamma 2: 50%% black on white = %d (expected %d)', [R[1, 1].R, Exp]));
+    R.Free;
+    D.TextGamma := 1;
+    R := Comp(D);
+    Check(Abs(R[1, 1].R - 127) <= 1, Format('text gamma 1: plain mixing (%d)', [R[1, 1].R]));
+    R.Free;
+    O.TextGammaBlend := False;
+    D.TextGamma := 2;
+    R := Comp(D);
+    Check(Abs(R[1, 1].R - 127) <= 1, Format('objects not marked as text mix plainly (%d)', [R[1, 1].R]));
+    R.Free;
+    O.TextGammaBlend := True;
+    (* 16 bits *)
+    HiSetDocumentDepth(D, 16);
+    H := TRaster16.Create(0, 0);
+    HiComposite(D, H);
+    Got := To8(H.PixelPtr(1, 1)^.R);
+    Check(Abs(Got - Exp) <= 1, Format('text gamma at 16 bits (%d, expected %d)', [Got, Exp]));
+    H.Free;
+    HiSetDocumentDepth(D, 8);
+    (* .fxp keeps it (chunk LMIX) *)
+    S := TMemoryStream.Create;
+    try
+      D.LabBlend := True;
+      SaveNativeToStream(D, S);
+      S.Position := 0;
+      D2 := LoadNativeFromStream(S);
+      try
+        Check((Abs(D2.TextGamma - 2) < 0.001) and D2[1].TextGammaBlend and not D2[0].TextGammaBlend and D2.LabBlend,
+          Format('.fxp keeps the text gamma (%.3f), the text flag and Lab mixing', [D2.TextGamma]));
+      finally
+        D2.Free;
+      end;
+      (* PSD: FMXPaint's options resource *)
+      S.Clear;
+      SavePsdToStream(D, S);
+      S.Position := 0;
+      D2 := LoadPsdFromStream(S);
+      try
+        Check((Abs(D2.TextGamma - 2) < 0.001) and D2.LabBlend,
+          Format('PSD keeps the text gamma (%.3f) and Lab mixing', [D2.TextGamma]));
+      finally
+        D2.Free;
+      end;
+    finally
+      S.Free;
+    end;
+    (* undo *)
+    U := TUndoStack.Create(D);
+    try
+      U.Push('mix');
+      D.LabBlend := False;
+      D.TextGamma := 1.45;
+      U.Undo;
+      Check(D.LabBlend and (Abs(D.TextGamma - 2) < 0.001), 'undo restores Lab mixing and the text gamma');
+    finally
+      U.Free;
+    end;
+  finally
+    D.Free;
+  end;
+
+  (* Lab mixing: 40% red over green, mixed in Lab *)
+  D := TImgDocument.Create(4, 4, MakePixel(0, 160, 0, 255));
+  try
+    O := TImgObject.Create('Red', 4, 4);
+    O.Raster.Clear(MakePixel(230, 20, 10, 102));
+    D.AddObject(O);
+    D.LabBlend := True;
+    R := Comp(D);
+    PsdRgbToLab(230 / 255, 20 / 255, 10 / 255, L1, A1, B1);
+    PsdRgbToLab(0, 160 / 255, 0, L2, A2, B2);
+    L := L1 * 0.4 + L2 * 0.6;
+    A := A1 * 0.4 + A2 * 0.6;
+    B := B1 * 0.4 + B2 * 0.6;
+    PsdLabToRgb(L, A, B, RR, GG, BB);
+    E := MakePixel(Round(RR * 255), Round(GG * 255), Round(BB * 255), 255);
+    Check((Abs(R[2, 2].R - E.R) <= 1) and (Abs(R[2, 2].G - E.G) <= 1) and (Abs(R[2, 2].B - E.B) <= 1),
+      Format('Lab mixing: %d,%d,%d (expected %d,%d,%d)', [R[2, 2].R, R[2, 2].G, R[2, 2].B, E.R, E.G, E.B]));
+    R.Free;
+    PsdRgbToLab(0.2, 0.5, 0.9, L, A, B);
+    PsdLabToRgb(L, A, B, RR, GG, BB);
+    Check((Abs(RR - 0.2) < 1E-4) and (Abs(GG - 0.5) < 1E-4) and (Abs(BB - 0.9) < 1E-4), 'RGB -> Lab -> RGB');
+    HiSetDocumentDepth(D, 16);
+    H := TRaster16.Create(0, 0);
+    HiComposite(D, H);
+    Got := Max(Abs(To8(H.PixelPtr(2, 2)^.R) - E.R), Max(Abs(To8(H.PixelPtr(2, 2)^.G) - E.G), Abs(To8(H.PixelPtr(2, 2)^.B) - E.B)));
+    Check(Got <= 1, Format('Lab mixing at 16 bits (off by %d)', [Got]));
+    H.Free;
+    D.LabBlend := False;
+    HiSetDocumentDepth(D, 8);
+    R := Comp(D);
+    Check(Abs(R[2, 2].R - Round(230 * 0.4)) <= 1, Format('RGB documents mix in RGB (%d)', [R[2, 2].R]));
+    R.Free;
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TestCommands;
 var
   D, L: TImgDocument;
@@ -909,6 +1451,8 @@ begin
   TestClipAndMask;
   TestAdjustInGroup;
   TestClipBases;
+  TestHiCompositor;
+  TestTextGammaAndLab;
   TestMultiSelection;
   TestCommands;
   TestGeometryAndOldReader;

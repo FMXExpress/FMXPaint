@@ -1072,6 +1072,12 @@ var
 begin
   Doc.SyncHi;
   Dest.SetSize(Doc.Width, Doc.Height);
+  if Doc.NeedsGeneralCompositor and Assigned(HiLayerCompositeProc) then
+  begin
+    (* layers: groups, masks, clipping and adjustments at 16 bits (ImgLayersHi) *)
+    HiLayerCompositeProc(Doc, Dest);
+    Exit;
+  end;
   if Doc.NeedsGeneralCompositor then (* layers: groups, masks, clipping too *)
   begin
     (* adjustment layers are applied by the 8-bit compositor only: widen
