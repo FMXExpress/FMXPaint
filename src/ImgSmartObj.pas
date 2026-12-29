@@ -464,7 +464,6 @@ begin
       if A = 0 then D := MakePixel(0, 0, 0, 0)
       else
       begin
-        B := 0;
         D.A := A;
         B := (Lerp(P^.R * P^.A, Q^.R * Q^.A, Op) + A div 2) div A;
         D.R := Min(255, B);
@@ -980,7 +979,7 @@ end;
 (* finds the embedded file with that uuid in the global linked-layer blocks *)
 function FindLinked(const G: TBytes; const Uuid: string; out Src: TSmartSource): Boolean;
 var
-  K, Ofs, Len, P, E, RecEnd, N, Used: Integer;
+  K, Ofs, Len, P, E, RecEnd, N, Used, J: Integer;
   RecLen, DataLen: Int64;
   Sig, Key, Kind, U, FName, FType: string;
   Desc: TPsdDescNode;
@@ -1008,8 +1007,9 @@ begin
         Inc(P);
         if P + N <= RecEnd then
         begin
-          SetLength(U, N);
-          if N > 0 then Move(G[P], U[1], N);
+          (* a Pascal string of single-byte characters *)
+          U := '';
+          for J := 0 to N - 1 do U := U + Chr(G[P + J]);
           Inc(P, N);
           if (U = Uuid) and (Kind = 'liFD') and ReadUni(G, P, RecEnd, FName) and (P + 4 + 4 + 8 + 1 <= RecEnd) then
           begin

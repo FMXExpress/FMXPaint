@@ -725,7 +725,7 @@ var
   X: Double;
   FS: TFormatSettings;
 begin
-  FS := DefaultFormatSettings;
+  FS := FormatSettings;
   FS.DecimalSeparator := '.';
   V := nil;
   Result := 0;

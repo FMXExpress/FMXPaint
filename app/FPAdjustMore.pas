@@ -16,7 +16,7 @@ uses
   System.TypInfo,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Dialogs,
-  ImgCore, ImgAdjust, ImgAdjustMore, FPDialogs;
+  ImgCore, ImgAdjust, ImgAdjustMore, FPBridge, FPDialogs;
 
 type
   TMorePreviewProc = procedure(const P: TAdjustParams) of object;
@@ -184,7 +184,7 @@ begin
     end;
     FColor.Visible := FP.Kind = akBlackWhite;
     FColor.Fill.Color := PixelToAlphaColor(FP.More.BWTintColor);
-    FColor.Opacity := IfThen(FP.More.BWTint, 1, 0.4);
+    if FP.More.BWTint then FColor.Opacity := 1 else FColor.Opacity := 0.4;
     FInfo.Visible := FP.Kind = akColorLookup;
     FLoad.Visible := FP.Kind = akColorLookup;
     ShowInfo;

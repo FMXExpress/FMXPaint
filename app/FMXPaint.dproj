@@ -100,6 +100,7 @@
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
+        <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>
         <DCCReference Include="..\src\ImgHiPaint.pas"/>
         <DCCReference Include="..\src\ImgHiHeal.pas"/>
@@ -153,6 +154,7 @@
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPAdjust.pas"/>
         <DCCReference Include="FPAdjustMore.pas"/>
+        <DCCReference Include="FPSmartObj.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
         <DCCReference Include="FPBrowser.pas"/>

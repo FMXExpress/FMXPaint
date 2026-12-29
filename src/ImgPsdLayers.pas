@@ -816,7 +816,7 @@ var
   Ok: Boolean;
   LabL, LabA, LabB, FR, FG, FB: Double;
   Stops: Integer;
-  Handled: Boolean; (* smartadj *)
+  Handled, MoreOk: Boolean; (* smartadj *)
 begin
   Result := False;
   Exact := True;
@@ -824,8 +824,12 @@ begin
   E := Min(Length(D), Ofs + Len);
   Q := Ofs;
   (* ---- smartadj: blwh, selc, vibA, clrL (ImgPsdAdjMore) ---- *)
-  Result := PsdReadAdjustmentMore(Key, D, Ofs, Len, P, Exact, Handled);
-  if Handled then Exit;
+  MoreOk := PsdReadAdjustmentMore(Key, D, Ofs, Len, P, Exact, Handled);
+  if Handled then
+  begin
+    Result := MoreOk;
+    Exit;
+  end;
   (* ---- end smartadj ---- *)
   if Key = 'nvrt' then
   begin
