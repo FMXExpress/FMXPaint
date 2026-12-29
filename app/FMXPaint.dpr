@@ -30,7 +30,14 @@ uses
   ImgBlend in '..\src\ImgBlend.pas',  (* layers: blend modes *)
   ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
+  ImgHiPar in '..\src\ImgHiPar.pas',  (* hiperf: row-band threads for the 16-bit compositor *)
+  ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
+  Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
+  ImgHealMacro in '..\src\ImgHealMacro.pas',  (* hiperf: Content-Aware Fill macro command *)
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
+  ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
+  ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
+  ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',
@@ -43,6 +50,10 @@ uses
   ImgAnim in '..\src\ImgAnim.pas',
   ImgTone in '..\src\ImgTone.pas',
   ImgAdjust in '..\src\ImgAdjust.pas',
+  ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
+  ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
+  ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
+  ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',
   ImgHiPaint in '..\src\ImgHiPaint.pas',
   ImgHiHeal in '..\src\ImgHiHeal.pas',
@@ -76,6 +87,9 @@ uses
   ImgPdfParser in '..\src\ImgPdfParser.pas',
   ImgPdf in '..\src\ImgPdf.pas',
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
+  (* ---- svgplus ---- *)
+  ImgSvgFilter in '..\src\ImgSvgFilter.pas',
+  (* ---- end svgplus ---- *)
   ImgSvg in '..\src\ImgSvg.pas',
   (* AI (Effects > AI) *)
   ImgJson in '..\src\ImgJson.pas',
@@ -96,6 +110,8 @@ uses
   FPGifOpen in 'FPGifOpen.pas',
   FPTone in 'FPTone.pas',
   FPAdjust in 'FPAdjust.pas',
+  FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
+  FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
   FPBrowser in 'FPBrowser.pas',
@@ -114,6 +130,20 @@ uses
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
   FPAgent in 'FPAgent.pas',
+  (* ---- livetext ---- *)
+  ImgEngineData in '..\src\ImgEngineData.pas',
+  ImgTextLayer in '..\src\ImgTextLayer.pas',
+  ImgPsdText in '..\src\ImgPsdText.pas',
+  ImgTextCmds in '..\src\ImgTextCmds.pas',
+  FPTextRender in 'FPTextRender.pas',
+  FPTextEdit in 'FPTextEdit.pas',
+  (* ---- end livetext ---- *)
+  (* ---- fxpsd: layer effects ---- *)
+  ImgLayerFx in '..\src\ImgLayerFx.pas',
+  ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
+  ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
+  FPLayerFx in 'FPLayerFx.pas',
+  (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and
@@ -140,6 +170,7 @@ begin
     GlobalUseDirect2D := False;
     GlobalUseGPUCanvas := False;
   end;
+  HiParallelInstall(0); (* hiperf: the 16-bit compositor on every CPU *)
   Application.Initialize;
   Application.Title := 'FMXPaint';
   Application.CreateForm(TMainForm, MainForm);

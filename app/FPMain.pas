@@ -402,6 +402,12 @@ type
     procedure CmdObjAlignCenter(Sender: TObject);
     (* ---- layers: groups, layer masks, clipping masks ---- *)
     procedure CmdLayerItem(Sender: TObject);
+    (* ---- fxpsd: layer effects ---- *)
+    procedure CmdLayerFx(Sender: TObject);
+    procedure CmdLayerFxCopy(Sender: TObject);
+    procedure CmdLayerFxPaste(Sender: TObject);
+    procedure CmdLayerFxClear(Sender: TObject);
+    (* ---- end fxpsd ---- *)
     procedure CmdMaskEditToggle(Sender: TObject);
     procedure CmdMaskViewToggle(Sender: TObject);
     procedure ObjDiscloseClick(Sender: TObject);
@@ -454,7 +460,11 @@ implementation
 uses
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
-  ImgBlend, ImgLayers, ImgPsdLayers; (* layers: groups, masks, clipping, PSD *)
+  ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
+  FPTextEdit, (* ---- livetext: editing text objects ---- *)
+  (* ---- fxpsd ---- *)
+  ImgLayerFx, FPLayerFx;
+  (* ---- end fxpsd ---- *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -604,6 +614,13 @@ begin
   FHost := TMainHost.Create(Self);
   HiBitAttach(FHost); (* hibit: keeps 16-bit images in step, tool warning *)
   MixingAttach(FHost); (* layers: text gamma preference for PSD files *)
+  (* ---- livetext ---- *)
+  TextEditAttach(FHost);
+  TextEditSelectTextTool := procedure
+    begin
+      SelectTool(ltText);
+    end;
+  (* ---- end livetext ---- *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
@@ -701,6 +718,11 @@ begin
   if FBusy then Exit;
   I := TMenuItem(Sender).Tag;
   if (I < 0) or (I > High(FHandlers)) then Exit;
+  (* ---- livetext: an editing shortcut the text being edited took; any
+     other command commits the text first ---- *)
+  if TextEditSwallowMenu(TMenuItem(Sender).ShortCut) then Exit;
+  TextEditCommit;
+  (* ---- end livetext ---- *)
   (* a shortcut typed into a text field edits the text, not the image: the
      menu command arrives just after KeyDown recorded the key *)
   if (FEditKeySC <> 0) and (TMenuItem(Sender).ShortCut = FEditKeySC) and
@@ -795,6 +817,9 @@ begin
   end;
   for I := 0 to High(FPlugItems) do
     SetEn(FPlugItems[I].Item, NeedSatisfied(FHost, FPlugItems[I].Need));
+  (* ---- labmix ---- Image > Mode > Working Space: the current one checked *)
+  for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
+  (* ---- end labmix ---- *)
 end;
 
 procedure TMainForm.BuildMenu;
@@ -926,6 +951,14 @@ begin
   AddMenu(Sub, '&Apply', CmdLayerItem).TagFloat := 15;
   AddMenu(Sub, '&Delete', CmdLayerItem).TagFloat := 16;
   (* ---- end layers ---- *)
+  (* ---- fxpsd ---- *)
+  Sub := AddMenu(M, 'Layer E&ffects', nil);
+  AddMenu(Sub, 'Layer &Effects...', CmdLayerFx);
+  AddMenu(Sub, '-', nil);
+  AddMenu(Sub, '&Copy Effects', CmdLayerFxCopy);
+  AddMenu(Sub, '&Paste Effects', CmdLayerFxPaste);
+  AddMenu(Sub, 'C&lear Effects', CmdLayerFxClear);
+  (* ---- end fxpsd ---- *)
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
   NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
@@ -1609,7 +1642,9 @@ begin
       ltHand: PBLabel('Drag to scroll. Space-drag or middle button works with any tool');
       ltZoom: PBLabel('Click zooms in, Alt-click or right-click zooms out, drag a box to zoom to it');
       ltEyedropper: PBLabel('Left click: primary colour, right click: secondary colour');
-      ltText: PBLabel('Click where the text object should be placed');
+      (* ---- livetext ---- *)
+      ltText: FPropX := AddTextOptions(FPropBar, FPropX);
+      (* ---- end livetext ---- *)
     end;
   finally
     FFillingProp := False;
@@ -2342,6 +2377,32 @@ begin
   CmdObjProps(Sender);
 end;
 
+(* ---- fxpsd: layer effects ---- *)
+procedure TMainForm.CmdLayerFx(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxDialog(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxCopy(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxCopy(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxPaste(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxPaste(FHost);
+end;
+
+procedure TMainForm.CmdLayerFxClear(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  LayerFxClear(FHost);
+end;
+(* ---- end fxpsd ---- *)
+
 (* ---- adjustment layers: Objects-palette button ---- *)
 procedure TMainForm.ObjAdjustBtnClick(Sender: TObject);
 begin
@@ -2385,6 +2446,18 @@ begin
   if FRowDragging then Exit;
   FRowSettle := False;
   FRowPress := -1;
+  (* ---- fxpsd ---- right-click: the row's layer-effects menu *)
+  if (Button = TMouseButton.mbRight) and not FBusy and (CurDoc <> nil) and (Sender is TControl) then
+  begin
+    Row := ObjRowAt(TControl(Sender).LocalToAbsolute(PointF(X, Y)));
+    if Row >= 0 then
+    begin
+      FNeedObj := True;
+      PopupLayerFxMenu(FHost, FObjRows[Row].Obj, TControl(Sender).LocalToScreen(PointF(X, Y)));
+    end;
+    Exit;
+  end;
+  (* ---- end fxpsd ---- *)
   if (Button <> TMouseButton.mbLeft) or (ssDouble in Shift) or FBusy then Exit;
   if (CurDoc = nil) or not (Sender is TControl) then Exit;
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
@@ -2676,6 +2749,7 @@ procedure TMainForm.HistListChange(Sender: TObject);
 begin
   if FFillingHist or (Current = nil) or (FHistList.Selected = nil) then Exit;
   if FTools.Busy then Exit;
+  TextEditCommit; (* ---- livetext ---- *)
   FTools.Cancel;
   Current.Undo.RevertTo(FHistList.Selected.Tag);
   FNeedHist := True;
@@ -3182,12 +3256,13 @@ begin
       (* layers: what the row is *)
       if Obj.Clipped then S := S + '  clipped';
       case Obj.PsdKind of
-        PsdKindText: S := S + '  text, as drawn';
+        PsdKindText: S := S + '  ' + TextObjectInfo(Obj); (* ---- livetext ---- *)
         PsdKindSmart: S := S + '  smart object, as drawn';
         PsdKindFill: S := S + '  fill';
         PsdKindPreview: S := S + '  appearance';
       end;
       if (Obj.LayerMask <> nil) and not Obj.LayerMask.Enabled then S := S + '  mask off';
+      if LayerFxActive(Obj) then S := S + '  fx'; (* fxpsd *)
       if FObjRows[I].InfoLbl.Text <> S then FObjRows[I].InfoLbl.Text := S;
       if FObjRows[I].MaskBox <> nil then
       begin
@@ -4664,6 +4739,7 @@ var
   Ctx: TMacroContext;
 begin
   Result := False;
+  TextEditCommit; (* ---- livetext: the text being edited first ---- *)
   T := Current;
   if T = nil then Exit;
   Cmd := FindMacroCommand(Id);
@@ -4845,6 +4921,7 @@ begin
   I := TMenuItem(Sender).Tag;
   if (I < 0) or (I >= CommandCount) then Exit;
   C := GetCommand(I);
+  TextEditCommit; (* ---- livetext ---- *)
   if not NeedSatisfied(FHost, C.Needs) then Exit;
   try
     C.Proc(FHost);
@@ -5691,7 +5768,9 @@ begin
     #13#10#13#10 + StringReplace(Trim(Reasons), #10, #13#10, [rfReplaceAll]) + #13#10#13#10 +
     'Yes: use Photoshop''s flattened preview for the appearance (the editable layers come too, ' +
     'in a hidden group).'#13#10 +
-    'No: editable layers (the effects are not shown).',
+    (* ---- fxpsd ---- layer effects are drawn now; what is listed differs *)
+    'No: editable layers (what is listed above is left out or drawn differently).',
+    (* ---- end fxpsd ---- *)
     TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0,
     procedure(const AResult: TModalResult)
     begin

@@ -1,0 +1,318 @@
+unit FPTextRender;
+
+(*
+  FMXPaint - the glyph rasterizer for live text objects (ImgTextLayer),
+  drawn with FireMonkey's canvas text output.
+
+  Metrics are measured once per font (family, bold, italic) at 100 px and
+  scaled: the baseline from where FMX puts the bottom of an "H", advances
+  as width("x" + ch + "x") - width("xx"), so spaces and kerning-free
+  advances come out right. Glyphs are drawn one by one at their layout
+  positions in white on a transparent bitmap; the alpha is the coverage.
+
+  Installed families come from the system (Windows: EnumFontFamiliesEx);
+  where they cannot be listed every family counts as installed.
+*)
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
+  FMX.Types, FMX.Graphics,
+  ImgCore, ImgTextLayer;
+
+type
+  TFmxTextRasterizer = class(TTxRasterizer)
+  private
+    FFamilies: TStringList;   (* sorted, case-insensitive; nil = unknown *)
+    FMetrics: TStringList;    (* key -> TMetricBox *)
+    FAdv: TStringList;        (* key + char -> advance at 100 px (as Objects) *)
+    FBmp: TBitmap;
+    function FontKey(const F: TTxFont): string;
+    procedure SetupFont(C: TCanvas; const F: TTxFont; Size: Single);
+    function Measure(const F: TTxFont): TObject;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function HasFont(const Family: string): Boolean; override;
+    procedure Metrics(const F: TTxFont; out Ascent, Descent: Single); override;
+    function Advance(const F: TTxFont; const Ch: UnicodeString): Single; override;
+    procedure DrawGlyphs(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster); override;
+    (* installed families, sorted (empty when they cannot be listed) *)
+    procedure ListFamilies(L: TStrings);
+  end;
+
+(* installs the FMX rasterizer as TextRasterizer (once) *)
+procedure InstallTextRasterizer;
+function FmxTextRasterizer: TFmxTextRasterizer;
+
+implementation
+
+{$IFDEF MSWINDOWS}
+uses
+  Winapi.Windows;
+{$ENDIF}
+
+const
+  RefSize = 100;
+
+type
+  TMetricBox = class
+    Ascent, Descent: Single;   (* at RefSize *)
+  end;
+
+  TAdvBox = class
+    Adv: Single;
+  end;
+
+var
+  GRasterizer: TFmxTextRasterizer = nil;
+
+{$IFDEF MSWINDOWS}
+function EnumFamProc(const LogFont: TLogFont; const TextMetric: TTextMetric; FontType: DWORD;
+  Data: LPARAM): Integer; stdcall;
+var
+  S: string;
+begin
+  S := LogFont.lfFaceName;
+  if (S <> '') and (S[1] <> '@') then TStringList(Data).Add(S);
+  Result := 1;
+end;
+{$ENDIF}
+
+constructor TFmxTextRasterizer.Create;
+{$IFDEF MSWINDOWS}
+var
+  DC: HDC;
+  LF: TLogFont;
+{$ENDIF}
+begin
+  inherited Create;
+  FMetrics := TStringList.Create;
+  FMetrics.Sorted := True;
+  FMetrics.OwnsObjects := True;
+  FAdv := TStringList.Create;
+  FAdv.Sorted := True;
+  FAdv.CaseSensitive := True;
+  FAdv.OwnsObjects := True;
+  FBmp := FMX.Graphics.TBitmap.Create(8, 8);
+{$IFDEF MSWINDOWS}
+  FFamilies := TStringList.Create;
+  FFamilies.Sorted := True;
+  FFamilies.Duplicates := dupIgnore;
+  FFamilies.CaseSensitive := False;
+  DC := GetDC(0);
+  try
+    FillChar(LF, SizeOf(LF), 0);
+    LF.lfCharSet := DEFAULT_CHARSET;
+    EnumFontFamiliesEx(DC, LF, @EnumFamProc, LPARAM(FFamilies), 0);
+  finally
+    ReleaseDC(0, DC);
+  end;
+  if FFamilies.Count = 0 then FreeAndNil(FFamilies);
+{$ENDIF}
+end;
+
+destructor TFmxTextRasterizer.Destroy;
+begin
+  FFamilies.Free;
+  FMetrics.Free;
+  FAdv.Free;
+  FBmp.Free;
+  inherited;
+end;
+
+function TFmxTextRasterizer.HasFont(const Family: string): Boolean;
+begin
+  if FFamilies = nil then Exit(Family <> '');
+  Result := FFamilies.IndexOf(Family) >= 0;
+end;
+
+procedure TFmxTextRasterizer.ListFamilies(L: TStrings);
+begin
+  L.Clear;
+  if FFamilies <> nil then L.AddStrings(FFamilies);
+end;
+
+function TFmxTextRasterizer.FontKey(const F: TTxFont): string;
+begin
+  Result := LowerCase(F.Family) + '|' + IntToStr(Ord(F.Bold)) + IntToStr(Ord(F.Italic));
+end;
+
+procedure TFmxTextRasterizer.SetupFont(C: TCanvas; const F: TTxFont; Size: Single);
+var
+  St: TFontStyles;
+begin
+  St := [];
+  if F.Bold then Include(St, TFontStyle.fsBold);
+  if F.Italic then Include(St, TFontStyle.fsItalic);
+  C.Font.Family := F.Family;
+  C.Font.Size := Size;
+  C.Font.Style := St;
+end;
+
+(* the baseline: draw "H" at the top of a bitmap and find its lowest ink *)
+function TFmxTextRasterizer.Measure(const F: TTxFont): TObject;
+var
+  K, I, X, Y, Bottom: Integer;
+  M: TMetricBox;
+  Bmp: FMX.Graphics.TBitmap;
+  Data: TBitmapData;
+  H: Single;
+begin
+  K := FMetrics.IndexOf(FontKey(F));
+  if K >= 0 then Exit(FMetrics.Objects[K]);
+  M := TMetricBox.Create;
+  Bmp := FMX.Graphics.TBitmap.Create(RefSize * 3, RefSize * 3);
+  try
+    SetupFont(Bmp.Canvas, F, RefSize);
+    H := Bmp.Canvas.TextHeight('Hg');
+    if H <= 0 then H := RefSize * 1.2;
+    Bottom := -1;
+    if Bmp.Canvas.BeginScene then
+    try
+      Bmp.Canvas.Clear(0);
+      SetupFont(Bmp.Canvas, F, RefSize);
+      Bmp.Canvas.Fill.Kind := TBrushKind.Solid;
+      Bmp.Canvas.Fill.Color := TAlphaColors.White;
+      Bmp.Canvas.FillText(RectF(RefSize * 0.5, 0, RefSize * 3, H + 2), 'H', False, 1, [],
+        TTextAlign.Leading, TTextAlign.Leading);
+    finally
+      Bmp.Canvas.EndScene;
+    end;
+    if Bmp.Map(TMapAccess.Read, Data) then
+    try
+      for Y := Bmp.Height - 1 downto 0 do
+      begin
+        for X := 0 to Bmp.Width - 1 do
+          if (Data.GetPixel(X, Y) shr 24) > 127 then
+          begin
+            Bottom := Y;
+            Break;
+          end;
+        if Bottom >= 0 then Break;
+      end;
+    finally
+      Bmp.Unmap(Data);
+    end;
+    if Bottom < 0 then M.Ascent := H * 0.8 else M.Ascent := Bottom + 1;
+    M.Descent := Max(1, H - M.Ascent);
+  finally
+    Bmp.Free;
+  end;
+  I := FMetrics.AddObject(FontKey(F), M);
+  Result := FMetrics.Objects[I];
+end;
+
+procedure TFmxTextRasterizer.Metrics(const F: TTxFont; out Ascent, Descent: Single);
+var
+  M: TMetricBox;
+begin
+  M := TMetricBox(Measure(F));
+  Ascent := M.Ascent * F.Size / RefSize;
+  Descent := M.Descent * F.Size / RefSize;
+end;
+
+function TFmxTextRasterizer.Advance(const F: TTxFont; const Ch: UnicodeString): Single;
+var
+  Key: string;
+  K: Integer;
+  B: TAdvBox;
+begin
+  if (Ch = #13) or (Ch = #10) or (Ch = '') then Exit(0);
+  Key := FontKey(F) + '|' + Ch;
+  K := FAdv.IndexOf(Key);
+  if K < 0 then
+  begin
+    B := TAdvBox.Create;
+    SetupFont(FBmp.Canvas, F, RefSize);
+    B.Adv := Max(0, FBmp.Canvas.TextWidth('x' + Ch + 'x') - FBmp.Canvas.TextWidth('xx'));
+    K := FAdv.AddObject(Key, B);
+  end;
+  Result := TAdvBox(FAdv.Objects[K]).Adv * F.Size / RefSize;
+end;
+
+procedure TFmxTextRasterizer.DrawGlyphs(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster);
+var
+  M: TMetricBox;
+  Bmp: FMX.Graphics.TBitmap;
+  Data: TBitmapData;
+  I, X, Y, X0, Y0, X1, Y1, W, H: Integer;
+  Asc, LineH, MinX, MinY, MaxX, MaxY: Single;
+  A: Cardinal;
+  P: PPixel;
+begin
+  if (Length(G) = 0) or (Cov.Width = 0) or (Cov.Height = 0) or (F.Size <= 0) then Exit;
+  M := TMetricBox(Measure(F));
+  Asc := M.Ascent * F.Size / RefSize;
+  LineH := (M.Ascent + M.Descent) * F.Size / RefSize;
+  (* the glyphs' area (with a margin for overhangs) *)
+  MinX := G[0].X;
+  MaxX := G[0].X;
+  MinY := G[0].Y;
+  MaxY := G[0].Y;
+  for I := 1 to High(G) do
+  begin
+    MinX := Min(MinX, G[I].X);
+    MaxX := Max(MaxX, G[I].X);
+    MinY := Min(MinY, G[I].Y);
+    MaxY := Max(MaxY, G[I].Y);
+  end;
+  X0 := Max(0, Floor(MinX - F.Size));
+  Y0 := Max(0, Floor(MinY - Asc - F.Size * 0.5));
+  X1 := Min(Cov.Width, Ceil(MaxX + F.Size * 2));
+  Y1 := Min(Cov.Height, Ceil(MaxY + LineH + F.Size * 0.5));
+  W := X1 - X0;
+  H := Y1 - Y0;
+  if (W <= 0) or (H <= 0) then Exit;
+  Bmp := FMX.Graphics.TBitmap.Create(W, H);
+  try
+    if Bmp.Canvas.BeginScene then
+    try
+      Bmp.Canvas.Clear(0);
+      SetupFont(Bmp.Canvas, F, F.Size);
+      Bmp.Canvas.Fill.Kind := TBrushKind.Solid;
+      Bmp.Canvas.Fill.Color := TAlphaColors.White;
+      for I := 0 to High(G) do
+        if (G[I].Ch <> '') and (G[I].Ch <> ' ') and (G[I].Ch <> #13) then
+          Bmp.Canvas.FillText(RectF(G[I].X - X0, G[I].Y - Asc - Y0, G[I].X - X0 + F.Size * 4,
+            G[I].Y - Asc - Y0 + LineH + 2), G[I].Ch, False, 1, [], TTextAlign.Leading,
+            TTextAlign.Leading);
+    finally
+      Bmp.Canvas.EndScene;
+    end;
+    if Bmp.Map(TMapAccess.Read, Data) then
+    try
+      for Y := 0 to H - 1 do
+        for X := 0 to W - 1 do
+        begin
+          A := Data.GetPixel(X, Y) shr 24;
+          if A = 0 then Continue;
+          P := Cov.PixelPtr(X0 + X, Y0 + Y);
+          if A > P^.A then P^.A := A;
+        end;
+    finally
+      Bmp.Unmap(Data);
+    end;
+  finally
+    Bmp.Free;
+  end;
+end;
+
+function FmxTextRasterizer: TFmxTextRasterizer;
+begin
+  if GRasterizer = nil then GRasterizer := TFmxTextRasterizer.Create;
+  Result := GRasterizer;
+end;
+
+procedure InstallTextRasterizer;
+begin
+  TextRasterizer := FmxTextRasterizer;
+end;
+
+initialization
+
+finalization
+  if TextRasterizer = GRasterizer then TextRasterizer := nil;
+  FreeAndNil(GRasterizer);
+end.

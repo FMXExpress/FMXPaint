@@ -68,6 +68,12 @@ type
     FOnViewMouseMove: TViewMoveEvent;
     FOnViewMouseUp: TViewMouseEvent;
     FOnZoomChanged: TNotifyEvent;
+    (* ---- hiperf ---- *)
+    FPartial: Boolean;       (* only FPartRect of FComp / FBmp is up to date *)
+    FPartRect: TIntRect;
+    FRefineFull: Boolean;    (* the next full composite is the whole image *)
+    FRefineTimer: TTimer;
+    (* ---- end hiperf ---- *)
     (* ---- rulers, guides, grid (guides workstream) ---- *)
     FRulerH, FRulerV: TBitmap;   (* cached ruler strips *)
     FRulerKey: string;
@@ -104,6 +110,12 @@ type
     procedure ClampScroll;
     procedure CompositeRect(const R: TIntRect);
     procedure EnsureBitmap;
+    (* ---- hiperf: large layered documents composited where seen first ---- *)
+    function VisibleDocRect: TIntRect;
+    function PartialFirst: Boolean;
+    procedure PartialCover;
+    procedure RefineTick(Sender: TObject);
+    (* ---- end hiperf ---- *)
     procedure RebuildAnts;
     procedure DrawAnts;
     procedure DrawGrid(const ViewR: TRectF);
@@ -355,12 +367,19 @@ begin
   FAntTimer.Interval := 160;
   FAntTimer.OnTimer := AntTick;
   FAntTimer.Enabled := False;
+  (* ---- hiperf ---- *)
+  FRefineTimer := TTimer.Create(Self);
+  FRefineTimer.Interval := 250;
+  FRefineTimer.OnTimer := RefineTick;
+  FRefineTimer.Enabled := False;
+  (* ---- end hiperf ---- *)
   Cursor := crCross;
 end;
 
 destructor TFPView.Destroy;
 begin
   FAntTimer.Enabled := False;
+  FRefineTimer.Enabled := False; (* hiperf *)
   FComp.Free;
   FDisp.Free; (* colour management *)
   FBmp.Free;
@@ -807,6 +826,102 @@ begin
   end;
 end;
 
+(* ---- hiperf ---- *)
+
+(* the document pixels the view shows, with a margin *)
+function TFPView.VisibleDocRect: TIntRect;
+var
+  VR: TRectF;
+  TL, BR: TPointF;
+begin
+  VR := ViewRect;
+  TL := ScreenToDoc(PointF(VR.Left, VR.Top));
+  BR := ScreenToDoc(PointF(VR.Right, VR.Bottom));
+  Result := IntRect(Floor(TL.X) - 32, Floor(TL.Y) - 32, Ceil(BR.X) + 33, Ceil(BR.Y) + 33);
+  Result := IntersectIntRect(Result, IntRect(0, 0, FDoc.Width, FDoc.Height));
+end;
+
+(* A full recomposite of a large layered document (16-bit, groups, masks,
+   adjustments) is done for the visible part first; the rest follows when
+   the view is idle (RefineTick). The pixels shown are the same as a full
+   composite gives. False: composite everything now. *)
+function TFPView.PartialFirst: Boolean;
+var
+  VisR: TIntRect;
+begin
+  Result := False;
+  if FRefineFull then Exit;
+  if not (FDoc.IsHiBit or FDoc.HasLayerStructure or FDoc.HasAdjustments) then Exit;
+  if Int64(FDoc.Width) * FDoc.Height < 4000000 then Exit;
+  VisR := VisibleDocRect;
+  if RectIsEmpty(VisR) then Exit;
+  if Int64(RectWidth(VisR)) * RectHeight(VisR) * 10 > Int64(FDoc.Width) * FDoc.Height * 6 then Exit;
+  if (FComp.Width <> FDoc.Width) or (FComp.Height <> FDoc.Height) then FComp.SetSize(FDoc.Width, FDoc.Height);
+  if (FBmp.Width <> FDoc.Width) or (FBmp.Height <> FDoc.Height) then FBmp.SetSize(FDoc.Width, FDoc.Height);
+  CompositeRect(VisR);
+  if Assigned(ViewDisplayHook) then
+  begin
+    if (FDisp = nil) or (FDisp.Width <> FComp.Width) or (FDisp.Height <> FComp.Height) then
+    begin
+      FreeAndNil(FDisp);
+      FDisp := TRaster.Create(FComp.Width, FComp.Height);
+    end;
+    if ViewDisplayHook(FDoc, FComp, FDisp, VisR) then RasterRectToBitmap(FDisp, FBmp, VisR)
+    else
+    begin
+      FreeAndNil(FDisp);
+      RasterRectToBitmap(FComp, FBmp, VisR);
+    end;
+  end
+  else
+    RasterRectToBitmap(FComp, FBmp, VisR);
+  FPartial := True;
+  FPartRect := VisR;
+  FNeedFull := False;
+  FDirty := IntRect(0, 0, 0, 0);
+  (* restarted on every change: the whole image once the view is idle *)
+  FRefineTimer.Enabled := False;
+  FRefineTimer.Enabled := True;
+  Result := True;
+end;
+
+(* scrolled or zoomed while partial: the newly visible part *)
+procedure TFPView.PartialCover;
+var
+  VisR, U: TIntRect;
+begin
+  VisR := VisibleDocRect;
+  if RectIsEmpty(VisR) then Exit;
+  U := IntersectIntRect(VisR, FPartRect);
+  if (U.Left = VisR.Left) and (U.Top = VisR.Top) and (U.Right = VisR.Right) and
+    (U.Bottom = VisR.Bottom) then Exit;
+  CompositeRect(VisR);
+  if Assigned(ViewDisplayHook) and (FDisp <> nil) and (FDisp.Width = FComp.Width) and
+    (FDisp.Height = FComp.Height) and ViewDisplayHook(FDoc, FComp, FDisp, VisR) then
+    RasterRectToBitmap(FDisp, FBmp, VisR)
+  else
+    RasterRectToBitmap(FComp, FBmp, VisR);
+  FPartRect := VisR;
+  FRefineTimer.Enabled := False;
+  FRefineTimer.Enabled := True;
+end;
+
+procedure TFPView.RefineTick(Sender: TObject);
+begin
+  FRefineTimer.Enabled := False;
+  if not FPartial or (FDoc = nil) then Exit;
+  if FToolOwnsMouse or FPanning then
+  begin
+    FRefineTimer.Enabled := True; (* not in the middle of a stroke *)
+    Exit;
+  end;
+  FNeedFull := True;
+  FRefineFull := True;
+  Repaint;
+end;
+
+(* ---- end hiperf ---- *)
+
 procedure TFPView.EnsureBitmap;
 var
   R: TIntRect;
@@ -814,8 +929,13 @@ begin
   if FDoc = nil then Exit;
   if (FComp.Width <> FDoc.Width) or (FComp.Height <> FDoc.Height) then
     FNeedFull := True;
+  if FNeedFull and PartialFirst then Exit; (* hiperf *)
+  if FPartial and not FNeedFull then PartialCover; (* hiperf *)
   if FNeedFull then
   begin
+    FPartial := False; (* hiperf *)
+    FRefineFull := False;
+    FRefineTimer.Enabled := False;
     FDoc.Composite(FComp, True);
     (* --- colour management --- *)
     if Assigned(ViewDisplayHook) then

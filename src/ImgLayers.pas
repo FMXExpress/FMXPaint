@@ -163,7 +163,9 @@ implementation
 uses
   ImgAdjust, ImgFile,
   ImgPsdLayers, (* Lab mixing *)
-  ImgLayersHi;  (* 16-bit documents *)
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix: Lab / CMYK working space *)
+  ImgLayersHi,  (* 16-bit documents *)
+  ImgLayerFx;   (* fxpsd: layer effects *)
 
 type
   TIntArr = array of Integer;
@@ -1070,7 +1072,8 @@ var
   R: TIntRect;
   X, Y, Cov: Integer;
   S, D: PPixel;
-  Special: Integer; (* 0 plain, 1 text gamma, 2 Lab *)
+  Special: Integer; (* 0 plain, 1 text gamma, 2 Lab, 3 working space *)
+  Ws: TWsBlender; (* labmix *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -1079,6 +1082,14 @@ begin
     if (Gamma > 0) and (Abs(Gamma - 1) > 0.001) then Special := 1
     else if C.Doc.LabBlend then Special := 2;
   end;
+  (* ---- labmix ---- the document's working space (ImgWorkSpace) *)
+  Ws := nil;
+  if Special = 0 then
+  begin
+    Ws := WsBlenderFor(C.Doc, Mode);
+    if Ws <> nil then Special := 3;
+  end;
+  (* ---- end labmix ---- *)
   R := IntersectIntRect(C.CR, IntRect(SrcL, SrcT, SrcL + Src.Width, SrcT + Src.Height));
   if RectIsEmpty(R) then Exit;
   for Y := R.Top to R.Bottom - 1 do
@@ -1095,6 +1106,7 @@ begin
           case Special of
             1: GammaMixPixel(D^, S^, Cov, Gamma);
             2: PsdLabMixPixel(D^, S^, Cov);
+            3: Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
             BlendPixelAt(D^, S^, Mode, Cov, X, Y);
           end;
@@ -1111,12 +1123,33 @@ var
   X, Y, K, Ab, At, A: Integer;
   B, P: PPixel;
   Mf, Wb, Wt: Double;
+  Ws: TWsBlender; (* labmix *)
 begin
   if (Opacity = 255) and (M = nil) then
   begin
     Buf.Assign(T);
     Exit;
   end;
+  (* ---- labmix ---- mixed in the document's working space *)
+  Ws := WsMixerFor(C.Doc);
+  if Ws <> nil then
+  begin
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      P := T.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if M = nil then K := Opacity
+        else K := (Opacity * M.ValueAt(X + C.CR.Left, Y + C.CR.Top) + 127) div 255;
+        Ws.Mix8(B^, P^, K / 255);
+        Inc(B);
+        Inc(P);
+      end;
+    end;
+    Exit;
+  end;
+  (* ---- end labmix ---- *)
   for Y := 0 to Buf.Height - 1 do
   begin
     B := Buf.PixelPtr(0, Y);
@@ -1162,6 +1195,26 @@ end;
 
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster); forward;
+
+(* ---- fxpsd ----
+   an object with layer effects: what goes below it onto Buf, its pixels with
+   fill opacity and the interior effects in them blended with its mode,
+   opacity and mask, then interior effects that go over the backdrop *)
+procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+var
+  FX: TLayerFxPass;
+begin
+  FX := LayerFxBegin8(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+  try
+    if FX.Styled <> nil then
+      BlendLayer(C, Buf, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
+    LayerFxEnd8(FX, Buf, C.CR);
+  finally
+    FX.Free;
+  end;
+end;
+(* ---- end fxpsd ---- *)
 
 (* the base's own colour and alpha, isolated, in a buffer *)
 function UnitLayer(const C: TCtx; S, K: Integer): TRaster;
@@ -1213,6 +1266,8 @@ var
   Mode: TBlendMode;
   NoClips: TIntArr;
   P, Q: PPixel;
+  FX: TLayerFxPass; (* fxpsd *)
+  GC: TCtx; (* fxpsd *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit; (* a hidden base hides its clipping group *)
@@ -1229,6 +1284,9 @@ begin
       AC.N := NClips;
       TAdjustmentObject(O).ApplyAdjustmentClipped(Buf, C.CR.Left, C.CR.Top, AdjClips, @AC);
     end
+    (* ---- labmix ---- in the document's working space *)
+    else if WsApplyAdjustment8(C.Doc, O, Buf, C.CR.Left, C.CR.Top) then
+    (* ---- end labmix ---- *)
     else
       O.ApplyAdjustment(Buf, C.CR.Left, C.CR.Top, Buf.BoundsRect);
     Exit;
@@ -1237,6 +1295,24 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- fxpsd ---- a group with effects: its composite, isolated *)
+      if LayerFxActive(O) then
+      begin
+        (* children past the area still give the effects their edge *)
+        GC := C;
+        GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+        T := NewBuf(GC);
+        try
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          Mode := O.BlendMode;
+          if Mode = bmPassThrough then Mode := bmNormal;
+          BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
+        finally
+          T.Free;
+        end;
+      end
+      else
+      (* ---- end fxpsd ---- *)
       if O.BlendMode = bmPassThrough then
       begin
         T := Buf.Clone;
@@ -1259,13 +1335,31 @@ begin
       end;
     end
     else
+    (* ---- fxpsd ---- *)
+    if LayerFxActive(O) then
+      BlendStyled(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O))
+    else
+    (* ---- end fxpsd ---- *)
       BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
     Exit;
   end;
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
   T := UnitLayer(C, S, K);
   Seed := nil;
+  FX := nil; (* fxpsd *)
   try
+    (* ---- fxpsd ---- "Blend clipped layers as group" off: the clips paint
+       onto the base with its interior effects in it *)
+    if LayerFxClipsOver(O) then
+    begin
+      Mode := O.BlendMode;
+      if Mode = bmPassThrough then Mode := bmNormal;
+      FX := LayerFxBegin8(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      T.Clear(clTransparentPx);
+      if FX.Styled <> nil then
+        T.CopyRect(FX.Styled, FX.Styled.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+    end;
+    (* ---- end fxpsd ---- *)
     Seed := T.Clone;
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its colour is what its contents
@@ -1320,10 +1414,21 @@ begin
     end;
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
+    (* ---- fxpsd ---- a base with effects: they go on the clipping group's
+       composite (Photoshop) *)
+    if FX <> nil then
+    begin
+      BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
+      LayerFxEnd8(FX, Buf, C.CR);
+    end
+    else if LayerFxActive(O) then BlendStyled(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, 0)
+    else
+    (* ---- end fxpsd ---- *)
     BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
   finally
     T.Free;
     Seed.Free;
+    FX.Free; (* fxpsd *)
   end;
 end;
 
@@ -1375,6 +1480,16 @@ begin
       Result := True;
       Exit;
     end;
+  (* ---- fxpsd ---- effects of a group or a clipping base are computed from
+     its composite: the composite must cover everything *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and LayerFxActive(Doc[I]) and
+      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped)) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  (* ---- end fxpsd ---- *)
 end;
 
 procedure DrawMaskView(Doc: TImgDocument; Dest: TRaster; const CR: TIntRect);

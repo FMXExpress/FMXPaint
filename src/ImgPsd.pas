@@ -63,6 +63,7 @@ const
   PsdDefaultTextGamma = 1.45;
   (* the image resource FMXPaint keeps its mixing options in *)
   PsdDocOptionsResource = 4800;
+  PsdCmykSpaceResource = 4801; (* labmix: 'FXPC' + the CMYK working space's ICC profile *)
 
 (* the text gamma that makes Doc's composite closest to Merged (a picture
    the size of the document, straight alpha) at the anti-aliased edges of
@@ -82,10 +83,24 @@ function PsdKeyToBlend(const Key: string): TBlendMode;
 function BlendToPsdKey(M: TBlendMode): string;
 function PsdKnownBlendKey(const Key: string): Boolean;
 
+(* ---- livetext ----
+   ImgPsdText installs these: after a file was read (type layers become
+   live text objects) and before one is written (their TySh blocks are
+   brought up to date) *)
+type
+  TPsdDocHook = procedure(Doc: TImgDocument);
+var
+  PsdTextAfterReadHook: TPsdDocHook = nil;
+  PsdTextBeforeWriteHook: TPsdDocHook = nil;
+(* ---- end livetext ---- *)
+
 implementation
 
 uses
-  ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
+  ImgSmartObj, (* smartadj *)
+  ImgLayerFx, ImgLayerFxPsd; (* fxpsd: layer effects *)
 
 type
   TIntArray = array of Integer;
@@ -122,7 +137,13 @@ type
     IsFill: Boolean;  (* solid colour / gradient / pattern / shape: pixels drawn by Photoshop *)
     AdjKey: string;
     AdjData: TBytes;
+    WsAdj: TBytes;    (* labmix: 'fxWS', the adjustment's working-space data *)
     Reasons: string;
+    (* ---- fxpsd ---- the effect blocks (PsdKeep format) and the fill
+       opacity they go with (255: none, or folded / kept) *)
+    FxBlocks: TBytes;
+    FxFill: Integer;
+    (* ---- end fxpsd ---- *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -575,6 +596,8 @@ begin
   FOpOfs := 0;
   FOpLen := -1;
   FOpSig := '8BIM';
+  Result.FxBlocks := nil; (* fxpsd *)
+  Result.FxFill := 255;   (* fxpsd *)
   Result.Top := I32(R);
   Result.Left := I32(R);
   Result.Bottom := I32(R);
@@ -716,12 +739,19 @@ begin
       Result.AdjKey := Key;
       Result.AdjData := Copy(R.D, R.P, BlkLen);
     end
+    (* ---- labmix ---- written by FMXPaint (ImgWorkSpaceAdj) *)
+    else if Key = 'fxWS' then
+    begin
+      Result.WsAdj := Copy(R.D, R.P, BlkLen);
+      Keep := False;
+    end
+    (* ---- end labmix ---- *)
     else if Key = 'TySh' then Result.Kind := PsdKindText
     else if (Key = 'SoLd') or (Key = 'PlLd') or (Key = 'SoLE') then
     begin
       Result.Kind := PsdKindSmart;
-      if PsdDescFind(R.D, R.P, BlkLen, 'filterFX', 'Objc') >= 0 then
-        PsdAddReason(Result.Reasons, 'smart filters');
+      (* smartadj: the smart filter reasons come from PsdSmartImport
+         (ImgSmartObj), which names the filter or draws them *)
     end
     else if (Key = 'SoCo') or (Key = 'GdFl') or (Key = 'PtFl') or (Key = 'vscg') then
     begin
@@ -734,6 +764,10 @@ begin
       if PsdDescBool(R.D, R.P, BlkLen, 'masterFXSwitch', True) and
         PsdDescAnyBoolTrue(R.D, R.P, BlkLen, 'enab') then HasEffects := True;
     end
+    (* ---- fxpsd ---- 'lfxs': an older spelling of 'lfx2' *)
+    else if (Key = 'lfxs') and PsdDescBool(R.D, R.P, BlkLen, 'masterFXSwitch', True) and
+      PsdDescAnyBoolTrue(R.D, R.P, BlkLen, 'enab') then HasEffects := True
+    (* ---- end fxpsd ---- *)
     else if Key = 'lrFX' then
     begin
       FxOfs := R.P;
@@ -754,6 +788,13 @@ begin
     else if (Key = 'artb') or (Key = 'artd') or (Key = 'abdd') then
       PsdAddReason(Result.Reasons, 'artboards')
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
+    (* ---- fxpsd ---- effect blocks go to the object's effects *)
+    if PsdFxIsFxKey(Key) then
+    begin
+      PsdKeepAdd(Result.FxBlocks, Sig, Key, R.D, R.P, BlkLen);
+      Keep := False;
+    end;
+    (* ---- end fxpsd ---- *)
     if Keep then PsdKeepAdd(Result.Keep, Sig, Key, R.D, R.P, BlkLen);
     R.P := BlkEnd;
   end;
@@ -761,13 +802,21 @@ begin
   (* old-style effects only *)
   if (FxLen > 0) and not HasEffects and (Result.Kind <> PsdKindFill) then
     if not PsdKeepHas(Result.Keep, 'lfx2') then HasEffects := FxLen > 8;
-  if HasEffects then PsdAddReason(Result.Reasons, 'layer effects');
+  (* fxpsd: effects are drawn (ImgLayerFx); what is drawn differently is
+     named when they are attached *)
   if FillOp < 255 then
   begin
     Special := (Result.Blend = 'idiv') or (Result.Blend = 'lbrn') or (Result.Blend = 'div ') or
       (Result.Blend = 'lddg') or (Result.Blend = 'lLit') or (Result.Blend = 'hMix') or
       (Result.Blend = 'diff') or (Result.Blend = 'vLit');
-    if HasEffects or Special or (Result.Section in [1, 2]) then PsdAddReason(Result.Reasons, 'fill opacity')
+    if Special or (Result.Section in [1, 2]) then PsdAddReason(Result.Reasons, 'fill opacity')
+    (* ---- fxpsd ---- with effects: fill opacity fades the pixels only *)
+    else if HasEffects then
+    begin
+      Result.FxFill := FillOp;
+      FOpLen := -1;
+    end
+    (* ---- end fxpsd ---- *)
     else
     begin
       (* without effects fill opacity is plain opacity *)
@@ -911,7 +960,9 @@ begin
     if PM < 0 then Exit;
     R := IntRect(L.RLeft, L.RTop, L.RRight, L.RBottom);
     Def := L.RDefault;
-    Fl := L.MFlags;
+    (* ---- fxpsd ---- the real mask's own flags say whether it is on *)
+    Fl := L.RFlags;
+    (* ---- end fxpsd ---- *)
   end;
   W := R.Right - R.Left;
   H := R.Bottom - R.Top;
@@ -1375,6 +1426,9 @@ end;
 function LoadPsdBytes(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
+  FileCmyk: Boolean;     (* labmix *)
+  FileCmykIcc: TBytes;   (* labmix *)
+  Flags: Integer;        (* labmix *)
   FileGamma: Single;
   Merged: TImgObject;
   FitG: Single;
@@ -1398,6 +1452,7 @@ var
   V, Added, D: Integer;
   Objs: array of TImgObject;
   Depths: TIntArray;
+  Pal8: TBytes; (* fxpsd *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1441,6 +1496,7 @@ var
   end;
 
 begin
+  PsdFxBeginLoad; (* fxpsd *)
   R.D := Data;
   R.P := 0;
   R.Lim := Length(Data);
@@ -1457,6 +1513,8 @@ begin
   SoftText := False;
   Merged := nil;
   FileLab := False;
+  FileCmyk := False; (* labmix *)
+  FileCmykIcc := nil; (* labmix *)
   FileGamma := 0;
   PsdLastUsedPreview := False;
   PsdLastModeNote := '';
@@ -1531,10 +1589,18 @@ begin
       (* written by FMXPaint: the document's mixing options *)
       if U8(Sub) >= 1 then
       begin
-        FileLab := (U8(Sub) and 1) <> 0;
+        Flags := U8(Sub);
+        FileLab := (Flags and 1) <> 0;
+        FileCmyk := (Flags and 2) <> 0; (* labmix: CMYK working space *)
         FileGamma := U16(Sub) / 100;
       end;
     end
+    else if (RId = 1037) or (RId = 1049) then
+      PsdFxResource(RId, Sub.D, Sub.P, RSize) (* fxpsd: global light *)
+    (* ---- labmix ---- the CMYK working space's profile *)
+    else if (RId = PsdCmykSpaceResource) and (RSize > 4 + 128) and (Key4(Sub) = 'FXPC') then
+      FileCmykIcc := Copy(Sub.D, Sub.P, RSize - 4)
+    (* ---- end labmix ---- *)
     else if (RId = 1039) and (RSize > 128) then
       Icc := Copy(Sub.D, Sub.P, RSize)
     else if (RId = 1057) and (RSize >= 5) then
@@ -1625,6 +1691,7 @@ begin
   Doc := TImgDocument.Create(W, H, clTransparentPx);
   try
     if DPI > 0 then Doc.DPI := DPI;
+    PsdFxApplyGlobal(Doc); (* fxpsd *)
     PsdLastModeNote := ModeNote(Mode, Length(Icc) > 0);
     Added := 0;
     Reasons := '';
@@ -1669,8 +1736,16 @@ begin
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
-          if Mode <> 3 then
-            PsdAddReason(Reasons, 'adjustment layers work in the file''s own colour mode');
+          (* ---- labmix ---- CMYK / Lab files: the file's own per-channel
+             data, applied in its colour space (ImgWorkSpaceAdj) *)
+          if (Mode = 4) or (Mode = 9) then
+            Why := WsKeepPsdAdjustment(Obj, Mode, Layers[I].AdjKey, Layers[I].AdjData)
+          else
+            Why := 'adjustment layers work in the file''s own colour mode';
+          (* ---- end labmix ---- *)
+          if (Mode <> 3) and (Why <> '') then
+            PsdAddReason(Reasons, Why);
+          if Length(Layers[I].WsAdj) > 0 then Obj.WsAdjust := Layers[I].WsAdj; (* labmix *)
           if (Obj is TAdjustmentObject) and not PsdAdjustmentMatchesPhotoshop(TAdjustmentObject(Obj).Params) then
             PsdAddReason(Reasons, AdjustKindNames[TAdjustmentObject(Obj).Kind] + ' is computed differently');
         end
@@ -1680,13 +1755,12 @@ begin
           Obj := LayerToObject(Layers[I], NOut = 3, I);
           if Obj.PsdKind = 0 then Obj.PsdKind := Layers[I].Kind;
         end;
-        if (Mode <> 3) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
+        (* ---- labmix ---- CMYK and Lab files composite in their own space
+           (Doc.CmykBlend / LabBlend, ImgWorkSpace), grey values blend as
+           RGB does; the other modes (duotone, multichannel...) do not *)
+        if not (Mode in [1, 3, 4, 9]) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
           PsdAddReason(Reasons, 'blend modes work in the file''s own colour mode');
-        (* even Normal: Photoshop mixes semi-transparent pixels in CMYK, the
-           image here is mixed after conversion to RGB (a Lab file mixes in
-           Lab here too: Doc.LabBlend) *)
-        if (Mode = 4) and (I > 0) and HasSoftEdges(Obj.Raster) then
-          PsdAddReason(Reasons, 'semi-transparent pixels mix in the file''s own colour mode, not RGB');
+        (* ---- end labmix ---- *)
         (* text layers: Photoshop's colour setting "Blend Text Colors Using
            Gamma" (Doc.TextGamma, set below) *)
         if Obj.PsdKind = PsdKindText then
@@ -1708,6 +1782,28 @@ begin
             Delete(Why, 1, Pos(#10, Why));
           end;
         end;
+        (* ---- fxpsd ---- layer effects *)
+        if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
+          if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
+            Layers[I].Keep, not Layers[I].IsFill, Reasons) then
+          begin
+            (* unreadable: kept as they are, drawn as before *)
+            PsdAddReason(Reasons, 'layer effects');
+            K := 0;
+            while PsdKeepBlock(Layers[I].FxBlocks, K, Sig, Key, J, BlkLen) do
+            begin
+              Inc(K);
+              PsdKeepAdd(Layers[I].Keep, Sig, Key, Layers[I].FxBlocks, J, BlkLen);
+            end;
+            if Layers[I].FxFill < 255 then
+            begin
+              PsdAddReason(Reasons, 'fill opacity');
+              SetLength(Pal8, 4);
+              Pal8[0] := Layers[I].FxFill; Pal8[1] := 0; Pal8[2] := 0; Pal8[3] := 0;
+              PsdKeepAdd(Layers[I].Keep, '8BIM', 'iOpa', Pal8, 0, 4);
+            end;
+          end;
+        (* ---- end fxpsd ---- *)
         Obj.PsdKeep := Layers[I].Keep;
         PsdKeepSeal(Obj);
         (* planes are no longer needed *)
@@ -1730,6 +1826,9 @@ begin
       Doc.ExtractObjectAt(0).Free;
       Doc.NormalizeDepths;
       Doc.PsdGlobalKeep := GlobalKeep;
+      (* ---- smartadj: smart objects keep their source and filters ---- *)
+      PsdSmartImport(Doc, Reasons);
+      (* ---- end smartadj ---- *)
     end;
     PsdLastReasons := Reasons;
     if MergedShort then
@@ -1744,6 +1843,10 @@ begin
     begin
       (* a Lab file: Normal pixels mix in Lab, as in Photoshop *)
       Doc.LabBlend := (Mode = 9) or FileLab;
+      (* ---- labmix ---- a CMYK file: blending and mixing in CMYK *)
+      if (Mode = 4) and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, Icc)
+      else if FileCmyk and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, FileCmykIcc);
+      (* ---- end labmix ---- *)
       (* text gamma: the setting's value is not in the file; the one that
          matches the file's flattened image (the Photoshop that saved it),
          else the default *)
@@ -1807,6 +1910,9 @@ begin
       Doc.BitDepth := 16;
       Doc.SyncHi;
     end;
+    (* ---- livetext ---- *)
+    if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
+    (* ---- end livetext ---- *)
     Doc.ActiveIndex := Doc.Count - 1;
     Doc.Modified := False;
     FreeAndNil(Merged);
@@ -2127,6 +2233,7 @@ var
   DPIFixed: Cardinal;
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
+  FxRes, FxB: TBytes; (* fxpsd *)
   Flat16: TRaster16;
   Q: TPixel16;
   MaskPlane, AdjData: TBytes;
@@ -2134,12 +2241,17 @@ var
   MaskDef, MaskFlags, Flags: Byte;
   AdjKey: string;
   Lim: Integer;
+  CmykRes: Boolean; (* labmix *)
+  ResLen: Integer;  (* labmix *)
 begin
   if NeedsBaking(Doc) then
   begin
     SavePsdBaked(Doc, S, Big); (* Filter-type adjustment layers *)
     Exit;
   end;
+  (* ---- livetext ---- *)
+  if Assigned(PsdTextBeforeWriteHook) then PsdTextBeforeWriteHook(Doc);
+  (* ---- end livetext ---- *)
   Use16 := HiDocIs16(Doc) and not PsdSave8;
   if Use16 then Doc.SyncHi;
   Doc.SyncLayerMasks;
@@ -2159,8 +2271,15 @@ begin
   W16(S, 3);
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info; FMXPaint's mixing options *)
-  DocOpts := Doc.LabBlend or (Abs(Doc.TextGamma - 1) > 0.001);
-  if DocOpts then W32(S, 28 + 20) else W32(S, 28);
+  DocOpts := Doc.LabBlend or Doc.CmykBlend or (Abs(Doc.TextGamma - 1) > 0.001); (* labmix: CmykBlend *)
+  FxRes := PsdFxResources(Doc); (* fxpsd: global light *)
+  (* ---- labmix ---- *)
+  CmykRes := Doc.CmykBlend and (Length(Doc.CmykBlendIcc) > 0);
+  if DocOpts then ResLen := 28 + 20 else ResLen := 28;
+  if CmykRes then ResLen := ResLen + 12 + 4 + Length(Doc.CmykBlendIcc) + (Length(Doc.CmykBlendIcc) and 1);
+  ResLen := ResLen + Length(FxRes); (* fxpsd *)
+  W32(S, ResLen);
+  (* ---- end labmix ---- *)
   WKey(S, '8BIM');
   W16(S, $03ED);
   W16(S, 0); (* empty name, padded *)
@@ -2179,9 +2298,22 @@ begin
     W32(S, 8);
     WKey(S, 'FXPD');
     W8(S, 1);
-    W8(S, Ord(Doc.LabBlend));
+    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1)); (* labmix: 2 = CMYK working space *)
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
+  WBuf(S, FxRes); (* fxpsd *)
+  (* ---- labmix ---- the CMYK working space's profile *)
+  if CmykRes then
+  begin
+    WKey(S, '8BIM');
+    W16(S, PsdCmykSpaceResource);
+    W16(S, 0);
+    W32(S, 4 + Length(Doc.CmykBlendIcc));
+    WKey(S, 'FXPC');
+    S.WriteBuffer(Doc.CmykBlendIcc[0], Length(Doc.CmykBlendIcc));
+    if Odd(Length(Doc.CmykBlendIcc)) then W8(S, 0);
+  end;
+  (* ---- end labmix ---- *)
 
   LI := TMemoryStream.Create;
   Extra := TMemoryStream.Create;
@@ -2349,8 +2481,30 @@ begin
         OwnAdj := not KeptAdjustmentValid(A);
         if OwnAdj and PsdWriteAdjustment(A.Params, AdjKey, AdjData) then
           WriteBlock(Extra, AdjKey, AdjData, Big);
+        (* ---- labmix ---- the working-space data (private block) *)
+        if Length(A.WsAdjust) > 0 then WriteBlock(Extra, 'fxWS', A.WsAdjust, Big);
+        (* ---- end labmix ---- *)
       end;
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
+      (* ---- fxpsd ---- layer effects, fill opacity *)
+      if not Recs[I].Divider then
+      begin
+        FxB := PsdFxBlocks(Doc, O);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+      end;
+      (* ---- end fxpsd ---- *)
+      (* ---- smartadj: an edited or new smart object (ImgSmartObj) ---- *)
+      if (O is TSmartObject) and not KeepOk then
+      begin
+        AdjData := SmartPsdLayerBlock(TSmartObject(O));
+        if Length(AdjData) > 0 then WriteBlock(Extra, 'SoLd', AdjData, Big);
+      end;
+      (* ---- end smartadj ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;
@@ -2370,8 +2524,35 @@ begin
       WKey(Body, AdjKey);
       WLen(Body, N, Big and PsdIsBigKey(AdjKey));
       if N > 0 then Body.WriteBuffer(Doc.PsdGlobalKeep[X], N);
+      (* ---- livetext: readers round the block's length up to 4, so pad by
+         the length, not by the position (which shifts when a layer's
+         size changes, e.g. an edited text layer) ---- *)
+      for C := 1 to (4 - N mod 4) mod 4 do W8(Body, 0);
+      (* ---- end livetext ---- *)
+    end;
+    (* ---- smartadj: embedded files of edited or new smart objects ---- *)
+    if SmartPsdGlobalBlock(Doc, AdjKey, AdjData) then
+    begin
+      WKey(Body, '8BIM');
+      WKey(Body, AdjKey);
+      WLen(Body, Length(AdjData), Big and PsdIsBigKey(AdjKey));
+      WBuf(Body, AdjData);
       while Body.Size mod 4 <> 0 do W8(Body, 0);
     end;
+    (* ---- end smartadj ---- *)
+    (* ---- fxpsd ---- patterns the effects use that the file did not hold *)
+    FxB := PsdFxGlobalBlocks(Doc);
+    K := 0;
+    while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+    begin
+      Inc(K);
+      WKey(Body, Name);
+      WKey(Body, AdjKey);
+      WLen(Body, N, Big and PsdIsBigKey(AdjKey));
+      if N > 0 then Body.WriteBuffer(FxB[X], N);
+      for C := 1 to (4 - N mod 4) mod 4 do W8(Body, 0); (* padded by the length, as livetext *)
+    end;
+    (* ---- end fxpsd ---- *)
     WLen(S, Body.Size, Big);
     S.CopyFrom(Body, 0);
   finally

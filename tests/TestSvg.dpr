@@ -154,6 +154,41 @@ begin
   Baseline := SizePx * 0.8;
 end;
 
+(* ---- svgplus ---- *)
+(* as the FxBlock font of TestSvg_corpus.py: 0.5 em glyphs, 0.28 em spaces *)
+function FakeBlockText(const Text, Family: string; SizePx: Double; Bold, Italic: Boolean;
+  out Baseline: Double): TRaster;
+var
+  I: Integer;
+  Em: Double;
+begin
+  Em := 0;
+  for I := 1 to Length(Text) do
+    if Text[I] = ' ' then Em := Em + 0.28 else Em := Em + 0.5;
+  Result := TRaster.Create(Max(1, Round(Em * SizePx)), Round(SizePx));
+  Result.Clear(MakePixel(0, 0, 0, 255));
+  Baseline := SizePx * 0.8;
+end;
+
+(* the same with 4 px of padding on each side, as GDI+ measuring adds *)
+function PaddedText(const Text, Family: string; SizePx: Double; Bold, Italic: Boolean;
+  out Baseline: Double): TRaster;
+var
+  Inner: TRaster;
+  Y: Integer;
+begin
+  Inner := FakeBlockText(Text, Family, SizePx, Bold, Italic, Baseline);
+  try
+    Result := TRaster.Create(Inner.Width + 8, Inner.Height);
+    Result.Clear(MakePixel(0, 0, 0, 0));
+    for Y := 0 to Inner.Height - 1 do
+      Move(Inner.PixelPtr(0, Y)^, Result.PixelPtr(4, Y)^, Inner.Width * SizeOf(TPixel));
+  finally
+    Inner.Free;
+  end;
+end;
+(* ---- end svgplus ---- *)
+
 (* colour composited over white, plus alpha *)
 procedure Compare(A, B: TRaster; out Psnr: Double; out MaxErr: Integer; out MeanErr: Double);
 var
@@ -313,6 +348,200 @@ begin
   SvgTextRenderer := nil;
 end;
 
+
+(* ---- svgplus: exact checks of patterns, markers, textPath and filters ---- *)
+
+function Px(R: TRaster; X, Y: Integer): TPixel;
+begin
+  Result := R.PixelPtr(X, Y)^;
+end;
+
+function Near(P: TPixel; R, G, B, A, Tol: Integer): Boolean;
+begin
+  Result := (Abs(P.R - R) <= Tol) and (Abs(P.G - G) <= Tol) and (Abs(P.B - B) <= Tol) and (Abs(P.A - A) <= Tol);
+end;
+
+procedure TestSvgPlus;
+var
+  R: TRaster;
+  I: Integer;
+  Sum: Int64;
+begin
+  WriteLn('-- patterns, markers, textPath, filters');
+  SvgTextRenderer := FakeBlockText;
+  (* textPath: FakeText glyphs are 10 x 20 px boxes, baseline 16 px down *)
+  R := RenderSvg(SvgStr('<path id="p" d="M10,50 L190,50"/><text font-size="20" fill="red">' +
+    '<textPath href="#p">AB</textPath></text>', 200, 100), 200, 100);
+  try
+    Check(Near(Px(R, 12, 36), 255, 0, 0, 255, 0) and Near(Px(R, 28, 52), 255, 0, 0, 255, 0),
+      'textPath glyphs on a straight path');
+    Check((Px(R, 32, 40).A = 0) and (Px(R, 15, 32).A = 0) and (Px(R, 15, 56).A = 0) and (Px(R, 8, 40).A = 0),
+      'textPath glyph extent');
+  finally
+    R.Free;
+  end;
+  SvgTextRenderer := PaddedText;
+  R := RenderSvg(SvgStr('<path id="p" d="M10,50 L190,50"/><text font-size="20" fill="red">' +
+    '<textPath href="#p">A B</textPath></text>', 200, 100), 200, 100);
+  try
+    (* advances 10 + 5.6 + 10: the padding must not widen them *)
+    Check((Px(R, 12, 40).A = 255) and (Px(R, 19, 40).A = 255) and (Px(R, 21, 40).A = 0) and
+      (Px(R, 25, 40).A = 0) and (Px(R, 26, 40).A = 255) and (Px(R, 35, 40).A = 255) and (Px(R, 37, 40).A = 0),
+      'textPath advances ignore renderer padding');
+  finally
+    R.Free;
+  end;
+  SvgTextRenderer := FakeBlockText;
+  R := RenderSvg(SvgStr('<path id="p" d="M10,50 L190,50"/><text font-size="20" text-anchor="middle">' +
+    '<textPath href="#p" startOffset="50%">ABCD</textPath></text>', 200, 100), 200, 100);
+  try
+    (* 4 glyphs = 40 px centred on 100 (x = 10 + 90) *)
+    Check((Px(R, 81, 40).A = 255) and (Px(R, 118, 40).A = 255) and (Px(R, 78, 40).A = 0) and
+      (Px(R, 122, 40).A = 0), 'textPath startOffset % with text-anchor middle');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<text font-size="20"><textPath path="M50,10 L50,190">AB</textPath></text>', 100, 200), 100, 200);
+  try
+    (* tangent pointing down: the glyph tops face +x *)
+    Check((Px(R, 60, 20).A = 255) and (Px(R, 47, 20).A = 255) and (Px(R, 40, 20).A = 0) and
+      (Px(R, 68, 20).A = 0) and (Px(R, 60, 28).A = 255) and (Px(R, 60, 32).A = 0),
+      'textPath path attribute, glyphs rotated along the tangent');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<path id="p" d="M10,50 L40,50"/><text font-size="20">' +
+    '<textPath href="#p">ABCD</textPath></text>', 100, 100), 100, 100);
+  try
+    Check((Px(R, 35, 40).A = 255) and (Px(R, 45, 40).A = 0), 'glyph past the path end is dropped');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<path id="p" d="M10,50 L190,50"/><text font-size="20">' +
+    '<textPath href="#p" side="right">AB</textPath></text>', 200, 100), 200, 100);
+  try
+    (* reversed path: glyphs from x = 190 leftwards, upside down (below the line) *)
+    Check((Px(R, 185, 60).A = 255) and (Px(R, 172, 60).A = 255) and (Px(R, 185, 40).A = 0) and
+      (Px(R, 12, 40).A = 0), 'textPath side=right');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<clipPath id="c"><text font-size="20"><textPath path="M0,30 L100,30">AB</textPath></text></clipPath>' +
+    '<rect width="100" height="60" fill="blue" clip-path="url(#c)"/>', 100, 60), 100, 60);
+  try
+    Check((Px(R, 5, 25).A = 255) and (Px(R, 25, 25).A = 0), 'textPath inside clipPath');
+  finally
+    R.Free;
+  end;
+  (* markers: a 4x4 square at every vertex, user units, not rotated *)
+  R := RenderSvg(SvgStr('<marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2" markerUnits="userSpaceOnUse">' +
+    '<rect width="4" height="4" fill="lime"/></marker>' +
+    '<polyline points="10,10 50,10 50,50" fill="none" stroke="black" stroke-width="0.5" style="marker:url(#m)"/>', 60, 60), 60, 60);
+  try
+    Check(Near(Px(R, 9, 8), 0, 255, 0, 255, 0) and Near(Px(R, 51, 11), 0, 255, 0, 255, 0) and
+      Near(Px(R, 48, 51), 0, 255, 0, 255, 0), 'markers at start, mid and end');
+    Check(Px(R, 30, 30).A = 0, 'nothing between vertices');
+  finally
+    R.Free;
+  end;
+  (* orient auto: a marker extending to +x of its origin follows the tangent (down) *)
+  R := RenderSvg(SvgStr('<marker id="m" markerWidth="10" markerHeight="2" refX="0" refY="1" orient="auto" markerUnits="userSpaceOnUse">' +
+    '<rect width="10" height="2" fill="red"/></marker>' +
+    '<line x1="30" y1="5" x2="30" y2="30" stroke="black" stroke-width="0.1" marker-end="url(#m)"/>', 60, 60), 60, 60);
+  try
+    Check((Px(R, 30, 35).R > 200) and (Px(R, 30, 35).A = 255) and (Px(R, 36, 30).A = 0), 'orient auto rotates');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<marker id="m" markerWidth="10" markerHeight="2" refX="0" refY="1" orient="auto-start-reverse" markerUnits="userSpaceOnUse">' +
+    '<rect width="10" height="2" fill="red"/></marker>' +
+    '<line x1="20" y1="30" x2="50" y2="30" stroke="none" marker-start="url(#m)"/>', 60, 60), 60, 60);
+  try
+    Check((Px(R, 15, 30).A = 255) and (Px(R, 25, 30).A = 0), 'auto-start-reverse flips the start marker');
+  finally
+    R.Free;
+  end;
+  (* patterns: 10x10 tiles, left half red *)
+  R := RenderSvg(SvgStr('<pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">' +
+    '<rect width="5" height="10" fill="#f00"/></pattern><rect width="40" height="20" fill="url(#p)"/>', 40, 20), 40, 20);
+  try
+    Check(Near(Px(R, 2, 5), 255, 0, 0, 255, 0) and Near(Px(R, 32, 15), 255, 0, 0, 255, 0) and
+      (Px(R, 7, 5).A = 0) and (Px(R, 37, 15).A = 0), 'pattern tiles repeat exactly');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<pattern id="p" width="0" height="10"><rect width="5" height="10"/></pattern>' +
+    '<rect width="20" height="20" fill="url(#p) #00f"/>', 20, 20), 20, 20);
+  try
+    Check(Near(Px(R, 10, 10), 0, 0, 255, 255, 0), 'pattern without a size: fallback colour');
+  finally
+    R.Free;
+  end;
+  (* filters *)
+  R := RenderSvg(SvgStr('<filter id="f" filterUnits="userSpaceOnUse" x="10" y="10" width="20" height="20">' +
+    '<feFlood flood-color="#336699"/></filter><rect width="5" height="5" filter="url(#f)"/>', 40, 40), 40, 40);
+  try
+    Check(Near(Px(R, 10, 10), $33, $66, $99, 255, 1) and Near(Px(R, 29, 29), $33, $66, $99, 255, 1) and
+      (Px(R, 9, 10).A = 0) and (Px(R, 30, 30).A = 0) and (Px(R, 2, 2).A = 0),
+      'feFlood fills the filter region (linearRGB round trip)');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<filter id="f" x="-1" y="-1" width="3" height="3"><feOffset dx="7" dy="-3"/></filter>' +
+    '<rect x="20" y="20" width="10" height="10" fill="lime" filter="url(#f)"/>', 60, 60), 60, 60);
+  try
+    Check(Near(Px(R, 27, 17), 0, 255, 0, 255, 0) and Near(Px(R, 36, 26), 0, 255, 0, 255, 0) and
+      (Px(R, 26, 17).A = 0) and (Px(R, 37, 26).A = 0) and (Px(R, 30, 26).A = 255) and (Px(R, 30, 27).A = 0),
+      'feOffset moves by whole pixels');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<filter id="f" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="3"/></filter>' +
+    '<rect x="40" y="40" width="20" height="20" filter="url(#f)"/>', 100, 100), 100, 100);
+  try
+    Sum := 0;
+    for I := 0 to 100 * 100 - 1 do Sum := Sum + R.Data[I].A;
+    Check(Abs(Sum / 255 - 400) < 8, Format('blur keeps the coverage (%.1f)', [Sum / 255]));
+    Check((Px(R, 50, 50).A > 200) and (Px(R, 40, 50).A > 100) and (Px(R, 40, 50).A < 160) and (Px(R, 33, 50).A < 20),
+      'blur profile');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<filter id="f" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 0 1 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 1 0"/></filter>' +
+    '<rect width="20" height="20" fill="#c08040" filter="url(#f)"/>', 20, 20), 20, 20);
+  try
+    Check(Near(Px(R, 10, 10), $40, $80, $C0, 255, 1), 'feColorMatrix swaps channels (sRGB)');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feFlood flood-color="#808080" result="a"/>' +
+    '<feComposite in="SourceGraphic" in2="a" operator="arithmetic" k2="1" k3="1"/></filter>' +
+    '<rect width="20" height="20" fill="#404040" filter="url(#f)"/>', 20, 20), 20, 20);
+  try
+    Check(Near(Px(R, 10, 10), $C0, $C0, $C0, 255, 1), 'feComposite arithmetic adds');
+  finally
+    R.Free;
+  end;
+  (* the property comes from the filter element, not the filtered element *)
+  R := RenderSvg(SvgStr('<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="#808080" result="a"/>' +
+    '<feComposite in="SourceGraphic" in2="a" operator="arithmetic" k2="1" k3="1"/></filter>' +
+    '<rect width="20" height="20" fill="#404040" filter="url(#f)" color-interpolation-filters="sRGB"/>', 20, 20), 20, 20);
+  try
+    Check(Near(Px(R, 10, 10), 141, 141, 141, 255, 1), 'feComposite arithmetic in linearRGB');
+  finally
+    R.Free;
+  end;
+  R := RenderSvg(SvgStr('<rect width="20" height="20" fill="#0f0" filter="url(#nothing)"/>' +
+    '<filter id="e"/><rect x="20" width="20" height="20" fill="#0f0" filter="url(#e)"/>', 40, 20), 40, 20);
+  try
+    Check(Near(Px(R, 10, 10), 0, 255, 0, 255, 0), 'missing filter: drawn unfiltered');
+    Check(Px(R, 30, 10).A = 0, 'empty filter: nothing drawn');
+  finally
+    R.Free;
+  end;
+  SvgTextRenderer := nil;
+end;
+
 procedure TestCorpus;
 var
   L: TStringList;
@@ -325,6 +554,8 @@ var
   Ms: Int64;
 begin
   WriteLn('-- corpus');
+  (* text cases use a block font that matches FakeText *)
+  SvgTextRenderer := FakeBlockText;
   if not HavePython then
   begin
     WriteLn('   python3 not found: corpus skipped');
@@ -369,13 +600,14 @@ begin
         Compare(Ours, Ref, P, MaxE, Mean);
         P2 := 0;
         MaxE2 := 0;
+        Mean2 := 0;
         if FileExists(Base + '.rsvg.png') then
         begin
           Ref2 := LoadPngFile(Base + '.rsvg.png');
           Compare(Ours, Ref2, P2, MaxE2, Mean2);
         end;
-        WriteLn(Format('   %-26s resvg PSNR %5.1f dB max %3d mean %5.2f | rsvg %5.1f dB max %3d | %d ms',
-          [Name, P, MaxE, Mean, P2, MaxE2, Ms]));
+        WriteLn(Format('   %-26s resvg PSNR %5.1f dB max %3d mean %5.2f | rsvg %5.1f dB max %3d mean %5.2f | %d ms',
+          [Name, P, MaxE, Mean, P2, MaxE2, Mean2, Ms]));
         (* the reference renderers have gaps of their own (the resvg-py build
            used here has no rebeccapurple and drops absolute units), so a file
            passes when it matches either reference *)
@@ -696,6 +928,7 @@ begin
   try
     TestBasics;
     TestText;
+    TestSvgPlus;
     TestCorpus;
     TestRegistry;
     TestExport;

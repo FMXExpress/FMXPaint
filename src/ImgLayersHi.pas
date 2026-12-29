@@ -27,6 +27,16 @@ unit ImgLayersHi;
   result to 8 bits); ImgHiBit.HiComposite and TImgDocument.Flatten use it
   through ImgCore.HiLayerCompositeProc.
 
+  Speed (hiperf): the loops run row by row (source rows checked against
+  the proxy in one pass, mask rows, coverage tables, opaque Normal pixels
+  copied); isolated groups and clipping groups are composited only inside
+  the bounds of their layers; the lookup tables of Levels, Curves,
+  Exposure, Posterize and Color Balance layers are built once and kept
+  between calls; and when every adjustment is pointwise the rectangle is
+  split into row bands run through ImgHiPar.HiRunBands (threads when the
+  application installed a runner). None of this changes a result: the
+  bands and bounds only skip pixels that are transparent or not asked for.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -48,17 +58,34 @@ procedure HiLayersCompositeHi(Doc: TImgDocument; Dest: TRasterHi);
 (* the units Doc[First..Last] at Depth, isolated on transparency, inside R *)
 function HiRenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster16;
 
+(* ---- hiperf ---- *)
+var
+  (* False (tests): every unit is drawn over the whole rectangle *)
+  HiLayersBounds: Boolean = True;
+(* forgets the adjustment tables kept between renders *)
+procedure HiLayersFlushCaches;
+(* ---- end hiperf ---- *)
+
 implementation
 
 uses
-  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar,
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
+  ImgAdjustMore, (* smartadj *)
+  ImgLayerFx; (* fxpsd: layer effects *)
 
 type
   TIntArr = array of Integer;
+  TPx16Arr = array of TPixel16;
+  TByteArr = array of Byte;
+  TIntRow = array of Integer;
 
   TCtx = record
     Doc: TImgDocument;
     CR: TIntRect;
+    (* ---- hiperf ---- *)
+    Bounded: Boolean;           (* groups / clipping may work inside their bounds *)
+    (* ---- end hiperf ---- *)
   end;
   PCtx = ^TCtx;
 
@@ -68,6 +95,9 @@ type
     P8: TRaster;
     L, T, W, H: Integer;
   end;
+
+var
+  GT8: array[0..65535] of Byte;   (* hiperf: To8 *)
 
 procedure RenderLevel(const C: TCtx; First, Last, Depth: Integer; Buf: TRaster16); forward;
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
@@ -97,24 +127,87 @@ begin
   Result.H := B.Height;
 end;
 
-(* pixel X, Y of the source (source coordinates) *)
-function SrcPx(const S: TSrc; X, Y: Integer): TPixel16;
+(* source row: N pixels from source (SX, SY) into Row *)
+procedure SrcRow(const S: TSrc; SX, SY, N: Integer; var Row: TPx16Arr);
 var
-  P: TPixel;
+  I: Integer;
+  H: PPixel16;
+  P: PPixel;
 begin
+  if Length(Row) < N then SetLength(Row, N);
   if S.P8 = nil then
   begin
-    Result := S.Hi.PixelPtr(X, Y)^;
+    if N > 0 then Move(S.Hi.PixelPtr(SX, SY)^, Row[0], N * SizeOf(TPixel16));
     Exit;
   end;
-  P := S.P8.PixelPtr(X, Y)^;
-  if S.Hi <> nil then
+  P := S.P8.PixelPtr(SX, SY);
+  if S.Hi = nil then
   begin
-    Result := S.Hi.PixelPtr(X, Y)^;
-    if (To8(Result.R) = P.R) and (To8(Result.G) = P.G) and (To8(Result.B) = P.B) and
-      (To8(Result.A) = P.A) then Exit;
+    for I := 0 to N - 1 do
+    begin
+      Row[I].B := P^.B * 257;
+      Row[I].G := P^.G * 257;
+      Row[I].R := P^.R * 257;
+      Row[I].A := P^.A * 257;
+      Inc(P);
+    end;
+    Exit;
   end;
-  Result := Px8To16(P);
+  H := S.Hi.PixelPtr(SX, SY);
+  for I := 0 to N - 1 do
+  begin
+    if (GT8[H^.R] = P^.R) and (GT8[H^.G] = P^.G) and (GT8[H^.B] = P^.B) and (GT8[H^.A] = P^.A) then
+      Row[I] := H^
+    else
+    begin
+      Row[I].B := P^.B * 257;
+      Row[I].G := P^.G * 257;
+      Row[I].R := P^.R * 257;
+      Row[I].A := P^.A * 257;
+    end;
+    Inc(H);
+    Inc(P);
+  end;
+end;
+
+(* mask values of N pixels from document (X0, Y) of a mask raster at
+   L, T (Def outside it), as TLayerMask.ValueAt / TAdjustmentObject.MaskAt *)
+procedure MaskRow(MR: TRaster; L, T: Integer; Def: Byte; X0, Y, N: Integer; var Row: TByteArr);
+var
+  I, MX, MY, A, B: Integer;
+  P: PPixel;
+begin
+  if Length(Row) < N then SetLength(Row, N);
+  MY := Y - T;
+  if (MY < 0) or (MY >= MR.Height) then
+  begin
+    if N > 0 then FillChar(Row[0], N, Def);
+    Exit;
+  end;
+  MX := X0 - L;
+  A := 0;
+  if MX < 0 then A := Min(N, -MX);
+  B := Max(A, Min(N, MR.Width - MX));
+  if A > 0 then FillChar(Row[0], A, Def);
+  if B < N then FillChar(Row[B], N - B, Def);
+  if B > A then
+  begin
+    P := MR.PixelPtr(MX + A, MY);
+    for I := A to B - 1 do
+    begin
+      Row[I] := (((P^.R * 77 + P^.G * 150 + P^.B * 29) shr 8) * P^.A + 127) div 255;
+      Inc(P);
+    end;
+  end;
+end;
+
+(* Cov16(Opacity, 0..255) *)
+procedure CovTable(Opacity: Integer; var T: TIntRow);
+var
+  M: Integer;
+begin
+  SetLength(T, 256);
+  for M := 0 to 255 do T[M] := (Opacity * M * 65535 + 32512) div 65025;
 end;
 
 (* ---------- pixel mixing ---------- *)
@@ -150,13 +243,14 @@ begin
 end;
 
 procedure MixAt(const C: TCtx; var D: TPixel16; const S: TPixel16; Mode: TBlendMode;
-  Cov, X, Y, Special: Integer; Gamma: Single);
+  Cov, X, Y, Special: Integer; Gamma: Single; Ws: TWsBlender = nil);
 var
   P: TPixel16;
 begin
   case Special of
     1: GammaMix16(D, S, Cov, Gamma);
     2: PsdLabMix16(D.R, D.G, D.B, D.A, S.R, S.G, S.B, S.A, Cov);
+    3: Ws.Blend16(D.R, D.G, D.B, D.A, S.R, S.G, S.B, S.A, Mode, Cov); (* labmix *)
   else
     if Mode = bmDissolve then
     begin
@@ -189,9 +283,14 @@ procedure BlendLayer(const C: TCtx; Buf: TRaster16; const Src: TSrc; Mode: TBlen
   Opacity: Byte; M: TLayerMask; Gamma: Single = 0);
 var
   R: TIntRect;
-  X, Y, Cov, Special: Integer;
-  S: TPixel16;
+  X, Y, N, Cov, Special, Op: Integer;
+  S: PPixel16;
   D: PPixel16;
+  Row: TPx16Arr;
+  MV: TByteArr;
+  CT: TIntRow;
+  Plain: Boolean;
+  Ws: TWsBlender; (* labmix *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -200,21 +299,47 @@ begin
     if (Gamma > 0) and (Abs(Gamma - 1) > 0.001) then Special := 1
     else if C.Doc.LabBlend then Special := 2;
   end;
+  (* ---- labmix ---- the document's working space (ImgWorkSpace) *)
+  Ws := nil;
+  if Special = 0 then
+  begin
+    Ws := WsBlenderFor(C.Doc, Mode);
+    if Ws <> nil then Special := 3;
+  end;
+  (* ---- end labmix ---- *)
   R := IntersectIntRect(C.CR, IntRect(Src.L, Src.T, Src.L + Src.W, Src.T + Src.H));
   if RectIsEmpty(R) then Exit;
+  N := RectWidth(R);
+  Op := Opacity * 257;
+  if M <> nil then CovTable(Opacity, CT);
+  (* an opaque source pixel at full coverage replaces the backdrop *)
+  Plain := (Special = 0) and ((Mode = bmNormal) or (Mode = bmPassThrough));
+  Row := nil;
+  MV := nil;
   for Y := R.Top to R.Bottom - 1 do
   begin
     D := Buf.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top);
-    for X := R.Left to R.Right - 1 do
+    if Src.P8 = nil then S := Src.Hi.PixelPtr(R.Left - Src.L, Y - Src.T)
+    else
     begin
-      S := SrcPx(Src, X - Src.L, Y - Src.T);
-      if S.A <> 0 then
+      SrcRow(Src, R.Left - Src.L, Y - Src.T, N, Row);
+      S := @Row[0];
+    end;
+    if M <> nil then MaskRow(M.Raster, M.Left, M.Top, M.DefaultColor, R.Left, Y, N, MV);
+    for X := 0 to N - 1 do
+    begin
+      if S^.A <> 0 then
       begin
-        if M = nil then Cov := Opacity * 257
-        else Cov := Cov16(Opacity, M.ValueAt(X, Y));
-        if Cov > 0 then MixAt(C, D^, S, Mode, Cov, X, Y, Special, Gamma);
+        if M = nil then Cov := Op
+        else Cov := CT[MV[X]];
+        if Cov > 0 then
+        begin
+          if Plain and (Cov = 65535) and (S^.A = 65535) then D^ := S^
+          else MixAt(C, D^, S^, Mode, Cov, R.Left + X, Y, Special, Gamma, Ws);
+        end;
       end;
       Inc(D);
+      Inc(S);
     end;
   end;
 end;
@@ -225,20 +350,46 @@ var
   X, Y, K: Integer;
   B, P: PPixel16;
   Mf, Wb, Wt: Double;
+  MV: TByteArr;
+  CT: TIntRow;
+  Ws: TWsBlender; (* labmix *)
 begin
   if (Opacity = 255) and (M = nil) then
   begin
     Buf.Assign(T);
     Exit;
   end;
+  MV := nil;
+  if M <> nil then CovTable(Opacity, CT);
+  (* ---- labmix ---- mixed in the document's working space *)
+  Ws := WsMixerFor(C.Doc);
+  if Ws <> nil then
+  begin
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      P := T.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if M = nil then K := Opacity * 257
+        else K := Cov16(Opacity, M.ValueAt(X + C.CR.Left, Y + C.CR.Top));
+        Ws.Mix16(B^.R, B^.G, B^.B, B^.A, P^.R, P^.G, P^.B, P^.A, K / 65535);
+        Inc(B);
+        Inc(P);
+      end;
+    end;
+    Exit;
+  end;
+  (* ---- end labmix ---- *)
   for Y := 0 to Buf.Height - 1 do
   begin
     B := Buf.PixelPtr(0, Y);
     P := T.PixelPtr(0, Y);
+    if M <> nil then MaskRow(M.Raster, M.Left, M.Top, M.DefaultColor, C.CR.Left, Y + C.CR.Top, Buf.Width, MV);
     for X := 0 to Buf.Width - 1 do
     begin
       if M = nil then K := Opacity * 257
-      else K := Cov16(Opacity, M.ValueAt(X + C.CR.Left, Y + C.CR.Top));
+      else K := CT[MV[X]];
       if K = 65535 then B^ := P^
       else if K > 0 then
       begin
@@ -270,7 +421,8 @@ var
   O: TImgObject;
   Src: TSrc;
   R: TIntRect;
-  X, Y: Integer;
+  Y: Integer;
+  Row: TPx16Arr;
 begin
   O := C.Doc[K];
   Result := NewBuf(C);
@@ -280,37 +432,26 @@ begin
   begin
     Src := ObjSrc(O);
     R := IntersectIntRect(C.CR, IntRect(Src.L, Src.T, Src.L + Src.W, Src.T + Src.H));
+    if RectIsEmpty(R) then Exit;
+    Row := nil;
     for Y := R.Top to R.Bottom - 1 do
-      for X := R.Left to R.Right - 1 do
-        Result.PixelPtr(X - C.CR.Left, Y - C.CR.Top)^ := SrcPx(Src, X - Src.L, Y - Src.T);
+    begin
+      SrcRow(Src, R.Left - Src.L, Y - Src.T, RectWidth(R), Row);
+      Move(Row[0], Result.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top)^, RectWidth(R) * SizeOf(TPixel16));
+    end;
   end;
 end;
 
 (* ---------- adjustment layers at 16 bits ---------- *)
 
-procedure LutAll(R: TRaster16; const L: THiLut);
+procedure PosterizeLut(Levels: Integer; var L: THiLut);
 var
-  T: THiLuts;
-  I: Integer;
-begin
-  T.R := L;
-  T.G := L;
-  T.B := L;
-  SetLength(T.A, 65536);
-  for I := 0 to 65535 do T.A[I] := I;
-  HiApplyLuts(R, nil, 0, 0, T);
-end;
-
-procedure KernelPosterize(R: TRaster16; Levels: Integer);
-var
-  L: THiLut;
   I, N: Integer;
 begin
   (* Photoshop at 16 bits: Levels equal bands of 65536 values *)
   N := EnsureRange(Levels, 2, 255);
   SetLength(L, 65536);
   for I := 0 to 65535 do L[I] := Round(Min(N - 1, (Int64(I) * N) div 65536) * 65535 / (N - 1));
-  LutAll(R, L);
 end;
 
 procedure KernelThreshold(R: TRaster16; T: Integer);
@@ -334,9 +475,8 @@ begin
   end;
 end;
 
-procedure KernelExposure(R: TRaster16; const P: TAdjustParams);
+procedure ExposureLut(const P: TAdjustParams; var L: THiLut);
 var
-  L: THiLut;
   I: Integer;
   V, M, G: Double;
 begin
@@ -349,18 +489,14 @@ begin
     if V <= 0 then L[I] := 0
     else L[I] := ClampD65535(65535 * Power(Power(V, 1 / 2.2), 1 / G));
   end;
-  LutAll(R, L);
 end;
 
-procedure KernelBalance(R: TRaster16; const P: TAdjustParams);
+procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
 var
   L: array[0..2] of THiLut;
-  I, C, Rg, N: Integer;
+  I, C, Rg: Integer;
   X, S: Double;
   W: array[0..2] of Double;
-  Q: PPixel16;
-  T: TPixel16;
-  L0, L1: Integer;
 begin
   for C := 0 to 2 do SetLength(L[C], 65536);
   for I := 0 to 65535 do
@@ -376,15 +512,27 @@ begin
       L[C][I] := ClampD65535(I + 1.28 * S * 257);
     end;
   end;
+  LR := L[0];
+  LG := L[1];
+  LB := L[2];
+end;
+
+procedure KernelBalance(R: TRaster16; const P: TAdjustParams; const L: THiLuts);
+var
+  I, N: Integer;
+  Q: PPixel16;
+  T: TPixel16;
+  L0, L1: Integer;
+begin
   N := R.Width * R.Height;
   if N = 0 then Exit;
   Q := R.PixelPtr(0, 0);
   for I := 0 to N - 1 do
   begin
     T := Q^;
-    T.R := L[0][Q^.R];
-    T.G := L[1][Q^.G];
-    T.B := L[2][Q^.B];
+    T.R := L.R[Q^.R];
+    T.G := L.G[Q^.G];
+    T.B := L.B[Q^.B];
     if P.BalancePreserveLum then
     begin
       L0 := Luminance16(Q^);
@@ -509,28 +657,202 @@ begin
   end;
 end;
 
-procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
+function HasLutKind(K: TAdjustKind): Boolean;
+begin
+  Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize];
+end;
+
+(* the tables of a Levels, Curves, Exposure, Color Balance or Posterize
+   layer (Exposure and Posterize: the same table in R, G, B) *)
+procedure BuildAdjustLuts(const P: TAdjustParams; out L: THiLuts);
 var
-  P: TAdjustParams;
-  L: THiLuts;
   I: Integer;
 begin
-  P := A.Params;
   case P.Kind of
     akLevels, akCurves:
       begin
         if P.Kind = akLevels then HiLevelsSetToLuts(P.Levels, L)
         else HiCurveSetToLuts(P.Curves, L);
-        SetLength(L.A, 65536);
-        for I := 0 to 65535 do L.A[I] := I;
-        HiApplyLuts(R, nil, 0, 0, L);
       end;
-    akExposure: KernelExposure(R, P);
-    akColorBalance: KernelBalance(R, P);
+    akExposure:
+      begin
+        ExposureLut(P, L.R);
+        L.G := L.R;
+        L.B := L.R;
+      end;
+    akPosterize:
+      begin
+        PosterizeLut(P.PosterizeLevels, L.R);
+        L.G := L.R;
+        L.B := L.R;
+      end;
+    akColorBalance: BalanceLuts(P, L.R, L.G, L.B);
+  end;
+  SetLength(L.A, 65536);
+  for I := 0 to 65535 do L.A[I] := I;
+end;
+
+(* a key for the tables of P: equal keys, equal tables *)
+function LutKey(const P: TAdjustParams): string;
+var
+  C: TToneChannel;
+  I: Integer;
+  B: AnsiString;
+
+  procedure Add(const V; N: Integer);
+  var
+    K: Integer;
+  begin
+    K := Length(B);
+    SetLength(B, K + N);
+    Move(V, B[K + 1], N);
+  end;
+
+begin
+  B := '';
+  I := Ord(P.Kind);
+  Add(I, SizeOf(I));
+  case P.Kind of
+    akLevels:
+      for C := Low(TToneChannel) to High(TToneChannel) do
+      begin
+        Add(P.Levels[C].InBlack, SizeOf(Integer));
+        Add(P.Levels[C].InWhite, SizeOf(Integer));
+        Add(P.Levels[C].Gamma, SizeOf(Single));
+        Add(P.Levels[C].OutBlack, SizeOf(Integer));
+        Add(P.Levels[C].OutWhite, SizeOf(Integer));
+      end;
+    akCurves:
+      for C := Low(TToneChannel) to High(TToneChannel) do
+      begin
+        I := Length(P.Curves.Points[C]);
+        Add(I, SizeOf(I));
+        for I := 0 to High(P.Curves.Points[C]) do
+        begin
+          Add(P.Curves.Points[C][I].X, SizeOf(Integer));
+          Add(P.Curves.Points[C][I].Y, SizeOf(Integer));
+        end;
+      end;
+    akExposure:
+      begin
+        Add(P.Exposure, SizeOf(Single));
+        Add(P.ExpOffset, SizeOf(Single));
+        Add(P.ExpGamma, SizeOf(Single));
+      end;
+    akPosterize: Add(P.PosterizeLevels, SizeOf(Integer));
+    akColorBalance: Add(P.Balance, SizeOf(P.Balance));
+  end;
+  Result := string(B);
+end;
+
+const
+  LutCacheSize = 16;
+
+var
+  (* tables kept between renders (most recently built first) *)
+  GLutKeys: array[0..LutCacheSize - 1] of string;
+  GLuts: array[0..LutCacheSize - 1] of THiLuts;
+  GLutLock: TMultiReadExclusiveWriteSynchronizer;
+
+procedure CachedLuts(const P: TAdjustParams; out L: THiLuts);
+var
+  Key: string;
+  I, J: Integer;
+begin
+  Key := LutKey(P);
+  GLutLock.BeginRead;
+  try
+    for I := 0 to LutCacheSize - 1 do
+      if (GLutKeys[I] <> '') and (GLutKeys[I] = Key) then
+      begin
+        L := GLuts[I];
+        Exit;
+      end;
+  finally
+    GLutLock.EndRead;
+  end;
+  BuildAdjustLuts(P, L);
+  GLutLock.BeginWrite;
+  try
+    for J := LutCacheSize - 1 downto 1 do
+    begin
+      GLutKeys[J] := GLutKeys[J - 1];
+      GLuts[J] := GLuts[J - 1];
+    end;
+    GLutKeys[0] := Key;
+    GLuts[0] := L;
+  finally
+    GLutLock.EndWrite;
+  end;
+end;
+
+procedure HiLayersFlushCaches;
+var
+  I: Integer;
+begin
+  GLutLock.BeginWrite;
+  try
+    for I := 0 to LutCacheSize - 1 do
+    begin
+      GLutKeys[I] := '';
+      GLuts[I].R := nil;
+      GLuts[I].G := nil;
+      GLuts[I].B := nil;
+      GLuts[I].A := nil;
+    end;
+  finally
+    GLutLock.EndWrite;
+  end;
+end;
+
+(* the tables of every visible table-driven adjustment, built before the
+   bands start so that they find them *)
+procedure PrepareLuts(Doc: TImgDocument);
+var
+  I: Integer;
+  O: TImgObject;
+  L: THiLuts;
+begin
+  for I := 0 to Doc.Count - 1 do
+  begin
+    O := Doc[I];
+    if O.Visible and (O is TAdjustmentObject) and (O.Opacity > 0) and
+      HasLutKind(TAdjustmentObject(O).Kind) then
+      CachedLuts(TAdjustmentObject(O).Params, L);
+  end;
+end;
+
+procedure KernelLuts(R: TRaster16; const P: TAdjustParams);
+var
+  L: THiLuts;
+begin
+  CachedLuts(P, L);
+  if P.Kind = akColorBalance then KernelBalance(R, P, L)
+  else HiApplyLuts(R, nil, 0, 0, L);
+end;
+
+procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
+var
+  P: TAdjustParams;
+  MK: TMoreKind; (* smartadj *)
+begin
+  P := A.Params;
+  (* ---- smartadj: Black & White, Selective Color, Vibrance, Color Lookup ---- *)
+  if AdjustMoreKindOf(P.Kind, MK) then
+  begin
+    MoreApply16(MK, P.More, R);
+    Exit;
+  end;
+  (* ---- end smartadj ---- *)
+  case P.Kind of
+    (* hiperf: the tables come from CachedLuts *)
+    akLevels, akCurves: KernelLuts(R, P);
+    akExposure: KernelLuts(R, P);
+    akColorBalance: KernelLuts(R, P);
     akGradientMap: KernelGradientMap(R, P);
     akChannelMixer: KernelMixer(R, P);
     akPhotoFilter: KernelPhotoFilter(R, P);
-    akPosterize: KernelPosterize(R, P.PosterizeLevels);
+    akPosterize: KernelLuts(R, P);
     akBrightContrast: KernelFilter(R, 'Brightness/Contrast', [P.Brightness, P.Contrast], P.FilterColor);
     akHueSat: KernelFilter(R, 'Hue/Saturation/Lightness', [P.Hue, P.Saturation, P.Lightness], P.FilterColor);
     akInvert: KernelFilter(R, 'Invert', [0], P.FilterColor);
@@ -538,11 +860,6 @@ begin
     akFilter: KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
       P.FilterColor);
   end;
-end;
-
-function AdjMaskAt(A: TAdjustmentObject; DocX, DocY: Integer): Integer; inline;
-begin
-  Result := A.MaskAt(DocX, DocY);
 end;
 
 (* Buf (covers C.CR) := Buf mixed with the adjusted Adj (same size) by the
@@ -554,18 +871,24 @@ var
   Res, Bo, Bs: TPixel16;
   Normal: Boolean;
   Mode: TBlendMode;
+  MV: TByteArr;
+  CT: TIntRow;
 begin
   Op := A.Opacity;
   if Op = 0 then Exit;
   Mode := A.BlendMode;
   Normal := (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough);
+  CovTable(Op, CT);
+  MV := nil;
   for Y := 0 to Buf.Height - 1 do
   begin
     D := Buf.PixelPtr(0, Y);
     S := Adj.PixelPtr(0, Y);
+    (* hiperf: the mask row at once (TAdjustmentObject.MaskAt) *)
+    MaskRow(A.Raster, A.Left, A.Top, 255, C.CR.Left, Y + C.CR.Top, Buf.Width, MV);
     for X := 0 to Buf.Width - 1 do
     begin
-      Cv := Cov16(Op, AdjMaskAt(A, X + C.CR.Left, Y + C.CR.Top));
+      Cv := CT[MV[X]];
       if Cv > 0 then
       begin
         Res := S^;
@@ -610,6 +933,9 @@ var
   NoClips: TIntArr;
 begin
   if A.Opacity = 0 then Exit;
+  (* ---- labmix ---- in the document's working space *)
+  if (NClips = 0) and WsApplyAdjustment16(C.Doc, A, Buf, C.CR.Left, C.CR.Top) then Exit;
+  (* ---- end labmix ---- *)
   T := Buf.Clone;
   try
     AdjustKernel(A, T);
@@ -641,6 +967,44 @@ end;
 
 (* ---------- units ---------- *)
 
+(* ---- fxpsd ---- an object with layer effects (see ImgLayers) *)
+procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster16; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+var
+  FX: TLayerFxPass;
+begin
+  FX := LayerFxBegin16(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+  try
+    if FX.Styled16 <> nil then
+      BlendLayer(C, Buf, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
+    LayerFxEnd16(FX, Buf, C.CR);
+  finally
+    FX.Free;
+  end;
+end;
+
+procedure BlendStyledObj(const C: TCtx; O: TImgObject; Buf: TRaster16);
+var
+  Src: TSrc;
+  T: TRaster16;
+  I: Integer;
+begin
+  Src := ObjSrc(O);
+  if Src.Hi <> nil then
+    BlendStyled(C, O, Buf, Src.Hi, Src.L, Src.T, O.BlendMode, ObjGamma(C, O))
+  else
+  begin
+    T := TRaster16.Create(Src.W, Src.H);
+    try
+      for I := 0 to Src.W * Src.H - 1 do T.Data[I] := Px8To16(O.Raster.Data[I]);
+      BlendStyled(C, O, Buf, T, Src.L, Src.T, O.BlendMode, ObjGamma(C, O));
+    finally
+      T.Free;
+    end;
+  end;
+end;
+(* ---- end fxpsd ---- *)
+
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster16);
 var
@@ -651,6 +1015,8 @@ var
   Mode: TBlendMode;
   NoClips: TIntArr;
   P, Q, B: PPixel16;
+  FX: TLayerFxPass; (* fxpsd *)
+  GC: TCtx; (* fxpsd *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit;
@@ -664,6 +1030,23 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- fxpsd ---- *)
+      if LayerFxActive(O) then
+      begin
+        GC := C;
+        GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+        T := NewBuf(GC);
+        try
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          Mode := O.BlendMode;
+          if Mode = bmPassThrough then Mode := bmNormal;
+          BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
+        finally
+          T.Free;
+        end;
+      end
+      else
+      (* ---- end fxpsd ---- *)
       if O.BlendMode = bmPassThrough then
       begin
         T := Buf.Clone;
@@ -686,13 +1069,29 @@ begin
       end;
     end
     else
+    (* ---- fxpsd ---- *)
+    if LayerFxActive(O) then BlendStyledObj(C, O, Buf)
+    else
+    (* ---- end fxpsd ---- *)
       BlendLayer(C, Buf, ObjSrc(O), O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
     Exit;
   end;
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
   T := UnitLayer(C, S, K);
   Seed := nil;
+  FX := nil; (* fxpsd *)
   try
+    (* ---- fxpsd ---- see ImgLayers *)
+    if LayerFxClipsOver(O) then
+    begin
+      Mode := O.BlendMode;
+      if Mode = bmPassThrough then Mode := bmNormal;
+      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
+      if FX.Styled16 <> nil then
+        T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+    end;
+    (* ---- end fxpsd ---- *)
     Seed := T.Clone;
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its composite over the backdrop,
@@ -745,12 +1144,140 @@ begin
     end;
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
+    (* ---- fxpsd ---- see ImgLayers *)
+    if FX <> nil then
+    begin
+      BlendLayer(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), Mode, O.Opacity, MaskOn(O), ObjGamma(C, O));
+      LayerFxEnd16(FX, Buf, C.CR);
+    end
+    else if LayerFxActive(O) then BlendStyled(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, ObjGamma(C, O))
+    else
+    (* ---- end fxpsd ---- *)
     BlendLayer(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), Mode, O.Opacity, MaskOn(O), ObjGamma(C, O));
   finally
     T.Free;
     Seed.Free;
+    FX.Free; (* fxpsd *)
   end;
 end;
+
+(* ---- hiperf: units drawn inside the bounds of their pixels ---- *)
+
+(* the union of the visible layers (not groups, not adjustments) of
+   Doc[First..Last] *)
+function LayerBounds(Doc: TImgDocument; First, Last: Integer): TIntRect;
+var
+  I: Integer;
+  O: TImgObject;
+begin
+  Result := IntRect(0, 0, 0, 0);
+  for I := First to Last do
+  begin
+    O := Doc[I];
+    if O.Visible and not O.IsGroup and not O.IsAdjustment and (O.Raster.Width > 0) and
+      (O.Raster.Height > 0) then
+    begin
+      if RectIsEmpty(Result) then Result := O.DocRect
+      else Result := UnionIntRect(Result, O.DocRect);
+    end;
+  end;
+end;
+
+function HasAdjustIn(Doc: TImgDocument; First, Last: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := First to Last do
+    if Doc[I].Visible and Doc[I].IsAdjustment and not Doc[I].IsGroup then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+(* ---- fxpsd ---- True when an object of Doc[First..Last] has effects
+   (they reach past the pixels of their layer) *)
+function FxIn(Doc: TImgDocument; First, Last: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := First to Last do
+    if Doc[I].Visible and LayerFxActive(Doc[I]) then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+(* ---- end fxpsd ---- *)
+
+(* True when everything the unit changes in Buf lies inside UB: a
+   clipping group (inside its base), an isolated group, a Pass Through
+   group without adjustments (inside its layers) *)
+function UnitBounds(const C: TCtx; S, K, NClips: Integer; out UB: TIntRect): Boolean;
+var
+  O: TImgObject;
+begin
+  Result := False;
+  UB := C.CR;
+  if not C.Bounded or not HiLayersBounds then Exit;
+  O := C.Doc[K];
+  if O.IsAdjustment and not O.IsGroup then Exit;
+  if FxIn(C.Doc, S, K) then Exit; (* fxpsd: effects reach past the layers *)
+  if not O.IsGroup then
+  begin
+    if NClips = 0 then Exit; (* BlendLayer keeps to the layer already *)
+    UB := O.DocRect;
+  end
+  else
+  begin
+    if (NClips = 0) and (O.BlendMode = bmPassThrough) and HasAdjustIn(C.Doc, S, K - 1) then Exit;
+    UB := LayerBounds(C.Doc, S, K - 1);
+  end;
+  UB := IntersectIntRect(UB, C.CR);
+  Result := True;
+end;
+
+procedure DrawUnitIn(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster16);
+var
+  UB: TIntRect;
+  C2: TCtx;
+  Sub: TRaster16;
+  Y, W: Integer;
+begin
+  if not C.Doc[K].Visible then Exit;
+  if not UnitBounds(C, S, K, NClips, UB) then
+  begin
+    DrawUnit(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  if RectIsEmpty(UB) then Exit;
+  if (UB.Left = C.CR.Left) and (UB.Top = C.CR.Top) and (UB.Right = C.CR.Right) and
+    (UB.Bottom = C.CR.Bottom) then
+  begin
+    DrawUnit(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  C2 := C;
+  C2.CR := UB;
+  W := RectWidth(UB);
+  Sub := TRaster16.Create(W, RectHeight(UB));
+  try
+    for Y := 0 to Sub.Height - 1 do
+      Move(Buf.PixelPtr(UB.Left - C.CR.Left, UB.Top - C.CR.Top + Y)^, Sub.PixelPtr(0, Y)^,
+        W * SizeOf(TPixel16));
+    DrawUnit(C2, S, K, ClipS, ClipK, NClips, Sub);
+    for Y := 0 to Sub.Height - 1 do
+      Move(Sub.PixelPtr(0, Y)^, Buf.PixelPtr(UB.Left - C.CR.Left, UB.Top - C.CR.Top + Y)^,
+        W * SizeOf(TPixel16));
+  finally
+    Sub.Free;
+  end;
+end;
+
+(* ---- end hiperf ---- *)
 
 function UnitTopFrom(Doc: TImgDocument; I, Last, Depth: Integer): Integer;
 begin
@@ -782,7 +1309,7 @@ begin
       Inc(N);
       J := K2 + 1;
     end;
-    DrawUnit(C, I, K, ClipS, ClipK, N, Buf);
+    DrawUnitIn(C, I, K, ClipS, ClipK, N, Buf); (* hiperf *)
     I := J;
   end;
 end;
@@ -799,51 +1326,113 @@ begin
       Result := True;
       Exit;
     end;
+  (* ---- fxpsd ---- see ImgLayers *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and LayerFxActive(Doc[I]) and
+      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped)) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  (* ---- end fxpsd ---- *)
 end;
 
 (* ---------- entry points ---------- *)
 
-procedure HiLayersRender(Doc: TImgDocument; Dest: TRaster16; const CR: TIntRect);
+(* ---- hiperf: row bands ---- *)
+type
+  TBandJob = record
+    C: TCtx;                  (* the whole rectangle *)
+    Bands: Integer;
+    Dest16: TRaster16;        (* covers C.CR, or nil *)
+    Dest8: TRaster;           (* document size, or nil *)
+  end;
+  PBandJob = ^TBandJob;
+
+procedure RenderBand(Ctx: Pointer; Band: Integer);
 var
+  J: PBandJob;
   C: TCtx;
+  H, Y0, Y1, X, Y: Integer;
+  Buf: TRaster16;
+  S: PPixel16;
+  D: PPixel;
 begin
-  C.Doc := Doc;
-  C.CR := CR;
+  J := PBandJob(Ctx);
+  C := J^.C;
+  H := RectHeight(J^.C.CR);
+  Y0 := J^.C.CR.Top + (Int64(H) * Band) div J^.Bands;
+  Y1 := J^.C.CR.Top + (Int64(H) * (Band + 1)) div J^.Bands;
+  if Y1 <= Y0 then Exit;
+  C.CR.Top := Y0;
+  C.CR.Bottom := Y1;
+  if (J^.Dest16 <> nil) and (J^.Bands = 1) then Buf := J^.Dest16
+  else Buf := TRaster16.Create(RectWidth(C.CR), Y1 - Y0);
+  try
+    RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
+    if J^.Dest8 <> nil then
+      for Y := 0 to Buf.Height - 1 do
+      begin
+        S := Buf.PixelPtr(0, Y);
+        D := J^.Dest8.PixelPtr(C.CR.Left, Y0 + Y);
+        for X := 0 to Buf.Width - 1 do
+        begin
+          D^.B := GT8[S^.B];
+          D^.G := GT8[S^.G];
+          D^.R := GT8[S^.R];
+          D^.A := GT8[S^.A];
+          Inc(S);
+          Inc(D);
+        end;
+      end
+    else if Buf <> J^.Dest16 then
+      Move(Buf.PixelPtr(0, 0)^, J^.Dest16.PixelPtr(0, Y0 - J^.C.CR.Top)^,
+        Int64(Buf.Width) * Buf.Height * SizeOf(TPixel16));
+  finally
+    if Buf <> J^.Dest16 then Buf.Free;
+  end;
+end;
+
+(* the composite inside CR into Dest16 (covers CR) or Dest8 (document size) *)
+procedure RenderBands(Doc: TImgDocument; const CR: TIntRect; Dest16: TRaster16; Dest8: TRaster);
+var
+  J: TBandJob;
+begin
+  J.C.Doc := Doc;
+  J.C.CR := CR;
+  J.C.Bounded := not NeedsWholeImage(Doc);
+  J.Dest16 := Dest16;
+  J.Dest8 := Dest8;
+  Doc.SyncLayerMasks;
+  PrepareLuts(Doc);
+  (* a filter adjustment (blur, ...) needs its whole input: one band *)
+  if J.C.Bounded then J.Bands := HiBandCount(RectHeight(CR), Int64(RectWidth(CR)) * RectHeight(CR))
+  else J.Bands := 1;
+  (* ---- fxpsd ---- an object's effects are drawn once for the whole
+     rectangle (they keep a render cache on the object): one band *)
+  if FxIn(Doc, 0, Doc.Count - 1) then J.Bands := 1;
+  (* ---- end fxpsd ---- *)
+  HiRunBands(RenderBand, @J, J.Bands);
+end;
+
+(* ---- end hiperf ---- *)
+
+procedure HiLayersRender(Doc: TImgDocument; Dest: TRaster16; const CR: TIntRect);
+begin
   Dest.SetSize(RectWidth(CR), RectHeight(CR));
   if RectIsEmpty(CR) then Exit;
-  Doc.SyncLayerMasks;
-  RenderLevel(C, 0, Doc.Count - 1, 0, Dest);
+  RenderBands(Doc, CR, Dest, nil);
 end;
 
 procedure HiLayersCompositeTo8(Doc: TImgDocument; Dest: TRaster; const CR: TIntRect);
 var
   R: TIntRect;
-  T: TRaster16;
-  X, Y: Integer;
-  S: PPixel16;
-  D: PPixel;
 begin
   R := IntersectIntRect(CR, IntRect(0, 0, Doc.Width, Doc.Height));
   if NeedsWholeImage(Doc) then R := IntRect(0, 0, Doc.Width, Doc.Height);
   if RectIsEmpty(R) then Exit;
   if (Dest.Width <> Doc.Width) or (Dest.Height <> Doc.Height) then Dest.SetSize(Doc.Width, Doc.Height);
-  T := TRaster16.Create(0, 0);
-  try
-    HiLayersRender(Doc, T, R);
-    for Y := 0 to T.Height - 1 do
-    begin
-      S := T.PixelPtr(0, Y);
-      D := Dest.PixelPtr(R.Left, R.Top + Y);
-      for X := 0 to T.Width - 1 do
-      begin
-        D^ := Px16To8(S^);
-        Inc(S);
-        Inc(D);
-      end;
-    end;
-  finally
-    T.Free;
-  end;
+  RenderBands(Doc, R, nil, Dest);
 end;
 
 procedure HiLayersCompositeHi(Doc: TImgDocument; Dest: TRasterHi);
@@ -857,11 +1446,24 @@ var
 begin
   C.Doc := Doc;
   C.CR := R;
+  C.Bounded := not NeedsWholeImage(Doc); (* hiperf *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
 end;
 
+procedure InitHiperf;
+var
+  I: Integer;
+begin
+  for I := 0 to 65535 do GT8[I] := (2 * I + 257) div 514;
+  GLutLock := TMultiReadExclusiveWriteSynchronizer.Create;
+end;
+
 initialization
+  InitHiperf; (* hiperf *)
   HiLayerCompositeProc := HiLayersCompositeHi;
+
+finalization
+  FreeAndNil(GLutLock); (* hiperf *)
 
 end.

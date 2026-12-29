@@ -22,7 +22,9 @@ The engine (`src/`) has no UI dependencies and builds with both
   (Ctrl+Shift+G).
 - **Layer masks**: reveal / hide all or from the selection, paint on the
   mask, disable (Shift-click), view alone (Alt-click), link, apply, delete.
-- **Clipping masks**: Object > Create Clipping Mask (Ctrl+Alt+G).
+- **Clipping masks**: Object > Create Clipping Mask (Ctrl+Alt+G), or
+  Alt-click the line between two rows. Ctrl- and Shift-click select several
+  rows to group them at once.
 - **Blend modes**: the full Photoshop set in Photoshop's order (Normal,
   Dissolve, Darken, Multiply, Colour Burn, Linear Burn, Darker Colour,
   Lighten, Screen, Colour Dodge, Linear Dodge, Lighter Colour, Overlay,
@@ -31,17 +33,28 @@ The engine (`src/`) has no UI dependencies and builds with both
   Luminosity), at 8 and 16 bits.
 - **Adjustment layers** (non-destructive): Levels, Curves, Brightness/
   Contrast, Hue/Saturation, Colour Balance, Invert, Threshold, Posterize,
-  Gradient Map, Channel Mixer, Photo Filter, Exposure, Black & White, and a
-  Filter layer that runs any effect live.
+  Gradient Map, Channel Mixer, Photo Filter, Exposure, Black & White,
+  Selective Colour, Vibrance, Colour Lookup (`.cube` / `.3dl` or a
+  device-link profile), and a Filter layer that runs any effect live.
+- **Layer effects** (Object > Layer Effects, or right-click a row): drop and
+  inner shadow, outer and inner glow, bevel and emboss, satin, colour /
+  gradient / pattern overlay and stroke, with copy / paste between objects.
+- **Smart objects**: Object > Smart Object keeps the original image and a
+  list of smart filters you can toggle, reorder, edit and mask; convert to
+  pixels at any time.
+- **Editable text**: text stays live. Click it with the Text tool, or
+  double-click it with the Object Picker, to retype it; fonts, size, bold /
+  italic / underline, colour, alignment, tracking and leading can be set
+  per run of characters.
 - **Masks / selections**: rectangle (with Fixed Ratio and Fixed Size),
   ellipse, lasso, polygon, magic wand, colour range, feather, grow, shrink,
   saved mask channels.
 - **Painting**: brush, airbrush, pencil, eraser, clone, smudge, blur /
   sharpen, dodge / burn, sponge, tint, colour replace, fill, gradients,
-  shapes and text; brush presets panel.
+  shapes; brush presets panel.
 - **Retouching**: Healing Brush and Spot Healing Brush (Poisson blending),
-  Edit > Content-Aware Fill (PatchMatch), and a source circle for the clone
-  and healing tools.
+  Edit > Content-Aware Fill (PatchMatch, recordable in macros), and a source
+  circle for the clone and healing tools.
 - **Effects**: 55+ effects with a live-preview gallery; tone tools (Levels,
   Curves, Auto Enhance); warps (perspective, free distort, mesh, lens
   correction, straighten); decorative frames.
@@ -52,8 +65,18 @@ The engine (`src/`) has no UI dependencies and builds with both
 ### Precision and colour
 - **16 bits per channel**: Image > Bit Depth. 16-bit PNG, TIFF and PSD,
   32-bit float TIFF / PSD and 10/12-bit AVIF open without being reduced.
-  Effects, transforms, painting, healing, tone tools and colour conversion
-  work at 16 bits; files save back at 16 bits (AVIF at 10 or 12).
+  Effects, transforms, painting, healing, tone tools, layer compositing,
+  `.8bf` plug-ins that support 16 bits and batch processing work at 16
+  bits; files save back at 16 bits (AVIF at 10 or 12). Large layered images
+  are composited on all cores, visible area first.
+- **Working space for compositing**: Image > Mode > Working Space (RGB, Lab
+  or CMYK, optionally with a CMYK profile) sets the colour space in which
+  blend modes, semi-transparent pixels and Pass Through groups mix, as
+  Photoshop does for Lab and CMYK files. Pixels stay RGB. Lab and CMYK PSDs
+  open in their own space.
+- **Text gamma**: the "Blend Text Colours Using Gamma" setting Photoshop
+  doesn't save in the file can be set per document (Image > Mode > Text
+  Gamma).
 - **ICC colour management** (pure Pascal engine, checked against
   LittleCMS): embedded profiles are read and written for PNG, JPEG, TIFF,
   WebP, AVIF, PSD, GIF and `.fxp`; Image > Colour Profile > Assign /
@@ -121,7 +144,7 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
 | Format | Open | Save | Notes |
 |---|---|---|---|
 | FMXPaint `.fxp` | yes | yes | native; keeps objects, groups, masks, adjustment layers, guides, ICC profile, 16-bit data |
-| PSD / PSB | yes | yes | native; layers, groups, layer and clipping masks, blend modes, adjustment layers; RGB, grey, indexed, CMYK, Lab, bitmap, duotone, multichannel; 8/16/32-bit; text and smart objects shown as Photoshop last drew them and preserved on save when unchanged |
+| PSD / PSB | yes | yes | native; layers, groups, layer and clipping masks, blend modes, adjustment layers; RGB, grey, indexed, CMYK, Lab, bitmap, duotone, multichannel; 8/16/32-bit; layer effects; editable text layers; smart objects with smart filters; unchanged text and smart objects keep Photoshop's data on save |
 | PNG | yes | yes | native; 1–16 bits, ICC / sRGB / gAMA / cHRM |
 | JPEG | yes | yes | system codec; CMYK / YCCK through the native decoder |
 | TIFF | yes | yes | native; multi-page, LZW / Deflate / PackBits, 8/16/32-bit float, CMYK |
@@ -131,7 +154,7 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
 | Camera RAW, JPEG XL | yes | – | through the operating system's codecs where installed |
 | GIF | yes | yes | native; animation, large-file streaming, high-colour GIFs |
 | PDF | yes | yes | native; page picker, encrypted / damaged files; export one page per object or frame |
-| SVG / SVGZ | yes | yes | native rasteriser at a chosen DPI; export as images per object |
+| SVG / SVGZ | yes | yes | native rasteriser at a chosen DPI: gradients, patterns, markers, text on a path, filters; export as images per object |
 | BMP, ICO, CUR, TGA, PCX, PPM / PGM / PBM | yes | yes | native |
 | QOI, DDS, XPM, XBM, SGI, Sun Raster, WBMP, Farbfeld | yes | yes | native |
 
@@ -141,14 +164,19 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
     maths; `ImgLayers` groups, layer and clipping masks
   - `ImgUndo` undo / redo; `ImgMacro` macro engine; `ImgBatch` batch
   - `ImgFilters`, `ImgTone`, `ImgWarp`, `ImgTransform`, `ImgFrames` effects
-    and transforms; `ImgAdjust` adjustment layers
+    and transforms; `ImgAdjust` / `ImgAdjustMore` adjustment layers;
+    `ImgLayerFx` layer effects; `ImgSmartObj` smart objects and smart
+    filters; `ImgTextLayer` editable text
   - `ImgPaint`, `ImgBrushPresets`, `ImgHeal` painting and retouching;
     `ImgMask`, `ImgChannels` selections
-  - `ImgHiBit`, `ImgHiFx`, `ImgHiPaint`, `ImgHiHeal` 16 bits per channel
-  - `ImgIcc`, `ImgIccIO`, `ImgCmyk`, `ImgDisplayProfile` colour management
+  - `ImgHiBit`, `ImgHiFx`, `ImgHiPaint`, `ImgHiHeal`, `ImgLayersHi`,
+    `ImgHiPar` 16 bits per channel
+  - `ImgIcc`, `ImgIccIO`, `ImgCmyk`, `ImgDisplayProfile` colour management;
+    `ImgWorkSpace*` Lab / CMYK compositing
   - `ImgGuides` rulers, guides, grid, snapping
   - formats: `ImgFile` (`.fxp`, BMP, TGA, PCX, PNM), `ImgPng`, `ImgTiff`,
-    `ImgPsd` / `ImgPsdLayers`, `ImgGif`, `ImgWebP*`, `ImgAvif` / `ImgAv1*` /
+    `ImgPsd` / `ImgPsdLayers` / `ImgPsdDesc` / `ImgPsdText` /
+    `ImgEngineData` / `ImgLayerFxPsd`, `ImgGif`, `ImgWebP*`, `ImgAvif` / `ImgAv1*` /
     `ImgHeif*`, `ImgJpegDec` / `ImgJpegEnc` / `ImgJpegCmyk`, `ImgPdf*`,
     `ImgSvg*`, `ImgIco`, `ImgFormatsExtra`
   - `ImgAcquire`, `ImgTwain`, `ImgWia`, `ImgDib` scanner and camera import
@@ -176,16 +204,45 @@ mkdir -p build && fpc -Mdelphi -O2 -Fusrc -Fisrc -Futests -Fitests -FUbuild -FEb
 Each `tests/Test*.dpr` builds the same way.
 
 ## Known limitations
-- Adjustment layers, groups, layer masks and clipping composite at 8 bits
-  in a 16-bit image (the result is widened); pixel data stays 16-bit.
-- Photoshop `.8bf` plug-ins and batch processing work at 8 bits.
-- PSD: layer effects (shadows, strokes, glows), smart filters and some
-  adjustment types are not rendered; on open you can choose Photoshop's
-  flattened preview instead. Adjustments in CMYK / Lab files are applied
-  in RGB.
+- **16-bit**: `.8bf` plug-ins that only support 8 bits run at 8 bits (the
+  status bar says so). Batch saves 16 bits only to PNG, TIFF, PSD and
+  `.fxp`; other formats are saved at 8 bits, with a note in the results.
+  A 16-bit image with layer effects is composited on one thread, and
+  objects with effects are drawn over the whole canvas.
+- **Working space**: in Lab, the modes Photoshop doesn't offer there
+  (Darken, Lighten, Dodge, Burn, Difference, Exclusion, Subtract, Divide,
+  Darker / Lighter Colour) mix in RGB; in Lab and CMYK, Dissolve and
+  layer effects mix in RGB. Lab blend modes are not yet checked against
+  Photoshop files. Lab and CMYK images composite more slowly than RGB ones.
+- **PSD**:
+  - Layer effects: bevel and emboss, satin, inner shadows and glows,
+    contours, noise, Precise glows, spread and rotated, scaled patterns are
+    drawn approximately. Strokes and overlays on vector shapes follow the
+    shape's pixels, not its path. The dialog doesn't edit contours,
+    textures or the middle stops of a gradient (they are kept from the
+    file).
+  - Smart filters: Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur,
+    Median, High Pass, Invert, Box Blur, Find Edges, Mosaic, Solarize,
+    Emboss and Despeckle are redrawn. Other filters, smart filter masks and
+    warped smart objects keep Photoshop's pixels; on open, the reason is
+    listed. Re-rendering a smart object replaces painting done on it.
+  - Adjustments: Shadows / Highlights, multi-stop and noise Gradient Maps
+    and 32-bit Exposure are not supported. Photoshop's Vibrance layers show
+    Photoshop's pixels, and Selective Colour is close but not exact. In
+    CMYK files Curves, Levels, Channel Mixer and Invert apply in CMYK; the
+    other types, and all adjustments in Lab files, apply in RGB.
+  - Text: edited text is drawn with the installed fonts, so it may differ
+    slightly from Photoshop; missing fonts are replaced, with a warning.
+    No kerning, right-to-left or complex-script shaping; horizontal and
+    vertical scale aren't drawn. Warped text can't be edited, and resizing
+    a text object turns it into pixels.
+  - Files written by FMXPaint with edited text, smart objects or layer
+    effects are checked with psd-tools, not yet in Photoshop itself.
 - PDF: text and vector pages are rendered by the Windows PDF renderer
   (Windows 10 / 11); otherwise only the images on a page are imported.
-- SVG: no filters, patterns, markers or text on a path.
+- SVG: the BackgroundImage filter input is treated as empty, and text on a
+  path ignores `textLength` and stretching. SVG export writes each layer,
+  or the flattened image, as an embedded picture.
 - HEIC needs the Windows HEIF / HEVC extensions; macOS is not supported.
 - AI: Replicate calls are tested against recorded responses only; local
   ONNX models need the 64-bit build (ONNX Runtime ships no 32-bit DLL).

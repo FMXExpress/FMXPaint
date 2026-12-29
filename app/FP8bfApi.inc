@@ -43,6 +43,7 @@ const
   psModeIndexed = 2;
   psModeRGB = 3;
   psModeCMYK = 4;
+  psModeRGB48 = 11;          (* hiperf: 16-bit RGB, samples 0..32768 *)
 
   (* filter cases (index into the 'flly' property, 1-based) *)
   psCaseUnsupported = -1;
