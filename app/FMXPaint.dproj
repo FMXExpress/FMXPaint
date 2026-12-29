@@ -84,6 +84,7 @@
         <DCCReference Include="..\src\ImgBlend.pas"/>
         <DCCReference Include="..\src\ImgLayers.pas"/>
         <DCCReference Include="..\src\ImgLayersHi.pas"/>
+        <DCCReference Include="..\src\ImgHiPar.pas"/>
         <DCCReference Include="..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
