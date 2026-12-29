@@ -24,6 +24,10 @@ uses
 type
   TFilterParamInfo = record
     Name: string; MinValue, MaxValue, DefValue: Single;
+    (* True when the value is a length in pixels (radius, distance, offset, cell size...),
+       so a preview on a downscaled copy should scale it; False for angles, percentages,
+       amounts, thresholds and counts *)
+    Spatial: Boolean;
   end;
 
   TFilterInfo = record
@@ -56,6 +60,8 @@ procedure ApplyFilter(Index: Integer; Raster: TRaster; Mask: TMask; MaskOffX, Ma
 procedure GetFilterCategories(List: TStrings);
 (* Default parameter values of a filter, ready to pass to ApplyFilter *)
 function FilterDefaults(Index: Integer): TFilterParamArray;
+(* returns a copy of P with each Spatial param multiplied by Scale (keeps at least the param's MinValue, and >0 when MinValue>0) *)
+function ScaleSpatialParams(Index: Integer; const P: array of Single; Scale: Single): TFilterParamArray;
 (* Gaussian blur (three box passes), alpha-correct; Sigma in pixels *)
 procedure GaussianBlurRaster(R: TRaster; Sigma: Single);
 (* Single box blur pass, alpha-correct *)
@@ -2298,6 +2304,18 @@ begin
   GInfos[N].ParamCount := K + 1;
 end;
 
+(* Same as AddParam, for a parameter that is a length in pixels *)
+procedure AddSParam(const AName: string; AMin, AMax, ADef: Single);
+var
+  N, K: Integer;
+begin
+  N := High(GInfos);
+  K := GInfos[N].ParamCount;
+  if K > 2 then Exit;
+  AddParam(AName, AMin, AMax, ADef);
+  GInfos[N].Params[K].Spatial := True;
+end;
+
 procedure RegisterFilters;
 begin
   (* Adjust *)
@@ -2331,23 +2349,23 @@ begin
 
   (* Blur *)
   AddFilter('Gaussian Blur', 'Blur', FltGaussian);
-  AddParam('Radius', 0.5, 100, 3);
+  AddSParam('Radius', 0.5, 100, 3);
   AddFilter('Box Blur', 'Blur', FltBoxBlur);
-  AddParam('Radius', 1, 100, 3);
+  AddSParam('Radius', 1, 100, 3);
   AddFilter('Motion Blur', 'Blur', FltMotionBlur);
-  AddParam('Angle', 0, 360, 0); AddParam('Distance', 1, 200, 10);
+  AddParam('Angle', 0, 360, 0); AddSParam('Distance', 1, 200, 10);
   AddFilter('Zoom Blur', 'Blur', FltZoomBlur);
   AddParam('Amount', 1, 100, 20); AddParam('Center X %', 0, 100, 50); AddParam('Center Y %', 0, 100, 50);
   AddFilter('Smart Blur', 'Blur', FltSmartBlur);
-  AddParam('Radius', 1, 20, 3); AddParam('Threshold', 1, 100, 25);
+  AddSParam('Radius', 1, 20, 3); AddParam('Threshold', 1, 100, 25);
   AddFilter('Median', 'Blur', FltMedian);
-  AddParam('Radius', 1, 10, 1);
+  AddSParam('Radius', 1, 10, 1);
 
   (* Sharpen *)
   AddFilter('Sharpen', 'Sharpen', FltSharpen);
   AddParam('Amount', 0, 100, 50);
   AddFilter('Unsharp Mask', 'Sharpen', FltUnsharp);
-  AddParam('Radius', 0.5, 50, 2); AddParam('Amount', 0, 500, 100); AddParam('Threshold', 0, 255, 0);
+  AddSParam('Radius', 0.5, 50, 2); AddParam('Amount', 0, 500, 100); AddParam('Threshold', 0, 255, 0);
 
   (* Edge *)
   AddFilter('Find Edges', 'Edge', FltFindEdges);
@@ -2364,27 +2382,27 @@ begin
   AddFilter('Despeckle', 'Noise', FltDespeckle);
   AddParam('Edge Threshold', 0, 255, 40);
   AddFilter('Dust & Scratches', 'Noise', FltDustScratches);
-  AddParam('Radius', 1, 10, 2); AddParam('Threshold', 0, 255, 30);
+  AddSParam('Radius', 1, 10, 2); AddParam('Threshold', 0, 255, 30);
 
   (* Artistic *)
   AddFilter('Oil Paint', 'Artistic', FltOilPaint);
-  AddParam('Radius', 1, 10, 3); AddParam('Levels', 4, 64, 20);
+  AddSParam('Radius', 1, 10, 3); AddParam('Levels', 4, 64, 20);
   AddFilter('Watercolor', 'Artistic', FltWatercolor);
-  AddParam('Brush Size', 1, 5, 2); AddParam('Edge Intensity', 0, 100, 40);
+  AddSParam('Brush Size', 1, 5, 2); AddParam('Edge Intensity', 0, 100, 40);
   AddFilter('Pencil Sketch', 'Artistic', FltPencilSketch);
-  AddParam('Radius', 1, 30, 5); AddParam('Darkness', 0, 100, 50);
+  AddSParam('Radius', 1, 30, 5); AddParam('Darkness', 0, 100, 50);
   AddFilter('Charcoal', 'Artistic', FltCharcoal);
-  AddParam('Thickness', 0, 10, 2); AddParam('Contrast', 1, 10, 3);
+  AddSParam('Thickness', 0, 10, 2); AddParam('Contrast', 1, 10, 3);
   AddFilter('Mosaic', 'Artistic', FltMosaic);
-  AddParam('Cell Size', 2, 100, 8);
+  AddSParam('Cell Size', 2, 100, 8);
   AddFilter('Crystallize', 'Artistic', FltCrystallize);
-  AddParam('Cell Size', 3, 100, 12);
+  AddSParam('Cell Size', 3, 100, 12);
   AddFilter('Posterized Cartoon', 'Artistic', FltCartoon);
   AddParam('Levels', 2, 16, 6); AddParam('Edge Threshold', 0, 255, 60);
   AddFilter('Glowing Edges', 'Artistic', FltGlowingEdges);
-  AddParam('Edge Width', 0, 10, 1); AddParam('Brightness', 1, 10, 2);
+  AddSParam('Edge Width', 0, 10, 1); AddParam('Brightness', 1, 10, 2);
   AddFilter('Halftone', 'Artistic', FltHalftone);
-  AddParam('Cell Size', 3, 40, 8); AddParam('Angle', 0, 90, 45); AddParam('Color', 0, 1, 0);
+  AddSParam('Cell Size', 3, 40, 8); AddParam('Angle', 0, 90, 45); AddParam('Color', 0, 1, 0);
 
   (* Distort *)
   AddFilter('Swirl', 'Distort', FltSwirl);
@@ -2392,7 +2410,7 @@ begin
   AddFilter('Pinch/Bulge', 'Distort', FltPinch);
   AddParam('Amount', -100, 100, 50);
   AddFilter('Ripple', 'Distort', FltRipple);
-  AddParam('Amplitude', 0, 100, 6); AddParam('Wavelength', 2, 200, 30);
+  AddSParam('Amplitude', 0, 100, 6); AddSParam('Wavelength', 2, 200, 30);
   AddFilter('Spherize', 'Distort', FltSpherize);
   AddParam('Amount', -100, 100, 60);
   AddFilter('Polar Coordinates', 'Distort', FltPolar);
@@ -2406,21 +2424,21 @@ begin
   AddFilter('Solarize', 'Stylize', FltSolarize);
   AddParam('Threshold', 0, 255, 128);
   AddFilter('Bevel', 'Stylize', FltBevel);
-  AddParam('Width', 1, 50, 8); AddParam('Depth', 1, 100, 50);
+  AddSParam('Width', 1, 50, 8); AddParam('Depth', 1, 100, 50);
   AddFilter('Drop Shadow', 'Stylize', FltDropShadow, True);
-  AddParam('Offset X', -100, 100, 8); AddParam('Offset Y', -100, 100, 8); AddParam('Blur', 0, 50, 6);
+  AddSParam('Offset X', -100, 100, 8); AddSParam('Offset Y', -100, 100, 8); AddSParam('Blur', 0, 50, 6);
   AddFilter('Glow', 'Stylize', FltGlow, True);
-  AddParam('Radius', 1, 50, 10); AddParam('Strength', 0, 100, 80);
+  AddSParam('Radius', 1, 50, 10); AddParam('Strength', 0, 100, 80);
   AddFilter('Vignette', 'Stylize', FltVignette);
   AddParam('Amount', 0, 100, 50); AddParam('Size', 0, 100, 60);
   AddFilter('Lens Flare', 'Stylize', FltLensFlare);
   AddParam('Brightness', 0, 200, 100); AddParam('Center X %', 0, 100, 30); AddParam('Center Y %', 0, 100, 30);
   AddFilter('Canvas Texture', 'Stylize', FltTexture);
-  AddParam('Depth', 0, 100, 40); AddParam('Scale', 1, 10, 2);
+  AddParam('Depth', 0, 100, 40); AddSParam('Scale', 1, 10, 2);
 
   (* Web *)
   AddFilter('Button Bevel', 'Web', FltButtonBevel);
-  AddParam('Width', 1, 100, 10); AddParam('Depth', 0, 100, 60);
+  AddSParam('Width', 1, 100, 10); AddParam('Depth', 0, 100, 60);
   AddFilter('Web-safe Palette', 'Web', FltWebSafe);
   AddParam('Dither', 0, 1, 0);
 end;
@@ -2468,6 +2486,28 @@ begin
   SetLength(Result, Info.ParamCount);
   for I := 0 to Info.ParamCount - 1 do
     Result[I] := Info.Params[I].DefValue;
+end;
+
+function ScaleSpatialParams(Index: Integer; const P: array of Single; Scale: Single): TFilterParamArray;
+var
+  I: Integer;
+  Info: TFilterInfo;
+  V: Single;
+begin
+  Result := nil;
+  SetLength(Result, Length(P));
+  for I := 0 to High(P) do
+    Result[I] := P[I];
+  if (Index < 0) or (Index >= Length(GInfos)) then Exit;
+  Info := GInfos[Index];
+  for I := 0 to Min(High(P), Info.ParamCount - 1) do
+    if Info.Params[I].Spatial then
+    begin
+      V := P[I] * Scale;
+      if V > Info.Params[I].MaxValue then V := Info.Params[I].MaxValue;
+      if V < Info.Params[I].MinValue then V := Info.Params[I].MinValue;
+      Result[I] := V;
+    end;
 end;
 
 procedure ApplyFilter(Index: Integer; Raster: TRaster; Mask: TMask; MaskOffX, MaskOffY: Integer;

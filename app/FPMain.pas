@@ -17,7 +17,7 @@ uses
   FMX.ListBox, FMX.Layouts, FMX.Edit, FMX.SpinBox, FMX.Colors, FMX.Objects,
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
-  ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif,
+  ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
   FPBridge, FPCanvas, FPTools, FPDialogs;
 
 type
@@ -29,6 +29,15 @@ type
     Tab: TTabItem;
     Title: string;
     destructor Destroy; override;
+  end;
+
+  (* what a command needs before its menu item / button is enabled *)
+  TCmdNeed = (cnDoc, cnSelection, cnMergeDown, cnTwoObjects, cnForward, cnBackward,
+    cnTransform, cnRevert, cnRepeat);
+
+  TCmdState = record
+    Ctl: TControl;
+    Need: TCmdNeed;
   end;
 
   TMainForm = class(TForm)
@@ -77,6 +86,9 @@ type
     FGifDelay, FGifLoop, FGifColors: Integer;
     FGifKeepBg: Boolean;
     FGifDither: TGifDither;
+    FCmds: array of TCmdState;
+    FNeedCmds: Boolean;
+    FXformQuality: TResampleQuality;
     (* construction *)
     procedure BuildMenu;
     procedure BuildToolbox;
@@ -86,6 +98,9 @@ type
     function AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
       AShortCut: TShortCut = 0): TMenuItem;
     procedure MenuDispatch(Sender: TObject);
+    function Need(C: TControl; ANeed: TCmdNeed): TControl;
+    function NeedItem(It: TMenuItem; ANeed: TCmdNeed): TMenuItem;
+    procedure UpdateCommandStates;
     (* property bar helpers *)
     function PBLabel(const S: string; W: Single = 0): TLabel;
     function PBTrack(const ACaption: string; AMin, AMax, AValue: Single; ATag: Integer; W: Single = 90): TTrackBar;
@@ -157,6 +172,8 @@ type
     procedure ClearSelection(const Desc: string);
     procedure MaskCommand(const Desc: string; Op: Integer);
     procedure MoveActive(Delta: Integer; Absolute: Boolean);
+    function RequireTransformable: Boolean;
+    procedure TransformActive(const Desc: string; SX, SY, Angle: Single; Q: TResampleQuality);
     (* menu commands *)
     procedure CmdNew(Sender: TObject);
     procedure CmdOpen(Sender: TObject);
@@ -209,6 +226,11 @@ type
     procedure CmdObjToBack(Sender: TObject);
     procedure CmdObjProps(Sender: TObject);
     procedure CmdObjAlignCenter(Sender: TObject);
+    procedure CmdObjTransform(Sender: TObject);
+    procedure CmdObjRotCW(Sender: TObject);
+    procedure CmdObjRotCCW(Sender: TObject);
+    procedure CmdObjFlipH(Sender: TObject);
+    procedure CmdObjFlipV(Sender: TObject);
     procedure CmdEffect(Sender: TObject);
     procedure CmdEffectsGallery(Sender: TObject);
     procedure CmdRepeatEffect(Sender: TObject);
@@ -278,6 +300,8 @@ const
 
 destructor TDocTab.Destroy;
 begin
+  (* Clear inside the undo destructor fires OnChange; nobody should hear it *)
+  if Undo <> nil then Undo.OnChange := nil;
   Undo.Free;
   Doc.Free;
   inherited;
@@ -306,6 +330,7 @@ begin
   FBgKind := 0; FNewW := 800; FNewH := 600;
   FGifDelay := 200; FGifLoop := 0; FGifColors := 256; FGifKeepBg := True;
   FGifDither := gdFloydSteinberg;
+  FXformQuality := rqBicubic;
   LoadRecent;
   BuildMenu;
   BuildStatusBar;
@@ -323,6 +348,7 @@ begin
   SelectTool(ltPaint);
   RefreshSwatches;
   AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+  UpdateCommandStates;
 end;
 
 destructor TMainForm.Destroy;
@@ -372,6 +398,80 @@ begin
       ShowError(E.Message);
     end;
   end;
+  UpdateCommandStates;
+end;
+
+function TMainForm.Need(C: TControl; ANeed: TCmdNeed): TControl;
+var
+  N: Integer;
+begin
+  N := Length(FCmds);
+  SetLength(FCmds, N + 1);
+  FCmds[N].Ctl := C;
+  FCmds[N].Need := ANeed;
+  Result := C;
+end;
+
+function TMainForm.NeedItem(It: TMenuItem; ANeed: TCmdNeed): TMenuItem;
+begin
+  Need(It, ANeed);
+  Result := It;
+end;
+
+procedure TMainForm.UpdateCommandStates;
+var
+  T: TDocTab;
+  D: TImgDocument;
+  HasDoc, HasSel, CanXf, E: Boolean;
+  AI, N, I: Integer;
+  S: string;
+
+  procedure SetEn(C: TControl; Value: Boolean);
+  begin
+    if C.Enabled <> Value then C.Enabled := Value;
+  end;
+
+begin
+  FNeedCmds := False;
+  if FUndoItem = nil then Exit;
+  T := Current;
+  HasDoc := T <> nil;
+  D := nil;
+  HasSel := False;
+  CanXf := False;
+  AI := -1;
+  N := 0;
+  if HasDoc then
+  begin
+    D := T.Doc;
+    HasSel := D.HasSelection;
+    CanXf := (D.Active <> nil) and not D.Active.Locked;
+    AI := D.ActiveIndex;
+    N := D.Count;
+  end;
+  (* Undo / Redo keep the step name in the caption *)
+  if HasDoc and T.Undo.CanUndo then S := '&Undo ' + T.Undo.UndoDescription else S := '&Undo';
+  if FUndoItem.Text <> S then FUndoItem.Text := S;
+  SetEn(FUndoItem, HasDoc and T.Undo.CanUndo);
+  if HasDoc and T.Undo.CanRedo then S := '&Redo ' + T.Undo.RedoDescription else S := '&Redo';
+  if FRedoItem.Text <> S then FRedoItem.Text := S;
+  SetEn(FRedoItem, HasDoc and T.Undo.CanRedo);
+  for I := 0 to High(FCmds) do
+  begin
+    case FCmds[I].Need of
+      cnSelection: E := HasSel;
+      cnMergeDown: E := AI > 0;
+      cnTwoObjects: E := N > 1;
+      cnForward: E := (AI > 0) and (AI < N - 1);
+      cnBackward: E := AI > 1;
+      cnTransform: E := CanXf;
+      cnRevert: E := HasDoc and (D.FileName <> '');
+      cnRepeat: E := FLastFilter >= 0;
+    else
+      E := True;
+    end;
+    SetEn(FCmds[I].Ctl, HasDoc and E);
+  end;
 end;
 
 procedure TMainForm.BuildMenu;
@@ -391,14 +491,14 @@ begin
   AddMenu(M, '&Open...', CmdOpen, scCtrl or Ord('O'));
   FRecentMenu := AddMenu(M, 'Open &Recent', nil);
   AddMenu(M, '-', nil);
-  AddMenu(M, '&Save', CmdSave, scCtrl or Ord('S'));
-  AddMenu(M, 'Save &As...', CmdSaveAs, scCtrl or scShift or Ord('S'));
-  AddMenu(M, 'Re&vert', CmdRevert);
+  NeedItem(AddMenu(M, '&Save', CmdSave, scCtrl or Ord('S')), cnDoc);
+  NeedItem(AddMenu(M, 'Save &As...', CmdSaveAs, scCtrl or scShift or Ord('S')), cnDoc);
+  NeedItem(AddMenu(M, 'Re&vert', CmdRevert), cnRevert);
   AddMenu(M, '-', nil);
-  AddMenu(M, 'Export Animated &GIF...', CmdExportGif);
-  AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S'));
+  NeedItem(AddMenu(M, 'Export Animated &GIF...', CmdExportGif), cnDoc);
+  NeedItem(AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S')), cnDoc);
   AddMenu(M, '-', nil);
-  AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W'));
+  NeedItem(AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W')), cnDoc);
   AddMenu(M, 'E&xit', CmdExit);
   RebuildRecentMenu;
 
@@ -408,15 +508,15 @@ begin
   FHistItem := AddMenu(M, 'Undo &History Panel', CmdHistoryPanel);
   FHistItem.IsChecked := True;
   AddMenu(M, '-', nil);
-  AddMenu(M, 'Cu&t', CmdCut, scCtrl or Ord('X'));
-  AddMenu(M, '&Copy', CmdCopy, scCtrl or Ord('C'));
-  AddMenu(M, '&Paste as New Object', CmdPaste, scCtrl or Ord('V'));
+  NeedItem(AddMenu(M, 'Cu&t', CmdCut, scCtrl or Ord('X')), cnSelection);
+  NeedItem(AddMenu(M, '&Copy', CmdCopy, scCtrl or Ord('C')), cnSelection);
+  NeedItem(AddMenu(M, '&Paste as New Object', CmdPaste, scCtrl or Ord('V')), cnDoc);
   AddMenu(M, 'Paste into New &Image', CmdPasteNew, scCtrl or scShift or Ord('V'));
   AddMenu(M, '-', nil);
-  AddMenu(M, 'Cl&ear', CmdClear, vkDelete);
-  AddMenu(M, '&Fill with Primary Colour', CmdFillPrimary, scShift or vkBack);
+  NeedItem(AddMenu(M, 'Cl&ear', CmdClear, vkDelete), cnDoc);
+  NeedItem(AddMenu(M, '&Fill with Primary Colour', CmdFillPrimary, scShift or vkBack), cnDoc);
 
-  M := AddMenu(FMenu, '&Image', nil);
+  M := NeedItem(AddMenu(FMenu, '&Image', nil), cnDoc);
   AddMenu(M, 'Image &Size...', CmdImageSize, scCtrl or scAlt or Ord('I'));
   AddMenu(M, '&Canvas Size...', CmdCanvasSize, scCtrl or scAlt or Ord('C'));
   AddMenu(M, '-', nil);
@@ -426,45 +526,51 @@ begin
   AddMenu(M, 'Flip &Horizontal', CmdFlipH);
   AddMenu(M, 'Flip &Vertical', CmdFlipV);
   AddMenu(M, '-', nil);
-  AddMenu(M, 'Crop to &Mask', CmdCropToMask);
+  NeedItem(AddMenu(M, 'Crop to &Mask', CmdCropToMask), cnSelection);
   AddMenu(M, '&Flatten', CmdFlatten);
   AddMenu(M, '-', nil);
   AddMenu(M, 'Image &Info...', CmdImageInfo);
 
-  M := AddMenu(FMenu, '&Mask', nil);
+  M := NeedItem(AddMenu(FMenu, '&Mask', nil), cnDoc);
   AddMenu(M, 'Select &All', CmdSelectAll, scCtrl or Ord('A'));
-  AddMenu(M, 'Select &None', CmdSelectNone, scCtrl or Ord('D'));
+  NeedItem(AddMenu(M, 'Select &None', CmdSelectNone, scCtrl or Ord('D')), cnSelection);
   AddMenu(M, '&Invert', CmdInvertMask, scCtrl or scShift or Ord('I'));
   AddMenu(M, '-', nil);
-  AddMenu(M, '&Feather...', CmdFeather);
-  AddMenu(M, '&Grow...', CmdGrow);
-  AddMenu(M, 'S&hrink...', CmdShrink);
-  AddMenu(M, '&Border...', CmdBorder);
-  AddMenu(M, 'S&mooth...', CmdSmooth);
+  NeedItem(AddMenu(M, '&Feather...', CmdFeather), cnSelection);
+  NeedItem(AddMenu(M, '&Grow...', CmdGrow), cnSelection);
+  NeedItem(AddMenu(M, 'S&hrink...', CmdShrink), cnSelection);
+  NeedItem(AddMenu(M, '&Border...', CmdBorder), cnSelection);
+  NeedItem(AddMenu(M, 'S&mooth...', CmdSmooth), cnSelection);
   AddMenu(M, '-', nil);
   AddMenu(M, 'Mask from Object &Alpha', CmdMaskFromAlpha);
-  AddMenu(M, '&Create Object from Mask', CmdObjFromMask, scCtrl or Ord('J'));
-  AddMenu(M, 'Cu&t Object from Mask', CmdCutObjFromMask, scCtrl or scShift or Ord('J'));
+  NeedItem(AddMenu(M, '&Create Object from Mask', CmdObjFromMask, scCtrl or Ord('J')), cnSelection);
+  NeedItem(AddMenu(M, 'Cu&t Object from Mask', CmdCutObjFromMask, scCtrl or scShift or Ord('J')), cnSelection);
 
-  M := AddMenu(FMenu, '&Object', nil);
+  M := NeedItem(AddMenu(FMenu, '&Object', nil), cnDoc);
   AddMenu(M, '&New Object', CmdObjNew, scCtrl or scShift or Ord('N'));
   AddMenu(M, '&Duplicate', CmdObjDuplicate);
-  AddMenu(M, 'De&lete', CmdObjDelete);
+  NeedItem(AddMenu(M, 'De&lete', CmdObjDelete), cnTwoObjects);
   AddMenu(M, '-', nil);
-  AddMenu(M, '&Merge Down', CmdObjMergeDown, scCtrl or Ord('E'));
-  AddMenu(M, '&Combine All', CmdObjCombineAll, scCtrl or scShift or Ord('E'));
+  NeedItem(AddMenu(M, '&Merge Down', CmdObjMergeDown, scCtrl or Ord('E')), cnMergeDown);
+  NeedItem(AddMenu(M, '&Combine All', CmdObjCombineAll, scCtrl or scShift or Ord('E')), cnTwoObjects);
   AddMenu(M, '-', nil);
-  AddMenu(M, 'Bring &Forward', CmdObjForward, scCtrl or $DD);
-  AddMenu(M, 'Send &Backward', CmdObjBackward, scCtrl or $DB);
-  AddMenu(M, 'Bring to F&ront', CmdObjToFront, scCtrl or scShift or $DD);
-  AddMenu(M, 'Send to Bac&k', CmdObjToBack, scCtrl or scShift or $DB);
+  NeedItem(AddMenu(M, 'Bring &Forward', CmdObjForward, scCtrl or $DD), cnForward);
+  NeedItem(AddMenu(M, 'Send &Backward', CmdObjBackward, scCtrl or $DB), cnBackward);
+  NeedItem(AddMenu(M, 'Bring to F&ront', CmdObjToFront, scCtrl or scShift or $DD), cnForward);
+  NeedItem(AddMenu(M, 'Send to Bac&k', CmdObjToBack, scCtrl or scShift or $DB), cnBackward);
+  AddMenu(M, '-', nil);
+  NeedItem(AddMenu(M, '&Transform...', CmdObjTransform, scCtrl or Ord('T')), cnTransform);
+  NeedItem(AddMenu(M, 'Rotate Object 90'#$B0' Clockwise', CmdObjRotCW), cnTransform);
+  NeedItem(AddMenu(M, 'Rotate Object 90'#$B0' Counter-clockwise', CmdObjRotCCW), cnTransform);
+  NeedItem(AddMenu(M, 'Flip Object Hori&zontal', CmdObjFlipH), cnTransform);
+  NeedItem(AddMenu(M, 'Flip Object &Vertical', CmdObjFlipV), cnTransform);
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
-  AddMenu(M, '&Align Center', CmdObjAlignCenter);
+  NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
 
-  M := AddMenu(FMenu, 'Effe&cts', nil);
+  M := NeedItem(AddMenu(FMenu, 'Effe&cts', nil), cnDoc);
   AddMenu(M, '&Effects Gallery...', CmdEffectsGallery, scCtrl or Ord('G'));
-  AddMenu(M, '&Repeat Last Effect', CmdRepeatEffect, scCtrl or Ord('F'));
+  NeedItem(AddMenu(M, '&Repeat Last Effect', CmdRepeatEffect, scCtrl or Ord('F')), cnRepeat);
   AddMenu(M, '-', nil);
   Cats := TStringList.Create;
   try
@@ -490,10 +596,10 @@ begin
   end;
 
   M := AddMenu(FMenu, '&View', nil);
-  AddMenu(M, 'Zoom &In', CmdZoomIn, scCtrl or $BB);
-  AddMenu(M, 'Zoom &Out', CmdZoomOut, scCtrl or $BD);
-  AddMenu(M, 'Zoom to &Fit', CmdZoomFit, scCtrl or Ord('0'));
-  AddMenu(M, '&Actual Pixels (100%)', CmdZoom100, scCtrl or Ord('1'));
+  NeedItem(AddMenu(M, 'Zoom &In', CmdZoomIn, scCtrl or $BB), cnDoc);
+  NeedItem(AddMenu(M, 'Zoom &Out', CmdZoomOut, scCtrl or $BD), cnDoc);
+  NeedItem(AddMenu(M, 'Zoom to &Fit', CmdZoomFit, scCtrl or Ord('0')), cnDoc);
+  NeedItem(AddMenu(M, '&Actual Pixels (100%)', CmdZoom100, scCtrl or Ord('1')), cnDoc);
   AddMenu(M, '-', nil);
   FGridItem := AddMenu(M, 'Show &Grid', CmdShowGrid, scCtrl or $DE);
   FObjPalItem := AddMenu(M, 'Show &Objects Palette', CmdShowObjects);
@@ -688,13 +794,13 @@ begin
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
   Bar.Height := 28;
-  Btn('+', 'New object', 4, CmdObjNew);
-  Btn('Dup', 'Duplicate object', 40, CmdObjDuplicate);
-  Btn(#$2715, 'Delete object', 76, CmdObjDelete);
-  Btn(#$25B2, 'Bring forward', 112, CmdObjForward);
-  Btn(#$25BC, 'Send backward', 148, CmdObjBackward);
-  Btn('...', 'Object properties', 184, CmdObjProps);
-  Btn(#$2193, 'Merge down', 220, CmdObjMergeDown);
+  Need(Btn('+', 'New object', 4, CmdObjNew), cnDoc);
+  Need(Btn('Dup', 'Duplicate object', 40, CmdObjDuplicate), cnDoc);
+  Need(Btn(#$2715, 'Delete object', 76, CmdObjDelete), cnTwoObjects);
+  Need(Btn(#$25B2, 'Bring forward', 112, CmdObjForward), cnForward);
+  Need(Btn(#$25BC, 'Send backward', 148, CmdObjBackward), cnBackward);
+  Need(Btn('...', 'Object properties', 184, CmdObjProps), cnDoc);
+  Need(Btn(#$2193, 'Merge down', 220, CmdObjMergeDown), cnMergeDown);
   Bar := TLayout.Create(Self);
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
@@ -913,9 +1019,10 @@ begin
           PBButton('Cancel', PT_CROPCANCEL);
           PBLabel('Drag a rectangle; Enter or double-click crops');
         end;
-      ltPicker: PBLabel('Click an object to make it active, drag to move it, arrow keys nudge');
+      ltPicker: PBLabel('Drag to move, handles resize (Shift keeps aspect, Alt from centre), ' +
+        'knob or outside a corner rotates (Shift snaps 15'#$B0'), arrows nudge');
       ltHand: PBLabel('Drag to scroll. Space-drag or middle button works with any tool');
-      ltZoom: PBLabel('Click to zoom in, Alt-click or right-click to zoom out, wheel zooms anywhere');
+      ltZoom: PBLabel('Click zooms in, Alt-click or right-click zooms out, drag a box to zoom to it');
       ltEyedropper: PBLabel('Left click: primary colour, right click: secondary colour');
       ltText: PBLabel('Click where the text object should be placed');
     end;
@@ -1235,12 +1342,14 @@ begin
   begin
     FNeedObj := True;
     FNeedStatus := True;
+    FNeedCmds := True;
   end;
 end;
 
 procedure TMainForm.UndoChanged(Sender: TObject);
 begin
   FNeedHist := True;
+  if (Current <> nil) and (Sender = Current.Undo) then UpdateCommandStates;
 end;
 
 procedure TMainForm.UiTick(Sender: TObject);
@@ -1253,6 +1362,7 @@ begin
     RefreshStatus;
     RefreshTitle;
   end;
+  if FNeedCmds then UpdateCommandStates;
 end;
 
 procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
@@ -1325,6 +1435,7 @@ procedure TMainForm.ToolActiveChanged(Sender: TObject);
 begin
   FOpacitySession := nil;
   FNeedObj := True;
+  FNeedCmds := True;
 end;
 
 function TMainForm.ToolTextRequest(Sender: TObject; var P: TTextParams): Boolean;
@@ -1411,6 +1522,7 @@ begin
     FOpacitySession := nil;
     Current.View.Repaint;
     FNeedObj := True;
+    FNeedCmds := True;
   end;
 end;
 
@@ -1642,7 +1754,10 @@ begin
   FNeedObj := True;
   FNeedHist := True;
   FNeedStatus := True;
+  FNeedCmds := True;
   UiTick(nil);
+  (* UiTick skips while busy; the command states must still follow the tab *)
+  UpdateCommandStates;
 end;
 
 procedure TMainForm.RefreshObjects;
@@ -1738,12 +1853,7 @@ begin
   FHistList.BeginUpdate;
   try
     FHistList.Clear;
-    if Current = nil then
-    begin
-      FUndoItem.Text := '&Undo';
-      FRedoItem.Text := '&Redo';
-      Exit;
-    end;
+    if Current = nil then Exit;
     U := Current.Undo;
     for I := 0 to U.Count do
     begin
@@ -1756,12 +1866,11 @@ begin
     end;
     if (U.CurrentIndex >= 0) and (U.CurrentIndex < FHistList.Count) then
       FHistList.ItemIndex := U.CurrentIndex;
-    if U.CanUndo then FUndoItem.Text := '&Undo ' + U.UndoDescription else FUndoItem.Text := '&Undo';
-    if U.CanRedo then FRedoItem.Text := '&Redo ' + U.RedoDescription else FRedoItem.Text := '&Redo';
   finally
     FHistList.EndUpdate;
     FFillingHist := False;
   end;
+  UpdateCommandStates;
   if FHistList.Selected <> nil then FHistList.ScrollToItem(FHistList.Selected);
   FNeedStatus := True;
 end;
@@ -2586,6 +2695,91 @@ begin
   Obj.Left := (CurDoc.Width - Obj.Raster.Width) div 2;
   Obj.Top := (CurDoc.Height - Obj.Raster.Height) div 2;
   CurDoc.Changed;
+end;
+
+function TMainForm.RequireTransformable: Boolean;
+begin
+  Result := RequireDoc and (CurDoc.Active <> nil);
+  if not Result then Exit;
+  Result := not CurDoc.Active.Locked;
+  if not Result then Msg('The active object is locked');
+end;
+
+procedure TMainForm.TransformActive(const Desc: string; SX, SY, Angle: Single; Q: TResampleQuality);
+var
+  Obj: TImgObject;
+  T: TObjTransform;
+begin
+  if not RequireTransformable then Exit;
+  Obj := CurDoc.Active;
+  T := IdentityTransform(Obj.Left + Obj.Raster.Width / 2, Obj.Top + Obj.Raster.Height / 2);
+  T.ScaleX := SX;
+  T.ScaleY := SY;
+  T.Angle := Angle;
+  BeginBusy(Desc + '...');
+  try
+    Current.Undo.Push(Desc);
+    TransformObject(Obj, T, Q);
+    CurDoc.Changed;
+  finally
+    EndBusy;
+  end;
+  Msg(Format('%s: %d x %d', [Desc, Obj.Raster.Width, Obj.Raster.Height]));
+end;
+
+procedure TMainForm.CmdObjTransform(Sender: TObject);
+var
+  Obj: TImgObject;
+  W, H: Integer;
+  A: Single;
+  Q: TResampleQuality;
+begin
+  if not RequireTransformable then Exit;
+  Obj := CurDoc.Active;
+  W := Obj.Raster.Width;
+  H := Obj.Raster.Height;
+  A := 0;
+  Q := FXformQuality;
+  if not DlgTransform(Obj, W, H, A, Q) then Exit;
+  FXformQuality := Q;
+  if (W = Obj.Raster.Width) and (H = Obj.Raster.Height) and (Abs(A) < 0.01) then Exit;
+  if Abs(A) < 0.01 then
+  begin
+    (* plain resize: exact pixel size *)
+    BeginBusy('Resizing object...');
+    try
+      Current.Undo.Push('Transform Object');
+      ResizeObject(Obj, W, H, Q);
+      CurDoc.Changed;
+    finally
+      EndBusy;
+    end;
+    Msg(Format('Object resized to %d x %d', [Obj.Raster.Width, Obj.Raster.Height]));
+  end
+  else
+    TransformActive('Transform Object', W / Max(1, Obj.Raster.Width),
+      H / Max(1, Obj.Raster.Height), A, Q);
+end;
+
+(* quarter turns and flips land on whole pixels, so nearest keeps them lossless *)
+procedure TMainForm.CmdObjRotCW(Sender: TObject);
+begin
+  TransformActive('Rotate Object 90 CW', 1, 1, 90, rqNearest);
+end;
+
+procedure TMainForm.CmdObjRotCCW(Sender: TObject);
+begin
+  TransformActive('Rotate Object 90 CCW', 1, 1, -90, rqNearest);
+end;
+
+procedure TMainForm.CmdObjFlipH(Sender: TObject);
+begin
+  TransformActive('Flip Object Horizontal', -1, 1, 0, rqNearest);
+end;
+
+procedure TMainForm.CmdObjFlipV(Sender: TObject);
+begin
+  TransformActive('Flip Object Vertical', 1, -1, 0, rqNearest);
 end;
 
 (* ---------- Effects ---------- *)

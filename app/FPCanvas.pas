@@ -51,6 +51,7 @@ type
     FShowObjectBox: Boolean;
     FToolOwnsMouse: Boolean;
     FFitPending: Boolean;
+    FTransformActive: Boolean;
     FOnOverlay: TOverlayEvent;
     FOnViewMouseDown: TViewMouseEvent;
     FOnViewMouseMove: TViewMoveEvent;
@@ -71,6 +72,8 @@ type
     procedure SetShowGrid(const Value: Boolean);
     procedure SetBrushRadius(const Value: Single);
     procedure SetShowObjectBox(const Value: Boolean);
+    procedure SetTransformActive(const Value: Boolean);
+    function ObjectBoxScreen(out R: TRectF): Boolean;
   protected
     procedure Paint; override;
     procedure Resize; override;
@@ -99,6 +102,12 @@ type
     procedure ZoomInAt(const ScreenPt: TPointF);
     procedure ZoomOutAt(const ScreenPt: TPointF);
     procedure ZoomFit;
+    (* zooms and scrolls so the document rectangle R fills the view
+       (clamped to the 10%..1600% limits) *)
+    procedure ZoomToDocRect(const R: TRectF);
+    (* which object handle (ohTopLeft..ohLeft, ohRotate, ohInside) is under
+       a screen point, or ohNone; only for the active non-background object *)
+    function ObjectHandleAt(const ScreenPt: TPointF): Integer;
     (* fit without enlarging past 100%; deferred until the control has a size *)
     procedure RequestFit;
     procedure ZoomActual;
@@ -113,6 +122,8 @@ type
     property SpaceDown: Boolean read FSpaceDown write FSpaceDown;
     property BrushRadius: Single read FBrushRadius write SetBrushRadius; (* doc px; 0 = none *)
     property ShowObjectBox: Boolean read FShowObjectBox write SetShowObjectBox;
+    (* while True the object box is not drawn (a tool draws a transform preview) *)
+    property TransformActive: Boolean read FTransformActive write SetTransformActive;
     property MousePos: TPointF read FMouse;
     property MouseInside: Boolean read FMouseInside;
     property OnOverlay: TOverlayEvent read FOnOverlay write FOnOverlay;
@@ -126,6 +137,17 @@ const
   ZoomLevels: array[0..17] of Single = (0.1, 0.125, 0.1667, 0.25, 0.3333, 0.5,
     0.6667, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10, 12, 16);
   BarSize = 16;
+  MinZoom = 0.1;
+  MaxZoom = 16;
+
+  (* object handle codes; 0..7 run clockwise from the top-left corner *)
+  ohNone = -1;
+  ohTopLeft = 0; ohTop = 1; ohTopRight = 2; ohRight = 3;
+  ohBottomRight = 4; ohBottom = 5; ohBottomLeft = 6; ohLeft = 7;
+  ohRotate = 8;
+  ohInside = 9;
+  (* screen distance of the rotate handle above the top edge *)
+  RotateHandleGap = 22;
 
 implementation
 
@@ -430,7 +452,7 @@ procedure TFPView.ZoomAt(NewZoom: Single; const ScreenPt: TPointF);
 var
   D: TPointF;
 begin
-  NewZoom := EnsureRange(NewZoom, 0.1, 16);
+  NewZoom := EnsureRange(NewZoom, MinZoom, MaxZoom);
   if FDoc = nil then
   begin
     FZoom := NewZoom;
@@ -487,10 +509,29 @@ begin
   if FDoc = nil then Exit;
   VR := ViewRect;
   Z := Min((VR.Width - 8) / FDoc.Width, (VR.Height - 8) / FDoc.Height);
-  Z := EnsureRange(Z, 0.1, 16);
+  Z := EnsureRange(Z, MinZoom, MaxZoom);
   FZoom := Z;
   FScrollX := 0; FScrollY := 0;
   UpdateBars;
+  Repaint;
+  if Assigned(FOnZoomChanged) then FOnZoomChanged(Self);
+end;
+
+procedure TFPView.ZoomToDocRect(const R: TRectF);
+var
+  VR: TRectF;
+  Z, CX, CY: Single;
+begin
+  if (FDoc = nil) or (R.Width <= 0) or (R.Height <= 0) then Exit;
+  VR := ViewRect;
+  Z := Min(VR.Width / R.Width, VR.Height / R.Height);
+  Z := EnsureRange(Z, MinZoom, MaxZoom);
+  CX := (R.Left + R.Right) / 2;
+  CY := (R.Top + R.Bottom) / 2;
+  FZoom := Z;
+  FScrollX := CX * Z - VR.Width / 2;
+  FScrollY := CY * Z - VR.Height / 2;
+  UpdateBars; (* clamps the scroll position *)
   Repaint;
   if Assigned(FOnZoomChanged) then FOnZoomChanged(Self);
 end;
@@ -550,6 +591,79 @@ procedure TFPView.SetShowObjectBox(const Value: Boolean);
 begin
   FShowObjectBox := Value;
   Repaint;
+end;
+
+procedure TFPView.SetTransformActive(const Value: Boolean);
+begin
+  if FTransformActive = Value then Exit;
+  FTransformActive := Value;
+  Repaint;
+end;
+
+function TFPView.ObjectBoxScreen(out R: TRectF): Boolean;
+var
+  Obj: TImgObject;
+begin
+  Result := False;
+  R := RectF(0, 0, 0, 0);
+  if (FDoc = nil) or not FShowObjectBox then Exit;
+  Obj := FDoc.Active;
+  if (Obj = nil) or (FDoc.ActiveIndex = 0) then Exit;
+  R := DocRectToScreen(Obj.DocRect);
+  R := RectF(Round(R.Left) + 0.5, Round(R.Top) + 0.5, Round(R.Right) - 0.5, Round(R.Bottom) - 0.5);
+  Result := True;
+end;
+
+function TFPView.ObjectHandleAt(const ScreenPt: TPointF): Integer;
+const
+  Grab = 5;
+  RotZone = 18;
+var
+  R: TRectF;
+  Pts: array[0..7] of TPointF;
+  I: Integer;
+  D: Single;
+  Inside: Boolean;
+begin
+  Result := ohNone;
+  if not ObjectBoxScreen(R) then Exit;
+  Pts[0] := PointF(R.Left, R.Top);
+  Pts[1] := PointF((R.Left + R.Right) / 2, R.Top);
+  Pts[2] := PointF(R.Right, R.Top);
+  Pts[3] := PointF(R.Right, (R.Top + R.Bottom) / 2);
+  Pts[4] := PointF(R.Right, R.Bottom);
+  Pts[5] := PointF((R.Left + R.Right) / 2, R.Bottom);
+  Pts[6] := PointF(R.Left, R.Bottom);
+  Pts[7] := PointF(R.Left, (R.Top + R.Bottom) / 2);
+  (* the rotate knob above the top edge *)
+  if Hypot(ScreenPt.X - Pts[1].X, ScreenPt.Y - (R.Top - RotateHandleGap)) <= Grab + 1 then
+    Exit(ohRotate);
+  (* corners win over edges when a small object makes them overlap *)
+  I := 0;
+  while I <= 7 do
+  begin
+    if (Abs(ScreenPt.X - Pts[I].X) <= Grab) and (Abs(ScreenPt.Y - Pts[I].Y) <= Grab) then
+      Exit(I);
+    Inc(I, 2);
+  end;
+  I := 1;
+  while I <= 7 do
+  begin
+    if (Abs(ScreenPt.X - Pts[I].X) <= Grab) and (Abs(ScreenPt.Y - Pts[I].Y) <= Grab) then
+      Exit(I);
+    Inc(I, 2);
+  end;
+  Inside := (ScreenPt.X >= R.Left) and (ScreenPt.X <= R.Right) and
+    (ScreenPt.Y >= R.Top) and (ScreenPt.Y <= R.Bottom);
+  if Inside then Exit(ohInside);
+  (* just outside a corner: rotate *)
+  I := 0;
+  while I <= 7 do
+  begin
+    D := Hypot(ScreenPt.X - Pts[I].X, ScreenPt.Y - Pts[I].Y);
+    if D <= RotZone then Exit(ohRotate);
+    Inc(I, 2);
+  end;
 end;
 
 (* ---------- compositing ---------- *)
@@ -728,16 +842,13 @@ end;
 
 procedure TFPView.DrawObjectBox;
 var
-  Obj: TImgObject;
   R: TRectF;
   Pts: array[0..7] of TPointF;
   I: Integer;
   H: TRectF;
+  K: TPointF;
 begin
-  Obj := FDoc.Active;
-  if (Obj = nil) or (FDoc.ActiveIndex = 0) then Exit;
-  R := DocRectToScreen(Obj.DocRect);
-  R := RectF(Round(R.Left) + 0.5, Round(R.Top) + 0.5, Round(R.Right) - 0.5, Round(R.Bottom) - 0.5);
+  if FTransformActive or not ObjectBoxScreen(R) then Exit;
   Canvas.Stroke.Kind := TBrushKind.Solid;
   Canvas.Stroke.Thickness := 1;
   Canvas.Stroke.Color := $FF0078D7;
@@ -760,6 +871,13 @@ begin
     Canvas.FillRect(H, 0, 0, AllCorners, 1);
     Canvas.DrawRect(H, 0, 0, AllCorners, 1);
   end;
+  (* rotate knob on a stem above the top-centre handle *)
+  if FDoc.Active.Locked then Exit;
+  K := PointF(Round(Pts[1].X) + 0.5, Round(R.Top - RotateHandleGap) + 0.5);
+  Canvas.DrawLine(PointF(K.X, R.Top - 4), PointF(K.X, K.Y + 4), 1);
+  H := RectF(K.X - 4, K.Y - 4, K.X + 4, K.Y + 4);
+  Canvas.FillEllipse(H, 1);
+  Canvas.DrawEllipse(H, 1);
 end;
 
 procedure TFPView.DrawBrushCursor;

@@ -13,8 +13,9 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
+  System.Math.Vectors,
   FMX.Types, FMX.Controls, FMX.Graphics,
-  ImgCore, ImgMask, ImgPaint, ImgUndo, FPBridge, FPCanvas;
+  ImgCore, ImgMask, ImgPaint, ImgUndo, ImgTransform, FPBridge, FPCanvas;
 
 type
   TFPTool = (ltPicker, ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon,
@@ -64,6 +65,17 @@ type
     FMaskAdd: Boolean;
     FBusy: Boolean;
     FHoldTimer: TTimer;
+    (* object transform drag (Object Picker handles) *)
+    FXform: Boolean;
+    FXHandle: Integer;
+    FXObj: TImgObject;
+    FXRect: TRectF;          (* object box in document coordinates at drag start *)
+    FXT: TObjTransform;
+    FXBmp: TBitmap;          (* the object's pixels for the live preview *)
+    FXGrab: TPointF;         (* handle position minus mouse-down position (doc) *)
+    FXWasVisible: Boolean;
+    (* zoom tool *)
+    FZoomOut: Boolean;
     FOnStatus: TStatusEvent;
     FOnColorsChanged: TNotifyEvent;
     FOnActiveChanged: TNotifyEvent;
@@ -83,6 +95,13 @@ type
     procedure DrawPolyline(ACanvas: TCanvas; const Pts: TFPointArray; Closed: Boolean);
     procedure SetTool(const Value: TFPTool);
     procedure HoldTick(Sender: TObject);
+    function HandleCursor(H: Integer): TCursor;
+    procedure HoverCursor(const S: TPointF);
+    procedure BeginTransform(H: Integer; const P: TPointF);
+    procedure UpdateTransform(const P: TPointF; Shift: TShiftState);
+    procedure EndTransform(Commit: Boolean);
+    procedure DrawTransformPreview(ACanvas: TCanvas);
+    function ZoomDragged: Boolean;
   public
     Options: TToolOptions;
     Brushes: array[TFPTool] of TBrushSettings;
@@ -134,7 +153,7 @@ end;
 function ToolHint(T: TFPTool): string;
 begin
   case T of
-    ltPicker: Result := 'Object Picker (V) - click to pick the object under the cursor, drag to move it';
+    ltPicker: Result := 'Object Picker (V) - click to pick an object, drag to move it; handles resize and rotate';
     ltMaskRect: Result := 'Rectangle Mask (M) - drag; Shift adds, Alt subtracts, Ctrl makes a square';
     ltMaskEllipse: Result := 'Ellipse Mask - drag; Shift adds, Alt subtracts, Ctrl makes a circle';
     ltMaskLasso: Result := 'Freehand Mask (L) - drag around an area';
@@ -144,7 +163,7 @@ begin
     ltMaskPaint: Result := 'Paint-on Mask - paint the mask; Alt erases it';
     ltCrop: Result := 'Crop (C) - drag a rectangle, Enter or double-click to crop';
     ltHand: Result := 'Hand (H) - drag to scroll the view';
-    ltZoom: Result := 'Zoom (Z) - click to zoom in, Alt-click or right-click to zoom out';
+    ltZoom: Result := 'Zoom (Z) - click to zoom in, Alt-click or right-click to zoom out, drag a box to zoom to it';
     ltEyedropper: Result := 'Eyedropper (I) - left click sets primary, right click secondary';
     ltPaint: Result := 'Paint Brush (B)';
     ltAirbrush: Result := 'Airbrush (A)';
@@ -217,6 +236,7 @@ end;
 
 destructor TToolController.Destroy;
 begin
+  FXBmp.Free;
   FHoldTimer.Free;
   FEngine.Free;
   inherited;
@@ -417,6 +437,7 @@ end;
 procedure TToolController.Cancel;
 begin
   FHoldTimer.Enabled := False;
+  if FXform then EndTransform(False);
   if FStroking and (FEngine <> nil) then
   begin
     FEngine.StrokeEnd;
@@ -548,11 +569,8 @@ begin
     ltHand:
       FView.BeginPan(S);
     ltZoom:
-      begin
-        FDown := False;
-        if (ssAlt in Shift) or (Button = TMouseButton.mbRight) then FView.ZoomOutAt(S)
-        else FView.ZoomInAt(S);
-      end;
+      (* resolved on mouse-up: a click zooms by one step, a drag zooms to the box *)
+      FZoomOut := (ssAlt in Shift) or (Button = TMouseButton.mbRight);
     ltEyedropper:
       begin
         FDown := False;
@@ -565,6 +583,25 @@ begin
     ltPicker:
       begin
         FMoveObj := nil;
+        I := FView.ObjectHandleAt(S);
+        if (Button = TMouseButton.mbLeft) and (I >= ohTopLeft) and (I <= ohRotate) and
+          (FDoc.Active <> nil) then
+        begin
+          Obj := FDoc.Active;
+          if Obj.Locked then
+          begin
+            FDown := False;
+            Status('Object is locked');
+          end
+          else if not Obj.Visible then
+          begin
+            FDown := False;
+            Status('Object is hidden');
+          end
+          else
+            BeginTransform(I, P);
+          Exit;
+        end;
         for I := FDoc.Count - 1 downto 0 do
         begin
           Obj := FDoc[I];
@@ -697,15 +734,23 @@ begin
     FView.Repaint;
     Exit;
   end;
-  if not FDown then Exit;
+  if not FDown then
+  begin
+    if FTool = ltPicker then HoverCursor(S);
+    Exit;
+  end;
   FCurS := S;
   FCur := P;
   FShift := Shift;
   case FTool of
     ltHand:
       FView.PanTo(S);
+    ltZoom:
+      FView.Repaint;
     ltPicker:
-      if FMoveObj <> nil then
+      if FXform then
+        UpdateTransform(P, Shift)
+      else if FMoveObj <> nil then
       begin
         DX := Round(P.X - FStart.X);
         DY := Round(P.Y - FStart.Y);
@@ -778,11 +823,33 @@ begin
         UpdateCursor;
       end;
     ltPicker:
+      if FXform then
+      begin
+        UpdateTransform(P, Shift);
+        EndTransform(True);
+        HoverCursor(S);
+      end
+      else
       begin
         if FMovePushed then FDoc.Changed;
         FMoveObj := nil;
         UpdateCursor;
+        HoverCursor(S);
         FView.InvalidateAll;
+      end;
+    ltZoom:
+      begin
+        FCurS := S;
+        if not ZoomDragged then
+        begin
+          if FZoomOut then FView.ZoomOutAt(FStartS) else FView.ZoomInAt(FStartS);
+        end
+        else if FZoomOut then
+          FView.ZoomOutAt(PointF((FStartS.X + S.X) / 2, (FStartS.Y + S.Y) / 2))
+        else
+          FView.ZoomToDocRect(RectF(Min(FStart.X, P.X), Min(FStart.Y, P.Y),
+            Max(FStart.X, P.X), Max(FStart.Y, P.Y)));
+        FView.Repaint;
       end;
     ltMaskRect, ltMaskEllipse:
       begin
@@ -949,6 +1016,240 @@ begin
   if Result then Key := 0;
 end;
 
+(* ---------- zoom marquee ---------- *)
+
+function TToolController.ZoomDragged: Boolean;
+begin
+  (* tiny drags count as clicks *)
+  Result := (Abs(FCurS.X - FStartS.X) >= 5) or (Abs(FCurS.Y - FStartS.Y) >= 5);
+end;
+
+(* ---------- object transform handles ---------- *)
+
+const
+  (* direction of each handle from the box centre: -1, 0 or 1 *)
+  HandleDX: array[0..7] of Integer = (-1, 0, 1, 1, 1, 0, -1, -1);
+  HandleDY: array[0..7] of Integer = (-1, -1, -1, 0, 1, 1, 1, 0);
+
+function TToolController.HandleCursor(H: Integer): TCursor;
+begin
+  case H of
+    ohTopLeft, ohBottomRight: Result := crSizeNWSE;
+    ohTopRight, ohBottomLeft: Result := crSizeNESW;
+    ohTop, ohBottom: Result := crSizeNS;
+    ohLeft, ohRight: Result := crSizeWE;
+    ohRotate: Result := crHandPoint; (* FMX has no rotate cursor *)
+  else
+    Result := crArrow;
+  end;
+end;
+
+procedure TToolController.HoverCursor(const S: TPointF);
+var
+  H: Integer;
+  C: TCursor;
+begin
+  if (FView = nil) or (FDoc = nil) then Exit;
+  H := FView.ObjectHandleAt(S);
+  if (FDoc.Active = nil) or FDoc.Active.Locked then H := ohNone;
+  C := HandleCursor(H);
+  if FView.Cursor <> C then FView.Cursor := C;
+end;
+
+procedure TToolController.BeginTransform(H: Integer; const P: TPointF);
+var
+  Obj: TImgObject;
+  W, Hh, CX, CY: Single;
+begin
+  Obj := FDoc.Active;
+  FXObj := Obj;
+  FXHandle := H;
+  W := Obj.Raster.Width;
+  Hh := Obj.Raster.Height;
+  FXRect := RectF(Obj.Left, Obj.Top, Obj.Left + W, Obj.Top + Hh);
+  CX := Obj.Left + W / 2;
+  CY := Obj.Top + Hh / 2;
+  FXT := IdentityTransform(CX, CY);
+  if (H >= ohTopLeft) and (H <= ohLeft) then
+    FXGrab := PointF(CX + HandleDX[H] * W / 2 - P.X, CY + HandleDY[H] * Hh / 2 - P.Y)
+  else
+    FXGrab := PointF(0, 0);
+  if FXBmp = nil then FXBmp := TBitmap.Create;
+  RasterToBitmap(Obj.Raster, FXBmp);
+  (* hide the object in the cached composite once; the overlay draws it
+     transformed through the canvas matrix while the mouse moves *)
+  FXWasVisible := Obj.Visible;
+  Obj.Visible := False;
+  FXform := True;
+  FView.TransformActive := True;
+  FView.Cursor := HandleCursor(H);
+  FView.InvalidateAll;
+end;
+
+procedure TToolController.UpdateTransform(const P: TPointF; Shift: TShiftState);
+var
+  W, H, CX, CY, PX, PY, SX, SY, M, A0, A1, Ang: Single;
+  HX, HY: Integer;
+  MX, MY: Single;
+begin
+  if not FXform then Exit;
+  W := FXRect.Width;
+  H := FXRect.Height;
+  CX := (FXRect.Left + FXRect.Right) / 2;
+  CY := (FXRect.Top + FXRect.Bottom) / 2;
+  if FXHandle = ohRotate then
+  begin
+    A0 := ArcTan2(FStart.Y - CY, FStart.X - CX);
+    A1 := ArcTan2(P.Y - CY, P.X - CX);
+    Ang := RadToDeg(A1 - A0);
+    while Ang > 180 do Ang := Ang - 360;
+    while Ang <= -180 do Ang := Ang + 360;
+    if ssShift in Shift then Ang := Round(Ang / 15) * 15;
+    FXT := IdentityTransform(CX, CY);
+    FXT.Angle := Ang;
+    Status(Format('Rotate %.1f'#$B0, [Ang]));
+  end
+  else
+  begin
+    HX := HandleDX[FXHandle];
+    HY := HandleDY[FXHandle];
+    MX := P.X + FXGrab.X;
+    MY := P.Y + FXGrab.Y;
+    (* the opposite handle stays put; Alt scales around the centre *)
+    if HX = 0 then
+    begin
+      PX := CX; SX := 1;
+    end
+    else if ssAlt in Shift then
+    begin
+      PX := CX; SX := (MX - CX) / (HX * W / 2);
+    end
+    else
+    begin
+      PX := CX - HX * W / 2; SX := (MX - PX) / (HX * W);
+    end;
+    if HY = 0 then
+    begin
+      PY := CY; SY := 1;
+    end
+    else if ssAlt in Shift then
+    begin
+      PY := CY; SY := (MY - CY) / (HY * H / 2);
+    end
+    else
+    begin
+      PY := CY - HY * H / 2; SY := (MY - PY) / (HY * H);
+    end;
+    if ssShift in Shift then
+    begin
+      if (HX <> 0) and (HY <> 0) then
+      begin
+        M := Max(Abs(SX), Abs(SY));
+        if SX < 0 then SX := -M else SX := M;
+        if SY < 0 then SY := -M else SY := M;
+      end
+      else if HX <> 0 then
+        SY := Abs(SX)
+      else
+        SX := Abs(SY);
+    end;
+    (* never collapse below one pixel *)
+    if Abs(SX) * W < 1 then
+    begin
+      if SX < 0 then SX := -1 / W else SX := 1 / W;
+    end;
+    if Abs(SY) * H < 1 then
+    begin
+      if SY < 0 then SY := -1 / H else SY := 1 / H;
+    end;
+    FXT := IdentityTransform(PX, PY);
+    FXT.ScaleX := SX;
+    FXT.ScaleY := SY;
+    Status(Format('Scale %.0f%% x %.0f%%  (%d x %d px)',
+      [SX * 100, SY * 100, Round(Abs(SX) * W), Round(Abs(SY) * H)]));
+  end;
+  FView.Repaint;
+end;
+
+procedure TToolController.EndTransform(Commit: Boolean);
+var
+  Obj: TImgObject;
+  T: TObjTransform;
+  Changed: Boolean;
+begin
+  if not FXform then Exit;
+  FXform := False;
+  Obj := FXObj;
+  FXObj := nil;
+  T := FXT;
+  Obj.Visible := FXWasVisible;
+  if FView <> nil then FView.TransformActive := False;
+  Changed := (Abs(T.ScaleX - 1) > 1E-4) or (Abs(T.ScaleY - 1) > 1E-4) or (Abs(T.Angle) > 0.01);
+  if Commit and Changed and (FDoc <> nil) then
+  begin
+    FUndo.Push('Transform Object');
+    FBusy := True;
+    try
+      TransformObject(Obj, T, rqBicubic);
+    finally
+      FBusy := False;
+    end;
+    FDoc.Changed;
+    Status(Format('Object is now %d x %d at %d, %d',
+      [Obj.Raster.Width, Obj.Raster.Height, Obj.Left, Obj.Top]));
+  end;
+  if FView <> nil then
+  begin
+    UpdateCursor;
+    FView.InvalidateAll;
+  end;
+end;
+
+procedure TToolController.DrawTransformPreview(ACanvas: TCanvas);
+var
+  Saved, M: TMatrix;
+  Z: Single;
+  Pts: array[0..3] of TFPoint;
+  S: array[0..3] of TPointF;
+  I: Integer;
+  C: TPointF;
+begin
+  if (FXObj = nil) or (FXBmp = nil) then Exit;
+  Z := FView.Zoom;
+  (* object pixels -> document: move the pivot to the origin, scale, rotate,
+     move back; document -> view: zoom and offset *)
+  M := TMatrix.CreateTranslation(FXRect.Left - FXT.PivotX, FXRect.Top - FXT.PivotY) *
+    TMatrix.CreateScaling(FXT.ScaleX, FXT.ScaleY) *
+    TMatrix.CreateRotation(DegToRad(FXT.Angle)) *
+    TMatrix.CreateTranslation(FXT.PivotX, FXT.PivotY) *
+    TMatrix.CreateScaling(Z, Z) *
+    TMatrix.CreateTranslation(FView.OriginX, FView.OriginY);
+  Saved := ACanvas.Matrix;
+  try
+    ACanvas.SetMatrix(M * Saved);
+    ACanvas.DrawBitmap(FXBmp, RectF(0, 0, FXBmp.Width, FXBmp.Height),
+      RectF(0, 0, FXRect.Width, FXRect.Height), FXObj.Opacity / 255, False);
+  finally
+    ACanvas.SetMatrix(Saved);
+  end;
+  (* transformed outline *)
+  TransformedCorners(FXT, FXRect.Left, FXRect.Top, FXRect.Right, FXRect.Bottom, Pts);
+  for I := 0 to 3 do S[I] := FView.DocToScreen(Pts[I].X, Pts[I].Y);
+  ACanvas.Stroke.Thickness := 1;
+  ACanvas.Stroke.Dash := TStrokeDash.Solid;
+  ACanvas.Stroke.Color := TAlphaColors.Black;
+  for I := 0 to 3 do ACanvas.DrawLine(S[I], S[(I + 1) mod 4], 1);
+  ACanvas.Stroke.Color := TAlphaColors.White;
+  ACanvas.Stroke.Dash := TStrokeDash.Dash;
+  for I := 0 to 3 do ACanvas.DrawLine(S[I], S[(I + 1) mod 4], 1);
+  ACanvas.Stroke.Dash := TStrokeDash.Solid;
+  (* pivot marker *)
+  C := FView.DocToScreen(FXT.PivotX, FXT.PivotY);
+  ACanvas.Stroke.Color := $FF0078D7;
+  ACanvas.DrawLine(PointF(C.X - 5, C.Y), PointF(C.X + 5, C.Y), 1);
+  ACanvas.DrawLine(PointF(C.X, C.Y - 5), PointF(C.X, C.Y + 5), 1);
+end;
+
 procedure TToolController.DrawPolyline(ACanvas: TCanvas; const Pts: TFPointArray; Closed: Boolean);
 var
   I: Integer;
@@ -1036,6 +1337,12 @@ begin
 
   if not FDown then Exit;
   case FTool of
+    ltPicker:
+      if FXform then DrawTransformPreview(ACanvas);
+    ltZoom:
+      if ZoomDragged then
+        DualRect(RectF(Round(Min(FStartS.X, FCurS.X)) + 0.5, Round(Min(FStartS.Y, FCurS.Y)) + 0.5,
+          Round(Max(FStartS.X, FCurS.X)) + 0.5, Round(Max(FStartS.Y, FCurS.Y)) + 0.5), False);
     ltMaskRect, ltMaskEllipse:
       DualRect(ScreenRect(DragRect(ssCtrl in FShift)), FTool = ltMaskEllipse);
     ltRectShape, ltEllipseShape:

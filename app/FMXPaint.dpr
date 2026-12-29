@@ -16,6 +16,7 @@ uses
   ImgUndo in '..\src\ImgUndo.pas',
   ImgGif in '..\src\ImgGif.pas',
   ImgFile in '..\src\ImgFile.pas',
+  ImgTransform in '..\src\ImgTransform.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
   FPTools in 'FPTools.pas',

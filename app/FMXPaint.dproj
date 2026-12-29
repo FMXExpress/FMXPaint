@@ -75,6 +75,7 @@
         <DCCReference Include="..\src\ImgUndo.pas"/>
         <DCCReference Include="..\src\ImgGif.pas"/>
         <DCCReference Include="..\src\ImgFile.pas"/>
+        <DCCReference Include="..\src\ImgTransform.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>

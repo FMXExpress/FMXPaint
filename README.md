@@ -15,6 +15,7 @@ undo, and web / animated-GIF output.
   - `ImgUndo`: unlimited undo/redo with shared snapshot buffers and a memory cap
   - `ImgFile`: native `.fxp`, BMP, TGA, PCX, PPM/PGM/PBM
   - `ImgGif`: GIF87a/89a codec, median-cut quantizer, animation from objects
+  - `ImgTransform`: object scale/rotate/flip (bicubic, premultiplied)
 - `app/`: the FireMonkey UI (Delphi only; FMX does not exist for FPC). Forms are built in code, so there are no `.fmx` files.
 - `tests/`: FPC console test suites.
 

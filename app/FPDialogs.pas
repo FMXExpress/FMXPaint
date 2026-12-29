@@ -14,7 +14,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Edit,
   FMX.ListBox, FMX.Layouts, FMX.SpinBox, FMX.Colors, FMX.Objects, FMX.Memo,
   FMX.Dialogs,
-  ImgCore, ImgFilters, ImgGif, FPBridge;
+  ImgCore, ImgFilters, ImgGif, ImgTransform, FPBridge;
 
 type
   TSingleArray = array of Single;
@@ -39,6 +39,9 @@ type
 function DlgPickColor(var C: TPixel; const ACaption: string = 'Choose Colour'): Boolean;
 function DlgNewImage(var W, H: Integer; var BgKind: Integer): Boolean; (* 0 white, 1 transparent, 2 primary *)
 function DlgResize(Doc: TImgDocument; var W, H: Integer): Boolean;
+(* Object > Transform: new size in pixels, angle in degrees (clockwise) *)
+function DlgTransform(Obj: TImgObject; var NewW, NewH: Integer; var Angle: Single;
+  var Quality: TResampleQuality): Boolean;
 function DlgCanvasSize(Doc: TImgDocument; var W, H, OffX, OffY: Integer): Boolean;
 function DlgNumber(const ACaption, APrompt: string; AMin, AMax: Integer; var Value: Integer): Boolean;
 function DlgEffectsGallery(Doc: TImgDocument; var FilterIndex: Integer;
@@ -452,6 +455,54 @@ begin
   end;
 end;
 
+(* ---------- Object transform ---------- *)
+
+type
+  TTransformDlg = class(TResizeDlg)
+  private
+    FAngle: TEdit;
+    FQuality: TComboBox;
+  public
+    constructor CreateT(W, H: Integer; Angle: Single; Q: TResampleQuality);
+  end;
+
+constructor TTransformDlg.CreateT(W, H: Integer; Angle: Single; Q: TResampleQuality);
+begin
+  inherited Create(W, H);
+  Caption := 'Transform Object';
+  ClientHeight := 290;
+  AddLabel('Angle ('#$B0')', 12, 146);
+  (* an edit, so fractional degrees can be typed *)
+  FAngle := AddEdit(120, 144, 120, FormatFloat('0.##', Angle));
+  AddLabel('clockwise', 250, 146, 100);
+  AddLabel('Quality', 12, 180);
+  FQuality := AddCombo(120, 178, 120, ['Nearest', 'Bilinear', 'Bicubic'], Ord(Q));
+  FInfo.Position.Y := 214;
+  FOkBtn.Position.Y := ClientHeight - 40;
+  FCancelBtn.Position.Y := ClientHeight - 40;
+end;
+
+function DlgTransform(Obj: TImgObject; var NewW, NewH: Integer; var Angle: Single;
+  var Quality: TResampleQuality): Boolean;
+var
+  D: TTransformDlg;
+begin
+  D := TTransformDlg.CreateT(Obj.Raster.Width, Obj.Raster.Height, Angle, Quality);
+  try
+    Result := D.Execute;
+    if Result then
+    begin
+      NewW := D.PixW;
+      NewH := D.PixH;
+      Angle := EnsureRange(StrToFloatDef(StringReplace(Trim(D.FAngle.Text), ',', '.', []), 0,
+        TFormatSettings.Invariant), -360, 360);
+      if D.FQuality.ItemIndex >= 0 then Quality := TResampleQuality(D.FQuality.ItemIndex);
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
 (* ---------- Canvas size ---------- *)
 
 type
@@ -545,15 +596,28 @@ type
   TEffectsDlg = class(TFPDialog)
   private
     FDoc: TImgDocument;
+    FObj: TImgObject;
     FCats: TListBox;
     FEffects: TListBox;
     FBefore, FAfter: TImage;
+    (* Fit mode: downscaled copy of the whole object *)
     FSrc: TRaster;
     FMaskP: TMask;
+    FScale: Single;          (* preview width / object width *)
+    (* 100% mode: full-resolution crop around FSpot (object coordinates) *)
+    FFull: Boolean;
+    FCrop: TRaster;
+    FCropMask: TMask;
+    FCropOrg: TPoint;
+    FSpot: TPointF;
+    FDragging: Boolean;
+    FDragStart, FDragSpot: TPointF;
+    FFitBtn, FFullBtn: TSpeedButton;
     FIndex: Integer;
     FSliders: array[0..2] of TTrackBar;
     FSliderLbl: array[0..2] of TLabel;
     FSliderVal: array[0..2] of TLabel;
+    FSpatial: array[0..2] of Boolean;
     FColorLbl: TLabel;
     FColorBox: TRectangle;
     FColor: TPixel;
@@ -570,6 +634,15 @@ type
     procedure TimerTick(Sender: TObject);
     procedure SetupParams;
     procedure Schedule;
+    procedure BuildCrop;
+    procedure ShowBefore;
+    procedure UpdateModeInfo;
+    procedure ModeClick(Sender: TObject);
+    procedure ImgMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure ImgMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Single);
+    procedure ImgMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    function ValueText(I: Integer): string;
+    procedure SetupImage(Img: TImage);
   public
     constructor Create(ADoc: TImgDocument; AIndex: Integer; const AColor: TPixel); reintroduce;
     destructor Destroy; override;
@@ -600,12 +673,32 @@ begin
   FBefore := TImage.Create(Self);
   FBefore.Parent := Self;
   FBefore.SetBounds(325, 28, 330, 370);
-  FBefore.WrapMode := TImageWrapMode.Fit;
-  AddLabel('After', 665, 6);
+  SetupImage(FBefore);
+  AddLabel('After', 665, 6, 60);
   FAfter := TImage.Create(Self);
   FAfter.Parent := Self;
   FAfter.SetBounds(665, 28, 330, 370);
-  FAfter.WrapMode := TImageWrapMode.Fit;
+  SetupImage(FAfter);
+  AddLabel('Preview:', 815, 4, 60);
+  FFitBtn := TSpeedButton.Create(Self);
+  FFitBtn.Parent := Self;
+  FFitBtn.SetBounds(875, 3, 56, 22);
+  FFitBtn.Text := 'Fit';
+  FFitBtn.StaysPressed := True;
+  FFitBtn.GroupName := 'fxpreview';
+  FFitBtn.IsPressed := True;
+  FFitBtn.Hint := 'Preview the whole object, scaled down (px settings are scaled to match)';
+  FFitBtn.ShowHint := True;
+  FFitBtn.OnClick := ModeClick;
+  FFullBtn := TSpeedButton.Create(Self);
+  FFullBtn.Parent := Self;
+  FFullBtn.SetBounds(935, 3, 56, 22);
+  FFullBtn.Text := '100%';
+  FFullBtn.StaysPressed := True;
+  FFullBtn.GroupName := 'fxpreview';
+  FFullBtn.Hint := 'Preview a full-resolution part of the object; drag the preview to move it';
+  FFullBtn.ShowHint := True;
+  FFullBtn.OnClick := ModeClick;
   for I := 0 to 2 do
   begin
     FSliderLbl[I] := AddLabel('', 10, 410 + I * 30, 140);
@@ -636,7 +729,122 @@ begin
   FTimer.Enabled := False;
   FSrc.Free;
   FMaskP.Free;
+  FCrop.Free;
+  FCropMask.Free;
   inherited;
+end;
+
+procedure TEffectsDlg.SetupImage(Img: TImage);
+begin
+  Img.WrapMode := TImageWrapMode.Fit;
+  Img.HitTest := True;
+  Img.AutoCapture := True;
+  Img.OnMouseDown := ImgMouseDown;
+  Img.OnMouseMove := ImgMouseMove;
+  Img.OnMouseUp := ImgMouseUp;
+end;
+
+procedure TEffectsDlg.BuildCrop;
+var
+  CW, CH, X0, Y0, X, Y: Integer;
+begin
+  CW := Max(1, Min(FObj.Raster.Width, Round(FBefore.Width)));
+  CH := Max(1, Min(FObj.Raster.Height, Round(FBefore.Height)));
+  X0 := EnsureRange(Round(FSpot.X - CW / 2), 0, Max(0, FObj.Raster.Width - CW));
+  Y0 := EnsureRange(Round(FSpot.Y - CH / 2), 0, Max(0, FObj.Raster.Height - CH));
+  (* keep the spot inside the reachable range so drags feel direct *)
+  FSpot := PointF(X0 + CW / 2, Y0 + CH / 2);
+  if (FCrop <> nil) and (FCropOrg.X = X0) and (FCropOrg.Y = Y0) and
+    (FCrop.Width = CW) and (FCrop.Height = CH) then Exit;
+  FCropOrg := Point(X0, Y0);
+  FreeAndNil(FCrop);
+  FreeAndNil(FCropMask);
+  FCrop := TRaster.Create(CW, CH);
+  FCrop.CopyRect(FObj.Raster, IntRect(X0, Y0, X0 + CW, Y0 + CH), 0, 0);
+  if FDoc.HasSelection then
+  begin
+    FCropMask := TMask.Create(CW, CH);
+    for Y := 0 to CH - 1 do
+      for X := 0 to CW - 1 do
+        FCropMask[X, Y] := FDoc.Mask[FObj.Left + X0 + X, FObj.Top + Y0 + Y];
+  end;
+end;
+
+procedure TEffectsDlg.ShowBefore;
+begin
+  if FFull then
+  begin
+    BuildCrop;
+    RasterToBitmapChecker(FCrop, FBefore.Bitmap);
+  end
+  else
+    RasterToBitmapChecker(FSrc, FBefore.Bitmap);
+  FBefore.Repaint;
+end;
+
+procedure TEffectsDlg.UpdateModeInfo;
+var
+  S: string;
+begin
+  if FIndex >= 0 then S := FilterInfo(FIndex).Category + ' / ' + FilterInfo(FIndex).Name + '   '
+  else S := '';
+  if FFull and (FCrop <> nil) then
+    FInfoLbl.Text := S + Format('Preview 100%%: %d x %d at %d, %d - drag the preview to move it',
+      [FCrop.Width, FCrop.Height, FCropOrg.X, FCropOrg.Y])
+  else if FScale < 0.999 then
+    FInfoLbl.Text := S + Format('Preview at %d%% - px settings are scaled to match', [Round(FScale * 100)])
+  else
+    FInfoLbl.Text := S + 'Preview at 100%';
+end;
+
+procedure TEffectsDlg.ModeClick(Sender: TObject);
+var
+  Full: Boolean;
+begin
+  Full := Sender = FFullBtn;
+  TSpeedButton(Sender).IsPressed := True;
+  if Full = FFull then Exit;
+  FFull := Full;
+  if FFull then
+  begin
+    FBefore.WrapMode := TImageWrapMode.Center;
+    FAfter.WrapMode := TImageWrapMode.Center;
+    FBefore.Cursor := crSizeAll;
+    FAfter.Cursor := crSizeAll;
+  end
+  else
+  begin
+    FBefore.WrapMode := TImageWrapMode.Fit;
+    FAfter.WrapMode := TImageWrapMode.Fit;
+    FBefore.Cursor := crDefault;
+    FAfter.Cursor := crDefault;
+  end;
+  ShowBefore;
+  UpdateModeInfo;
+  Schedule;
+end;
+
+procedure TEffectsDlg.ImgMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if not FFull or (Button <> TMouseButton.mbLeft) then Exit;
+  FDragging := True;
+  FDragStart := PointF(X, Y);
+  FDragSpot := FSpot;
+end;
+
+procedure TEffectsDlg.ImgMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Single);
+begin
+  if not FDragging then Exit;
+  (* the 100% preview is shown 1:1, so one screen pixel is one image pixel *)
+  FSpot := PointF(FDragSpot.X - (X - FDragStart.X), FDragSpot.Y - (Y - FDragStart.Y));
+  ShowBefore;
+  UpdateModeInfo;
+  Schedule;
+end;
+
+procedure TEffectsDlg.ImgMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  FDragging := False;
 end;
 
 procedure TEffectsDlg.BuildSource;
@@ -646,7 +854,10 @@ var
   SX, SY: Single;
 begin
   Obj := FDoc.Active;
+  FObj := Obj;
+  FSpot := PointF(Obj.Raster.Width / 2, Obj.Raster.Height / 2);
   FSrc := DownscaleRaster(Obj.Raster, 360);
+  FScale := FSrc.Width / Max(1, Obj.Raster.Width);
   RasterToBitmapChecker(FSrc, FBefore.Bitmap);
   FMaskP := nil;
   if FDoc.HasSelection then
@@ -657,8 +868,7 @@ begin
     for Y := 0 to FSrc.Height - 1 do
       for X := 0 to FSrc.Width - 1 do
         FMaskP[X, Y] := FDoc.Mask[Obj.Left + Trunc((X + 0.5) * SX), Obj.Top + Trunc((Y + 0.5) * SY)];
-    if FMaskP.IsEmpty then
-      FMaskP.Fill(0); (* selection does not touch the object: preview shows no change *)
+    (* an empty preview mask (selection misses the object) skips the filter *)
   end;
 end;
 
@@ -748,16 +958,20 @@ begin
       FSliders[I].Visible := I < Info.ParamCount;
       FSliderLbl[I].Visible := I < Info.ParamCount;
       FSliderVal[I].Visible := I < Info.ParamCount;
+      FSpatial[I] := (I < Info.ParamCount) and Info.Params[I].Spatial;
       if I < Info.ParamCount then
       begin
-        FSliderLbl[I].Text := Info.Params[I].Name;
+        if FSpatial[I] and (Pos('px', LowerCase(Info.Params[I].Name)) = 0) then
+          FSliderLbl[I].Text := Info.Params[I].Name + ' (px)'
+        else
+          FSliderLbl[I].Text := Info.Params[I].Name;
         FSliders[I].Min := Info.Params[I].MinValue;
         FSliders[I].Max := Info.Params[I].MaxValue;
         Integral := (Frac(Info.Params[I].MinValue) = 0) and (Frac(Info.Params[I].MaxValue) = 0) and
           (Info.Params[I].MaxValue - Info.Params[I].MinValue >= 4);
         if Integral then FSliders[I].Frequency := 1 else FSliders[I].Frequency := 0;
         FSliders[I].Value := Info.Params[I].DefValue;
-        FSliderVal[I].Text := FormatFloat('0.##', FSliders[I].Value);
+        FSliderVal[I].Text := ValueText(I);
       end;
     end;
     FColorLbl.Visible := Info.UsesColor;
@@ -765,7 +979,13 @@ begin
   finally
     FFilling := False;
   end;
-  FInfoLbl.Text := Info.Category + ' / ' + Info.Name;
+  UpdateModeInfo;
+end;
+
+function TEffectsDlg.ValueText(I: Integer): string;
+begin
+  Result := FormatFloat('0.##', FSliders[I].Value);
+  if FSpatial[I] then Result := Result + ' px';
 end;
 
 function TEffectsDlg.Params: TSingleArray;
@@ -783,7 +1003,7 @@ var
   I: Integer;
 begin
   I := TTrackBar(Sender).Tag;
-  FSliderVal[I].Text := FormatFloat('0.##', FSliders[I].Value);
+  FSliderVal[I].Text := ValueText(I);
   if FFilling then Exit;
   Schedule;
 end;
@@ -810,15 +1030,38 @@ end;
 procedure TEffectsDlg.TimerTick(Sender: TObject);
 var
   Tmp: TRaster;
+  M: TMask;
   P: TSingleArray;
+  SP: TFilterParamArray;
 begin
   FTimer.Enabled := False;
   if FIndex < 0 then Exit;
-  Tmp := FSrc.Clone;
+  if FFull then
+  begin
+    BuildCrop;
+    Tmp := FCrop.Clone;
+    M := FCropMask;
+  end
+  else
+  begin
+    Tmp := FSrc.Clone;
+    M := FMaskP;
+  end;
   try
     P := Params;
     try
-      ApplyFilter(FIndex, Tmp, FMaskP, 0, 0, P, FColor, nil);
+      (* a mask that misses the previewed pixels means no visible change *)
+      if (M = nil) or not M.IsEmpty then
+      begin
+        if FFull then
+          ApplyFilter(FIndex, Tmp, M, 0, 0, P, FColor, nil)
+        else
+        begin
+          (* radius-type settings are in object pixels: shrink them with the preview *)
+          SP := ScaleSpatialParams(FIndex, P, FScale);
+          ApplyFilter(FIndex, Tmp, M, 0, 0, SP, FColor, nil);
+        end;
+      end;
     except
       on E: Exception do FInfoLbl.Text := 'Preview failed: ' + E.Message;
     end;
