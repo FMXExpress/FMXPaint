@@ -306,6 +306,8 @@ begin
   B('Eraser Hard 20',       tkEraser,         20, 1.00, 255, 255, 0.08, bsRound);
   B('Eraser Soft 60',       tkEraser,         60, 0.00, 255, 255, 0.06, bsRound);
   B('Clone Soft 40',        tkClone,          40, 0.40, 255, 255, 0.08, bsRound);
+  B('Healing 30',           tkHeal,           30, 0.50, 255, 255, 0.08, bsRound);
+  B('Spot Healing 20',      tkSpotHeal,       20, 0.70, 255, 255, 0.08, bsRound);
   B('Smudge 30',            tkSmudge,         30, 0.50, 255, 200, 0.08, bsRound);
   B('Blur 40',              tkBlurBrush,      40, 0.30, 255, 255, 0.05, bsRound);
   B('Sharpen 20',           tkSharpenBrush,   20, 0.50, 255, 200, 0.08, bsRound);
@@ -742,7 +744,7 @@ begin
   end;
   C.A := 255;
   S.Color := C;
-  Swatch := P.Tool in [tkEraser, tkClone, tkSmudge, tkBlurBrush, tkSharpenBrush,
+  Swatch := P.Tool in [tkEraser, tkClone, tkHeal, tkSpotHeal, tkSmudge, tkBlurBrush, tkSharpenBrush,
     tkLighten, tkDarken, tkTint, tkColorReplace];
 
   Doc := TImgDocument.Create(W, H, Bg);
@@ -760,10 +762,13 @@ begin
         (* faint grain, which sharpening amplifies *)
         FillGrain(Doc[0].Raster)
       else
-        FillSwatch(Doc[0].Raster, P.Tool = tkClone, 42);
+        FillSwatch(Doc[0].Raster, P.Tool in [tkClone, tkHeal, tkSpotHeal], 42);
       Doc.ActiveIndex := 0;
     end;
     Eng.Tool := P.Tool;
+    (* spot healing's synthesis is too slow for a thumbnail: the healing
+       brush draws the same kind of stroke *)
+    if P.Tool = tkSpotHeal then Eng.Tool := tkHeal;
     Eng.Settings := S;
     Eng.EraseColor := Bg;
 
@@ -780,7 +785,7 @@ begin
       T := I / N;
       X := X0 + (X1 - X0) * T;
       Y := CY - Amp * Sin(2 * Pi * T);
-      if (P.Tool = tkClone) and ((I = 0) or (I = Half)) then
+      if (P.Tool in [tkClone, tkHeal, tkSpotHeal]) and ((I = 0) or (I = Half)) then
       begin
         (* the left half copies from the right half and vice versa, so the
            stroke shows the swatch's other colour *)
