@@ -69,6 +69,7 @@ type
     MaskImg: TImage;
     MaskShown: Cardinal;
     HasMaskShown: Boolean;
+    SelMark: TRectangle;   (* one of several selected rows *)
     (* ---- end layers ---- *)
   end;
 
@@ -140,6 +141,11 @@ type
     FBlendMap: array of TBlendMode;  (* merge-mode combo item -> mode *)
     FBlendForGroup: Boolean;         (* the combo lists Pass Through *)
     FMaskViewItem, FMaskEditItem: TMenuItem;
+    FSelObjs: TList<TImgObject>;     (* rows selected with Ctrl / Shift besides the active one *)
+    FSelDoc: TImgDocument;           (* the document FSelObjs belongs to *)
+    FClipLine: TRectangle;           (* Alt-hover: the line a click would clip across *)
+    FClipGapRow: Integer;            (* that line is above this row, -1 = none *)
+    FRowClickKeep: Boolean;          (* the list's reselection after this click is ignored *)
     (* ---- end layers ---- *)
     (* a shortcut was handled from a bare key code: skip its character twin *)
     FKeyTwin: Boolean;
@@ -398,6 +404,15 @@ type
     procedure FillBlendCombo(ForGroup: Boolean);
     function BlendComboIndex(M: TBlendMode): Integer;
     procedure LayerDrop(D: TImgDocument; FromRow, Gap: Integer);
+    function LayerSelCount(D: TImgDocument): Integer;
+    function LayerSelList(D: TImgDocument): string;
+    procedure LayerSelClear;
+    function LayerRunOnSelection(const Id, UndoName: string): Boolean;
+    function LayerRowClick(Row: Integer; Shift: TShiftState; const AbsPt: TPointF): Boolean;
+    function LayerClipGapAt(const AbsPt: TPointF): Integer;
+    function LayerClipTarget(D: TImgDocument; GapRow: Integer): Integer;
+    procedure LayerClipHover(const AbsPt: TPointF; Shift: TShiftState);
+    procedure ObjRowMouseLeave(Sender: TObject);
     (* ---- end layers ---- *)
     procedure CmdObjTransform(Sender: TObject);
     procedure CmdObjRotCW(Sender: TObject);
@@ -629,6 +644,7 @@ begin
   inherited;
   (* after inherited: the palette rows (and their images) are gone by now *)
   FThumbs.Free;
+  FSelObjs.Free; (* layers: selected rows *)
   (* feature panels are gone too; nothing can call the host any more *)
   FHost.Free;
   FPanelOn.Free;
@@ -2237,6 +2253,13 @@ begin
   (* while a row is dragged the list may move its highlight; the active
      object stays, and the drop re-syncs the list *)
   if FFillingObj or FRowDragging then Exit;
+  (* layers: after an Alt / Ctrl / Shift click the active object stays *)
+  if FRowClickKeep then
+  begin
+    FRowClickKeep := False;
+    FNeedObj := True;
+    Exit;
+  end;
   if FRowSettle then
   begin
     FRowSettle := False;
@@ -2354,6 +2377,8 @@ begin
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
   Row := ObjRowAt(P);
   if Row < 0 then Exit;
+  (* layers: Alt-click between rows clips; Ctrl / Shift-click select rows *)
+  if LayerRowClick(Row, Shift, P) then Exit;
   (* layers: a click on the row (not its mask thumbnail) edits the pixels *)
   if CurDoc.MaskTarget then
   begin
@@ -2374,6 +2399,9 @@ procedure TMainForm.ObjRowMouseMove(Sender: TObject; Shift: TShiftState; X, Y: S
 var
   P: TPointF;
 begin
+  (* layers: Alt held over the line between two rows shows the clip line *)
+  if (FRowPress < 0) and (Sender is TControl) then
+    LayerClipHover(TControl(Sender).LocalToAbsolute(PointF(X, Y)), Shift);
   if (FRowPress < 0) or not (Sender is TControl) then Exit;
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
   if not FRowDragging then
@@ -2555,7 +2583,8 @@ begin
     (* gaps count rows top first; the row leaves its old place first *)
     if Gap > FromRow then ToRow := Gap - 1 else ToRow := Gap;
     (* layers: with groups (or collapsed rows) whole units move *)
-    if (ToRow <> FromRow) and ((GroupCount(D) > 0) or (Length(FObjRows) <> D.Count)) then
+    if (ToRow <> FromRow) and ((GroupCount(D) > 0) or (Length(FObjRows) <> D.Count) or
+      (LayerSelCount(D) > 1)) then
     begin
       LayerDrop(D, FromRow, Gap);
       FNeedCmds := True;
@@ -2957,6 +2986,7 @@ begin
       R^.MaskBox := nil;
       R^.MaskImg := nil;
       R^.HasMaskShown := False;
+      R^.SelMark := nil;
       Item := TListBoxItem.Create(FObjList);
       Item.Height := RowH;
       Item.Tag := I;
@@ -2967,6 +2997,18 @@ begin
       Item.OnMouseUp := ObjRowMouseUp;
       FObjList.AddObject(Item);
       R^.Item := Item;
+      (* ---- layers: the mark of a row selected besides the active one;
+         Alt-hover between rows ---- *)
+      Item.OnMouseLeave := ObjRowMouseLeave;
+      R^.SelMark := TRectangle.Create(Item);
+      R^.SelMark.Parent := Item;
+      R^.SelMark.Align := TAlignLayout.Contents;
+      R^.SelMark.HitTest := False;
+      R^.SelMark.Fill.Color := $401E6FD9;
+      R^.SelMark.Stroke.Color := $FF1E6FD9;
+      R^.SelMark.Stroke.Thickness := 1;
+      R^.SelMark.Visible := False;
+      (* ---- end layers ---- *)
       R^.Eye := TCheckBox.Create(Item);
       R^.Eye.Parent := Item;
       R^.Eye.Align := TAlignLayout.Left;
@@ -3143,6 +3185,10 @@ begin
       if Obj.Visible then FObjRows[I].NameLbl.Opacity := 1 else FObjRows[I].NameLbl.Opacity := 0.55;
       if (Obj = D.Active) and (FObjList.ItemIndex <> FObjRows[I].Item.Index) then
         FObjList.ItemIndex := FObjRows[I].Item.Index;
+      (* layers: rows selected besides the active one *)
+      if FObjRows[I].SelMark <> nil then
+        FObjRows[I].SelMark.Visible := (FSelDoc = D) and (FSelObjs <> nil) and
+          FSelObjs.Contains(Obj) and (Obj <> D.ActiveLayer);
     end;
     if D.Active <> nil then
     begin
@@ -4040,6 +4086,7 @@ end;
 procedure TMainForm.CmdObjDuplicate(Sender: TObject);
 begin
   if not RequireDoc then Exit;
+  if LayerRunOnSelection('object.duplicate', 'Duplicate Objects') then Exit; (* layers: several rows *)
   RunCmd('object.duplicate', nil, 'Duplicate Object');
 end;
 
@@ -4051,12 +4098,14 @@ begin
     Msg('The last object cannot be deleted');
     Exit;
   end;
+  if LayerRunOnSelection('object.delete', 'Delete Objects') then Exit; (* layers: several rows *)
   RunCmd('object.delete', nil, 'Delete Object');
 end;
 
 procedure TMainForm.CmdObjMergeDown(Sender: TObject);
 begin
   if not RequireDoc then Exit;
+  if LayerRunOnSelection('object.merge', 'Merge Objects') then Exit; (* layers: several rows *)
   if CurDoc.ActiveIndex <= 0 then Exit;
   RunCmd('object.merge-down', nil, 'Merge Down');
 end;
@@ -5064,6 +5113,9 @@ begin
   C := LayerMenuCmds[K];
   L := CurDoc.ActiveLayer;
   if L = nil then Exit;
+  (* several selected rows: Group and Move into Group take them all *)
+  if (K = 0) and LayerRunOnSelection('object.group', 'Group Objects') then Exit;
+  if (K = 5) and LayerRunOnSelection('object.move-group', 'Move into Group') then Exit;
   if (K >= 12) and (L.LayerMask = nil) then
   begin
     Msg('The active object has no layer mask');
@@ -5248,6 +5300,27 @@ begin
   Result := -1;
 end;
 
+(* not a method: TObjIndexArray (ImgLayers) is not known in the interface *)
+function LayerSelectionOf(F: TMainForm; D: TImgDocument): TObjIndexArray;
+var
+  I, N: Integer;
+begin
+  (* the active object first, then the other selected rows, top first *)
+  SetLength(Result, 0);
+  if (D = nil) or (D.ActiveLayer = nil) then Exit;
+  SetLength(Result, D.Count);
+  Result[0] := D.ActiveIndex;
+  N := 1;
+  if (F.FSelDoc = D) and (F.FSelObjs <> nil) then
+    for I := D.Count - 1 downto 0 do
+      if (I <> D.ActiveIndex) and F.FSelObjs.Contains(D[I]) then
+      begin
+        Result[N] := I;
+        Inc(N);
+      end;
+  SetLength(Result, N);
+end;
+
 procedure TMainForm.LayerDrop(D: TImgDocument; FromRow, Gap: Integer);
 var
   Top, Before, Depth, A: Integer;
@@ -5283,6 +5356,24 @@ begin
     Msg('A group cannot go inside itself');
     Exit;
   end;
+  (* a dragged row that is one of several selected rows takes them all *)
+  if (LayerSelCount(D) > 1) and ((D[Top] = D.ActiveLayer) or
+    ((FSelDoc = D) and (FSelObjs <> nil) and FSelObjs.Contains(D[Top]))) then
+  begin
+    Current.Undo.Push('Move Objects');
+    if MoveUnits(D, LayerSelectionOf(Self, D), Before, Depth) then
+    begin
+      FOpacitySession := nil;
+      Current.View.InvalidateAll;
+      Msg(Format('Moved %d objects', [Length(SelectedUnits(D, LayerSelectionOf(Self, D)))]));
+    end
+    else
+    begin
+      Current.Undo.Undo;
+      Msg('The selected objects cannot go there');
+    end;
+    Exit;
+  end;
   Current.Undo.Push('Move Object');
   if MoveUnit(D, Top, Before, Depth) then
   begin
@@ -5294,6 +5385,246 @@ begin
   begin
     Current.Undo.Undo;
     Msg('');
+  end;
+end;
+
+(* ---- several selected rows (Ctrl-click toggles, Shift-click a range) ---- *)
+
+function TMainForm.LayerSelCount(D: TImgDocument): Integer;
+begin
+  Result := Length(LayerSelectionOf(Self, D));
+end;
+
+function TMainForm.LayerSelList(D: TImgDocument): string;
+var
+  Sel: TObjIndexArray;
+  I: Integer;
+begin
+  (* indices (0 = bottom) in stacking order, topmost first *)
+  Sel := SelectedUnits(D, LayerSelectionOf(Self, D));
+  Result := '';
+  for I := 0 to High(Sel) do
+  begin
+    if I > 0 then Result := Result + ',';
+    Result := Result + IntToStr(Sel[I]);
+  end;
+end;
+
+procedure TMainForm.LayerSelClear;
+begin
+  if FSelObjs <> nil then FSelObjs.Clear;
+  FSelDoc := nil;
+end;
+
+function TMainForm.LayerRunOnSelection(const Id, UndoName: string): Boolean;
+var
+  D: TImgDocument;
+  P: TMacroParams;
+begin
+  (* a command on all the selected rows, recorded with their list *)
+  Result := False;
+  D := CurDoc;
+  if (D = nil) or (Length(SelectedUnits(D, LayerSelectionOf(Self, D))) < 2) then Exit;
+  Result := True;
+  P := TMacroParams.Create;
+  try
+    P.SetStr('objects', LayerSelList(D));
+    if Id = 'object.move-group' then P.SetStr('to', 'in');
+    RunCmd(Id, P, UndoName);
+  finally
+    P.Free;
+  end;
+  LayerSelClear;
+  FOpacitySession := nil;
+  Current.View.InvalidateAll;
+  FNeedObj := True;
+  FNeedCmds := True;
+  FNeedHist := True;
+end;
+
+(* the line above row Row where a click would clip (pointer within 5 px of
+   it); -1 = not on such a line *)
+function TMainForm.LayerClipGapAt(const AbsPt: TPointF): Integer;
+var
+  I: Integer;
+  R: TRectF;
+begin
+  Result := -1;
+  if not FObjList.AbsoluteRect.Contains(AbsPt) then Exit;
+  for I := 1 to High(FObjRows) do
+  begin
+    R := FObjRows[I].Item.AbsoluteRect;
+    if Abs(AbsPt.Y - R.Top) <= 5 then Exit(I);
+  end;
+end;
+
+(* the object Alt-clicking the line above row GapRow clips or releases: the
+   row above the line, when the row below it is the unit directly under it
+   in the same group; else -1 *)
+function TMainForm.LayerClipTarget(D: TImgDocument; GapRow: Integer): Integer;
+var
+  T, L: Integer;
+begin
+  Result := -1;
+  if (D = nil) or (GapRow < 1) or (GapRow > High(FObjRows)) then Exit;
+  T := FObjRows[GapRow - 1].Item.Tag;
+  L := FObjRows[GapRow].Item.Tag;
+  if (T <= 0) or (T >= D.Count) or (L < 0) or (L >= D.Count) then Exit;
+  if L <> UnitStart(D, T) - 1 then Exit;
+  if D[L].Depth <> D[T].Depth then Exit;
+  Result := T;
+end;
+
+procedure TMainForm.LayerClipHover(const AbsPt: TPointF; Shift: TShiftState);
+var
+  G, T: Integer;
+  L, R: TRectF;
+begin
+  G := -1;
+  T := -1;
+  if (ssAlt in Shift) and not FRowDragging then
+  begin
+    G := LayerClipGapAt(AbsPt);
+    T := LayerClipTarget(CurDoc, G);
+  end;
+  if T < 0 then
+  begin
+    if FClipLine <> nil then FClipLine.Visible := False;
+    if FClipGapRow >= 0 then
+    begin
+      FClipGapRow := -1;
+      FObjList.Cursor := crDefault;
+      for G := 0 to High(FObjRows) do FObjRows[G].Item.Cursor := crDefault;
+    end;
+    Exit;
+  end;
+  if FClipLine = nil then
+  begin
+    FClipLine := TRectangle.Create(Self);
+    FClipLine.Parent := Self;
+    FClipLine.HitTest := False;
+    FClipLine.Fill.Color := $FFE07B00;
+    FClipLine.Stroke.Kind := TBrushKind.None;
+  end;
+  L := FObjList.AbsoluteRect;
+  R := FObjRows[G].Item.AbsoluteRect;
+  FClipLine.SetBounds(L.Left + 2, R.Top - 2, L.Width - 4, 4);
+  FClipLine.Visible := True;
+  FClipLine.BringToFront;
+  if FClipGapRow <> G then
+  begin
+    FClipGapRow := G;
+    FObjRows[G - 1].Item.Cursor := crHandPoint;
+    FObjRows[G].Item.Cursor := crHandPoint;
+    if CurDoc[T].Clipped then
+      Msg('Click: release ' + CurDoc[T].Name + ' from its clipping mask')
+    else
+      Msg('Click: clip ' + CurDoc[T].Name + ' to ' + CurDoc[FObjRows[G].Item.Tag].Name);
+  end;
+end;
+
+procedure TMainForm.ObjRowMouseLeave(Sender: TObject);
+begin
+  if FClipLine <> nil then FClipLine.Visible := False;
+  FClipGapRow := -1;
+end;
+
+(* Alt-click (Ctrl+Alt-click where the window manager takes Alt-click) on
+   the line between two rows creates or releases a clipping mask; Ctrl-click
+   toggles a row in the selection, Shift-click selects the range from the
+   active row; a plain click selects one row. True: handled here, the
+   active object stays. *)
+function TMainForm.LayerRowClick(Row: Integer; Shift: TShiftState; const AbsPt: TPointF): Boolean;
+var
+  D: TImgDocument;
+  G, T, I, A, Lo, Hi: Integer;
+  Keep: TImgObject;
+  P: TMacroParams;
+  Obj: TImgObject;
+begin
+  Result := False;
+  FRowClickKeep := False;
+  D := CurDoc;
+  if D = nil then Exit;
+  if FSelObjs = nil then FSelObjs := TList<TImgObject>.Create;
+  if FSelDoc <> D then
+  begin
+    FSelObjs.Clear;
+    FSelDoc := D;
+  end;
+  if ssAlt in Shift then
+  begin
+    G := LayerClipGapAt(AbsPt);
+    T := LayerClipTarget(D, G);
+    if T < 0 then
+    begin
+      if G >= 0 then Msg('Nothing to clip to here: the row below is not directly under it in its group');
+      Result := G >= 0;
+      FRowClickKeep := Result;
+      Exit;
+    end;
+    Result := True;
+    FRowClickKeep := True;
+    Keep := D.ActiveLayer;
+    D.ActiveIndex := T;
+    P := TMacroParams.Create;
+    try
+      if D[T].Clipped then P.SetStr('mode', 'release') else P.SetStr('mode', 'create');
+      if P.Str('mode') = 'release' then RunCmd('object.clipping-mask', P, 'Release Clipping Mask')
+      else RunCmd('object.clipping-mask', P, 'Create Clipping Mask');
+    finally
+      P.Free;
+    end;
+    (* Photoshop keeps the active layer *)
+    if Keep <> nil then
+      for I := 0 to D.Count - 1 do
+        if D[I] = Keep then D.ActiveIndex := I;
+    if FClipLine <> nil then FClipLine.Visible := False;
+    FClipGapRow := -1;
+    if D[T].Clipped then Msg('Clipped ' + D[T].Name + ' to the object below')
+    else Msg('Released ' + D[T].Name + ' from its clipping mask');
+    Current.View.InvalidateAll;
+    FNeedObj := True;
+    FNeedCmds := True;
+    FNeedHist := True;
+    Exit;
+  end;
+  Obj := FObjRows[Row].Obj;
+  if ssCtrl in Shift then
+  begin
+    Result := True;
+    FRowClickKeep := True;
+    if Obj = D.ActiveLayer then
+      Msg('The active object stays selected (click another row to change it)')
+    else if FSelObjs.Contains(Obj) then FSelObjs.Remove(Obj)
+    else FSelObjs.Add(Obj);
+    Msg(Format('%d objects selected', [LayerSelCount(D)]));
+    FNeedObj := True;
+    FNeedCmds := True;
+    Exit;
+  end;
+  if ssShift in Shift then
+  begin
+    Result := True;
+    FRowClickKeep := True;
+    A := -1;
+    for I := 0 to High(FObjRows) do
+      if FObjRows[I].Obj = D.ActiveLayer then A := I;
+    if A < 0 then A := Row;
+    Lo := Min(A, Row);
+    Hi := Max(A, Row);
+    FSelObjs.Clear;
+    for I := Lo to Hi do FSelObjs.Add(FObjRows[I].Obj);
+    Msg(Format('%d objects selected', [LayerSelCount(D)]));
+    FNeedObj := True;
+    FNeedCmds := True;
+    Exit;
+  end;
+  (* a plain click: one row *)
+  if FSelObjs.Count > 0 then
+  begin
+    FSelObjs.Clear;
+    FNeedObj := True;
   end;
 end;
 
