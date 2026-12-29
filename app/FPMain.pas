@@ -795,6 +795,9 @@ begin
   end;
   for I := 0 to High(FPlugItems) do
     SetEn(FPlugItems[I].Item, NeedSatisfied(FHost, FPlugItems[I].Need));
+  (* ---- labmix ---- Image > Mode > Working Space: the current one checked *)
+  for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
+  (* ---- end labmix ---- *)
 end;
 
 procedure TMainForm.BuildMenu;

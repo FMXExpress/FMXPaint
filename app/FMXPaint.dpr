@@ -31,6 +31,9 @@ uses
   ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
+  ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
+  ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
+  ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',
