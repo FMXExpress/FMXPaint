@@ -49,6 +49,20 @@ procedure SaveRasterToStream(R: TRaster; S: TStream; const Ext: string; DPI: Int
 (* Returns '.fxp', '.bmp', '.gif', '.pcx', '.ppm' (any PNM) or '' from the
    first bytes; TGA has no magic and is never detected. Position is kept. *)
 function DetectImageFormat(S: TStream): string;
+
+(* ---- Format registry ----
+   Extra format units register themselves from their initialization section,
+   so ImgFile never has to change when a format is added. Exts is a ';'
+   separated list ('.psd;.psb'); the first one is used in the save filter.
+   Load/Save/Detect may be nil (load-only, save-only, no signature).
+   Detect receives up to 64 leading bytes of the stream. *)
+type
+  TFormatLoadDoc = function(S: TStream): TImgDocument;
+  TFormatSaveDoc = procedure(Doc: TImgDocument; S: TStream);
+  TFormatDetect = function(const Header: TBytes): Boolean;
+procedure RegisterImageFormat(const Exts, Description: string; Load: TFormatLoadDoc;
+  Save: TFormatSaveDoc; Detect: TFormatDetect);
+function RegisteredFormatCount: Integer;
 (* '*.fxp;*.bmp;...' - every extension LoadImageFile accepts *)
 function AllLoadMask: string;
 
@@ -1654,18 +1668,95 @@ begin
   Result := False;
 end;
 
+type
+  TRegFormat = record
+    Exts: array of string;
+    Desc: string;
+    Load: TFormatLoadDoc;
+    Save: TFormatSaveDoc;
+    Detect: TFormatDetect;
+  end;
+
+var
+  GFormats: array of TRegFormat;
+
+procedure RegisterImageFormat(const Exts, Description: string; Load: TFormatLoadDoc;
+  Save: TFormatSaveDoc; Detect: TFormatDetect);
+var
+  N, P: Integer;
+  Rest, One: string;
+begin
+  N := Length(GFormats);
+  SetLength(GFormats, N + 1);
+  Rest := Exts;
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    if P = 0 then P := Length(Rest) + 1;
+    One := NormExt(Trim(Copy(Rest, 1, P - 1)));
+    Delete(Rest, 1, P);
+    if One <> '' then
+    begin
+      SetLength(GFormats[N].Exts, Length(GFormats[N].Exts) + 1);
+      GFormats[N].Exts[High(GFormats[N].Exts)] := One;
+    end;
+  end;
+  GFormats[N].Desc := Description;
+  GFormats[N].Load := Load;
+  GFormats[N].Save := Save;
+  GFormats[N].Detect := Detect;
+end;
+
+function RegisteredFormatCount: Integer;
+begin
+  Result := Length(GFormats);
+end;
+
+(* index of the registered format handling E, -1 if none *)
+function FindRegFormat(const E: string; ForSave: Boolean): Integer;
+var
+  I, J: Integer;
+begin
+  for I := 0 to High(GFormats) do
+    for J := 0 to High(GFormats[I].Exts) do
+      if GFormats[I].Exts[J] = E then
+      begin
+        if ForSave and not Assigned(GFormats[I].Save) then Continue;
+        if (not ForSave) and not Assigned(GFormats[I].Load) then Continue;
+        Exit(I);
+      end;
+  Result := -1;
+end;
+
+function RegExtMask(I: Integer): string;
+var
+  J: Integer;
+begin
+  Result := '';
+  for J := 0 to High(GFormats[I].Exts) do
+  begin
+    if Result <> '' then Result := Result + ';';
+    Result := Result + '*' + GFormats[I].Exts[J];
+  end;
+end;
+
 function CanLoadExt(const Ext: string): Boolean;
 begin
+  if FindRegFormat(NormExt(Ext), False) >= 0 then Exit(True);
   Result := ExtIn(NormExt(Ext), ['.fxp', '.bmp', '.dib', '.tga', '.pcx', '.ppm', '.pgm',
     '.pbm', '.pnm', '.gif']);
 end;
 
 function CanSaveExt(const Ext: string): Boolean;
 begin
-  Result := CanLoadExt(Ext);
+  if FindRegFormat(NormExt(Ext), True) >= 0 then Exit(True);
+  Result := ExtIn(NormExt(Ext), ['.fxp', '.bmp', '.dib', '.tga', '.pcx', '.ppm', '.pgm',
+    '.pbm', '.pnm', '.gif']);
 end;
 
 function LoadFilterString: string;
+var
+  I: Integer;
 begin
   Result := 'FMXPaint Image (*.fxp)|*.fxp|' +
     'Windows Bitmap (*.bmp;*.dib)|*.bmp;*.dib|' +
@@ -1673,9 +1764,14 @@ begin
     'ZSoft Paintbrush (*.pcx)|*.pcx|' +
     'Portable Anymap (*.ppm;*.pgm;*.pbm;*.pnm)|*.ppm;*.pgm;*.pbm;*.pnm|' +
     'CompuServe GIF (*.gif)|*.gif';
+  for I := 0 to High(GFormats) do
+    if Assigned(GFormats[I].Load) then
+      Result := Result + '|' + GFormats[I].Desc + ' (' + RegExtMask(I) + ')|' + RegExtMask(I);
 end;
 
 function SaveFilterString: string;
+var
+  I: Integer;
 begin
   Result := 'FMXPaint Image (*.fxp)|*.fxp|' +
     'Windows Bitmap (*.bmp)|*.bmp|' +
@@ -1685,21 +1781,42 @@ begin
     'Portable Graymap (*.pgm)|*.pgm|' +
     'Portable Bitmap (*.pbm)|*.pbm|' +
     'CompuServe GIF (*.gif)|*.gif';
+  for I := 0 to High(GFormats) do
+    if Assigned(GFormats[I].Save) and (Length(GFormats[I].Exts) > 0) then
+      Result := Result + '|' + GFormats[I].Desc + ' (*' + GFormats[I].Exts[0] + ')|*' +
+        GFormats[I].Exts[0];
 end;
 
 function AllLoadMask: string;
+var
+  I: Integer;
 begin
   Result := '*.fxp;*.bmp;*.dib;*.tga;*.pcx;*.ppm;*.pgm;*.pbm;*.pnm;*.gif';
+  for I := 0 to High(GFormats) do
+    if Assigned(GFormats[I].Load) then Result := Result + ';' + RegExtMask(I);
 end;
 
 function DetectImageFormat(S: TStream): string;
 var
   Hdr: array[0..7] of Byte;
-  N: Integer;
+  N, I: Integer;
   Pos0: Int64;
+  Big: TBytes;
 begin
   Result := '';
   Pos0 := S.Position;
+  (* registered formats first: they have specific signatures *)
+  if Length(GFormats) > 0 then
+  begin
+    SetLength(Big, 64);
+    N := S.Read(Big[0], 64);
+    S.Position := Pos0;
+    SetLength(Big, N);
+    for I := 0 to High(GFormats) do
+      if Assigned(GFormats[I].Detect) and Assigned(GFormats[I].Load) and
+        (Length(GFormats[I].Exts) > 0) and GFormats[I].Detect(Big) then
+        Exit(GFormats[I].Exts[0]);
+  end;
   FillChar(Hdr, SizeOf(Hdr), 0);
   N := S.Read(Hdr, SizeOf(Hdr));
   S.Position := Pos0;
@@ -1779,7 +1896,12 @@ begin
   if not CanLoadExt(E) then E := DetectImageFormat(S);
   if E = '' then raise EImgFormat.Create('Unsupported or unrecognised file format');
   try
-    if E = '.fxp' then Result := LoadNativeFromStream(S)
+    if FindRegFormat(E, False) >= 0 then
+    begin
+      Result := GFormats[FindRegFormat(E, False)].Load(S);
+      if Result = nil then raise EImgFormat.Create('Could not read image');
+    end
+    else if E = '.fxp' then Result := LoadNativeFromStream(S)
     else if E = '.gif' then Result := DocFromGif(S)
     else if (E = '.bmp') or (E = '.dib') then
     begin
@@ -1848,7 +1970,19 @@ var
   Doc: TImgDocument;
 begin
   E := NormExt(Ext);
-  if (E = '.bmp') or (E = '.dib') then WriteBMP(R, S, DPI)
+  if FindRegFormat(E, True) >= 0 then
+  begin
+    CheckSaveRaster(R, MaxImageDim);
+    Doc := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+    try
+      Doc[0].Raster.Assign(R);
+      if DPI > 0 then Doc.DPI := DPI;
+      GFormats[FindRegFormat(E, True)].Save(Doc, S);
+    finally
+      Doc.Free;
+    end;
+  end
+  else if (E = '.bmp') or (E = '.dib') then WriteBMP(R, S, DPI)
   else if E = '.tga' then WriteTGA(R, S, True)
   else if E = '.pcx' then WritePCX(R, S, DPI)
   else if (E = '.ppm') or (E = '.pnm') then WritePNM(R, S, 6)
@@ -1891,6 +2025,12 @@ begin
   if NormExt(Ext) = '.fxp' then
   begin
     SaveNativeToStream(Doc, S);
+    Exit;
+  end;
+  (* registered formats get the whole document (e.g. layered PSD) *)
+  if FindRegFormat(NormExt(Ext), True) >= 0 then
+  begin
+    GFormats[FindRegFormat(NormExt(Ext), True)].Save(Doc, S);
     Exit;
   end;
   if not CanSaveExt(Ext) then
