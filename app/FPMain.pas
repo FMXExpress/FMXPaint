@@ -148,6 +148,8 @@ type
     FRowClickKeep: Boolean;          (* the list's reselection after this click is ignored *)
     FListPrevActive: TImgObject;     (* active object before the list's last reselection *)
     FListPrevTick: Cardinal;         (* when that reselection happened *)
+    FRowDownTick: Cardinal;          (* the last row press, to drop its echo from the list *)
+    FRowDownRow: Integer;
     (* ---- end layers ---- *)
     (* a shortcut was handled from a bare key code: skip its character twin *)
     FKeyTwin: Boolean;
@@ -2383,6 +2385,12 @@ begin
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
   Row := ObjRowAt(P);
   if Row < 0 then Exit;
+  (* layers: one press can reach both the row and the list; a Ctrl-click
+     toggles, so the second delivery must not undo the first *)
+  if (Shift * [ssCtrl, ssShift, ssAlt] <> []) and (Row = FRowDownRow) and
+    (TThread.GetTickCount - FRowDownTick < 60) then Exit;
+  FRowDownRow := Row;
+  FRowDownTick := TThread.GetTickCount;
   (* layers: Alt-click between rows clips; Ctrl / Shift-click select rows *)
   if LayerRowClick(Row, Shift, P) then Exit;
   (* layers: a click on the row (not its mask thumbnail) edits the pixels *)
