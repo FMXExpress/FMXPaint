@@ -163,7 +163,8 @@ implementation
 uses
   ImgAdjust, ImgFile,
   ImgPsdLayers, (* Lab mixing *)
-  ImgLayersHi;  (* 16-bit documents *)
+  ImgLayersHi,  (* 16-bit documents *)
+  ImgLayerFx;   (* fxpsd: layer effects *)
 
 type
   TIntArr = array of Integer;
@@ -1163,6 +1164,26 @@ end;
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster); forward;
 
+(* ---- fxpsd ----
+   an object with layer effects: what goes below it onto Buf, its pixels with
+   fill opacity and the interior effects in them blended with its mode,
+   opacity and mask, then interior effects that go over the backdrop *)
+procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+var
+  FX: TLayerFxPass;
+begin
+  FX := LayerFxBegin8(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+  try
+    if FX.Styled <> nil then
+      BlendLayer(C, Buf, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
+    LayerFxEnd8(FX, Buf, C.CR);
+  finally
+    FX.Free;
+  end;
+end;
+(* ---- end fxpsd ---- *)
+
 (* the base's own colour and alpha, isolated, in a buffer *)
 function UnitLayer(const C: TCtx; S, K: Integer): TRaster;
 var
@@ -1213,6 +1234,8 @@ var
   Mode: TBlendMode;
   NoClips: TIntArr;
   P, Q: PPixel;
+  FX: TLayerFxPass; (* fxpsd *)
+  GC: TCtx; (* fxpsd *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit; (* a hidden base hides its clipping group *)
@@ -1237,6 +1260,24 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- fxpsd ---- a group with effects: its composite, isolated *)
+      if LayerFxActive(O) then
+      begin
+        (* children past the area still give the effects their edge *)
+        GC := C;
+        GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+        T := NewBuf(GC);
+        try
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          Mode := O.BlendMode;
+          if Mode = bmPassThrough then Mode := bmNormal;
+          BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
+        finally
+          T.Free;
+        end;
+      end
+      else
+      (* ---- end fxpsd ---- *)
       if O.BlendMode = bmPassThrough then
       begin
         T := Buf.Clone;
@@ -1259,13 +1300,31 @@ begin
       end;
     end
     else
+    (* ---- fxpsd ---- *)
+    if LayerFxActive(O) then
+      BlendStyled(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O))
+    else
+    (* ---- end fxpsd ---- *)
       BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
     Exit;
   end;
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
   T := UnitLayer(C, S, K);
   Seed := nil;
+  FX := nil; (* fxpsd *)
   try
+    (* ---- fxpsd ---- "Blend clipped layers as group" off: the clips paint
+       onto the base with its interior effects in it *)
+    if LayerFxClipsOver(O) then
+    begin
+      Mode := O.BlendMode;
+      if Mode = bmPassThrough then Mode := bmNormal;
+      FX := LayerFxBegin8(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      T.Clear(clTransparentPx);
+      if FX.Styled <> nil then
+        T.CopyRect(FX.Styled, FX.Styled.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+    end;
+    (* ---- end fxpsd ---- *)
     Seed := T.Clone;
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its colour is what its contents
@@ -1320,10 +1379,21 @@ begin
     end;
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
+    (* ---- fxpsd ---- a base with effects: they go on the clipping group's
+       composite (Photoshop) *)
+    if FX <> nil then
+    begin
+      BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
+      LayerFxEnd8(FX, Buf, C.CR);
+    end
+    else if LayerFxActive(O) then BlendStyled(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, 0)
+    else
+    (* ---- end fxpsd ---- *)
     BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
   finally
     T.Free;
     Seed.Free;
+    FX.Free; (* fxpsd *)
   end;
 end;
 
@@ -1375,6 +1445,16 @@ begin
       Result := True;
       Exit;
     end;
+  (* ---- fxpsd ---- effects of a group or a clipping base are computed from
+     its composite: the composite must cover everything *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and LayerFxActive(Doc[I]) and
+      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped)) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  (* ---- end fxpsd ---- *)
 end;
 
 procedure DrawMaskView(Doc: TImgDocument; Dest: TRaster; const CR: TIntRect);

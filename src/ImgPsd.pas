@@ -85,7 +85,8 @@ function PsdKnownBlendKey(const Key: string): Boolean;
 implementation
 
 uses
-  ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgLayerFx, ImgLayerFxPsd; (* fxpsd: layer effects *)
 
 type
   TIntArray = array of Integer;
@@ -123,6 +124,11 @@ type
     AdjKey: string;
     AdjData: TBytes;
     Reasons: string;
+    (* ---- fxpsd ---- the effect blocks (PsdKeep format) and the fill
+       opacity they go with (255: none, or folded / kept) *)
+    FxBlocks: TBytes;
+    FxFill: Integer;
+    (* ---- end fxpsd ---- *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -575,6 +581,8 @@ begin
   FOpOfs := 0;
   FOpLen := -1;
   FOpSig := '8BIM';
+  Result.FxBlocks := nil; (* fxpsd *)
+  Result.FxFill := 255;   (* fxpsd *)
   Result.Top := I32(R);
   Result.Left := I32(R);
   Result.Bottom := I32(R);
@@ -734,6 +742,10 @@ begin
       if PsdDescBool(R.D, R.P, BlkLen, 'masterFXSwitch', True) and
         PsdDescAnyBoolTrue(R.D, R.P, BlkLen, 'enab') then HasEffects := True;
     end
+    (* ---- fxpsd ---- 'lfxs': an older spelling of 'lfx2' *)
+    else if (Key = 'lfxs') and PsdDescBool(R.D, R.P, BlkLen, 'masterFXSwitch', True) and
+      PsdDescAnyBoolTrue(R.D, R.P, BlkLen, 'enab') then HasEffects := True
+    (* ---- end fxpsd ---- *)
     else if Key = 'lrFX' then
     begin
       FxOfs := R.P;
@@ -754,6 +766,13 @@ begin
     else if (Key = 'artb') or (Key = 'artd') or (Key = 'abdd') then
       PsdAddReason(Result.Reasons, 'artboards')
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
+    (* ---- fxpsd ---- effect blocks go to the object's effects *)
+    if PsdFxIsFxKey(Key) then
+    begin
+      PsdKeepAdd(Result.FxBlocks, Sig, Key, R.D, R.P, BlkLen);
+      Keep := False;
+    end;
+    (* ---- end fxpsd ---- *)
     if Keep then PsdKeepAdd(Result.Keep, Sig, Key, R.D, R.P, BlkLen);
     R.P := BlkEnd;
   end;
@@ -761,13 +780,21 @@ begin
   (* old-style effects only *)
   if (FxLen > 0) and not HasEffects and (Result.Kind <> PsdKindFill) then
     if not PsdKeepHas(Result.Keep, 'lfx2') then HasEffects := FxLen > 8;
-  if HasEffects then PsdAddReason(Result.Reasons, 'layer effects');
+  (* fxpsd: effects are drawn (ImgLayerFx); what is drawn differently is
+     named when they are attached *)
   if FillOp < 255 then
   begin
     Special := (Result.Blend = 'idiv') or (Result.Blend = 'lbrn') or (Result.Blend = 'div ') or
       (Result.Blend = 'lddg') or (Result.Blend = 'lLit') or (Result.Blend = 'hMix') or
       (Result.Blend = 'diff') or (Result.Blend = 'vLit');
-    if HasEffects or Special or (Result.Section in [1, 2]) then PsdAddReason(Result.Reasons, 'fill opacity')
+    if Special or (Result.Section in [1, 2]) then PsdAddReason(Result.Reasons, 'fill opacity')
+    (* ---- fxpsd ---- with effects: fill opacity fades the pixels only *)
+    else if HasEffects then
+    begin
+      Result.FxFill := FillOp;
+      FOpLen := -1;
+    end
+    (* ---- end fxpsd ---- *)
     else
     begin
       (* without effects fill opacity is plain opacity *)
@@ -911,7 +938,9 @@ begin
     if PM < 0 then Exit;
     R := IntRect(L.RLeft, L.RTop, L.RRight, L.RBottom);
     Def := L.RDefault;
-    Fl := L.MFlags;
+    (* ---- fxpsd ---- the real mask's own flags say whether it is on *)
+    Fl := L.RFlags;
+    (* ---- end fxpsd ---- *)
   end;
   W := R.Right - R.Left;
   H := R.Bottom - R.Top;
@@ -1398,6 +1427,7 @@ var
   V, Added, D: Integer;
   Objs: array of TImgObject;
   Depths: TIntArray;
+  Pal8: TBytes; (* fxpsd *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1441,6 +1471,7 @@ var
   end;
 
 begin
+  PsdFxBeginLoad; (* fxpsd *)
   R.D := Data;
   R.P := 0;
   R.Lim := Length(Data);
@@ -1535,6 +1566,8 @@ begin
         FileGamma := U16(Sub) / 100;
       end;
     end
+    else if (RId = 1037) or (RId = 1049) then
+      PsdFxResource(RId, Sub.D, Sub.P, RSize) (* fxpsd: global light *)
     else if (RId = 1039) and (RSize > 128) then
       Icc := Copy(Sub.D, Sub.P, RSize)
     else if (RId = 1057) and (RSize >= 5) then
@@ -1625,6 +1658,7 @@ begin
   Doc := TImgDocument.Create(W, H, clTransparentPx);
   try
     if DPI > 0 then Doc.DPI := DPI;
+    PsdFxApplyGlobal(Doc); (* fxpsd *)
     PsdLastModeNote := ModeNote(Mode, Length(Icc) > 0);
     Added := 0;
     Reasons := '';
@@ -1708,6 +1742,28 @@ begin
             Delete(Why, 1, Pos(#10, Why));
           end;
         end;
+        (* ---- fxpsd ---- layer effects *)
+        if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
+          if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
+            Layers[I].Keep, not Layers[I].IsFill, Reasons) then
+          begin
+            (* unreadable: kept as they are, drawn as before *)
+            PsdAddReason(Reasons, 'layer effects');
+            K := 0;
+            while PsdKeepBlock(Layers[I].FxBlocks, K, Sig, Key, J, BlkLen) do
+            begin
+              Inc(K);
+              PsdKeepAdd(Layers[I].Keep, Sig, Key, Layers[I].FxBlocks, J, BlkLen);
+            end;
+            if Layers[I].FxFill < 255 then
+            begin
+              PsdAddReason(Reasons, 'fill opacity');
+              SetLength(Pal8, 4);
+              Pal8[0] := Layers[I].FxFill; Pal8[1] := 0; Pal8[2] := 0; Pal8[3] := 0;
+              PsdKeepAdd(Layers[I].Keep, '8BIM', 'iOpa', Pal8, 0, 4);
+            end;
+          end;
+        (* ---- end fxpsd ---- *)
         Obj.PsdKeep := Layers[I].Keep;
         PsdKeepSeal(Obj);
         (* planes are no longer needed *)
@@ -2127,6 +2183,7 @@ var
   DPIFixed: Cardinal;
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
+  FxRes, FxB: TBytes; (* fxpsd *)
   Flat16: TRaster16;
   Q: TPixel16;
   MaskPlane, AdjData: TBytes;
@@ -2160,7 +2217,8 @@ begin
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info; FMXPaint's mixing options *)
   DocOpts := Doc.LabBlend or (Abs(Doc.TextGamma - 1) > 0.001);
-  if DocOpts then W32(S, 28 + 20) else W32(S, 28);
+  FxRes := PsdFxResources(Doc); (* fxpsd: global light *)
+  if DocOpts then W32(S, 28 + 20 + Length(FxRes)) else W32(S, 28 + Length(FxRes));
   WKey(S, '8BIM');
   W16(S, $03ED);
   W16(S, 0); (* empty name, padded *)
@@ -2182,6 +2240,7 @@ begin
     W8(S, Ord(Doc.LabBlend));
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
+  WBuf(S, FxRes); (* fxpsd *)
 
   LI := TMemoryStream.Create;
   Extra := TMemoryStream.Create;
@@ -2351,6 +2410,18 @@ begin
           WriteBlock(Extra, AdjKey, AdjData, Big);
       end;
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
+      (* ---- fxpsd ---- layer effects, fill opacity *)
+      if not Recs[I].Divider then
+      begin
+        FxB := PsdFxBlocks(Doc, O);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+      end;
+      (* ---- end fxpsd ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;
@@ -2372,6 +2443,19 @@ begin
       if N > 0 then Body.WriteBuffer(Doc.PsdGlobalKeep[X], N);
       while Body.Size mod 4 <> 0 do W8(Body, 0);
     end;
+    (* ---- fxpsd ---- patterns the effects use that the file did not hold *)
+    FxB := PsdFxGlobalBlocks(Doc);
+    K := 0;
+    while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+    begin
+      Inc(K);
+      WKey(Body, Name);
+      WKey(Body, AdjKey);
+      WLen(Body, N, Big and PsdIsBigKey(AdjKey));
+      if N > 0 then Body.WriteBuffer(FxB[X], N);
+      while Body.Size mod 4 <> 0 do W8(Body, 0);
+    end;
+    (* ---- end fxpsd ---- *)
     WLen(S, Body.Size, Big);
     S.CopyFrom(Body, 0);
   finally

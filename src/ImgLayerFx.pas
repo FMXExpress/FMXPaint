@@ -1,0 +1,3713 @@
+unit ImgLayerFx;
+
+(*
+  FMXPaint - layer effects ("layer styles"): the model, the renderer and the
+  compositor hooks.
+
+  Model
+  - TLayerFx (TImgObject.LayerFx) holds an object's effects (TLayerEffect,
+    any number of each kind), the master switch, the "scale effects"
+    factor, the fill opacity (which fades the object's own pixels but not
+    its effects) and a few PSD round-trip items (the raw lfx2 / lmfx /
+    lrFX blocks and the signature of the parameters they were read with,
+    the effects reference point, "Blend interior effects as group").
+  - The document holds Photoshop's "global light" (TImgDocument.FxGlobalAngle
+    / FxGlobalAltitude); an effect with UseGlobal takes its angle (and the
+    bevel its altitude) from there.
+  - Text form (macro parameter, .fxp chunk): JSON, see LayerFxToJson.
+
+  Rendering (Photoshop's order, bottom to top)
+    drop shadows, outer glows, the outside of a stroke and of an outer
+    bevel / emboss: painted onto the backdrop with their own blend modes;
+    the object's pixels (fill opacity), then inside them pattern, gradient
+    and colour overlays, satin, inner glow, inner shadow, the inside of
+    the stroke, bevel and emboss: composited into the object's own canvas
+    with their own blend modes ("Blend interior effects as group" off and
+    the object in a mode other than Normal: they go onto the backdrop
+    after the object instead).
+  The whole result is faded by the object's opacity; the object's layer
+  mask is applied to its pixels before the effects are computed.
+  - Shapes: the object's alpha after its mask (a group: its isolated
+    composite; a clipping base: the clipping group's composite).
+  - Stroke: a band of the signed distance to the shape's edge read off its
+    coverage (a partial pixel of alpha a puts the edge 0.5 - a from its
+    centre), outside [0, size], inside [-size, 0] or centred.
+  - Shadows and glows: spread / choke grows the (inverted) shape by
+    distance transforms, then a gaussian blur of what is left of the size
+    (sigma 0.45 * radius, cut off at the radius), the contour, the offset
+    (bilinear); a glow's range scales its falloff; Precise glows fall off
+    linearly with the exact distance.
+  - Gradients: Photoshop's line through the layer box (or the canvas) at
+    the angle, scaled and offset; linear / radial / angle / reflected /
+    diamond; stops mixed in sRGB (Classic, smoothness), linear light or
+    OKLab (Perceptual).
+  - Bevel and emboss, satin: height maps from the distance field lit from
+    the light's angle and altitude (approximations of Photoshop's).
+
+  Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+{$R-}{$Q-}
+
+interface
+
+uses
+  SysUtils, Classes, Math, Contnrs, ImgCore, ImgHiBit;
+
+type
+  TFxKind = (fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow, fxBevel, fxSatin,
+    fxColorOverlay, fxGradientOverlay, fxPatternOverlay, fxStroke);
+
+  TFxSingleArray = array of Single;
+  TFxIntArray = array of Integer;
+
+  TFxGradStop = record
+    Loc: Integer;      (* 0..4096 *)
+    Mid: Integer;      (* 0..100, 50 = halfway *)
+    Color: TPixel;
+  end;
+  TFxGradStopArray = array of TFxGradStop;
+  TFxGradAlpha = record
+    Loc, Mid: Integer;
+    Opacity: Double;   (* 0..100 *)
+  end;
+  TFxGradAlphaArray = array of TFxGradAlpha;
+
+  TFxGradient = record
+    Name: string;
+    Smooth: Double;    (* smoothness 0..100 *)
+    Noise: Boolean;    (* a noise gradient (drawn from its two end colours) *)
+    Stops: TFxGradStopArray;
+    Alphas: TFxGradAlphaArray;
+  end;
+
+  TFxContourPt = record
+    X, Y: Double;      (* 0..255 *)
+    Corner: Boolean;
+  end;
+  TFxContourPtArray = array of TFxContourPt;
+  TFxContour = record
+    Name: string;
+    Pts: TFxContourPtArray;   (* empty = linear *)
+  end;
+
+  TLayerEffect = class
+  public
+    Kind: TFxKind;
+    Enabled: Boolean;
+    Mode: TBlendMode;
+    Opacity: Double;          (* 0..100 *)
+    Color: TPixel;
+    UseGlobal: Boolean;       (* angle (bevel: altitude too) from the document's global light *)
+    Angle, Altitude: Double;  (* degrees *)
+    Distance, Size: Double;   (* pixels *)
+    Spread: Double;           (* spread / choke, 0..100 % *)
+    Noise, Range, Jitter: Double;  (* % *)
+    Knockout: Boolean;        (* drop shadow: the layer knocks it out *)
+    AntiAlias: Boolean;
+    Contour: TFxContour;
+    Technique: Integer;       (* glows: 0 softer, 1 precise; bevel: 0 smooth, 1 chisel hard, 2 chisel soft *)
+    Source: Integer;          (* inner glow: 0 edge, 1 centre *)
+    UseGradient: Boolean;     (* glows *)
+    Gradient: TFxGradient;    (* glows, gradient overlay, gradient stroke *)
+    (* bevel and emboss *)
+    BevelStyle: Integer;      (* 0 outer bevel, 1 inner bevel, 2 emboss, 3 pillow emboss, 4 stroke emboss *)
+    Depth: Double;            (* % *)
+    Up: Boolean;
+    Soften: Double;
+    HiMode, ShMode: TBlendMode;
+    HiColor, ShColor: TPixel;
+    HiOpacity, ShOpacity: Double;
+    Gloss: TFxContour;
+    UseTexture: Boolean;      (* kept, not drawn *)
+    (* satin *)
+    Invert: Boolean;
+    (* gradient overlay / stroke *)
+    GradStyle: Integer;       (* 0 linear, 1 radial, 2 angle, 3 reflected, 4 diamond *)
+    Reverse, Align, Dither: Boolean;
+    Scale: Double;            (* % (also the pattern scale) *)
+    OffX, OffY: Double;       (* % of the box *)
+    Method: string;           (* 'Gcls' classic, 'Perc' perceptual, 'Lnr ' linear, 'Smoo' smooth *)
+    (* pattern overlay / stroke *)
+    Pattern: TRaster;         (* owned, nil = none *)
+    PatternId, PatternName: string;
+    PatAngle: Double;
+    PhaseX, PhaseY: Double;
+    Link: Boolean;            (* tiling starts at the layer's reference point *)
+    (* stroke *)
+    Position: Integer;        (* 0 outside, 1 inside, 2 centre *)
+    FillType: Integer;        (* 0 colour, 1 gradient, 2 pattern *)
+    (* the descriptor the effect was read from (PSD round trip of what is not
+       modelled); bytes of an 'Objc' body, empty for a new effect *)
+    PsdDesc: TBytes;
+    constructor Create(AKind: TFxKind);
+    destructor Destroy; override;
+    function Clone: TLayerEffect;
+    procedure SetDefaults;
+    (* below or beside the layer *)
+    function IsOuter: Boolean;
+    function EffAngle(Doc: TImgDocument): Double;
+    function EffAltitude(Doc: TImgDocument): Double;
+  end;
+
+  TLayerFx = class(TImgObjectExtra)
+  private
+    FList: TObjectList;
+    function GetEffect(I: Integer): TLayerEffect;
+  public
+    Master: Boolean;          (* "masterFXSwitch": all effects on / off *)
+    ScaleFx: Double;          (* % ("Scale Effects") *)
+    FillOpacity: Byte;        (* fades the layer's own pixels, not its effects *)
+    BlendInterior: Boolean;   (* "Blend interior effects as group" *)
+    (* layers clipped to this one paint over its interior effects (Photoshop:
+       "Blend clipped layers as group" off); else the effects go on the
+       clipping group's composite *)
+    ClipsOver: Boolean;
+    HasRef: Boolean;          (* the effects reference point, relative to the object *)
+    RefX, RefY: Double;
+    (* PSD round trip: the raw effect blocks as read (4-byte key, u32 length,
+       data, repeated) and the parameter signature they belong to *)
+    PsdRaw: TBytes;
+    PsdSig: string;
+    (* render cache (not cloned) *)
+    Cache: TObject;
+    constructor Create;
+    destructor Destroy; override;
+    function CloneExtra: TImgObjectExtra; override;
+    function IsActive: Boolean; override;
+    function Clone: TLayerFx;
+    procedure Assign(Src: TLayerFx);
+    procedure Clear;
+    function Count: Integer;
+    function Add(E: TLayerEffect): TLayerEffect;
+    function AddNew(AKind: TFxKind): TLayerEffect;
+    procedure Delete(I: Integer);
+    procedure Move(FromIndex, ToIndex: Integer);
+    function FirstOf(AKind: TFxKind): TLayerEffect;
+    function EnabledCount: Integer;
+    function HasKind(AKind: TFxKind): Boolean;
+    (* the parameters as text (no PSD raw data), for signatures and compares *)
+    function Signature: string;
+    procedure DropCache;
+    property Effects[I: Integer]: TLayerEffect read GetEffect; default;
+  end;
+
+const
+  FxKindIds: array[TFxKind] of string = ('drop-shadow', 'inner-shadow', 'outer-glow',
+    'inner-glow', 'bevel-emboss', 'satin', 'color-overlay', 'gradient-overlay',
+    'pattern-overlay', 'stroke');
+  FxKindNames: array[TFxKind] of string = ('Drop Shadow', 'Inner Shadow', 'Outer Glow',
+    'Inner Glow', 'Bevel and Emboss', 'Satin', 'Color Overlay', 'Gradient Overlay',
+    'Pattern Overlay', 'Stroke');
+  (* Photoshop's layer-style list, top to bottom *)
+  FxPanelOrder: array[0..9] of TFxKind = (fxBevel, fxStroke, fxInnerShadow, fxInnerGlow,
+    fxSatin, fxColorOverlay, fxGradientOverlay, fxPatternOverlay, fxOuterGlow, fxDropShadow);
+
+(* ---- access ---- *)
+function ObjFx(O: TImgObject): TLayerFx;               (* nil when none *)
+function EnsureObjFx(O: TImgObject): TLayerFx;         (* creates an empty one *)
+function LayerFxActive(O: TImgObject): Boolean;        (* the compositor draws effects *)
+(* layers clipped to O paint over its interior effects *)
+function LayerFxClipsOver(O: TImgObject): Boolean;
+procedure ClearObjFx(O: TImgObject);
+function DocHasLayerFx(Doc: TImgDocument): Boolean;
+
+(* ---- text form (JSON) ----
+   {"enabled":true,"scale":100,"fill":255,"effects":[{"type":"drop-shadow",
+    "enabled":true,"mode":"multiply","opacity":75,"color":"#000000",...},...]}
+   Every effect key is optional (defaults: Photoshop's). Patterns are
+   {"id","name","width","height","data":base64 BGRA}. *)
+function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean = True): string;
+(* raises an exception on malformed text *)
+function LayerFxFromJson(const S: string): TLayerFx;
+function FxBlendId(M: TBlendMode): string;
+function FxBlendFromId(const S: string; Def: TBlendMode): TBlendMode;
+function FxContourToText(const C: TFxContour): string;
+function FxTextToContour(const S: string): TFxContour;
+function FxGradientDefault(const A, B: TPixel): TFxGradient;
+(* colour (0..1) and opacity (0..1) of a gradient at Z (0..1) *)
+procedure FxGradientAt(const G: TFxGradient; const Method: string; Z: Double;
+  out R, Gr, B, A: Double);
+(* N + 1 entries of R, G, B, A (0..1) along the gradient *)
+procedure FxGradientTable(const G: TFxGradient; const Method: string; N: Integer; out T: TFxSingleArray);
+function FxContourEval(const C: TFxContour; V: Double): Double;  (* 0..1 -> 0..1 *)
+function FxContourIsLinear(const C: TFxContour): Boolean;
+
+(* ---- compositor hooks (ImgLayers / ImgLayersHi) ----
+   LayerFxBegin8 paints what goes below the object onto Buf (which covers CR,
+   document coordinates) and returns the object's pixels with fill opacity
+   and the interior effects in them, placed at (OutL, OutT), for the caller
+   to blend with the object's mode, opacity and mask. LayerFxEnd8 then paints
+   the interior effects that go over the backdrop on their own (an object in
+   a mode other than Normal). Content: the object's pixels (an object's
+   raster, a group's or a clipping group's composite) with (CL, CT) its
+   document position; Mask: the object's enabled layer mask or nil. *)
+type
+  TLayerFxPass = class
+  public
+    Styled: TRaster;
+    Styled16: TRaster16;
+    OutL, OutT: Integer;
+    Render: TObject;          (* not owned *)
+    Fx: TLayerFx;
+    Doc: TImgDocument;
+    Opacity: Byte;
+    Mask: TLayerMask;
+    Separate: Boolean;
+    Mode: TBlendMode;
+    TB: TIntRect;             (* the object's pixels' bounds *)
+    Backdrop: TRaster;        (* Separate: Buf under the object, over TB and CR *)
+    Backdrop16: TRaster16;
+    BR: TIntRect;
+    destructor Destroy; override;
+  end;
+
+function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
+function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+
+(* ---- rendering, exposed for tests ---- *)
+(* the coverage (0..1) of one effect over WR for a shape plane (WR sized,
+   0..1), as the compositor uses it: outer effects absolute, interior ones a
+   share of the shape *)
+procedure FxRenderCoverage(Doc: TImgDocument; Fx: TLayerFx; E: TLayerEffect;
+  const Shape: TFxSingleArray; const WR: TIntRect; out Cov: TFxSingleArray;
+  Paint: Double = 1; const Cut: TFxSingleArray = nil);
+(* how far the effects reach past the shape, in pixels *)
+function LayerFxReach(Fx: TLayerFx): Integer;
+(* the area a group with effects is composited on: CR, and as much of its
+   children past CR as its effects can reach back in from *)
+function LayerFxGroupArea(Doc: TImgDocument; First, Last: Integer; const CR: TIntRect): TIntRect;
+(* exact Euclidean distance of every pixel to the nearest pixel where
+   Feature is true (0 there); Big when there is none *)
+procedure FxDistance(const Feature: array of Boolean; W, H: Integer; out Dist: TFxSingleArray;
+  out Nearest: TFxIntArray);
+(* gaussian blur, sigma 0.45 * Radius cut off at Radius; Outside = the value
+   past the edges *)
+procedure FxBlur(var P: TFxSingleArray; W, H: Integer; Radius: Double; Outside: Single);
+(* signed distance to the edge of a coverage plane (negative inside) *)
+procedure FxSignedDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
+
+implementation
+
+uses
+  ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone;
+
+const
+  BigDist = 1e9;
+
+{ ====================================================================== }
+{ model                                                                  }
+{ ====================================================================== }
+
+constructor TLayerEffect.Create(AKind: TFxKind);
+begin
+  inherited Create;
+  Kind := AKind;
+  SetDefaults;
+end;
+
+destructor TLayerEffect.Destroy;
+begin
+  Pattern.Free;
+  inherited;
+end;
+
+procedure TLayerEffect.SetDefaults;
+begin
+  Enabled := True;
+  Mode := bmNormal;
+  Opacity := 100;
+  Color := MakePixel(0, 0, 0);
+  UseGlobal := True;
+  Angle := 120;
+  Altitude := 30;
+  Distance := 5;
+  Size := 5;
+  Spread := 0;
+  Noise := 0;
+  Range := 50;
+  Jitter := 0;
+  Knockout := True;
+  AntiAlias := False;
+  Contour.Name := 'Linear';
+  Contour.Pts := nil;
+  Technique := 0;
+  Source := 0;
+  UseGradient := False;
+  Gradient := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255));
+  BevelStyle := 1;
+  Depth := 100;
+  Up := True;
+  Soften := 0;
+  HiMode := bmScreen;
+  ShMode := bmMultiply;
+  HiColor := MakePixel(255, 255, 255);
+  ShColor := MakePixel(0, 0, 0);
+  HiOpacity := 75;
+  ShOpacity := 75;
+  Gloss.Name := 'Linear';
+  Gloss.Pts := nil;
+  UseTexture := False;
+  Invert := True;
+  GradStyle := 0;
+  Reverse := False;
+  Align := True;
+  Dither := False;
+  Scale := 100;
+  OffX := 0;
+  OffY := 0;
+  Method := 'Gcls';
+  FreeAndNil(Pattern);
+  PatternId := '';
+  PatternName := '';
+  PatAngle := 0;
+  PhaseX := 0;
+  PhaseY := 0;
+  Link := True;
+  Position := 0;
+  FillType := 0;
+  case Kind of
+    fxDropShadow:
+      begin
+        Mode := bmMultiply;
+        Opacity := 75;
+      end;
+    fxInnerShadow:
+      begin
+        Mode := bmMultiply;
+        Opacity := 75;
+      end;
+    fxOuterGlow, fxInnerGlow:
+      begin
+        Mode := bmScreen;
+        Opacity := 75;
+        Color := MakePixel(255, 255, 190);
+        Size := 5;
+        Distance := 0;
+        Gradient := FxGradientDefault(MakePixel(255, 255, 190), MakePixel(255, 255, 190));
+        if Kind = fxOuterGlow then Spread := 0;
+      end;
+    fxBevel:
+      begin
+        Size := 5;
+        Distance := 0;
+      end;
+    fxSatin:
+      begin
+        Mode := bmMultiply;
+        Opacity := 50;
+        Angle := 19;
+        UseGlobal := False;
+        Distance := 11;
+        Size := 14;
+        (* Photoshop's default satin contour ("Gaussian") *)
+        Contour.Name := 'Gaussian';
+        Contour.Pts := FxTextToContour('0,0 64,22 128,128 192,233 255,255').Pts;
+      end;
+    fxColorOverlay:
+      Color := MakePixel(255, 0, 0);
+    fxGradientOverlay:
+      Gradient := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255));
+    fxStroke:
+      begin
+        Size := 3;
+        Color := MakePixel(0, 0, 0);
+        Distance := 0;
+      end;
+  end;
+  if Kind in [fxGradientOverlay, fxPatternOverlay, fxStroke, fxColorOverlay] then
+    Angle := 90;
+  if Kind = fxGradientOverlay then UseGlobal := False;
+end;
+
+function TLayerEffect.Clone: TLayerEffect;
+begin
+  Result := TLayerEffect.Create(Kind);
+  Result.Enabled := Enabled;
+  Result.Mode := Mode;
+  Result.Opacity := Opacity;
+  Result.Color := Color;
+  Result.UseGlobal := UseGlobal;
+  Result.Angle := Angle;
+  Result.Altitude := Altitude;
+  Result.Distance := Distance;
+  Result.Size := Size;
+  Result.Spread := Spread;
+  Result.Noise := Noise;
+  Result.Range := Range;
+  Result.Jitter := Jitter;
+  Result.Knockout := Knockout;
+  Result.AntiAlias := AntiAlias;
+  Result.Contour.Name := Contour.Name;
+  Result.Contour.Pts := Copy(Contour.Pts, 0, Length(Contour.Pts));
+  Result.Technique := Technique;
+  Result.Source := Source;
+  Result.UseGradient := UseGradient;
+  Result.Gradient := Gradient;
+  Result.Gradient.Stops := Copy(Gradient.Stops, 0, Length(Gradient.Stops));
+  Result.Gradient.Alphas := Copy(Gradient.Alphas, 0, Length(Gradient.Alphas));
+  Result.BevelStyle := BevelStyle;
+  Result.Depth := Depth;
+  Result.Up := Up;
+  Result.Soften := Soften;
+  Result.HiMode := HiMode;
+  Result.ShMode := ShMode;
+  Result.HiColor := HiColor;
+  Result.ShColor := ShColor;
+  Result.HiOpacity := HiOpacity;
+  Result.ShOpacity := ShOpacity;
+  Result.Gloss.Name := Gloss.Name;
+  Result.Gloss.Pts := Copy(Gloss.Pts, 0, Length(Gloss.Pts));
+  Result.UseTexture := UseTexture;
+  Result.Invert := Invert;
+  Result.GradStyle := GradStyle;
+  Result.Reverse := Reverse;
+  Result.Align := Align;
+  Result.Dither := Dither;
+  Result.Scale := Scale;
+  Result.OffX := OffX;
+  Result.OffY := OffY;
+  Result.Method := Method;
+  if Pattern <> nil then Result.Pattern := Pattern.Clone;
+  Result.PatternId := PatternId;
+  Result.PatternName := PatternName;
+  Result.PatAngle := PatAngle;
+  Result.PhaseX := PhaseX;
+  Result.PhaseY := PhaseY;
+  Result.Link := Link;
+  Result.Position := Position;
+  Result.FillType := FillType;
+  Result.PsdDesc := Copy(PsdDesc, 0, Length(PsdDesc));
+end;
+
+function TLayerEffect.IsOuter: Boolean;
+begin
+  Result := Kind in [fxDropShadow, fxOuterGlow];
+end;
+
+function TLayerEffect.EffAngle(Doc: TImgDocument): Double;
+begin
+  if UseGlobal and (Doc <> nil) then Result := Doc.FxGlobalAngle else Result := Angle;
+end;
+
+function TLayerEffect.EffAltitude(Doc: TImgDocument): Double;
+begin
+  if UseGlobal and (Doc <> nil) then Result := Doc.FxGlobalAltitude else Result := Altitude;
+end;
+
+{ TLayerFx }
+
+constructor TLayerFx.Create;
+begin
+  inherited Create;
+  FList := TObjectList.Create(True);
+  Master := True;
+  ScaleFx := 100;
+  FillOpacity := 255;
+end;
+
+destructor TLayerFx.Destroy;
+begin
+  DropCache;
+  FList.Free;
+  inherited;
+end;
+
+function TLayerFx.GetEffect(I: Integer): TLayerEffect;
+begin
+  Result := TLayerEffect(FList[I]);
+end;
+
+function TLayerFx.Count: Integer;
+begin
+  Result := FList.Count;
+end;
+
+function TLayerFx.Add(E: TLayerEffect): TLayerEffect;
+begin
+  FList.Add(E);
+  Result := E;
+  DropCache;
+end;
+
+function TLayerFx.AddNew(AKind: TFxKind): TLayerEffect;
+begin
+  Result := Add(TLayerEffect.Create(AKind));
+end;
+
+procedure TLayerFx.Delete(I: Integer);
+begin
+  FList.Delete(I);
+  DropCache;
+end;
+
+procedure TLayerFx.Move(FromIndex, ToIndex: Integer);
+begin
+  FList.Move(FromIndex, ToIndex);
+  DropCache;
+end;
+
+procedure TLayerFx.Clear;
+begin
+  FList.Clear;
+  DropCache;
+end;
+
+function TLayerFx.FirstOf(AKind: TFxKind): TLayerEffect;
+var
+  I: Integer;
+begin
+  for I := 0 to Count - 1 do
+    if Effects[I].Kind = AKind then
+    begin
+      Result := Effects[I];
+      Exit;
+    end;
+  Result := nil;
+end;
+
+function TLayerFx.HasKind(AKind: TFxKind): Boolean;
+begin
+  Result := FirstOf(AKind) <> nil;
+end;
+
+function TLayerFx.EnabledCount: Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to Count - 1 do
+    if Effects[I].Enabled then Inc(Result);
+end;
+
+function TLayerFx.IsActive: Boolean;
+begin
+  Result := (Master and (EnabledCount > 0)) or (FillOpacity < 255);
+end;
+
+procedure TLayerFx.Assign(Src: TLayerFx);
+var
+  I: Integer;
+begin
+  if Src = Self then Exit;
+  FList.Clear;
+  for I := 0 to Src.Count - 1 do FList.Add(Src[I].Clone);
+  Master := Src.Master;
+  ScaleFx := Src.ScaleFx;
+  FillOpacity := Src.FillOpacity;
+  BlendInterior := Src.BlendInterior;
+  ClipsOver := Src.ClipsOver;
+  HasRef := Src.HasRef;
+  RefX := Src.RefX;
+  RefY := Src.RefY;
+  PsdRaw := Copy(Src.PsdRaw, 0, Length(Src.PsdRaw));
+  PsdSig := Src.PsdSig;
+  DropCache;
+end;
+
+function TLayerFx.Clone: TLayerFx;
+begin
+  Result := TLayerFx.Create;
+  Result.Assign(Self);
+end;
+
+function TLayerFx.CloneExtra: TImgObjectExtra;
+begin
+  Result := Clone;
+end;
+
+function TLayerFx.Signature: string;
+begin
+  Result := LayerFxToJson(Self, False);
+end;
+
+procedure TLayerFx.DropCache;
+begin
+  FreeAndNil(Cache);
+end;
+
+{ ---- access ---- }
+
+function ObjFx(O: TImgObject): TLayerFx;
+begin
+  Result := nil;
+  if (O <> nil) and (O.LayerFx is TLayerFx) then Result := TLayerFx(O.LayerFx);
+end;
+
+function EnsureObjFx(O: TImgObject): TLayerFx;
+begin
+  Result := ObjFx(O);
+  if Result = nil then
+  begin
+    FreeAndNil(O.LayerFx);
+    Result := TLayerFx.Create;
+    O.LayerFx := Result;
+  end;
+end;
+
+function LayerFxActive(O: TImgObject): Boolean;
+var
+  F: TLayerFx;
+begin
+  F := ObjFx(O);
+  Result := (F <> nil) and F.IsActive and not O.IsAdjustment;
+end;
+
+function LayerFxClipsOver(O: TImgObject): Boolean;
+begin
+  Result := LayerFxActive(O) and ObjFx(O).ClipsOver;
+end;
+
+procedure ClearObjFx(O: TImgObject);
+begin
+  FreeAndNil(O.LayerFx);
+end;
+
+function DocHasLayerFx(Doc: TImgDocument): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to Doc.Count - 1 do
+    if ObjFx(Doc[I]) <> nil then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+{ ====================================================================== }
+{ text form                                                              }
+{ ====================================================================== }
+
+const
+  BlendIds: array[TBlendMode] of string = ('normal', 'multiply', 'screen', 'overlay',
+    'darken', 'lighten', 'difference', 'linear-dodge', 'subtract', 'color-dodge', 'color-burn',
+    'soft-light', 'hard-light', 'vivid-light', 'linear-light', 'pin-light', 'hard-mix',
+    'exclusion', 'divide', 'linear-burn', 'darker-color', 'lighter-color',
+    'hue', 'saturation', 'color', 'luminosity', 'dissolve', 'pass-through');
+  TechIds: array[0..2] of string = ('smooth', 'chisel-hard', 'chisel-soft');
+  BevelIds: array[0..4] of string = ('outer-bevel', 'inner-bevel', 'emboss', 'pillow-emboss',
+    'stroke-emboss');
+  GradIds: array[0..4] of string = ('linear', 'radial', 'angle', 'reflected', 'diamond');
+  PosIds: array[0..2] of string = ('outside', 'inside', 'center');
+  FillIds: array[0..2] of string = ('color', 'gradient', 'pattern');
+
+function FxBlendId(M: TBlendMode): string;
+begin
+  Result := BlendIds[M];
+end;
+
+function FxBlendFromId(const S: string; Def: TBlendMode): TBlendMode;
+var
+  M: TBlendMode;
+  L: string;
+begin
+  L := LowerCase(Trim(S));
+  if L = 'add' then
+  begin
+    Result := bmAdd;
+    Exit;
+  end;
+  for M := Low(TBlendMode) to High(TBlendMode) do
+    if (BlendIds[M] = L) or (LowerCase(BlendModeName(M)) = L) then
+    begin
+      Result := M;
+      Exit;
+    end;
+  Result := Def;
+end;
+
+function IdIndex(const Ids: array of string; const S: string; Def: Integer): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Ids) do
+    if Ids[I] = LowerCase(S) then
+    begin
+      Result := I;
+      Exit;
+    end;
+  Result := Def;
+end;
+
+function ColorText(const C: TPixel): string;
+begin
+  Result := Format('#%.2X%.2X%.2X', [C.R, C.G, C.B]);
+end;
+
+function TextColor(const S: string; const Def: TPixel): TPixel;
+var
+  V: Integer;
+  T: string;
+begin
+  T := Trim(S);
+  if (Length(T) = 7) and (T[1] = '#') and TryStrToInt('$' + Copy(T, 2, 6), V) then
+    Result := MakePixel((V shr 16) and 255, (V shr 8) and 255, V and 255)
+  else
+    Result := Def;
+end;
+
+function FNum(V: Double): string;
+begin
+  Result := JsonNumStr(V);
+end;
+
+function FxContourToText(const C: TFxContour): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(C.Pts) do
+  begin
+    if I > 0 then Result := Result + ' ';
+    Result := Result + FNum(C.Pts[I].X) + ',' + FNum(C.Pts[I].Y);
+    if C.Pts[I].Corner then Result := Result + '*';
+  end;
+end;
+
+function ParseFloatDot(const S: string; out V: Double): Boolean;
+var
+  FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  Result := TryStrToFloat(Trim(S), V, FS);
+end;
+
+function FxTextToContour(const S: string): TFxContour;
+var
+  L: TStringList;
+  I, P, N: Integer;
+  T: string;
+  X, Y: Double;
+  Corner: Boolean;
+begin
+  Result.Name := '';
+  Result.Pts := nil;
+  L := TStringList.Create;
+  try
+    L.Delimiter := ' ';
+    L.StrictDelimiter := True;
+    L.DelimitedText := Trim(S);
+    N := 0;
+    for I := 0 to L.Count - 1 do
+    begin
+      T := Trim(L[I]);
+      if T = '' then Continue;
+      Corner := (T <> '') and (T[Length(T)] = '*');
+      if Corner then Delete(T, Length(T), 1);
+      P := Pos(',', T);
+      if P = 0 then Continue;
+      if not ParseFloatDot(Copy(T, 1, P - 1), X) or not ParseFloatDot(Copy(T, P + 1, MaxInt), Y) then Continue;
+      SetLength(Result.Pts, N + 1);
+      Result.Pts[N].X := EnsureRange(X, 0, 255);
+      Result.Pts[N].Y := EnsureRange(Y, 0, 255);
+      Result.Pts[N].Corner := Corner;
+      Inc(N);
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+function FxGradientDefault(const A, B: TPixel): TFxGradient;
+begin
+  Result.Name := '';
+  Result.Smooth := 100;
+  Result.Noise := False;
+  SetLength(Result.Stops, 2);
+  Result.Stops[0].Loc := 0;
+  Result.Stops[0].Mid := 50;
+  Result.Stops[0].Color := A;
+  Result.Stops[1].Loc := 4096;
+  Result.Stops[1].Mid := 50;
+  Result.Stops[1].Color := B;
+  SetLength(Result.Alphas, 2);
+  Result.Alphas[0].Loc := 0;
+  Result.Alphas[0].Mid := 50;
+  Result.Alphas[0].Opacity := 100;
+  Result.Alphas[1].Loc := 4096;
+  Result.Alphas[1].Mid := 50;
+  Result.Alphas[1].Opacity := 100;
+end;
+
+function GradientToJson(const G: TFxGradient): TJsonNode;
+var
+  I: Integer;
+  S: string;
+begin
+  Result := TJsonNode.NewObject;
+  Result.AddStr('name', G.Name);
+  Result.AddNum('smooth', G.Smooth);
+  if G.Noise then Result.AddBool('noise', True);
+  S := '';
+  for I := 0 to High(G.Stops) do
+  begin
+    if I > 0 then S := S + ' ';
+    S := S + IntToStr(G.Stops[I].Loc) + ':' + IntToStr(G.Stops[I].Mid) + ':' + ColorText(G.Stops[I].Color);
+  end;
+  Result.AddStr('colors', S);
+  S := '';
+  for I := 0 to High(G.Alphas) do
+  begin
+    if I > 0 then S := S + ' ';
+    S := S + IntToStr(G.Alphas[I].Loc) + ':' + IntToStr(G.Alphas[I].Mid) + ':' + FNum(G.Alphas[I].Opacity);
+  end;
+  Result.AddStr('alphas', S);
+end;
+
+procedure SplitWords(const S: string; L: TStringList);
+begin
+  L.Clear;
+  L.Delimiter := ' ';
+  L.StrictDelimiter := True;
+  L.DelimitedText := Trim(S);
+end;
+
+function JsonToGradient(N: TJsonNode): TFxGradient;
+var
+  L, P: TStringList;
+  I, K: Integer;
+  V: Double;
+begin
+  Result := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255));
+  if (N = nil) or (N.Kind <> jkObject) then Exit;
+  Result.Name := N.GetStr('name', '');
+  Result.Smooth := N.GetNum('smooth', 100);
+  Result.Noise := N.GetBool('noise', False);
+  L := TStringList.Create;
+  P := TStringList.Create;
+  try
+    P.Delimiter := ':';
+    P.StrictDelimiter := True;
+    if N.Has('colors') then
+    begin
+      SplitWords(N.GetStr('colors'), L);
+      Result.Stops := nil;
+      K := 0;
+      for I := 0 to L.Count - 1 do
+      begin
+        if Trim(L[I]) = '' then Continue;
+        P.DelimitedText := L[I];
+        if P.Count < 3 then Continue;
+        SetLength(Result.Stops, K + 1);
+        Result.Stops[K].Loc := EnsureRange(StrToIntDef(P[0], 0), 0, 4096);
+        Result.Stops[K].Mid := EnsureRange(StrToIntDef(P[1], 50), 0, 100);
+        Result.Stops[K].Color := TextColor(P[2], MakePixel(0, 0, 0));
+        Inc(K);
+      end;
+    end;
+    if N.Has('alphas') then
+    begin
+      SplitWords(N.GetStr('alphas'), L);
+      Result.Alphas := nil;
+      K := 0;
+      for I := 0 to L.Count - 1 do
+      begin
+        if Trim(L[I]) = '' then Continue;
+        P.DelimitedText := L[I];
+        if P.Count < 3 then Continue;
+        SetLength(Result.Alphas, K + 1);
+        Result.Alphas[K].Loc := EnsureRange(StrToIntDef(P[0], 0), 0, 4096);
+        Result.Alphas[K].Mid := EnsureRange(StrToIntDef(P[1], 50), 0, 100);
+        if not ParseFloatDot(P[2], V) then V := 100;
+        Result.Alphas[K].Opacity := EnsureRange(V, 0, 100);
+        Inc(K);
+      end;
+    end;
+  finally
+    L.Free;
+    P.Free;
+  end;
+end;
+
+function RasterToB64(R: TRaster): string;
+var
+  B: TBytes;
+  I: Integer;
+begin
+  SetLength(B, R.Width * R.Height * 4);
+  for I := 0 to R.Width * R.Height - 1 do
+  begin
+    B[I * 4] := R.Data[I].B;
+    B[I * 4 + 1] := R.Data[I].G;
+    B[I * 4 + 2] := R.Data[I].R;
+    B[I * 4 + 3] := R.Data[I].A;
+  end;
+  Result := B64Encode(B);
+end;
+
+function B64ToRaster(const S: string; W, H: Integer): TRaster;
+var
+  B: TBytes;
+  I: Integer;
+begin
+  Result := nil;
+  if (W <= 0) or (H <= 0) or (Int64(W) * H > 64 * 1024 * 1024) then Exit;
+  B := B64Decode(S);
+  if Length(B) < W * H * 4 then Exit;
+  Result := TRaster.Create(W, H);
+  for I := 0 to W * H - 1 do
+    Result.Data[I] := MakePixel(B[I * 4 + 2], B[I * 4 + 1], B[I * 4], B[I * 4 + 3]);
+end;
+
+function EffectToJson(E: TLayerEffect; WithPsd: Boolean): TJsonNode;
+var
+  J, P: TJsonNode;
+begin
+  J := TJsonNode.NewObject;
+  J.AddStr('type', FxKindIds[E.Kind]);
+  J.AddBool('enabled', E.Enabled);
+  J.AddStr('mode', FxBlendId(E.Mode));
+  J.AddNum('opacity', E.Opacity);
+  case E.Kind of
+    fxDropShadow, fxInnerShadow:
+      begin
+        J.AddStr('color', ColorText(E.Color));
+        J.AddBool('global-light', E.UseGlobal);
+        J.AddNum('angle', E.Angle);
+        J.AddNum('distance', E.Distance);
+        J.AddNum('spread', E.Spread);
+        J.AddNum('size', E.Size);
+        J.AddNum('noise', E.Noise);
+        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddBool('anti-alias', E.AntiAlias);
+        if E.Kind = fxDropShadow then J.AddBool('knockout', E.Knockout);
+      end;
+    fxOuterGlow, fxInnerGlow:
+      begin
+        J.AddStr('color', ColorText(E.Color));
+        J.AddBool('use-gradient', E.UseGradient);
+        J.Add('gradient', GradientToJson(E.Gradient));
+        if E.Technique = 1 then J.AddStr('technique', 'precise') else J.AddStr('technique', 'softer');
+        if E.Kind = fxInnerGlow then
+        begin
+          if E.Source = 1 then J.AddStr('source', 'center') else J.AddStr('source', 'edge');
+        end;
+        J.AddNum('spread', E.Spread);
+        J.AddNum('size', E.Size);
+        J.AddNum('range', E.Range);
+        J.AddNum('jitter', E.Jitter);
+        J.AddNum('noise', E.Noise);
+        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddBool('anti-alias', E.AntiAlias);
+      end;
+    fxBevel:
+      begin
+        J.AddStr('style', BevelIds[EnsureRange(E.BevelStyle, 0, 4)]);
+        J.AddStr('technique', TechIds[EnsureRange(E.Technique, 0, 2)]);
+        J.AddNum('depth', E.Depth);
+        if E.Up then J.AddStr('direction', 'up') else J.AddStr('direction', 'down');
+        J.AddNum('size', E.Size);
+        J.AddNum('soften', E.Soften);
+        J.AddBool('global-light', E.UseGlobal);
+        J.AddNum('angle', E.Angle);
+        J.AddNum('altitude', E.Altitude);
+        J.AddStr('gloss-contour', FxContourToText(E.Gloss));
+        J.AddBool('anti-alias', E.AntiAlias);
+        J.AddStr('highlight-mode', FxBlendId(E.HiMode));
+        J.AddStr('highlight-color', ColorText(E.HiColor));
+        J.AddNum('highlight-opacity', E.HiOpacity);
+        J.AddStr('shadow-mode', FxBlendId(E.ShMode));
+        J.AddStr('shadow-color', ColorText(E.ShColor));
+        J.AddNum('shadow-opacity', E.ShOpacity);
+        J.AddStr('contour', FxContourToText(E.Contour));
+        if E.UseTexture then J.AddBool('texture', True);
+      end;
+    fxSatin:
+      begin
+        J.AddStr('color', ColorText(E.Color));
+        J.AddNum('angle', E.Angle);
+        J.AddNum('distance', E.Distance);
+        J.AddNum('size', E.Size);
+        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddBool('anti-alias', E.AntiAlias);
+        J.AddBool('invert', E.Invert);
+      end;
+    fxColorOverlay:
+      J.AddStr('color', ColorText(E.Color));
+  end;
+  if (E.Kind = fxGradientOverlay) or ((E.Kind = fxStroke) and (E.FillType = 1)) then
+  begin
+    J.Add('gradient', GradientToJson(E.Gradient));
+    J.AddStr('style', GradIds[EnsureRange(E.GradStyle, 0, 4)]);
+    J.AddNum('angle', E.Angle);
+    J.AddNum('scale', E.Scale);
+    J.AddBool('reverse', E.Reverse);
+    J.AddBool('align', E.Align);
+    J.AddBool('dither', E.Dither);
+    J.AddNum('offset-x', E.OffX);
+    J.AddNum('offset-y', E.OffY);
+    J.AddStr('method', Trim(E.Method));
+  end;
+  if (E.Kind = fxPatternOverlay) or ((E.Kind = fxStroke) and (E.FillType = 2)) then
+  begin
+    P := J.AddObject('pattern');
+    P.AddStr('id', E.PatternId);
+    P.AddStr('name', E.PatternName);
+    if E.Pattern <> nil then
+    begin
+      P.AddInt('width', E.Pattern.Width);
+      P.AddInt('height', E.Pattern.Height);
+      P.AddStr('data', RasterToB64(E.Pattern));
+    end;
+    J.AddNum('scale', E.Scale);
+    J.AddNum('angle', E.PatAngle);
+    J.AddBool('link', E.Link);
+    J.AddNum('phase-x', E.PhaseX);
+    J.AddNum('phase-y', E.PhaseY);
+  end;
+  if E.Kind = fxStroke then
+  begin
+    J.AddStr('position', PosIds[EnsureRange(E.Position, 0, 2)]);
+    J.AddStr('fill', FillIds[EnsureRange(E.FillType, 0, 2)]);
+    J.AddNum('size', E.Size);
+    if E.FillType = 0 then J.AddStr('color', ColorText(E.Color));
+  end;
+  if WithPsd and (Length(E.PsdDesc) > 0) then J.AddStr('psd', B64Encode(E.PsdDesc));
+  Result := J;
+end;
+
+function JsonToEffect(J: TJsonNode): TLayerEffect;
+var
+  K: TFxKind;
+  Found: Boolean;
+  T: string;
+  P: TJsonNode;
+begin
+  T := LowerCase(J.GetStr('type', ''));
+  Found := False;
+  K := fxDropShadow;
+  for K := Low(TFxKind) to High(TFxKind) do
+    if FxKindIds[K] = T then
+    begin
+      Found := True;
+      Break;
+    end;
+  if not Found then raise EJsonError.Create('layer effects: unknown effect type "' + T + '"');
+  Result := TLayerEffect.Create(K);
+  with Result do
+  begin
+    Enabled := J.GetBool('enabled', True);
+    Mode := FxBlendFromId(J.GetStr('mode', FxBlendId(Mode)), Mode);
+    Opacity := EnsureRange(J.GetNum('opacity', Opacity), 0, 100);
+    Color := TextColor(J.GetStr('color', ''), Color);
+    UseGlobal := J.GetBool('global-light', UseGlobal);
+    Angle := J.GetNum('angle', Angle);
+    Altitude := EnsureRange(J.GetNum('altitude', Altitude), 0, 90);
+    Distance := EnsureRange(J.GetNum('distance', Distance), 0, 30000);
+    Spread := EnsureRange(J.GetNum('spread', Spread), 0, 100);
+    Size := EnsureRange(J.GetNum('size', Size), 0, 250);
+    Noise := EnsureRange(J.GetNum('noise', Noise), 0, 100);
+    Range := EnsureRange(J.GetNum('range', Range), 1, 100);
+    Jitter := EnsureRange(J.GetNum('jitter', Jitter), 0, 100);
+    Knockout := J.GetBool('knockout', Knockout);
+    AntiAlias := J.GetBool('anti-alias', AntiAlias);
+    if J.Has('contour') then Contour := FxTextToContour(J.GetStr('contour'));
+    if J.Has('gloss-contour') then Gloss := FxTextToContour(J.GetStr('gloss-contour'));
+    UseGradient := J.GetBool('use-gradient', UseGradient);
+    if J.Has('gradient') then Gradient := JsonToGradient(J.Find('gradient'));
+    if Kind = fxBevel then
+      Technique := IdIndex(TechIds, J.GetStr('technique', TechIds[Technique]), Technique)
+    else if Kind in [fxOuterGlow, fxInnerGlow] then
+      Technique := Ord(LowerCase(J.GetStr('technique', 'softer')) = 'precise');
+    Source := Ord(LowerCase(J.GetStr('source', 'edge')) = 'center');
+    if Kind = fxBevel then
+      BevelStyle := IdIndex(BevelIds, J.GetStr('style', BevelIds[BevelStyle]), BevelStyle)
+    else if Kind in [fxGradientOverlay, fxStroke] then
+      GradStyle := IdIndex(GradIds, J.GetStr('style', GradIds[GradStyle]), GradStyle);
+    Depth := EnsureRange(J.GetNum('depth', Depth), 1, 1000);
+    Up := LowerCase(J.GetStr('direction', 'up')) <> 'down';
+    Soften := EnsureRange(J.GetNum('soften', Soften), 0, 16);
+    HiMode := FxBlendFromId(J.GetStr('highlight-mode', FxBlendId(HiMode)), HiMode);
+    HiColor := TextColor(J.GetStr('highlight-color', ''), HiColor);
+    HiOpacity := EnsureRange(J.GetNum('highlight-opacity', HiOpacity), 0, 100);
+    ShMode := FxBlendFromId(J.GetStr('shadow-mode', FxBlendId(ShMode)), ShMode);
+    ShColor := TextColor(J.GetStr('shadow-color', ''), ShColor);
+    ShOpacity := EnsureRange(J.GetNum('shadow-opacity', ShOpacity), 0, 100);
+    UseTexture := J.GetBool('texture', False);
+    Invert := J.GetBool('invert', Invert);
+    Reverse := J.GetBool('reverse', Reverse);
+    Align := J.GetBool('align', Align);
+    Dither := J.GetBool('dither', Dither);
+    Scale := EnsureRange(J.GetNum('scale', Scale), 1, 1000);
+    OffX := J.GetNum('offset-x', OffX);
+    OffY := J.GetNum('offset-y', OffY);
+    T := J.GetStr('method', Trim(Method));
+    if T = 'Lnr' then T := 'Lnr ';
+    Method := T;
+    Position := IdIndex(PosIds, J.GetStr('position', PosIds[Position]), Position);
+    FillType := IdIndex(FillIds, J.GetStr('fill', FillIds[FillType]), FillType);
+    if Kind = fxPatternOverlay then FillType := 2;
+    if Kind = fxGradientOverlay then FillType := 1;
+    P := J.Find('pattern');
+    if (P <> nil) and (P.Kind = jkObject) then
+    begin
+      PatternId := P.GetStr('id', '');
+      PatternName := P.GetStr('name', '');
+      if P.Has('data') then
+        Pattern := B64ToRaster(P.GetStr('data'), P.GetInt('width', 0), P.GetInt('height', 0));
+      PatAngle := J.GetNum('angle', 0);
+      if Kind = fxPatternOverlay then Angle := 90;
+    end;
+    Link := J.GetBool('link', Link);
+    PhaseX := J.GetNum('phase-x', PhaseX);
+    PhaseY := J.GetNum('phase-y', PhaseY);
+    if J.Has('psd') then PsdDesc := B64Decode(J.GetStr('psd'));
+  end;
+end;
+
+function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean): string;
+var
+  J, A: TJsonNode;
+  I: Integer;
+begin
+  J := TJsonNode.NewObject;
+  try
+    J.AddBool('enabled', Fx.Master);
+    J.AddNum('scale', Fx.ScaleFx);
+    J.AddInt('fill', Fx.FillOpacity);
+    if Fx.BlendInterior then J.AddBool('blend-interior', True);
+    if Fx.ClipsOver then J.AddBool('clips-over', True);
+    if Fx.HasRef then
+    begin
+      J.AddNum('ref-x', Fx.RefX);
+      J.AddNum('ref-y', Fx.RefY);
+    end;
+    A := J.AddArray('effects');
+    for I := 0 to Fx.Count - 1 do A.Add(EffectToJson(Fx[I], WithPsd));
+    if WithPsd and (Length(Fx.PsdRaw) > 0) then
+    begin
+      J.AddStr('psd-raw', B64Encode(Fx.PsdRaw));
+      J.AddStr('psd-sig', Fx.PsdSig);
+    end;
+    Result := J.ToJson(False);
+  finally
+    J.Free;
+  end;
+end;
+
+function LayerFxFromJson(const S: string): TLayerFx;
+var
+  J, A: TJsonNode;
+  I: Integer;
+begin
+  J := JsonParse(S);
+  Result := TLayerFx.Create;
+  try
+    if J.Kind <> jkObject then raise EJsonError.Create('layer effects: an object expected');
+    Result.Master := J.GetBool('enabled', True);
+    Result.ScaleFx := EnsureRange(J.GetNum('scale', 100), 1, 1000);
+    Result.FillOpacity := EnsureRange(J.GetInt('fill', 255), 0, 255);
+    Result.BlendInterior := J.GetBool('blend-interior', False);
+    Result.ClipsOver := J.GetBool('clips-over', False);
+    Result.HasRef := J.Has('ref-x');
+    Result.RefX := J.GetNum('ref-x', 0);
+    Result.RefY := J.GetNum('ref-y', 0);
+    A := J.Find('effects');
+    if A <> nil then
+    begin
+      if A.Kind <> jkArray then raise EJsonError.Create('layer effects: "effects" must be a list');
+      for I := 0 to A.Count - 1 do
+      begin
+        if A.Items[I].Kind <> jkObject then raise EJsonError.Create('layer effects: an effect must be an object');
+        Result.Add(JsonToEffect(A.Items[I]));
+      end;
+    end;
+    if J.Has('psd-raw') then
+    begin
+      Result.PsdRaw := B64Decode(J.GetStr('psd-raw'));
+      Result.PsdSig := J.GetStr('psd-sig', '');
+    end;
+  except
+    J.Free;
+    Result.Free;
+    raise;
+  end;
+  J.Free;
+end;
+
+{ ====================================================================== }
+{ contours and gradients                                                 }
+{ ====================================================================== }
+
+function FxContourIsLinear(const C: TFxContour): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 0 to High(C.Pts) do
+    if Abs(C.Pts[I].X - C.Pts[I].Y) > 0.5 then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function FxContourEval(const C: TFxContour; V: Double): Double;
+var
+  N, I: Integer;
+  AllCorner: Boolean;
+  Pts: TCurvePoints;
+  X, T: Double;
+begin
+  N := Length(C.Pts);
+  if (N < 2) or FxContourIsLinear(C) then
+  begin
+    Result := EnsureRange(V, 0, 1);
+    Exit;
+  end;
+  X := EnsureRange(V, 0, 1) * 255;
+  AllCorner := True;
+  for I := 0 to N - 1 do
+    if not C.Pts[I].Corner then AllCorner := False;
+  if AllCorner or (N = 2) then
+  begin
+    if X <= C.Pts[0].X then
+    begin
+      Result := C.Pts[0].Y / 255;
+      Exit;
+    end;
+    for I := 1 to N - 1 do
+      if X <= C.Pts[I].X then
+      begin
+        if C.Pts[I].X - C.Pts[I - 1].X < 1e-9 then T := 1
+        else T := (X - C.Pts[I - 1].X) / (C.Pts[I].X - C.Pts[I - 1].X);
+        Result := (C.Pts[I - 1].Y + T * (C.Pts[I].Y - C.Pts[I - 1].Y)) / 255;
+        Exit;
+      end;
+    Result := C.Pts[N - 1].Y / 255;
+    Exit;
+  end;
+  SetLength(Pts, N);
+  for I := 0 to N - 1 do
+  begin
+    Pts[I].X := Round(C.Pts[I].X);
+    Pts[I].Y := Round(C.Pts[I].Y);
+  end;
+  Result := EnsureRange(EvalCurve(Pts, X) / 255, 0, 1);
+end;
+
+function SrgbToLin(C: Double): Double;
+begin
+  if C <= 0.04045 then Result := C / 12.92 else Result := Power((C + 0.055) / 1.055, 2.4);
+end;
+
+function LinToSrgb(C: Double): Double;
+begin
+  C := EnsureRange(C, 0, 1);
+  if C <= 0.0031308 then Result := 12.92 * C else Result := 1.055 * Power(C, 1 / 2.4) - 0.055;
+end;
+
+procedure ToOklab(R, G, B: Double; out L, A, Bb: Double);
+var
+  LL, M, S: Double;
+begin
+  R := SrgbToLin(R);
+  G := SrgbToLin(G);
+  B := SrgbToLin(B);
+  LL := 0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B;
+  M := 0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B;
+  S := 0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B;
+  LL := Sign(LL) * Power(Abs(LL), 1 / 3);
+  M := Sign(M) * Power(Abs(M), 1 / 3);
+  S := Sign(S) * Power(Abs(S), 1 / 3);
+  L := 0.2104542553 * LL + 0.7936177850 * M - 0.0040720468 * S;
+  A := 1.9779984951 * LL - 2.4285922050 * M + 0.4505937099 * S;
+  Bb := 0.0259040371 * LL + 0.7827717662 * M - 0.8086757660 * S;
+end;
+
+procedure FromOklab(L, A, Bb: Double; out R, G, B: Double);
+var
+  LL, M, S: Double;
+begin
+  LL := L + 0.3963377774 * A + 0.2158037573 * Bb;
+  M := L - 0.1055613458 * A - 0.0638541728 * Bb;
+  S := L - 0.0894841775 * A - 1.2914855480 * Bb;
+  LL := LL * LL * LL;
+  M := M * M * M;
+  S := S * S * S;
+  R := LinToSrgb(4.0767416621 * LL - 3.3077115913 * M + 0.2309699292 * S);
+  G := LinToSrgb(-1.2684380046 * LL + 2.6097574011 * M - 0.3413193965 * S);
+  B := LinToSrgb(-0.0041960863 * LL - 0.7034186147 * M + 1.7076147010 * S);
+end;
+
+(* segment parameter: midpoint, then the smoothness bend *)
+function Bend(U: Double; Mid: Integer; BendK: Double): Double;
+var
+  M: Double;
+begin
+  U := EnsureRange(U, 0, 1);
+  if (Mid <> 50) and (Mid > 0) and (Mid < 100) then
+  begin
+    M := Mid / 100;
+    U := Power(U, Ln(0.5) / Ln(M));
+  end;
+  Result := (1 - BendK) * U + BendK * U * U * (3 - 2 * U);
+end;
+
+type
+  TFxVec4 = array[0..3] of Double;
+  TFxVec4Array = array of TFxVec4;
+
+(* colour of the stops between which Z falls, mixed in Space (0 sRGB,
+   1 linear light, 2 OKLab) with the bend *)
+procedure StopsAt(const G: TFxGradient; Space: Integer; BendK, Z: Double; out R, Gr, B: Double);
+var
+  I, N, K: Integer;
+  U, X0, X1, L1, A1, B1, L2, A2, B2: Double;
+  C0, C1: TPixel;
+begin
+  N := Length(G.Stops);
+  R := 0;
+  Gr := 0;
+  B := 0;
+  if N = 0 then Exit;
+  if (N = 1) or (Z * 4096 <= G.Stops[0].Loc) then
+  begin
+    C0 := G.Stops[0].Color;
+    R := C0.R / 255; Gr := C0.G / 255; B := C0.B / 255;
+    Exit;
+  end;
+  if Z * 4096 >= G.Stops[N - 1].Loc then
+  begin
+    C0 := G.Stops[N - 1].Color;
+    R := C0.R / 255; Gr := C0.G / 255; B := C0.B / 255;
+    Exit;
+  end;
+  K := 0;
+  for I := 0 to N - 2 do
+    if Z * 4096 >= G.Stops[I].Loc then K := I;
+  X0 := G.Stops[K].Loc / 4096;
+  X1 := G.Stops[K + 1].Loc / 4096;
+  if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
+  U := Bend(U, G.Stops[K + 1].Mid, BendK);
+  C0 := G.Stops[K].Color;
+  C1 := G.Stops[K + 1].Color;
+  case Space of
+    1:
+      begin
+        R := LinToSrgb(SrgbToLin(C0.R / 255) + U * (SrgbToLin(C1.R / 255) - SrgbToLin(C0.R / 255)));
+        Gr := LinToSrgb(SrgbToLin(C0.G / 255) + U * (SrgbToLin(C1.G / 255) - SrgbToLin(C0.G / 255)));
+        B := LinToSrgb(SrgbToLin(C0.B / 255) + U * (SrgbToLin(C1.B / 255) - SrgbToLin(C0.B / 255)));
+      end;
+    2:
+      begin
+        ToOklab(C0.R / 255, C0.G / 255, C0.B / 255, L1, A1, B1);
+        ToOklab(C1.R / 255, C1.G / 255, C1.B / 255, L2, A2, B2);
+        FromOklab(L1 + U * (L2 - L1), A1 + U * (A2 - A1), B1 + U * (B2 - B1), R, Gr, B);
+      end;
+  else
+    R := (C0.R + U * (C1.R - C0.R)) / 255;
+    Gr := (C0.G + U * (C1.G - C0.G)) / 255;
+    B := (C0.B + U * (C1.B - C0.B)) / 255;
+  end;
+  R := EnsureRange(R, 0, 1);
+  Gr := EnsureRange(Gr, 0, 1);
+  B := EnsureRange(B, 0, 1);
+end;
+
+function AlphaAt(const G: TFxGradient; BendK, Z: Double): Double;
+var
+  I, N, K: Integer;
+  U, X0, X1: Double;
+begin
+  N := Length(G.Alphas);
+  if N = 0 then
+    Result := 1
+  else if (N = 1) or (Z * 4096 <= G.Alphas[0].Loc) then
+    Result := G.Alphas[0].Opacity / 100
+  else if Z * 4096 >= G.Alphas[N - 1].Loc then
+    Result := G.Alphas[N - 1].Opacity / 100
+  else
+  begin
+    K := 0;
+    for I := 0 to N - 2 do
+      if Z * 4096 >= G.Alphas[I].Loc then K := I;
+    X0 := G.Alphas[K].Loc / 4096;
+    X1 := G.Alphas[K + 1].Loc / 4096;
+    if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
+    U := Bend(U, G.Alphas[K + 1].Mid, BendK);
+    Result := (G.Alphas[K].Opacity + U * (G.Alphas[K + 1].Opacity - G.Alphas[K].Opacity)) / 100;
+  end;
+end;
+
+(* the Smooth method: a cubic Hermite spline in position and OKLab through
+   the stops and the middles between them; its end tangents are shares of
+   the end chords *)
+procedure SmoothTable(const G: TFxGradient; N: Integer; var T: TFxSingleArray);
+const
+  EndPos = 0.75;
+  EndCol = 0.45;
+var
+  Pts, Chords, Tans: TFxVec4Array;
+  NP, I, K, J, Samples, NS, Q: Integer;
+  P0, P1: TFxVec4;
+  Bef, Aft: TFxVec4;
+  RB, RA, Share, Tt, H00, H10, H01, H11, Z, R, Gr, B, PosV, F: Double;
+  FlatB, FlatA: Boolean;
+  SPos: array of Double;
+  SCol: TFxVec4Array;
+  St: TFxGradStopArray;
+  Tmp: TFxGradStop;
+begin
+  St := Copy(G.Stops, 0, Length(G.Stops));
+  if Length(St) = 1 then
+  begin
+    SetLength(St, 2);
+    St[1] := St[0];
+    St[0].Loc := 0;
+    St[1].Loc := 4096;
+  end;
+  (* stable sort by location *)
+  for I := 1 to High(St) do
+  begin
+    Tmp := St[I];
+    K := I - 1;
+    while (K >= 0) and (St[K].Loc > Tmp.Loc) do
+    begin
+      St[K + 1] := St[K];
+      Dec(K);
+    end;
+    St[K + 1] := Tmp;
+  end;
+  NP := 0;
+  SetLength(Pts, 2 * Length(St));
+  for I := 0 to High(St) do
+  begin
+    P1[0] := St[I].Loc / 4096;
+    ToOklab(St[I].Color.R / 255, St[I].Color.G / 255, St[I].Color.B / 255, P1[1], P1[2], P1[3]);
+    if (I > 0) and (P1[0] > P0[0]) then
+    begin
+      for K := 0 to 3 do Pts[NP][K] := (P0[K] + P1[K]) / 2;
+      Inc(NP);
+    end;
+    Pts[NP] := P1;
+    Inc(NP);
+    P0 := P1;
+  end;
+  SetLength(Pts, NP);
+  if NP < 2 then Exit;
+  SetLength(Chords, NP - 1);
+  for I := 0 to NP - 2 do
+    for K := 0 to 3 do Chords[I][K] := Pts[I + 1][K] - Pts[I][K];
+  SetLength(Tans, NP);
+  for K := 0 to 3 do
+  begin
+    if K = 0 then F := EndPos else F := EndCol;
+    Tans[0][K] := Chords[0][K] * F;
+    Tans[NP - 1][K] := Chords[NP - 2][K] * F;
+  end;
+  for I := 1 to NP - 2 do
+  begin
+    Bef := Chords[I - 1];
+    Aft := Chords[I];
+    RB := Sqrt(Max(Bef[0], 0));
+    RA := Sqrt(Max(Aft[0], 0));
+    if RB + RA > 0 then Share := RA / (RB + RA) else Share := 0.5;
+    FlatB := (Abs(Bef[1]) < 1e-9) and (Abs(Bef[2]) < 1e-9) and (Abs(Bef[3]) < 1e-9);
+    FlatA := (Abs(Aft[1]) < 1e-9) and (Abs(Aft[2]) < 1e-9) and (Abs(Aft[3]) < 1e-9);
+    if FlatB then for K := 0 to 3 do Bef[K] := 0;
+    if FlatA then for K := 0 to 3 do Aft[K] := 0;
+    for K := 0 to 3 do Tans[I][K] := Share * Bef[K] + (1 - Share) * Aft[K];
+    if FlatB or FlatA then
+      for K := 1 to 3 do Tans[I][K] := 0;
+  end;
+  Samples := Max(2048 div (NP - 1), 16);
+  NS := (NP - 1) * Samples;
+  SetLength(SPos, NS);
+  SetLength(SCol, NS);
+  Q := 0;
+  for I := 0 to NP - 2 do
+    for J := 0 to Samples - 1 do
+    begin
+      Tt := J / (Samples - 1);
+      H00 := 2 * Tt * Tt * Tt - 3 * Tt * Tt + 1;
+      H10 := Tt * Tt * Tt - 2 * Tt * Tt + Tt;
+      H01 := -2 * Tt * Tt * Tt + 3 * Tt * Tt;
+      H11 := Tt * Tt * Tt - Tt * Tt;
+      for K := 0 to 3 do
+        SCol[Q][K] := H00 * Pts[I][K] + H10 * Tans[I][K] + H01 * Pts[I + 1][K] + H11 * Tans[I + 1][K];
+      PosV := EnsureRange(SCol[Q][0], Pts[I][0], Pts[I + 1][0]);
+      if (Q > 0) and (PosV < SPos[Q - 1]) then PosV := SPos[Q - 1];
+      SPos[Q] := PosV;
+      Inc(Q);
+    end;
+  (* look up by position (linear interpolation, like a table lookup) *)
+  K := 0;
+  for I := 0 to N do
+  begin
+    Z := I / N;
+    while (K < NS - 1) and (SPos[K + 1] <= Z) do Inc(K);
+    if Z <= SPos[0] then
+      FromOklab(SCol[0][1], SCol[0][2], SCol[0][3], R, Gr, B)
+    else if K >= NS - 1 then
+      FromOklab(SCol[NS - 1][1], SCol[NS - 1][2], SCol[NS - 1][3], R, Gr, B)
+    else
+    begin
+      if SPos[K + 1] - SPos[K] > 1e-12 then F := (Z - SPos[K]) / (SPos[K + 1] - SPos[K]) else F := 1;
+      F := EnsureRange(F, 0, 1);
+      (* np.interp mixes the converted sRGB colours *)
+      FromOklab(SCol[K][1], SCol[K][2], SCol[K][3], P0[1], P0[2], P0[3]);
+      FromOklab(SCol[K + 1][1], SCol[K + 1][2], SCol[K + 1][3], P1[1], P1[2], P1[3]);
+      R := P0[1] + F * (P1[1] - P0[1]);
+      Gr := P0[2] + F * (P1[2] - P0[2]);
+      B := P0[3] + F * (P1[3] - P0[3]);
+    end;
+    T[I * 4] := EnsureRange(R, 0, 1);
+    T[I * 4 + 1] := EnsureRange(Gr, 0, 1);
+    T[I * 4 + 2] := EnsureRange(B, 0, 1);
+  end;
+end;
+
+procedure FxGradientTable(const G: TFxGradient; const Method: string; N: Integer; out T: TFxSingleArray);
+var
+  I, Space: Integer;
+  BendK, R, Gr, B, Z: Double;
+  Smooth: Boolean;
+begin
+  if N < 1 then N := 1;
+  SetLength(T, (N + 1) * 4);
+  Space := 0;
+  if Method = 'Lnr ' then Space := 1
+  else if Method = 'Perc' then Space := 2;
+  Smooth := (Method = 'Smoo') and (Length(G.Stops) > 0) and not G.Noise;
+  BendK := EnsureRange(G.Smooth / 100, 0, 1) / 2;
+  if Smooth then SmoothTable(G, N, T);
+  for I := 0 to N do
+  begin
+    Z := I / N;
+    if not Smooth then
+    begin
+      if Method = 'Smoo' then StopsAt(G, 0, 0, Z, R, Gr, B)
+      else StopsAt(G, Space, BendK, Z, R, Gr, B);
+      T[I * 4] := R;
+      T[I * 4 + 1] := Gr;
+      T[I * 4 + 2] := B;
+    end;
+    (* Classic eases opacity like the colour; the others mix it linearly *)
+    if (Space = 0) and not (Method = 'Smoo') then T[I * 4 + 3] := EnsureRange(AlphaAt(G, BendK, Z), 0, 1)
+    else T[I * 4 + 3] := EnsureRange(AlphaAt(G, 0, Z), 0, 1);
+  end;
+end;
+
+procedure FxGradientAt(const G: TFxGradient; const Method: string; Z: Double;
+  out R, Gr, B, A: Double);
+var
+  T: TFxSingleArray;
+  K: Integer;
+begin
+  FxGradientTable(G, Method, 4096, T);
+  K := Round(EnsureRange(Z, 0, 1) * 4096);
+  R := T[K * 4];
+  Gr := T[K * 4 + 1];
+  B := T[K * 4 + 2];
+  A := T[K * 4 + 3];
+end;
+
+{ ====================================================================== }
+{ rendering primitives                                                   }
+{ ====================================================================== }
+
+(* 1-D squared distance transform (Felzenszwalb - Huttenlocher) with the
+   index of the nearest source *)
+procedure Dt1D(const F: TFxSingleArray; const FI: TFxIntArray; N: Integer;
+  var D: TFxSingleArray; var DI: TFxIntArray; var V: TFxIntArray; var Z: TFxSingleArray);
+var
+  K, Q: Integer;
+  S: Double;
+begin
+  K := 0;
+  V[0] := 0;
+  Z[0] := -1e30;
+  Z[1] := 1e30;
+  for Q := 1 to N - 1 do
+  begin
+    if F[Q] >= BigDist then Continue;
+    if F[V[0]] >= BigDist then
+    begin
+      V[0] := Q;
+      Continue;
+    end;
+    repeat
+      S := ((F[Q] + Q * Q) - (F[V[K]] + V[K] * V[K])) / (2.0 * Q - 2.0 * V[K]);
+      if S <= Z[K] then
+      begin
+        Dec(K);
+        if K < 0 then Break;
+      end
+      else
+        Break;
+    until False;
+    Inc(K);
+    V[K] := Q;
+    Z[K] := S;
+    Z[K + 1] := 1e30;
+    if K = 0 then Z[0] := -1e30;
+  end;
+  if F[V[0]] >= BigDist then
+  begin
+    for Q := 0 to N - 1 do
+    begin
+      D[Q] := BigDist;
+      DI[Q] := -1;
+    end;
+    Exit;
+  end;
+  K := 0;
+  for Q := 0 to N - 1 do
+  begin
+    while Z[K + 1] < Q do Inc(K);
+    D[Q] := Sqr(Q - V[K]) + F[V[K]];
+    DI[Q] := FI[V[K]];
+  end;
+end;
+
+procedure FxDistance(const Feature: array of Boolean; W, H: Integer; out Dist: TFxSingleArray;
+  out Nearest: TFxIntArray);
+var
+  X, Y, N: Integer;
+  F, D, Z: TFxSingleArray;
+  FI, DI, V: TFxIntArray;
+  ColD: TFxSingleArray;
+  ColI: TFxIntArray;
+begin
+  SetLength(Dist, W * H);
+  SetLength(Nearest, W * H);
+  if W * H = 0 then Exit;
+  N := Max(W, H);
+  SetLength(F, N);
+  SetLength(D, N);
+  SetLength(Z, N + 1);
+  SetLength(FI, N);
+  SetLength(DI, N);
+  SetLength(V, N);
+  SetLength(ColD, W * H);
+  SetLength(ColI, W * H);
+  (* columns: nearest feature row in the same column *)
+  for X := 0 to W - 1 do
+  begin
+    for Y := 0 to H - 1 do
+    begin
+      if Feature[Y * W + X] then F[Y] := 0 else F[Y] := BigDist;
+      FI[Y] := Y;
+    end;
+    Dt1D(F, FI, H, D, DI, V, Z);
+    for Y := 0 to H - 1 do
+    begin
+      ColD[Y * W + X] := D[Y];
+      if DI[Y] < 0 then ColI[Y * W + X] := -1 else ColI[Y * W + X] := DI[Y] * W + X;
+    end;
+  end;
+  (* rows *)
+  for Y := 0 to H - 1 do
+  begin
+    for X := 0 to W - 1 do
+    begin
+      F[X] := ColD[Y * W + X];
+      FI[X] := ColI[Y * W + X];
+    end;
+    Dt1D(F, FI, W, D, DI, V, Z);
+    for X := 0 to W - 1 do
+    begin
+      if D[X] >= BigDist then Dist[Y * W + X] := BigDist else Dist[Y * W + X] := Sqrt(D[X]);
+      Nearest[Y * W + X] := DI[X];
+    end;
+  end;
+end;
+
+procedure FxSignedDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
+var
+  I, N: Integer;
+  FOut, FIn: array of Boolean;
+  DO_, DI_: TFxSingleArray;
+  NO, NI: TFxIntArray;
+  Q: Integer;
+begin
+  N := W * H;
+  SetLength(D, N);
+  SetLength(FOut, N);
+  SetLength(FIn, N);
+  for I := 0 to N - 1 do
+  begin
+    FOut[I] := A[I] > 0;      (* pixels that state an edge, seen from outside *)
+    FIn[I] := A[I] < 1;       (* seen from inside *)
+  end;
+  FxDistance(FOut, W, H, DO_, NO);
+  FxDistance(FIn, W, H, DI_, NI);
+  for I := 0 to N - 1 do
+  begin
+    if A[I] <= 0 then
+    begin
+      Q := NO[I];
+      if Q < 0 then D[I] := BigDist
+      else D[I] := DO_[I] + (0.5 - A[Q]);
+    end
+    else if A[I] >= 1 then
+    begin
+      Q := NI[I];
+      (* past the plane is transparent: the plane's border is an edge *)
+      if Q < 0 then D[I] := -BigDist
+      else D[I] := -(DI_[I] + (A[Q] - 0.5));
+    end
+    else
+      D[I] := 0.5 - A[I];
+  end;
+end;
+
+procedure FxBlur(var P: TFxSingleArray; W, H: Integer; Radius: Double; Outside: Single);
+var
+  K, R, X, Y, I, J: Integer;
+  Sigma, S, Sum: Double;
+  Ker: array of Double;
+  Line, Tmp: array of Double;
+begin
+  if (Radius <= 0) or (W * H = 0) then Exit;
+  Sigma := Radius * 0.45;
+  if Sigma < 1e-3 then Exit;
+  R := Trunc(Radius / Sigma * Sigma + 0.5);
+  if R < 1 then R := 1;
+  SetLength(Ker, 2 * R + 1);
+  Sum := 0;
+  for K := -R to R do
+  begin
+    Ker[K + R] := Exp(-0.5 * Sqr(K / Sigma));
+    Sum := Sum + Ker[K + R];
+  end;
+  for K := 0 to 2 * R do Ker[K] := Ker[K] / Sum;
+  SetLength(Line, Max(W, H) + 2 * R);
+  SetLength(Tmp, Max(W, H));
+  (* rows *)
+  for Y := 0 to H - 1 do
+  begin
+    for I := 0 to R - 1 do Line[I] := Outside;
+    for X := 0 to W - 1 do Line[X + R] := P[Y * W + X];
+    for I := W + R to W + 2 * R - 1 do Line[I] := Outside;
+    for X := 0 to W - 1 do
+    begin
+      S := 0;
+      for J := 0 to 2 * R do S := S + Ker[J] * Line[X + J];
+      Tmp[X] := S;
+    end;
+    for X := 0 to W - 1 do P[Y * W + X] := Tmp[X];
+  end;
+  (* columns *)
+  for X := 0 to W - 1 do
+  begin
+    for I := 0 to R - 1 do Line[I] := Outside;
+    for Y := 0 to H - 1 do Line[Y + R] := P[Y * W + X];
+    for I := H + R to H + 2 * R - 1 do Line[I] := Outside;
+    for Y := 0 to H - 1 do
+    begin
+      S := 0;
+      for J := 0 to 2 * R do S := S + Ker[J] * Line[Y + J];
+      Tmp[Y] := S;
+    end;
+    for Y := 0 to H - 1 do P[Y * W + X] := Tmp[Y];
+  end;
+end;
+
+(* grey dilation of A by Grow pixels, a coverage level at a time *)
+procedure FxSpread(var A: TFxSingleArray; W, H: Integer; Grow: Double);
+const
+  MaxLevels = 16;
+var
+  I, N, L, NL: Integer;
+  Levels: array of Single;
+  Inside: array of Boolean;
+  Dist: TFxSingleArray;
+  Near: TFxIntArray;
+  Grown: TFxSingleArray;
+  Below, Lv, Reach: Double;
+  Any, All: Boolean;
+  Lo, Hi: Single;
+  Cnt: Integer;
+begin
+  N := W * H;
+  if (N = 0) or (Grow <= 0) then Exit;
+  (* the distinct coverages, at most MaxLevels of them *)
+  Lo := 2;
+  Hi := -1;
+  Cnt := 0;
+  for I := 0 to N - 1 do
+    if A[I] > 0 then
+    begin
+      if A[I] < Lo then Lo := A[I];
+      if A[I] > Hi then Hi := A[I];
+      Inc(Cnt);
+    end;
+  if Cnt = 0 then Exit;
+  SetLength(Levels, 0);
+  NL := 0;
+  (* collect distinct values (bounded) *)
+  for I := 0 to N - 1 do
+    if A[I] > 0 then
+    begin
+      L := 0;
+      while (L < NL) and (Levels[L] <> A[I]) do Inc(L);
+      if L = NL then
+      begin
+        if NL >= 64 then
+        begin
+          NL := -1;
+          Break;
+        end;
+        SetLength(Levels, NL + 1);
+        Levels[NL] := A[I];
+        Inc(NL);
+      end;
+    end;
+  if (NL < 0) or (NL > MaxLevels) then
+  begin
+    NL := MaxLevels;
+    SetLength(Levels, NL);
+    for L := 0 to NL - 1 do Levels[L] := Lo + (Hi - Lo) * L / (NL - 1);
+  end
+  else
+  begin
+    (* sort *)
+    for I := 1 to NL - 1 do
+    begin
+      Lv := Levels[I];
+      L := I - 1;
+      while (L >= 0) and (Levels[L] > Lv) do
+      begin
+        Levels[L + 1] := Levels[L];
+        Dec(L);
+      end;
+      Levels[L + 1] := Lv;
+    end;
+  end;
+  SetLength(Grown, N);
+  for I := 0 to N - 1 do Grown[I] := 0;
+  SetLength(Inside, N);
+  Below := 0;
+  for L := 0 to NL - 1 do
+  begin
+    Any := False;
+    All := True;
+    for I := 0 to N - 1 do
+    begin
+      Inside[I] := A[I] >= Levels[L] - 1e-7;
+      if Inside[I] then Any := True else All := False;
+    end;
+    if not Any then Break;
+    if All then
+    begin
+      for I := 0 to N - 1 do Grown[I] := Grown[I] + (Levels[L] - Below);
+    end
+    else
+    begin
+      FxDistance(Inside, W, H, Dist, Near);
+      for I := 0 to N - 1 do
+      begin
+        Reach := EnsureRange(Grow + 1 - Dist[I], 0, 1);
+        Grown[I] := Grown[I] + (Levels[L] - Below) * Reach;
+      end;
+    end;
+    Below := Levels[L];
+  end;
+  for I := 0 to N - 1 do
+    if Grown[I] > A[I] then A[I] := Grown[I];
+end;
+
+(* moves P by (DX, DY) (bilinear); Outside fills what comes in *)
+procedure FxShift(var P: TFxSingleArray; W, H: Integer; DX, DY: Double; Outside: Single);
+var
+  X, Y, IX, IY: Integer;
+  FX, FY, SX, SY: Double;
+  Q: TFxSingleArray;
+
+  function At(AX, AY: Integer): Double;
+  begin
+    if (AX < 0) or (AY < 0) or (AX >= W) or (AY >= H) then At := Outside
+    else At := P[AY * W + AX];
+  end;
+
+begin
+  if (Abs(DX) < 1e-9) and (Abs(DY) < 1e-9) then Exit;
+  SetLength(Q, W * H);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      SX := X - DX;
+      SY := Y - DY;
+      IX := Floor(SX);
+      IY := Floor(SY);
+      FX := SX - IX;
+      FY := SY - IY;
+      Q[Y * W + X] := (1 - FY) * ((1 - FX) * At(IX, IY) + FX * At(IX + 1, IY)) +
+        FY * ((1 - FX) * At(IX, IY + 1) + FX * At(IX + 1, IY + 1));
+    end;
+  P := Q;
+end;
+
+procedure ShadowOffset(Distance, AngleDeg: Double; out DX, DY: Double);
+var
+  T: Double;
+begin
+  T := AngleDeg * Pi / 180;
+  DX := RoundTo(-Distance * Cos(T), -6);
+  DY := RoundTo(Distance * Sin(T), -6);
+end;
+
+{ ====================================================================== }
+{ effect coverage                                                        }
+{ ====================================================================== }
+
+type
+  (* one painted layer of the effects *)
+  TFxLayer = class
+  public
+    Outer: Boolean;        (* onto the backdrop, before the object *)
+    Band: Boolean;         (* outer stroke band: beside the object's final alpha *)
+    Mode: TBlendMode;
+    Opacity: Double;       (* 0..1 *)
+    Cov: TFxSingleArray;   (* WR sized *)
+    Solid: Boolean;
+    Color: TPixel;
+    Col: TFxSingleArray;   (* WR sized, R G B interleaved, 0..1 *)
+  end;
+
+  TFxRender = class
+  public
+    Key: string;
+    WR: TIntRect;
+    Shape: TFxSingleArray;
+    Paint: Double;  (* fill opacity times the object's opacity *)
+    Layers: TObjectList;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TFxRender.Create;
+begin
+  inherited;
+  Layers := TObjectList.Create(True);
+end;
+
+destructor TFxRender.Destroy;
+begin
+  Layers.Free;
+  inherited;
+end;
+
+function LayerFxGroupArea(Doc: TImgDocument; First, Last: Integer; const CR: TIntRect): TIntRect;
+var
+  I, Reach: Integer;
+  O: TImgObject;
+  Lim: TIntRect;
+begin
+  Result := CR;
+  if (Last < 0) or (Last + 1 >= Doc.Count) then Exit;
+  Reach := LayerFxReach(ObjFx(Doc[Last + 1]));
+  if Reach <= 0 then Exit;
+  Lim := IntRect(CR.Left - Reach, CR.Top - Reach, CR.Right + Reach, CR.Bottom + Reach);
+  for I := First to Last do
+  begin
+    O := Doc[I];
+    if O.IsGroup or O.IsAdjustment or not O.Visible then Continue;
+    Result := UnionIntRect(Result, IntersectIntRect(O.DocRect, Lim));
+  end;
+end;
+
+function LayerFxReach(Fx: TLayerFx): Integer;
+var
+  I: Integer;
+  E: TLayerEffect;
+  R, S: Double;
+begin
+  R := 0;
+  S := Fx.ScaleFx / 100;
+  for I := 0 to Fx.Count - 1 do
+  begin
+    E := Fx[I];
+    if not E.Enabled then Continue;
+    case E.Kind of
+      fxDropShadow: R := Max(R, (E.Size + E.Distance) * S);
+      fxOuterGlow: R := Max(R, E.Size * S);
+      fxStroke: if E.Position <> 1 then R := Max(R, E.Size * S);
+      fxBevel: if E.BevelStyle <> 1 then R := Max(R, E.Size * S);
+    end;
+  end;
+  Result := Ceil(R) + 3;
+end;
+
+(* a glow / shadow: Inv = shadow of the inside (inner effects) *)
+procedure ShadowCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
+  Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; Gain: Double; out Cov: TFxSingleArray);
+var
+  I: Integer;
+  Grow, R: Double;
+  Outside: Single;
+begin
+  SetLength(Cov, W * H);
+  if Inner then Outside := 1 else Outside := 0;
+  for I := 0 to W * H - 1 do
+    if Inner then Cov[I] := 1 - Shape[I] else Cov[I] := Shape[I];
+  Size := EnsureRange(Size, 0, 250);
+  Grow := Size * EnsureRange(SpreadPct, 0, 100) / 100;
+  if Grow > 0 then
+  begin
+    for I := 0 to W * H - 1 do Cov[I] := Min(Cov[I] * 128, 1);
+    FxSpread(Cov, W, H, Grow);
+  end;
+  R := Size - Grow;
+  if R > 0 then FxBlur(Cov, W, H, R, Outside);
+  if Gain <> 1 then
+    for I := 0 to W * H - 1 do Cov[I] := Min(Cov[I] * Gain, 1);
+  if not FxContourIsLinear(Contour) then
+    for I := 0 to W * H - 1 do Cov[I] := FxContourEval(Contour, Cov[I]);
+  FxShift(Cov, W, H, DX, DY, Outside);
+  for I := 0 to W * H - 1 do Cov[I] := EnsureRange(Cov[I], 0, 1);
+end;
+
+(* Precise glow: linear in the exact distance from the shape (or, inner,
+   from the outside) *)
+procedure PreciseCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
+  Size, SpreadPct, Gain: Double; const Contour: TFxContour; out Cov: TFxSingleArray);
+var
+  I: Integer;
+  F: array of Boolean;
+  Dist: TFxSingleArray;
+  Near: TFxIntArray;
+  Grow, V: Double;
+begin
+  SetLength(Cov, W * H);
+  SetLength(F, W * H);
+  for I := 0 to W * H - 1 do
+    if Inner then F[I] := Shape[I] < 1 else F[I] := Shape[I] > 0;
+  FxDistance(F, W, H, Dist, Near);
+  Size := EnsureRange(Size, 0, 250);
+  Grow := Size * EnsureRange(SpreadPct, 0, 100) / 100;
+  for I := 0 to W * H - 1 do
+  begin
+    if Inner and (Near[I] < 0) then V := 0 (* nothing outside: no edge *)
+    else
+      V := EnsureRange(1 - Max(Dist[I] - Grow, 0) / (Size - Grow + 1), 0, 1) * 0.5;
+    V := Min(V * Gain, 1);
+    if not FxContourIsLinear(Contour) then V := FxContourEval(Contour, V);
+    Cov[I] := V;
+  end;
+end;
+
+procedure StrokeBand(const Shape: TFxSingleArray; W, H: Integer; Size: Double; Position: Integer;
+  out Cov, Inside: TFxSingleArray);
+var
+  D: TFxSingleArray;
+  I: Integer;
+  Lo, Hi, C, Win, Bey: Double;
+
+  function Band(DV, L, U: Double): Double;
+  begin
+    Band := EnsureRange(U - DV + 0.5, 0, 1) * EnsureRange(DV - L + 0.5, 0, 1);
+  end;
+
+begin
+  SetLength(Cov, W * H);
+  SetLength(Inside, W * H);
+  case Position of
+    1: begin Lo := -Size; Hi := 0; end;
+    2: begin Lo := -Size / 2; Hi := Size / 2; end;
+  else
+    Lo := 0;
+    Hi := Size;
+  end;
+  if Size <= 0 then
+  begin
+    for I := 0 to W * H - 1 do
+    begin
+      Cov[I] := 0;
+      Inside[I] := 0;
+    end;
+    Exit;
+  end;
+  FxSignedDistance(Shape, W, H, D);
+  for I := 0 to W * H - 1 do
+  begin
+    C := Band(D[I], Lo, Hi);
+    Cov[I] := C;
+    if Hi <= 0 then Inside[I] := C
+    else if Lo >= 0 then Inside[I] := 0
+    else
+    begin
+      Win := Band(D[I], Lo, 0);
+      Bey := Band(D[I], 0, Hi);
+      if Win + Bey > 0 then Inside[I] := C * Win / (Win + Bey) else Inside[I] := 0;
+    end;
+  end;
+end;
+
+(* the layer box: where the shape is not transparent *)
+function ShapeBounds(const Shape: TFxSingleArray; const WR: TIntRect): TIntRect;
+var
+  X, Y, W: Integer;
+  L, T, R, B: Integer;
+begin
+  W := RectWidth(WR);
+  L := MaxInt;
+  T := MaxInt;
+  R := -MaxInt;
+  B := -MaxInt;
+  for Y := 0 to RectHeight(WR) - 1 do
+    for X := 0 to W - 1 do
+      if Shape[Y * W + X] > 0 then
+      begin
+        if X < L then L := X;
+        if X > R then R := X;
+        if Y < T then T := Y;
+        if Y > B then B := Y;
+      end;
+  if R < L then Result := IntRect(0, 0, 0, 0)
+  else Result := IntRect(L + WR.Left, T + WR.Top, R + 1 + WR.Left, B + 1 + WR.Top);
+end;
+
+(* Photoshop's gradient line through Box *)
+procedure GradientLine(const Box: TIntRect; E: TLayerEffect; Centered: Boolean;
+  out OX, OY, EX, EY: Double);
+var
+  Wd, Ht, X, Y, DX, DY, Half, Sc: Double;
+  MX, MY, SX, SY, TX, TY, Across, Along: Integer;
+begin
+  Sc := E.Scale / 100;
+  Wd := Max(RectWidth(Box), 1);
+  Ht := Max(RectHeight(Box), 1);
+  X := Box.Left + Wd * (0.5 + E.OffX / 100);
+  Y := Box.Top + Ht * (0.5 + E.OffY / 100);
+  DX := Cos(E.Angle * Pi / 180);
+  DY := -Sin(E.Angle * Pi / 180);
+  Half := 0.5 / Max(Abs(DX) / Wd, Abs(DY) / Ht);
+  DX := DX * Half;
+  DY := DY * Half;
+  MX := Floor(X + 1e-3);
+  MY := Floor(Y + 1e-3);
+  SX := Floor(X - DX + 1e-3);
+  SY := Floor(Y - DY + 1e-3);
+  TX := Floor(X + DX + 1e-3);
+  TY := Floor(Y + DY + 1e-3);
+  if Abs(Sc - 1) > 1e-9 then
+  begin
+    if DX >= 0 then Across := Trunc(DX * Sc + 1e-3) else Across := Trunc(DX * Sc - 1e-3);
+    if DY >= 0 then Along := Trunc(DY * Sc + 1e-3) else Along := Trunc(DY * Sc - 1e-3);
+    SX := MX - Across;
+    SY := MY - Along;
+    TX := MX + Across;
+    TY := MY + Along;
+  end;
+  if Centered then
+  begin
+    OX := MX;
+    OY := MY;
+  end
+  else
+  begin
+    OX := SX;
+    OY := SY;
+  end;
+  EX := TX;
+  EY := TY;
+  if (OX = EX) and (OY = EY) then
+  begin
+    DX := DX * Sc;
+    DY := DY * Sc;
+    if Centered then
+    begin
+      OX := X;
+      OY := Y;
+    end
+    else
+    begin
+      OX := X - DX;
+      OY := Y - DY;
+    end;
+    EX := X + DX;
+    EY := Y + DY;
+  end;
+end;
+
+(* gradient colour and alpha over WR (inside Box's layout) *)
+procedure GradientFill(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+var
+  W, H, X, Y, I, K: Integer;
+  OX, OY, EX, EY, DX, DY, Unt, PX, PY, Along, Beside, Z, R, G, B, A: Double;
+  SX, SY, WX, WY: Double;
+  Lut: array[0..4096] of array[0..3] of Single;
+  Tab: TFxSingleArray;
+begin
+  W := RectWidth(WR);
+  H := RectHeight(WR);
+  SetLength(Col, W * H * 3);
+  SetLength(Alpha, W * H);
+  GradientLine(Box, E, E.GradStyle <> 0, OX, OY, EX, EY);
+  DX := EX - OX;
+  DY := EY - OY;
+  Unt := 1 / Max(DX * DX + DY * DY, 1e-12);
+  FxGradientTable(E.Gradient, E.Method, 4096, Tab);
+  for K := 0 to 4096 do
+  begin
+    Lut[K][0] := Tab[K * 4];
+    Lut[K][1] := Tab[K * 4 + 1];
+    Lut[K][2] := Tab[K * 4 + 2];
+    Lut[K][3] := Tab[K * 4 + 3];
+  end;
+  if E.GradStyle = 4 then
+  begin
+    (* diamond: the sides nearest the middle at 45 degrees *)
+    SX := (DX + DY) / 2;
+    SY := (DY - DX) / 2;
+    WX := Ceil(SX);
+    WY := Ceil(SY);
+    if (WX <> 0) or (WY <> 0) then
+    begin
+      SX := WX;
+      SY := WY;
+    end;
+    Unt := 1 / Max(SX * SX + SY * SY, 1e-12);
+    SX := SX * Unt;
+    SY := SY * Unt;
+  end
+  else
+  begin
+    SX := 0;
+    SY := 0;
+  end;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      PX := X + WR.Left - OX;
+      PY := Y + WR.Top - OY;
+      Along := (PX * DX + PY * DY) * Unt;
+      case E.GradStyle of
+        1:
+          begin
+            Beside := (PY * DX - PX * DY) * Unt;
+            Z := Sqrt(Along * Along + Beside * Beside);
+          end;
+        2:
+          begin
+            if (PX = 0) and (PY = 0) then Z := -ArcTan2(DY, DX) / (2 * Pi)
+            else Z := ArcTan2(PY * DX - PX * DY, PX * DX + PY * DY) / (2 * Pi);
+            Z := Z - Floor(Z);
+          end;
+        3: Z := Abs(Along);
+        4: Z := Max(Abs(PX * SX + PY * SY), Abs(PY * SX - PX * SY));
+      else
+        Z := Along;
+      end;
+      Z := EnsureRange(Z, 0, 1);
+      if E.Reverse then Z := 1 - Z;
+      K := Round(Z * 4096);
+      I := Y * W + X;
+      Col[I * 3] := Lut[K][0];
+      Col[I * 3 + 1] := Lut[K][1];
+      Col[I * 3 + 2] := Lut[K][2];
+      Alpha[I] := Lut[K][3];
+    end;
+end;
+
+function GcdInt(A, B: Integer): Integer;
+var
+  T: Integer;
+begin
+  while B <> 0 do
+  begin
+    T := A mod B;
+    A := B;
+    B := T;
+  end;
+  Result := A;
+end;
+
+(* texels averaged before interpolating, a power of two that brings Scale
+   times the block above one half (Photoshop) *)
+function BlockSize(Scale: Double): Integer;
+begin
+  Result := 1;
+  while Scale * Result * 2 <= 1 + 1e-9 do Result := Result * 2;
+end;
+
+function FMod(A, B: Double): Double;
+begin
+  Result := A - B * Int(A / B);
+end;
+
+function PMod(A, B: Double): Double;
+begin
+  Result := A - B * Floor(A / B);
+end;
+
+(* one axis of an upright tiling: Count samples from Origin of a line of Size
+   values (Src[Base + K * Stride], 4 channels interleaved per value), tiled
+   from Anchor at Scale; Dst[I * 4 + C] *)
+procedure SampleAxis(const Src: TFxSingleArray; Base, Stride, Size: Integer; Origin, Count: Integer;
+  Anchor, Scale: Double; var Dst: TFxSingleArray);
+var
+  Block, Tiles, I, C, F, Ix: Integer;
+  Offset, At, W, Lo, Hi: Double;
+  Cum: array of Double;
+
+  function Integral(X: Double; Ch: Integer): Double;
+  var
+    Whole: Double;
+    Idx: Integer;
+    Part: Double;
+  begin
+    Whole := Floor(X / Size);
+    Idx := Floor(X - Whole * Size);
+    if Idx > Size - 1 then Idx := Size - 1;
+    if Idx < 0 then Idx := 0;
+    Part := X - Whole * Size - Idx;
+    Integral := Whole * Cum[Size * 4 + Ch] + Cum[Idx * 4 + Ch] +
+      Part * (Cum[(Idx + 1) * 4 + Ch] - Cum[Idx * 4 + Ch]);
+  end;
+
+begin
+  Block := BlockSize(Scale);
+  Tiles := Block div GcdInt(Size, Block);
+  Offset := Origin - FMod(Anchor, Size * Scale * Tiles);
+  if Block = 1 then
+  begin
+    for I := 0 to Count - 1 do
+    begin
+      At := PMod((I + Offset) / Scale, Size * Tiles);
+      F := Floor(At);
+      W := At - F;
+      Ix := F mod Size;
+      F := (F + 1) mod Size;
+      for C := 0 to 3 do
+        Dst[I * 4 + C] := Src[Base + Ix * Stride + C] +
+          (Src[Base + F * Stride + C] - Src[Base + Ix * Stride + C]) * W;
+    end;
+    Exit;
+  end;
+  SetLength(Cum, (Size + 1) * 4);
+  for C := 0 to 3 do Cum[C] := 0;
+  for I := 0 to Size - 1 do
+    for C := 0 to 3 do Cum[(I + 1) * 4 + C] := Cum[I * 4 + C] + Src[Base + I * Stride + C];
+  for I := 0 to Count - 1 do
+  begin
+    At := PMod((I + Offset) / Scale, Size * Tiles);
+    F := Floor(At / Block);
+    W := At / Block - F;
+    for C := 0 to 3 do
+    begin
+      Lo := (Integral((F + 0.0) * Block + Block, C) - Integral((F + 0.0) * Block, C)) / Block;
+      Hi := (Integral((F + 1.0) * Block + Block, C) - Integral((F + 1.0) * Block, C)) / Block;
+      Dst[I * 4 + C] := Lo + (Hi - Lo) * W;
+    end;
+  end;
+end;
+
+(* pattern colour and alpha over WR, tiled from (AX, AY) *)
+procedure PatternFill(E: TLayerEffect; AX, AY: Double; const WR: TIntRect; out Col, Alpha: TFxSingleArray);
+var
+  W, H, X, Y, I, PW, PH, IX, IY: Integer;
+  Sc, Ca, Sa, U, V, FX, FY, R, G, B, A, PX, PY: Double;
+  P: TPixel;
+  Pan, Row, Line, Outp: TFxSingleArray;
+
+  procedure Sample(SX, SY: Integer; Wt: Double);
+  var
+    Q: TPixel;
+  begin
+    SX := SX mod PW;
+    if SX < 0 then Inc(SX, PW);
+    SY := SY mod PH;
+    if SY < 0 then Inc(SY, PH);
+    Q := E.Pattern.Data[SY * PW + SX];
+    R := R + Q.R * Wt;
+    G := G + Q.G * Wt;
+    B := B + Q.B * Wt;
+    A := A + Q.A * Wt;
+  end;
+
+begin
+  W := RectWidth(WR);
+  H := RectHeight(WR);
+  SetLength(Col, W * H * 3);
+  SetLength(Alpha, W * H);
+  if (E.Pattern = nil) or (E.Pattern.Width = 0) or (E.Pattern.Height = 0) then
+  begin
+    for I := 0 to W * H - 1 do
+    begin
+      Col[I * 3] := 1;
+      Col[I * 3 + 1] := 1;
+      Col[I * 3 + 2] := 1;
+      Alpha[I] := 1;
+    end;
+    Exit;
+  end;
+  PW := E.Pattern.Width;
+  PH := E.Pattern.Height;
+  Sc := E.Scale / 100;
+  if Abs(E.PatAngle) < 1e-9 then Sc := Max(Sc, 0.01)
+  else Sc := Max(Sc, 1 / Min(PW, PH));
+  if Abs(Sc - 1) < 1e-12 then
+  begin
+    AX := Floor(AX + 0.5);
+    AY := Floor(AY + 0.5);
+  end;
+  if (Abs(Sc - 1) < 1e-12) and (Abs(E.PatAngle) < 1e-9) then
+  begin
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+      begin
+        I := Y * W + X;
+        IX := (X + WR.Left - Round(AX)) mod PW;
+        if IX < 0 then Inc(IX, PW);
+        IY := (Y + WR.Top - Round(AY)) mod PH;
+        if IY < 0 then Inc(IY, PH);
+        P := E.Pattern.Data[IY * PW + IX];
+        Col[I * 3] := P.R / 255;
+        Col[I * 3 + 1] := P.G / 255;
+        Col[I * 3 + 2] := P.B / 255;
+        Alpha[I] := P.A / 255;
+      end;
+    Exit;
+  end;
+  if Abs(E.PatAngle) < 1e-9 then
+  begin
+    (* upright: across, then down; channels kept apart (not premultiplied) *)
+    SetLength(Pan, PW * PH * 4);
+    for I := 0 to PW * PH - 1 do
+    begin
+      P := E.Pattern.Data[I];
+      Pan[I * 4] := P.R / 255;
+      Pan[I * 4 + 1] := P.G / 255;
+      Pan[I * 4 + 2] := P.B / 255;
+      Pan[I * 4 + 3] := P.A / 255;
+    end;
+    SetLength(Row, PH * W * 4);
+    SetLength(Line, W * 4);
+    for IY := 0 to PH - 1 do
+    begin
+      SampleAxis(Pan, IY * PW * 4, 4, PW, WR.Left, W, AX, Sc, Line);
+      Move(Line[0], Row[IY * W * 4], W * 4 * SizeOf(Single));
+    end;
+    SetLength(Outp, H * 4);
+    for X := 0 to W - 1 do
+    begin
+      SampleAxis(Row, X * 4, W * 4, PH, WR.Top, H, AY, Sc, Outp);
+      for Y := 0 to H - 1 do
+      begin
+        I := Y * W + X;
+        Col[I * 3] := EnsureRange(Outp[Y * 4], 0, 1);
+        Col[I * 3 + 1] := EnsureRange(Outp[Y * 4 + 1], 0, 1);
+        Col[I * 3 + 2] := EnsureRange(Outp[Y * 4 + 2], 0, 1);
+        Alpha[I] := EnsureRange(Outp[Y * 4 + 3], 0, 1);
+      end;
+    end;
+    Exit;
+  end;
+  (* rotated: pixel centres into the tile about the anchor (counter-clockwise
+     by the angle), bilinear *)
+  Ca := Cos(E.PatAngle * Pi / 180);
+  Sa := Sin(E.PatAngle * Pi / 180);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      I := Y * W + X;
+      PX := X + WR.Left + 0.5 - AX;
+      PY := Y + WR.Top + 0.5 - AY;
+      U := (Ca * PX - Sa * PY) / Sc - 0.5;
+      V := (Sa * PX + Ca * PY) / Sc - 0.5;
+      IX := Floor(U);
+      IY := Floor(V);
+      FX := U - IX;
+      FY := V - IY;
+      R := 0;
+      G := 0;
+      B := 0;
+      A := 0;
+      Sample(IX, IY, (1 - FX) * (1 - FY));
+      Sample(IX + 1, IY, FX * (1 - FY));
+      Sample(IX, IY + 1, (1 - FX) * FY);
+      Sample(IX + 1, IY + 1, FX * FY);
+      Col[I * 3] := R / 255;
+      Col[I * 3 + 1] := G / 255;
+      Col[I * 3 + 2] := B / 255;
+      Alpha[I] := A / 255;
+    end;
+end;
+
+(* bevel and emboss: highlight and shadow coverages (shares inside, absolute outside) *)
+procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
+  W, H: Integer; out HiCov, ShCov: TFxSingleArray);
+var
+  D, Ht: TFxSingleArray;
+  I, X, Y: Integer;
+  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V: Double;
+
+  function HAt(AX, AY: Integer): Double;
+  begin
+    AX := EnsureRange(AX, 0, W - 1);
+    AY := EnsureRange(AY, 0, H - 1);
+    HAt := Ht[AY * W + AX];
+  end;
+
+begin
+  SetLength(HiCov, W * H);
+  SetLength(ShCov, W * H);
+  Size := Max(E.Size * S, 1);
+  FxSignedDistance(Shape, W, H, D);
+  SetLength(Ht, W * H);
+  for I := 0 to W * H - 1 do
+  begin
+    case E.BevelStyle of
+      0: V := 1 - EnsureRange(D[I] / Size, 0, 1);                  (* outer *)
+      2: V := EnsureRange((Size / 2 - D[I]) / Size, 0, 1);         (* emboss *)
+      3: V := 1 - EnsureRange(Abs(D[I]) / (Size / 2), 0, 1);       (* pillow *)
+    else
+      V := EnsureRange(-D[I] / Size, 0, 1);                        (* inner *)
+    end;
+    if (E.BevelStyle = 3) and (D[I] < 0) then V := 1 - V;
+    if E.Technique = 2 then V := V * V * (3 - 2 * V);
+    Ht[I] := V;
+  end;
+  if E.Technique = 0 then FxBlur(Ht, W, H, Size / 2, 0);
+  if E.Soften > 0 then FxBlur(Ht, W, H, E.Soften * S, 0);
+  Th := E.EffAngle(Doc) * Pi / 180;
+  Ph := EnsureRange(E.EffAltitude(Doc), 0, 90) * Pi / 180;
+  LX := Cos(Ph) * Cos(Th);
+  LY := -Cos(Ph) * Sin(Th);
+  LZ := Sin(Ph);
+  Flat := LZ;
+  K := Size * E.Depth / 100;
+  if not E.Up then K := -K;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      I := Y * W + X;
+      GX := (HAt(X + 1, Y) - HAt(X - 1, Y)) / 2 * K;
+      GY := (HAt(X, Y + 1) - HAt(X, Y - 1)) / 2 * K;
+      NX := -GX;
+      NY := -GY;
+      NZ := 1;
+      Len := Sqrt(NX * NX + NY * NY + NZ * NZ);
+      Shade := (NX * LX + NY * LY + NZ * LZ) / Len;
+      if not FxContourIsLinear(E.Gloss) then Shade := FxContourEval(E.Gloss, (Shade + 1) / 2) * 2 - 1;
+      if Shade > Flat then
+      begin
+        if Flat < 1 then HiCov[I] := EnsureRange((Shade - Flat) / (1 - Flat), 0, 1) else HiCov[I] := 0;
+        ShCov[I] := 0;
+      end
+      else
+      begin
+        HiCov[I] := 0;
+        ShCov[I] := EnsureRange((Flat - Shade) / (Flat + 1), 0, 1);
+      end;
+    end;
+end;
+
+procedure SatinCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
+  W, H: Integer; out Cov: TFxSingleArray);
+var
+  A1, A2: TFxSingleArray;
+  I: Integer;
+  DX, DY, V: Double;
+begin
+  A1 := Copy(Shape, 0, Length(Shape));
+  if E.Size > 0 then FxBlur(A1, W, H, E.Size * S, 0);
+  A2 := Copy(A1, 0, Length(A1));
+  ShadowOffset(E.Distance * S, E.Angle, DX, DY);
+  FxShift(A1, W, H, DX, DY, 0);
+  FxShift(A2, W, H, -DX, -DY, 0);
+  SetLength(Cov, W * H);
+  for I := 0 to W * H - 1 do
+  begin
+    V := Abs(A1[I] - A2[I]);
+    V := FxContourEval(E.Contour, V);
+    if E.Invert then V := 1 - V;
+    Cov[I] := V;
+  end;
+end;
+
+(* what is left of a shadow or glow under a layer that knocks it out: the
+   layer composites over it by Shape * Paint (fill times opacity) and the
+   backdrop shows 1 - Shape of it, Cut (a stroke's outside band) knocked out
+   beside *)
+procedure Knock(var Cov: TFxSingleArray; const Shape: TFxSingleArray; Paint: Double;
+  const Cut: TFxSingleArray);
+var
+  I: Integer;
+  Rem, Sil: Double;
+begin
+  for I := 0 to High(Cov) do
+  begin
+    Rem := 1 - Shape[I] * Paint;
+    Sil := Shape[I];
+    if Length(Cut) > 0 then Sil := Min(Sil + Cut[I], 1);
+    if Rem > 1e-6 then Cov[I] := Cov[I] * Min((1 - Sil) / Rem, 1)
+    else Cov[I] := 0;
+  end;
+end;
+
+procedure FxRenderCoverage(Doc: TImgDocument; Fx: TLayerFx; E: TLayerEffect;
+  const Shape: TFxSingleArray; const WR: TIntRect; out Cov: TFxSingleArray;
+  Paint: Double; const Cut: TFxSingleArray);
+var
+  W, H, I: Integer;
+  S, DX, DY, Gain: Double;
+  Ins, HiC, ShC: TFxSingleArray;
+begin
+  W := RectWidth(WR);
+  H := RectHeight(WR);
+  S := Fx.ScaleFx / 100;
+  Gain := 100 / EnsureRange(E.Range, 1, 100);
+  case E.Kind of
+    fxDropShadow:
+      begin
+        ShadowOffset(E.Distance * S, E.EffAngle(Doc), DX, DY);
+        if E.Size * S < 0.5 then
+        begin
+          (* a hard shadow moves by whole pixels (Photoshop) *)
+          DX := Round(DX);
+          DY := Round(DY);
+        end;
+        ShadowCoverage(Shape, W, H, False, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov);
+        if E.Knockout then Knock(Cov, Shape, Paint, Cut);
+      end;
+    fxInnerShadow:
+      begin
+        ShadowOffset(E.Distance * S, E.EffAngle(Doc), DX, DY);
+        ShadowCoverage(Shape, W, H, True, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov);
+      end;
+    fxOuterGlow:
+      begin
+        if E.Technique = 1 then PreciseCoverage(Shape, W, H, False, E.Size * S, E.Spread, Gain, E.Contour, Cov)
+        else ShadowCoverage(Shape, W, H, False, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov);
+        Knock(Cov, Shape, Paint, Cut);
+      end;
+    fxInnerGlow:
+      begin
+        if E.Technique = 1 then PreciseCoverage(Shape, W, H, True, E.Size * S, E.Spread, Gain, E.Contour, Cov)
+        else ShadowCoverage(Shape, W, H, True, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov);
+        if E.Source = 1 then
+          for I := 0 to W * H - 1 do Cov[I] := 1 - Cov[I];
+      end;
+    fxSatin: SatinCoverage(Doc, E, S, Shape, W, H, Cov);
+    fxBevel:
+      begin
+        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC);
+        SetLength(Cov, W * H);
+        for I := 0 to W * H - 1 do Cov[I] := HiC[I] - ShC[I];
+      end;
+    fxStroke:
+      StrokeBand(Shape, W, H, E.Size * S, E.Position, Cov, Ins);
+  else
+    SetLength(Cov, W * H);
+    for I := 0 to W * H - 1 do Cov[I] := 1;
+  end;
+end;
+
+{ ---- building the layers of one object ---- }
+
+function NewLayer(Outer: Boolean; Mode: TBlendMode; Opacity: Double; const Color: TPixel): TFxLayer;
+begin
+  Result := TFxLayer.Create;
+  Result.Outer := Outer;
+  Result.Mode := Mode;
+  Result.Opacity := EnsureRange(Opacity / 100, 0, 1);
+  Result.Solid := True;
+  Result.Color := Color;
+end;
+
+(* an inner coverage is a share of the shape: divide a pixel coverage by it *)
+procedure ToShare(var Cov: TFxSingleArray; const Shape: TFxSingleArray);
+var
+  I: Integer;
+begin
+  for I := 0 to High(Cov) do
+    if Shape[I] > 0 then Cov[I] := EnsureRange(Cov[I] / Shape[I], 0, 1) else Cov[I] := 0;
+end;
+
+procedure PaintOf(E: TLayerEffect; Fx: TLayerFx; O: TImgObject; Doc: TImgDocument;
+  const Shape: TFxSingleArray; const WR: TIntRect; L: TFxLayer; var Cov: TFxSingleArray);
+var
+  Col, Alpha: TFxSingleArray;
+  Box: TIntRect;
+  I: Integer;
+  AX, AY: Double;
+begin
+  if E.FillType = 1 then
+  begin
+    if E.Align then Box := ShapeBounds(Shape, WR)
+    else Box := IntRect(0, 0, Doc.Width, Doc.Height);
+    if RectIsEmpty(Box) then Box := WR;
+    if E.Kind = fxStroke then
+    begin
+      (* the stroke's ramp spans the stroke's own box *)
+      if E.Position = 0 then
+        Box := IntRect(Box.Left - Round(E.Size), Box.Top - Round(E.Size), Box.Right + Round(E.Size), Box.Bottom + Round(E.Size))
+      else if E.Position = 2 then
+        Box := IntRect(Box.Left - Round(E.Size / 2), Box.Top - Round(E.Size / 2),
+          Box.Right + Round(E.Size / 2), Box.Bottom + Round(E.Size / 2));
+    end;
+    GradientFill(E, Box, WR, Col, Alpha);
+  end
+  else if E.FillType = 2 then
+  begin
+    AX := 0;
+    AY := 0;
+    if E.Link then
+    begin
+      if Fx.HasRef then
+      begin
+        AX := Fx.RefX + O.Left;
+        AY := Fx.RefY + O.Top;
+      end
+      else
+      begin
+        (* no reference point: the layer's box (a stroke: its own box) *)
+        Box := ShapeBounds(Shape, WR);
+        AX := Box.Left;
+        AY := Box.Top;
+        if (E.Kind = fxStroke) and (E.Position <> 1) then
+        begin
+          AX := AX - Ceil(E.Size);
+          AY := AY - Ceil(E.Size);
+        end;
+      end;
+    end;
+    AX := AX + E.PhaseX;
+    AY := AY + E.PhaseY;
+    PatternFill(E, AX, AY, WR, Col, Alpha);
+  end
+  else
+    Exit;
+  L.Solid := False;
+  L.Col := Col;
+  for I := 0 to High(Cov) do Cov[I] := Cov[I] * Alpha[I];
+end;
+
+(* the outside bands of the strokes *)
+function StrokeCut(Fx: TLayerFx; Rd: TFxRender; S: Double): TFxSingleArray;
+var
+  J, I: Integer;
+  E: TLayerEffect;
+  Cov, Ins: TFxSingleArray;
+begin
+  Result := nil;
+  for J := 0 to Fx.Count - 1 do
+  begin
+    E := Fx[J];
+    if (E.Kind <> fxStroke) or not E.Enabled or (E.Position = 1) or (E.Size <= 0) then Continue;
+    StrokeBand(Rd.Shape, RectWidth(Rd.WR), RectHeight(Rd.WR), E.Size * S, E.Position, Cov, Ins);
+    if Result = nil then
+    begin
+      SetLength(Result, Length(Cov));
+      for I := 0 to High(Cov) do Result[I] := 0;
+    end;
+    for I := 0 to High(Cov) do Result[I] := Max(Result[I], Cov[I] - Ins[I]);
+  end;
+end;
+
+procedure BuildLayers(Doc: TImgDocument; O: TImgObject; Fx: TLayerFx; Rd: TFxRender);
+var
+  W, H, I, J, Pass: Integer;
+  E: TLayerEffect;
+  L, L2: TFxLayer;
+  Cov, Ins, HiC, ShC, Out_: TFxSingleArray;
+  S: Double;
+  Order: array of TFxKind;
+  K: TFxKind;
+  Outer: Boolean;
+  GTab: TFxSingleArray;
+  GK: Integer;
+  Cut: TFxSingleArray;
+  CutDone: Boolean;
+begin
+  Cut := nil;
+  CutDone := False;
+  W := RectWidth(Rd.WR);
+  H := RectHeight(Rd.WR);
+  S := Fx.ScaleFx / 100;
+  (* bottom to top *)
+  SetLength(Order, 10);
+  for I := 0 to 9 do Order[I] := FxPanelOrder[9 - I];
+  for Pass := 0 to 9 do
+  begin
+    K := Order[Pass];
+    (* the first of a kind in the list is the top one *)
+    for J := Fx.Count - 1 downto 0 do
+    begin
+      E := Fx[J];
+      if (E.Kind <> K) or not E.Enabled then Continue;
+      if (E.Opacity <= 0) and not (K = fxBevel) then Continue;
+      case K of
+        fxDropShadow, fxOuterGlow, fxInnerShadow, fxInnerGlow, fxSatin:
+          begin
+            if (K in [fxDropShadow, fxOuterGlow]) and not CutDone then
+            begin
+              CutDone := True;
+              Cut := StrokeCut(Fx, Rd, S);
+            end;
+            FxRenderCoverage(Doc, Fx, E, Rd.Shape, Rd.WR, Cov, Rd.Paint, Cut);
+            Outer := K in [fxDropShadow, fxOuterGlow];
+            L := NewLayer(Outer, E.Mode, E.Opacity, E.Color);
+            if (K in [fxOuterGlow, fxInnerGlow]) and E.UseGradient and (Length(E.Gradient.Stops) > 0) then
+            begin
+              (* a gradient glow: the colour follows the falloff *)
+              L.Solid := False;
+              SetLength(L.Col, W * H * 3);
+              FxGradientTable(E.Gradient, 'Gcls', 4096, GTab);
+              for I := 0 to W * H - 1 do
+              begin
+                GK := Round((1 - EnsureRange(Cov[I], 0, 1)) * 4096);
+                L.Col[I * 3] := GTab[GK * 4];
+                L.Col[I * 3 + 1] := GTab[GK * 4 + 1];
+                L.Col[I * 3 + 2] := GTab[GK * 4 + 2];
+                if Cov[I] > 0 then Cov[I] := GTab[GK * 4 + 3] else Cov[I] := 0;
+              end;
+            end;
+            L.Cov := Cov;
+            Rd.Layers.Add(L);
+          end;
+        fxColorOverlay, fxGradientOverlay, fxPatternOverlay:
+          begin
+            SetLength(Cov, W * H);
+            for I := 0 to W * H - 1 do
+              if Rd.Shape[I] > 0 then Cov[I] := 1 else Cov[I] := 0;
+            L := NewLayer(False, E.Mode, E.Opacity, E.Color);
+            if K = fxGradientOverlay then E.FillType := 1
+            else if K = fxPatternOverlay then E.FillType := 2
+            else E.FillType := 0;
+            PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L, Cov);
+            L.Cov := Cov;
+            Rd.Layers.Add(L);
+          end;
+        fxStroke:
+          begin
+            StrokeBand(Rd.Shape, W, H, E.Size * S, E.Position, Cov, Ins);
+            SetLength(Out_, W * H);
+            for I := 0 to W * H - 1 do Out_[I] := Cov[I] - Ins[I];
+            ToShare(Ins, Rd.Shape);
+            (* outside part *)
+            L := NewLayer(True, E.Mode, E.Opacity, E.Color);
+            L.Band := True;
+            PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L, Out_);
+            L.Cov := Out_;
+            (* inside part *)
+            L2 := NewLayer(False, E.Mode, E.Opacity, E.Color);
+            L2.Solid := L.Solid;
+            L2.Col := L.Col;
+            if not L.Solid then
+            begin
+              (* the paint's alpha was folded into Out_; fold it into Ins too *)
+              PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L2, Ins);
+            end;
+            L2.Cov := Ins;
+            Rd.Layers.Add(L);
+            Rd.Layers.Add(L2);
+          end;
+        fxBevel:
+          begin
+            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC);
+            (* the outside of the bevel goes on the backdrop *)
+            if E.BevelStyle <> 1 then
+            begin
+              SetLength(Out_, W * H);
+              for I := 0 to W * H - 1 do Out_[I] := ShC[I] * (1 - Rd.Shape[I]);
+              L := NewLayer(True, E.ShMode, E.ShOpacity, E.ShColor);
+              L.Cov := Out_;
+              Rd.Layers.Add(L);
+              SetLength(Out_, W * H);
+              for I := 0 to W * H - 1 do Out_[I] := HiC[I] * (1 - Rd.Shape[I]);
+              L := NewLayer(True, E.HiMode, E.HiOpacity, E.HiColor);
+              L.Cov := Out_;
+              Rd.Layers.Add(L);
+            end;
+            if E.BevelStyle <> 0 then
+            begin
+              L := NewLayer(False, E.ShMode, E.ShOpacity, E.ShColor);
+              L.Cov := Copy(ShC, 0, Length(ShC));
+              Rd.Layers.Add(L);
+              L := NewLayer(False, E.HiMode, E.HiOpacity, E.HiColor);
+              L.Cov := Copy(HiC, 0, Length(HiC));
+              Rd.Layers.Add(L);
+            end;
+          end;
+      end;
+    end;
+  end;
+end;
+
+
+{ ====================================================================== }
+{ compositing                                                            }
+{ ====================================================================== }
+
+destructor TLayerFxPass.Destroy;
+begin
+  Styled.Free;
+  Styled16.Free;
+  Backdrop.Free;
+  Backdrop16.Free;
+  inherited;
+end;
+
+function HashShape(const A: TFxSingleArray): string;
+var
+  H: UInt64;
+begin
+  if Length(A) = 0 then H := 0 else H := HashMemory(@A[0], Length(A) * SizeOf(Single));
+  Result := IntToHex(Int64(H), 16);
+end;
+
+function GetRender(Doc: TImgDocument; O: TImgObject; Fx: TLayerFx; const Shape: TFxSingleArray;
+  const WR: TIntRect; Opacity: Byte): TFxRender;
+var
+  Key: string;
+begin
+  Key := Fx.Signature + Format('|%d,%d,%d,%d|%g,%g|%d,%d|%d|', [WR.Left, WR.Top, WR.Right, WR.Bottom,
+    Doc.FxGlobalAngle, Doc.FxGlobalAltitude, O.Left, O.Top, Opacity]) + HashShape(Shape);
+  if (Fx.Cache is TFxRender) and (TFxRender(Fx.Cache).Key = Key) then
+  begin
+    Result := TFxRender(Fx.Cache);
+    Exit;
+  end;
+  Fx.DropCache;
+  Result := TFxRender.Create;
+  try
+    Result.Key := Key;
+    Result.WR := WR;
+    Result.Shape := Shape;
+    Result.Paint := Fx.FillOpacity / 255 * Opacity / 255;
+    if Fx.Master then BuildLayers(Doc, O, Fx, Result);
+  except
+    Result.Free;
+    raise;
+  end;
+  Fx.Cache := Result;
+end;
+
+(* the content's tight bounds (alpha > 0), document coordinates *)
+function TightBounds8(Content: TRaster; CL, CT: Integer): TIntRect;
+var
+  X, Y, L, T, R, B: Integer;
+  P: PPixel;
+begin
+  L := MaxInt;
+  T := MaxInt;
+  R := -1;
+  B := -1;
+  for Y := 0 to Content.Height - 1 do
+  begin
+    P := Content.PixelPtr(0, Y);
+    for X := 0 to Content.Width - 1 do
+    begin
+      if P^.A <> 0 then
+      begin
+        if X < L then L := X;
+        if X > R then R := X;
+        if Y < T then T := Y;
+        B := Y;
+      end;
+      Inc(P);
+    end;
+  end;
+  if R < 0 then Result := IntRect(0, 0, 0, 0)
+  else Result := IntRect(CL + L, CT + T, CL + R + 1, CT + B + 1);
+end;
+
+function TightBounds16(Content: TRaster16; CL, CT: Integer): TIntRect;
+var
+  X, Y, L, T, R, B: Integer;
+  P: PPixel16;
+begin
+  L := MaxInt;
+  T := MaxInt;
+  R := -1;
+  B := -1;
+  for Y := 0 to Content.Height - 1 do
+  begin
+    P := Content.PixelPtr(0, Y);
+    for X := 0 to Content.Width - 1 do
+    begin
+      if P^.A <> 0 then
+      begin
+        if X < L then L := X;
+        if X > R then R := X;
+        if Y < T then T := Y;
+        B := Y;
+      end;
+      Inc(P);
+    end;
+  end;
+  if R < 0 then Result := IntRect(0, 0, 0, 0)
+  else Result := IntRect(CL + L, CT + T, CL + R + 1, CT + B + 1);
+end;
+
+function Grow(const R: TIntRect; N: Integer): TIntRect;
+begin
+  Result := IntRect(R.Left - N, R.Top - N, R.Right + N, R.Bottom + N);
+end;
+
+function MaskAt(M: TLayerMask; X, Y: Integer): Double;
+begin
+  if M = nil then Result := 1 else Result := M.ValueAt(X, Y) / 255;
+end;
+
+(* the object's own canvas: its colour (0..1) with fill opacity, the interior
+   effects composited into it; ARel = alpha as a share of the content *)
+procedure CanvasPixel(Rd: TFxRender; I: Integer; Fill: Double; Separate: Boolean;
+  var R, G, B: Double; out ARel: Double);
+var
+  K: Integer;
+  L: TFxLayer;
+  W, ER, EG, EB, NR, NG, NB, A2: Double;
+  BkC, SrC, Bl: TBlendRGB;
+begin
+  ARel := Fill;
+  if Separate then Exit;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if L.Outer then Continue;
+    W := L.Cov[I] * L.Opacity;
+    if W <= 0 then Continue;
+    if L.Solid then
+    begin
+      ER := L.Color.R / 255;
+      EG := L.Color.G / 255;
+      EB := L.Color.B / 255;
+    end
+    else
+    begin
+      ER := L.Col[I * 3];
+      EG := L.Col[I * 3 + 1];
+      EB := L.Col[I * 3 + 2];
+    end;
+    if (ARel <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
+    begin
+      NR := ER;
+      NG := EG;
+      NB := EB;
+    end
+    else
+    begin
+      BkC.R := R; BkC.G := G; BkC.B := B;
+      SrC.R := ER; SrC.G := EG; SrC.B := EB;
+      BlendRGBF(L.Mode, BkC, SrC, Bl);
+      NR := (1 - ARel) * ER + ARel * Bl.R;
+      NG := (1 - ARel) * EG + ARel * Bl.G;
+      NB := (1 - ARel) * EB + ARel * Bl.B;
+    end;
+    if W > 1 then W := 1;
+    A2 := W + (1 - W) * ARel;
+    if A2 > 0 then
+    begin
+      R := (W * NR + (1 - W) * ARel * R) / A2;
+      G := (W * NG + (1 - W) * ARel * G) / A2;
+      B := (W * NB + (1 - W) * ARel * B) / A2;
+    end;
+    ARel := A2;
+  end;
+end;
+
+function IsSeparate(Fx: TLayerFx; Mode: TBlendMode): Boolean;
+begin
+  Result := (Mode <> bmNormal) and (Mode <> bmPassThrough) and not Fx.BlendInterior;
+end;
+
+function HasInner(Rd: TFxRender): Boolean;
+var
+  K: Integer;
+begin
+  Result := False;
+  for K := 0 to Rd.Layers.Count - 1 do
+    if not TFxLayer(Rd.Layers[K]).Outer then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+function MakeShape(const TB, WR: TIntRect; Content: TRaster; Content16: TRaster16;
+  CL, CT: Integer; Mask: TLayerMask): TFxSingleArray;
+var
+  X, Y, W: Integer;
+  A: Double;
+begin
+  Result := nil;
+  W := RectWidth(WR);
+  SetLength(Result, W * RectHeight(WR));
+  for X := 0 to High(Result) do Result[X] := 0;
+  for Y := TB.Top to TB.Bottom - 1 do
+    for X := TB.Left to TB.Right - 1 do
+    begin
+      if Content <> nil then A := Content.PixelPtr(X - CL, Y - CT)^.A / 255
+      else A := Content16.PixelPtr(X - CL, Y - CT)^.A / 65535;
+      if A > 0 then
+        Result[(Y - WR.Top) * W + (X - WR.Left)] := A * MaskAt(Mask, X, Y);
+    end;
+end;
+
+(* a solid colour, gradient or pattern fill layer (PSD kind 3) is endless:
+   its pixels cover the whole canvas, opaque, and what lies past the canvas
+   casts shadows and glows too *)
+function FillPastCanvas(Doc: TImgDocument; O: TImgObject; const TB: TIntRect; Content: TRaster;
+  Content16: TRaster16; CL, CT: Integer): Boolean;
+
+  function Opaque(X, Y: Integer): Boolean;
+  begin
+    if Content <> nil then Opaque := Content.PixelPtr(X - CL, Y - CT)^.A = 255
+    else Opaque := Content16.PixelPtr(X - CL, Y - CT)^.A = 65535;
+  end;
+
+begin
+  Result := (O.PsdKind = 3) and not O.IsGroup and (TB.Left = 0) and (TB.Top = 0) and
+    (TB.Right = Doc.Width) and (TB.Bottom = Doc.Height) and (CL <= 0) and (CT <= 0) and
+    Opaque(0, 0) and Opaque(Doc.Width - 1, 0) and Opaque(0, Doc.Height - 1) and
+    Opaque(Doc.Width - 1, Doc.Height - 1) and Opaque(Doc.Width div 2, Doc.Height div 2);
+end;
+
+function PrepPass(Doc: TImgDocument; O: TImgObject; Content: TRaster; Content16: TRaster16;
+  CL, CT: Integer; Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; out TB: TIntRect): TLayerFxPass;
+var
+  Fx: TLayerFx;
+  WR: TIntRect;
+  Shape: TFxSingleArray;
+  Reach, X, Y, W: Integer;
+  Inf: Boolean;
+begin
+  Fx := ObjFx(O);
+  Result := TLayerFxPass.Create;
+  Result.Fx := Fx;
+  Result.Doc := Doc;
+  Result.Opacity := Opacity;
+  Result.Mask := Mask;
+  Result.Separate := IsSeparate(Fx, Mode);
+  Result.Mode := Mode;
+  if Result.Mode = bmDissolve then Result.Mode := bmNormal;
+  if Content <> nil then TB := TightBounds8(Content, CL, CT)
+  else TB := TightBounds16(Content16, CL, CT);
+  if Fx.Master then Reach := LayerFxReach(Fx) else Reach := 1;
+  Inf := FillPastCanvas(Doc, O, TB, Content, Content16, CL, CT);
+  if Inf then WR := Grow(TB, 2 * Reach) else WR := Grow(TB, Reach);
+  if RectIsEmpty(TB) then WR := IntRect(0, 0, 0, 0);
+  Shape := MakeShape(TB, WR, Content, Content16, CL, CT, Mask);
+  if Inf then
+  begin
+    (* a fill layer goes on past the canvas, as far as its mask lets it *)
+    W := RectWidth(WR);
+    for Y := WR.Top to WR.Bottom - 1 do
+      for X := WR.Left to WR.Right - 1 do
+        if (X < TB.Left) or (X >= TB.Right) or (Y < TB.Top) or (Y >= TB.Bottom) then
+          Shape[(Y - WR.Top) * W + (X - WR.Left)] := MaskAt(Mask, X, Y);
+  end;
+  Result.Render := GetRender(Doc, O, Fx, Shape, WR, Opacity);
+  Result.TB := TB;
+  if Result.Separate and not HasInner(TFxRender(Result.Render)) then Result.Separate := False;
+end;
+
+(* interior effects that go over the backdrop on their own (an object in a
+   mode other than Normal, without "Blend interior effects as group"): each
+   blends with what the object made of the backdrop and takes its share
+   from the object's own contribution. Colours 0..1. *)
+procedure SeparatePixel(P: TLayerFxPass; I: Integer; const Lc: TBlendRGB; SA, M: Double;
+  const Bd: TBlendRGB; BdA: Double; out Res: TBlendRGB; out ResA: Double);
+var
+  Rd: TFxRender;
+  K: Integer;
+  L: TFxLayer;
+  Op, Fill, Paint, Cover, Alpha, W, D: Double;
+  Full, Painted, Delta, Color, E, Bl, Own: TBlendRGB;
+begin
+  Rd := TFxRender(P.Render);
+  Op := P.Opacity / 255;
+  Fill := P.Fx.FillOpacity / 255;
+  Paint := SA * M * Op;
+  Cover := Rd.Shape[I] * Op;
+  BlendRGBF(P.Mode, Bd, Lc, Full);
+  Painted.R := Bd.R + Fill * (Full.R - Bd.R);
+  Painted.G := Bd.G + Fill * (Full.G - Bd.G);
+  Painted.B := Bd.B + Fill * (Full.B - Bd.B);
+  Delta.R := Paint * (Full.R - Bd.R);
+  Delta.G := Paint * (Full.G - Bd.G);
+  Delta.B := Paint * (Full.B - Bd.B);
+  Alpha := Paint;
+  Color := Lc;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if L.Outer then Continue;
+    W := L.Cov[I] * L.Opacity;
+    if W <= 0 then Continue;
+    if W > 1 then W := 1;
+    if L.Solid then
+    begin
+      E.R := L.Color.R / 255;
+      E.G := L.Color.G / 255;
+      E.B := L.Color.B / 255;
+    end
+    else
+    begin
+      E.R := L.Col[I * 3];
+      E.G := L.Col[I * 3 + 1];
+      E.B := L.Col[I * 3 + 2];
+    end;
+    BlendRGBF(L.Mode, Painted, E, Bl);
+    BlendRGBF(L.Mode, Color, E, Own);
+    D := (1 - W) * Alpha + W * Cover;
+    if D > 0 then
+    begin
+      Color.R := ((1 - W) * Alpha * Color.R + W * Cover * Own.R) / D;
+      Color.G := ((1 - W) * Alpha * Color.G + W * Cover * Own.G) / D;
+      Color.B := ((1 - W) * Alpha * Color.B + W * Cover * Own.B) / D;
+    end
+    else
+      Color := Own;
+    Delta.R := (1 - W) * Delta.R + W * Cover * (Bl.R - Bd.R);
+    Delta.G := (1 - W) * Delta.G + W * Cover * (Bl.G - Bd.G);
+    Delta.B := (1 - W) * Delta.B + W * Cover * (Bl.B - Bd.B);
+    Alpha := D;
+    Painted.R := (1 - W) * Painted.R + W * Bl.R;
+    Painted.G := (1 - W) * Painted.G + W * Bl.G;
+    Painted.B := (1 - W) * Painted.B + W * Bl.B;
+  end;
+  Alpha := EnsureRange(Alpha, 0, 1);
+  if Alpha <= 0 then
+  begin
+    Res := Bd;
+    ResA := BdA;
+    Exit;
+  end;
+  (* the source: its own colour over no backdrop, what it reached over one *)
+  Own.R := (1 - BdA) * Color.R + BdA * (Bd.R + Delta.R / Alpha);
+  Own.G := (1 - BdA) * Color.G + BdA * (Bd.G + Delta.G / Alpha);
+  Own.B := (1 - BdA) * Color.B + BdA * (Bd.B + Delta.B / Alpha);
+  ResA := Alpha + BdA * (1 - Alpha);
+  Res.R := (Alpha * Own.R + (1 - Alpha) * BdA * Bd.R) / ResA;
+  Res.G := (Alpha * Own.G + (1 - Alpha) * BdA * Bd.G) / ResA;
+  Res.B := (Alpha * Own.B + (1 - Alpha) * BdA * Bd.B) / ResA;
+end;
+
+(* the outer layers onto Buf; Covered(x) = the object's final alpha *)
+procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect; const TB: TIntRect);
+var
+  Rd: TFxRender;
+  K, X, Y, W, I: Integer;
+  L: TFxLayer;
+  R: TIntRect;
+  C, Cv: Double;
+  S: TPixel;
+  D: PPixel;
+  Cov: Integer;
+begin
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  R := IntersectIntRect(Rd.WR, CR);
+  if RectIsEmpty(R) then Exit;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if not L.Outer then Continue;
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      D := Buf.PixelPtr(R.Left - CR.Left, Y - CR.Top);
+      for X := R.Left to R.Right - 1 do
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        C := L.Cov[I];
+        if (C > 0) and L.Band then
+        begin
+          Cv := 0;
+          if (P.Styled <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
+            Cv := P.Styled.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
+        end;
+        Cov := Round(C * L.Opacity * P.Opacity);
+        if Cov > 0 then
+        begin
+          if L.Solid then S := L.Color
+          else S := MakePixel(ClampF255(L.Col[I * 3] * 255), ClampF255(L.Col[I * 3 + 1] * 255),
+            ClampF255(L.Col[I * 3 + 2] * 255));
+          S.A := 255;
+          BlendPixelAt(D^, S, L.Mode, Min(Cov, 255), X, Y);
+        end;
+        Inc(D);
+      end;
+    end;
+  end;
+end;
+
+function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+var
+  TB: TIntRect;
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  Src: TPixel;
+  D: PPixel;
+  R, G, B, ARel, Fill: Double;
+begin
+  Result := PrepPass(Doc, O, Content, nil, CL, CT, Mask, Mode, Opacity, TB);
+  Rd := TFxRender(Result.Render);
+  Result.OutL := TB.Left;
+  Result.OutT := TB.Top;
+  if RectIsEmpty(TB) then Exit;
+  Fill := Result.Fx.FillOpacity / 255;
+  W := RectWidth(Rd.WR);
+  Result.Styled := TRaster.Create(RectWidth(TB), RectHeight(TB));
+  for Y := TB.Top to TB.Bottom - 1 do
+  begin
+    D := Result.Styled.PixelPtr(0, Y - TB.Top);
+    for X := TB.Left to TB.Right - 1 do
+    begin
+      Src := Content.PixelPtr(X - CL, Y - CT)^;
+      if Src.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        R := Src.R / 255;
+        G := Src.G / 255;
+        B := Src.B / 255;
+        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
+        D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
+          ClampF255(ARel * Src.A));
+      end
+      else
+        D^ := clTransparentPx;
+      Inc(D);
+    end;
+  end;
+  PaintOuter8(Result, Buf, CR, TB);
+  if Result.Separate then
+  begin
+    Result.BR := IntersectIntRect(TB, CR);
+    if not RectIsEmpty(Result.BR) then
+    begin
+      Result.Backdrop := TRaster.Create(RectWidth(Result.BR), RectHeight(Result.BR));
+      Result.Backdrop.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
+        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+    end;
+  end;
+end;
+
+procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
+var
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  S, B: TPixel;
+  D: PPixel;
+  Lc, Bd, Res: TBlendRGB;
+  ResA: Double;
+begin
+  if not P.Separate or (P.Backdrop = nil) or (P.Styled = nil) then Exit;
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  for Y := P.BR.Top to P.BR.Bottom - 1 do
+  begin
+    D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
+    for X := P.BR.Left to P.BR.Right - 1 do
+    begin
+      S := P.Styled.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      if S.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        B := P.Backdrop.PixelPtr(X - P.BR.Left, Y - P.BR.Top)^;
+        Lc.R := S.R / 255; Lc.G := S.G / 255; Lc.B := S.B / 255;
+        Bd.R := B.R / 255; Bd.G := B.G / 255; Bd.B := B.B / 255;
+        SeparatePixel(P, I, Lc, S.A / 255, MaskAt(P.Mask, X, Y), Bd, B.A / 255, Res, ResA);
+        D^ := MakePixel(ClampF255(Res.R * 255), ClampF255(Res.G * 255), ClampF255(Res.B * 255),
+          ClampF255(ResA * 255));
+      end;
+      Inc(D);
+    end;
+  end;
+end;
+
+function Px16(R, G, B: Double): TPixel16;
+begin
+  Result.R := ClampD65535(R * 65535);
+  Result.G := ClampD65535(G * 65535);
+  Result.B := ClampD65535(B * 65535);
+  Result.A := 65535;
+end;
+
+procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect; const TB: TIntRect);
+var
+  Rd: TFxRender;
+  K, X, Y, W, I, Cov: Integer;
+  L: TFxLayer;
+  R: TIntRect;
+  C, Cv: Double;
+  S: TPixel16;
+  D: PPixel16;
+begin
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  R := IntersectIntRect(Rd.WR, CR);
+  if RectIsEmpty(R) then Exit;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if not L.Outer then Continue;
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      D := Buf.PixelPtr(R.Left - CR.Left, Y - CR.Top);
+      for X := R.Left to R.Right - 1 do
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        C := L.Cov[I];
+        if (C > 0) and L.Band then
+        begin
+          Cv := 0;
+          if (P.Styled16 <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
+            Cv := P.Styled16.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
+        end;
+        Cov := Round(C * L.Opacity * P.Opacity / 255 * 65535);
+        if Cov > 0 then
+        begin
+          if L.Solid then S := Px8To16(L.Color)
+          else S := Px16(L.Col[I * 3], L.Col[I * 3 + 1], L.Col[I * 3 + 2]);
+          S.A := 65535;
+          if L.Mode = bmDissolve then BlendPixel16(D^, S, bmNormal, Min(Cov, 65535))
+          else BlendPixel16(D^, S, L.Mode, Min(Cov, 65535));
+        end;
+        Inc(D);
+      end;
+    end;
+  end;
+end;
+
+function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+var
+  TB: TIntRect;
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  Src: TPixel16;
+  D: PPixel16;
+  R, G, B, ARel, Fill: Double;
+begin
+  Result := PrepPass(Doc, O, nil, Content, CL, CT, Mask, Mode, Opacity, TB);
+  Rd := TFxRender(Result.Render);
+  Result.OutL := TB.Left;
+  Result.OutT := TB.Top;
+  if RectIsEmpty(TB) then Exit;
+  Fill := Result.Fx.FillOpacity / 255;
+  W := RectWidth(Rd.WR);
+  Result.Styled16 := TRaster16.Create(RectWidth(TB), RectHeight(TB));
+  for Y := TB.Top to TB.Bottom - 1 do
+  begin
+    D := Result.Styled16.PixelPtr(0, Y - TB.Top);
+    for X := TB.Left to TB.Right - 1 do
+    begin
+      Src := Content.PixelPtr(X - CL, Y - CT)^;
+      if Src.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        R := Src.R / 65535;
+        G := Src.G / 65535;
+        B := Src.B / 65535;
+        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
+        D^ := Px16(R, G, B);
+        D^.A := ClampD65535(ARel * Src.A);
+      end
+      else
+      begin
+        D^.R := 0; D^.G := 0; D^.B := 0; D^.A := 0;
+      end;
+      Inc(D);
+    end;
+  end;
+  PaintOuter16(Result, Buf, CR, TB);
+  if Result.Separate then
+  begin
+    Result.BR := IntersectIntRect(TB, CR);
+    if not RectIsEmpty(Result.BR) then
+    begin
+      Result.Backdrop16 := TRaster16.Create(RectWidth(Result.BR), RectHeight(Result.BR));
+      Result.Backdrop16.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
+        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+    end;
+  end;
+end;
+
+procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+var
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  S, B: TPixel16;
+  D: PPixel16;
+  Lc, Bd, Res: TBlendRGB;
+  ResA: Double;
+begin
+  if not P.Separate or (P.Backdrop16 = nil) or (P.Styled16 = nil) then Exit;
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  for Y := P.BR.Top to P.BR.Bottom - 1 do
+  begin
+    D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
+    for X := P.BR.Left to P.BR.Right - 1 do
+    begin
+      S := P.Styled16.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      if S.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        B := P.Backdrop16.PixelPtr(X - P.BR.Left, Y - P.BR.Top)^;
+        Lc.R := S.R / 65535; Lc.G := S.G / 65535; Lc.B := S.B / 65535;
+        Bd.R := B.R / 65535; Bd.G := B.G / 65535; Bd.B := B.B / 65535;
+        SeparatePixel(P, I, Lc, S.A / 65535, MaskAt(P.Mask, X, Y), Bd, B.A / 65535, Res, ResA);
+        D^ := Px16(Res.R, Res.G, Res.B);
+        D^.A := ClampD65535(ResA * 65535);
+      end;
+      Inc(D);
+    end;
+  end;
+end;
+
+{ ====================================================================== }
+{ .fxp chunk 'LYFX' and undo                                             }
+{ ====================================================================== }
+
+(* 'LYFX': entries of u32 index ($FFFFFFFF = the document: f64 global angle,
+   f64 global altitude), u32 length, UTF-8 JSON (LayerFxToJson) *)
+
+procedure PutU32LE(S: TStream; V: Cardinal);
+var
+  B: array[0..3] of Byte;
+begin
+  B[0] := V and $FF;
+  B[1] := (V shr 8) and $FF;
+  B[2] := (V shr 16) and $FF;
+  B[3] := (V shr 24) and $FF;
+  S.WriteBuffer(B, 4);
+end;
+
+function GetU32LE(const D: TBytes; P: Integer): Cardinal;
+begin
+  Result := Cardinal(D[P]) or (Cardinal(D[P + 1]) shl 8) or (Cardinal(D[P + 2]) shl 16) or
+    (Cardinal(D[P + 3]) shl 24);
+end;
+
+procedure SaveFxChunk(Doc: TImgDocument; Data: TStream);
+var
+  I: Integer;
+  B: TBytes;
+  F: TLayerFx;
+  V: Double;
+begin
+  if not DocHasLayerFx(Doc) and (Doc.FxGlobalAngle = 120) and (Doc.FxGlobalAltitude = 30) then Exit;
+  PutU32LE(Data, $FFFFFFFF);
+  PutU32LE(Data, 16);
+  V := Doc.FxGlobalAngle;
+  Data.WriteBuffer(V, 8);
+  V := Doc.FxGlobalAltitude;
+  Data.WriteBuffer(V, 8);
+  for I := 0 to Doc.Count - 1 do
+  begin
+    F := ObjFx(Doc[I]);
+    if F = nil then Continue;
+    B := Utf8Bytes(LayerFxToJson(F, True));
+    PutU32LE(Data, I);
+    PutU32LE(Data, Length(B));
+    if Length(B) > 0 then Data.WriteBuffer(B[0], Length(B));
+  end;
+end;
+
+procedure LoadFxChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  P, E, N: Integer;
+  Idx: Cardinal;
+  V: Double;
+  F: TLayerFx;
+begin
+  P := Ofs;
+  E := Ofs + Len;
+  while P + 8 <= E do
+  begin
+    Idx := GetU32LE(Data, P);
+    N := Integer(GetU32LE(Data, P + 4));
+    Inc(P, 8);
+    if (N < 0) or (P + N > E) then Exit;
+    if Idx = $FFFFFFFF then
+    begin
+      if N >= 16 then
+      begin
+        Move(Data[P], V, 8);
+        if not IsNan(V) then Doc.FxGlobalAngle := V;
+        Move(Data[P + 8], V, 8);
+        if not IsNan(V) then Doc.FxGlobalAltitude := V;
+      end;
+    end
+    else if Integer(Idx) < Doc.Count then
+    begin
+      try
+        F := LayerFxFromJson(Utf8String(Data, P, N));
+        FreeAndNil(Doc[Idx].LayerFx);
+        Doc[Idx].LayerFx := F;
+      except
+        (* a damaged entry: the object keeps no effects *)
+      end;
+    end;
+    Inc(P, N);
+  end;
+end;
+
+type
+  TFxUndoData = class
+  public
+    Angle, Altitude: Double;
+    List: TObjectList;  (* per object index: TLayerFx clone or nil *)
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TFxUndoData.Create;
+begin
+  inherited;
+  List := TObjectList.Create(True);
+end;
+
+destructor TFxUndoData.Destroy;
+begin
+  List.Free;
+  inherited;
+end;
+
+function FxUndoCapture(Doc: TImgDocument): TObject;
+var
+  U: TFxUndoData;
+  I: Integer;
+  F: TLayerFx;
+begin
+  U := TFxUndoData.Create;
+  U.Angle := Doc.FxGlobalAngle;
+  U.Altitude := Doc.FxGlobalAltitude;
+  for I := 0 to Doc.Count - 1 do
+  begin
+    F := ObjFx(Doc[I]);
+    if F = nil then U.List.Add(nil) else U.List.Add(F.Clone);
+  end;
+  Result := U;
+end;
+
+procedure FxUndoRestore(Doc: TImgDocument; Data: TObject);
+var
+  U: TFxUndoData;
+  I: Integer;
+begin
+  if not (Data is TFxUndoData) then Exit;
+  U := TFxUndoData(Data);
+  Doc.FxGlobalAngle := U.Angle;
+  Doc.FxGlobalAltitude := U.Altitude;
+  for I := 0 to Doc.Count - 1 do
+  begin
+    FreeAndNil(Doc[I].LayerFx);
+    if (I < U.List.Count) and (U.List[I] <> nil) then Doc[I].LayerFx := TLayerFx(U.List[I]).Clone;
+  end;
+end;
+
+initialization
+  RegisterFxpChunk('LYFX', SaveFxChunk, LoadFxChunk);
+  RegisterUndoExtension(FxUndoCapture, FxUndoRestore);
+end.

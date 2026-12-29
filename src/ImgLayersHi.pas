@@ -51,7 +51,8 @@ function HiRenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: 
 implementation
 
 uses
-  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgLayerFx; (* fxpsd: layer effects *)
 
 type
   TIntArr = array of Integer;
@@ -641,6 +642,44 @@ end;
 
 (* ---------- units ---------- *)
 
+(* ---- fxpsd ---- an object with layer effects (see ImgLayers) *)
+procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster16; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+var
+  FX: TLayerFxPass;
+begin
+  FX := LayerFxBegin16(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+  try
+    if FX.Styled16 <> nil then
+      BlendLayer(C, Buf, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
+    LayerFxEnd16(FX, Buf, C.CR);
+  finally
+    FX.Free;
+  end;
+end;
+
+procedure BlendStyledObj(const C: TCtx; O: TImgObject; Buf: TRaster16);
+var
+  Src: TSrc;
+  T: TRaster16;
+  I: Integer;
+begin
+  Src := ObjSrc(O);
+  if Src.Hi <> nil then
+    BlendStyled(C, O, Buf, Src.Hi, Src.L, Src.T, O.BlendMode, ObjGamma(C, O))
+  else
+  begin
+    T := TRaster16.Create(Src.W, Src.H);
+    try
+      for I := 0 to Src.W * Src.H - 1 do T.Data[I] := Px8To16(O.Raster.Data[I]);
+      BlendStyled(C, O, Buf, T, Src.L, Src.T, O.BlendMode, ObjGamma(C, O));
+    finally
+      T.Free;
+    end;
+  end;
+end;
+(* ---- end fxpsd ---- *)
+
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster16);
 var
@@ -651,6 +690,8 @@ var
   Mode: TBlendMode;
   NoClips: TIntArr;
   P, Q, B: PPixel16;
+  FX: TLayerFxPass; (* fxpsd *)
+  GC: TCtx; (* fxpsd *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit;
@@ -664,6 +705,23 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- fxpsd ---- *)
+      if LayerFxActive(O) then
+      begin
+        GC := C;
+        GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+        T := NewBuf(GC);
+        try
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          Mode := O.BlendMode;
+          if Mode = bmPassThrough then Mode := bmNormal;
+          BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
+        finally
+          T.Free;
+        end;
+      end
+      else
+      (* ---- end fxpsd ---- *)
       if O.BlendMode = bmPassThrough then
       begin
         T := Buf.Clone;
@@ -686,13 +744,29 @@ begin
       end;
     end
     else
+    (* ---- fxpsd ---- *)
+    if LayerFxActive(O) then BlendStyledObj(C, O, Buf)
+    else
+    (* ---- end fxpsd ---- *)
       BlendLayer(C, Buf, ObjSrc(O), O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
     Exit;
   end;
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
   T := UnitLayer(C, S, K);
   Seed := nil;
+  FX := nil; (* fxpsd *)
   try
+    (* ---- fxpsd ---- see ImgLayers *)
+    if LayerFxClipsOver(O) then
+    begin
+      Mode := O.BlendMode;
+      if Mode = bmPassThrough then Mode := bmNormal;
+      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
+      if FX.Styled16 <> nil then
+        T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+    end;
+    (* ---- end fxpsd ---- *)
     Seed := T.Clone;
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its composite over the backdrop,
@@ -745,10 +819,20 @@ begin
     end;
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
+    (* ---- fxpsd ---- see ImgLayers *)
+    if FX <> nil then
+    begin
+      BlendLayer(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), Mode, O.Opacity, MaskOn(O), ObjGamma(C, O));
+      LayerFxEnd16(FX, Buf, C.CR);
+    end
+    else if LayerFxActive(O) then BlendStyled(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, ObjGamma(C, O))
+    else
+    (* ---- end fxpsd ---- *)
     BlendLayer(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), Mode, O.Opacity, MaskOn(O), ObjGamma(C, O));
   finally
     T.Free;
     Seed.Free;
+    FX.Free; (* fxpsd *)
   end;
 end;
 
@@ -799,6 +883,15 @@ begin
       Result := True;
       Exit;
     end;
+  (* ---- fxpsd ---- see ImgLayers *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and LayerFxActive(Doc[I]) and
+      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped)) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  (* ---- end fxpsd ---- *)
 end;
 
 (* ---------- entry points ---------- *)
