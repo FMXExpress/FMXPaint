@@ -772,7 +772,7 @@ var
   OR_: TIntRect;
 begin
   (* ---- adjustment layers: the engine composites them ---- *)
-  if FDoc.HasAdjustments then
+  if FDoc.HasAdjustments or FDoc.HasLayerStructure then (* layers: groups, masks, clipping *)
   begin
     FDoc.CompositeRect(FComp, R, True);
     Exit;
@@ -800,7 +800,7 @@ begin
       S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
       for X := OR_.Left to OR_.Right - 1 do
       begin
-        if S^.A <> 0 then BlendPixel(P^, S^, Obj.BlendMode, Obj.Opacity);
+        if S^.A <> 0 then BlendPixelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y);
         Inc(P); Inc(S);
       end;
     end;

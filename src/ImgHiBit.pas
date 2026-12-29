@@ -236,6 +236,7 @@ procedure HiDecodeObjectChunk(Doc: TImgDocument; const Payload: TBytes);
 implementation
 
 uses
+  ImgBlend, (* blend modes added for Photoshop parity *)
   ImgHiFx; (* hifx: the other effects and resampling transforms at 16 bits *)
 
 type
@@ -326,10 +327,13 @@ begin
     bmDifference: Result := Abs(D - S);
     bmAdd: Result := Min(Int64(65535), D + S);
     bmSubtract: Result := Max(Int64(0), D - S);
+    (* backdrop extremes first, as Photoshop (see ImgBlend) *)
     bmColorDodge:
-      if S >= 65535 then Result := 65535 else Result := Min(Int64(65535), (D * 65535) div (65535 - S));
+      if D <= 0 then Result := 0
+      else if S >= 65535 then Result := 65535 else Result := Min(Int64(65535), (D * 65535) div (65535 - S));
     bmColorBurn:
-      if S <= 0 then Result := 0 else Result := Max(Int64(0), 65535 - ((65535 - D) * 65535) div S);
+      if D >= 65535 then Result := 65535
+      else if S <= 0 then Result := 0 else Result := Max(Int64(0), 65535 - ((65535 - D) * 65535) div S);
   else
     Result := S;
   end;
@@ -342,6 +346,7 @@ const
 var
   SAx, DA: Int64;          (* SAx: source alpha * coverage, in 1/65535^2 *)
   SR, SG, SB: Int64;
+  BR, BG, BB: Integer;     (* ImgBlend result of the extended modes *)
   WS, WD, WO: Double;      (* weights of source / destination, out alpha *)
 
   function Mix(D, S: Int64): Word;
@@ -362,9 +367,17 @@ begin
   SAx := Int64(Src.A) * Coverage;
   if SAx = 0 then Exit;
   DA := Dst.A;
-  if Mode = bmNormal then
+  if (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough) then
   begin
     SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else if BlendIsExtended(Mode) then
+  begin
+    (* blend modes added for Photoshop parity: the shared maths of ImgBlend *)
+    BlendRGB16(Mode, Dst.R, Dst.G, Dst.B, Src.R, Src.G, Src.B, BR, BG, BB);
+    SR := Src.R + ((Int64(BR) - Src.R) * DA) div 65535;
+    SG := Src.G + ((Int64(BG) - Src.G) * DA) div 65535;
+    SB := Src.B + ((Int64(BB) - Src.B) * DA) div 65535;
   end
   else
   begin
@@ -499,6 +512,7 @@ procedure TRaster16.Draw(Source: TRaster16; DX, DY: Integer; Opacity: Word; Mode
 var
   X, Y, X0, Y0, X1, Y1: Integer;
   S, D: PPixel16;
+  Px: TPixel16;
 begin
   X0 := Max(0, DX); Y0 := Max(0, DY);
   X1 := Min(FWidth, DX + Source.FWidth);
@@ -509,7 +523,18 @@ begin
     D := PixelPtr(X0, Y);
     for X := X0 to X1 - 1 do
     begin
-      BlendPixel16(D^, S^, Mode, Opacity);
+      if Mode = bmDissolve then
+      begin
+        (* drawn fully where the position's hash is below the alpha *)
+        if DissolveKeep16(X, Y, (Int64(S^.A) * Opacity + 32767) div 65535) then
+        begin
+          Px := S^;
+          Px.A := 65535;
+          BlendPixel16(D^, Px, bmNormal, 65535);
+        end;
+      end
+      else
+        BlendPixel16(D^, S^, Mode, Opacity);
       Inc(S);
       Inc(D);
     end;
@@ -1047,7 +1072,7 @@ var
 begin
   Doc.SyncHi;
   Dest.SetSize(Doc.Width, Doc.Height);
-  if Doc.HasVisibleAdjustment then
+  if Doc.NeedsGeneralCompositor then (* layers: groups, masks, clipping too *)
   begin
     (* adjustment layers are applied by the 8-bit compositor only: widen
        its result (the image is exact to 8 bits) *)
@@ -1562,7 +1587,8 @@ var
   N: Integer;
 begin
   N := Round(P[0]);
-  Result := Round(X * (N - 1) / 255) * 255 / (N - 1);
+  (* N equal bands of the input, as Photoshop (and the 8-bit filter) *)
+  Result := Min(N - 1, Floor(X * N / 256)) * 255 / (N - 1);
 end;
 
 procedure BuildFuncLut(F: THiChannelFunc; const P: array of Double; Ch: Integer; out L: THiLut);

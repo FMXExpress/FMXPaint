@@ -63,6 +63,13 @@ type
     Eye, Lock: TCheckBox;
     Shown: Cardinal;     (* hash of the bitmap the row shows *)
     HasShown: Boolean;
+    (* ---- layers: group disclosure, clip arrow, layer-mask thumbnail ---- *)
+    Disclose: TPath;
+    MaskBox: TRectangle;
+    MaskImg: TImage;
+    MaskShown: Cardinal;
+    HasMaskShown: Boolean;
+    (* ---- end layers ---- *)
   end;
 
   (* a menu item made from a command registered through FPPlugins *)
@@ -129,6 +136,11 @@ type
     FRowGhost: TImage;
     FRowScroll: TTimer;
     FRowSettle: Boolean;       (* dropped: the list's own reselection is ignored until the next press *)
+    (* ---- layers ---- *)
+    FBlendMap: array of TBlendMode;  (* merge-mode combo item -> mode *)
+    FBlendForGroup: Boolean;         (* the combo lists Pass Through *)
+    FMaskViewItem, FMaskEditItem: TMenuItem;
+    (* ---- end layers ---- *)
     (* a shortcut was handled from a bare key code: skip its character twin *)
     FKeyTwin: Boolean;
     FShowBrushes: Boolean;
@@ -377,6 +389,16 @@ type
     procedure CmdObjToBack(Sender: TObject);
     procedure CmdObjProps(Sender: TObject);
     procedure CmdObjAlignCenter(Sender: TObject);
+    (* ---- layers: groups, layer masks, clipping masks ---- *)
+    procedure CmdLayerItem(Sender: TObject);
+    procedure CmdMaskEditToggle(Sender: TObject);
+    procedure CmdMaskViewToggle(Sender: TObject);
+    procedure ObjDiscloseClick(Sender: TObject);
+    procedure ObjMaskThumbDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure FillBlendCombo(ForGroup: Boolean);
+    function BlendComboIndex(M: TBlendMode): Integer;
+    procedure LayerDrop(D: TImgDocument; FromRow, Gap: Integer);
+    (* ---- end layers ---- *)
     procedure CmdObjTransform(Sender: TObject);
     procedure CmdObjRotCW(Sender: TObject);
     procedure CmdObjRotCCW(Sender: TObject);
@@ -411,7 +433,8 @@ implementation
 
 uses
   FPAdjust, (* adjustment layers *)
-  FPPdfSvg; (* PDF / SVG import and export *)
+  FPPdfSvg, (* PDF / SVG import and export *)
+  ImgBlend, ImgLayers, ImgPsdLayers; (* layers: groups, masks, clipping, PSD *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -853,13 +876,38 @@ begin
   NeedItem(AddMenu(M, 'Rotate Object 90'#$B0' Counter-clockwise', CmdObjRotCCW), cnTransform);
   NeedItem(AddMenu(M, 'Flip Object Hori&zontal', CmdObjFlipH), cnTransform);
   NeedItem(AddMenu(M, 'Flip Object &Vertical', CmdObjFlipV), cnTransform);
+  (* ---- layers: groups, layer masks, clipping masks ---- *)
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Group', CmdLayerItem, scCtrl or Ord('G')).Tag := 0;
+  AddMenu(M, '&Ungroup', CmdLayerItem, scCtrl or scShift or Ord('G')).Tag := 1;
+  AddMenu(M, 'New Gro&up', CmdLayerItem).Tag := 2;
+  AddMenu(M, 'Delete Group, Keep Contents', CmdLayerItem).Tag := 3;
+  AddMenu(M, 'Merge Group', CmdLayerItem).Tag := 4;
+  AddMenu(M, 'Move into Group', CmdLayerItem).Tag := 5;
+  AddMenu(M, 'Move out of Group', CmdLayerItem).Tag := 6;
+  AddMenu(M, 'Create / Release &Clipping Mask', CmdLayerItem, scCtrl or scAlt or Ord('G')).Tag := 7;
+  Sub := AddMenu(M, 'La&yer Mask', nil);
+  AddMenu(Sub, '&Reveal All', CmdLayerItem).Tag := 8;
+  AddMenu(Sub, '&Hide All', CmdLayerItem).Tag := 9;
+  AddMenu(Sub, 'Reveal &Selection', CmdLayerItem).Tag := 10;
+  AddMenu(Sub, 'Hide S&election', CmdLayerItem).Tag := 11;
+  AddMenu(Sub, '-', nil);
+  FMaskEditItem := AddMenu(Sub, '&Edit Mask (Paint on the Mask)', CmdMaskEditToggle, scCtrl or $DC);
+  FMaskViewItem := AddMenu(Sub, '&View Mask Alone', CmdMaskViewToggle);
+  AddMenu(Sub, 'E&nable / Disable', CmdLayerItem).Tag := 12;
+  AddMenu(Sub, '&Link / Unlink', CmdLayerItem).Tag := 13;
+  AddMenu(Sub, 'Load as Selec&tion', CmdLayerItem).Tag := 14;
+  AddMenu(Sub, '-', nil);
+  AddMenu(Sub, '&Apply', CmdLayerItem).Tag := 15;
+  AddMenu(Sub, '&Delete', CmdLayerItem).Tag := 16;
+  (* ---- end layers ---- *)
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
   NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
   AddPluginItems(M, 'Object');
 
   M := NeedItem(AddMenu(FMenu, 'Effe&cts', nil), cnDoc);
-  AddMenu(M, '&Effects Gallery...', CmdEffectsGallery, scCtrl or Ord('G'));
+  AddMenu(M, '&Effects Gallery...', CmdEffectsGallery, scCtrl or scShift or Ord('F')); (* layers: Ctrl+G groups *)
   NeedItem(AddMenu(M, '&Repeat Last Effect', CmdRepeatEffect, scCtrl or Ord('F')), cnRepeat);
   AddMenu(M, '-', nil);
   Cats := TStringList.Create;
@@ -1224,8 +1272,7 @@ begin
   FObjBlend := TComboBox.Create(Self);
   FObjBlend.Parent := Bar;
   FObjBlend.SetBounds(66, 28, 140, 24);
-  for M := Low(TBlendMode) to High(TBlendMode) do FObjBlend.Items.Add(BlendModeName(M));
-  FObjBlend.ItemIndex := 0;
+  FillBlendCombo(False); (* layers: Photoshop's order, Pass Through for groups *)
   FObjBlend.OnChange := ObjBlendChange;
   (* the selection mask, shown under the object rows while a mask exists *)
   FMaskRow := TRectangle.Create(Self);
@@ -1833,6 +1880,8 @@ begin
     Exit;
   end;
   (* ---- end PDF / SVG ---- *)
+  PsdLastModeNote := ''; (* layers: set again by the PSD reader *)
+  PsdLastUsedPreview := False;
   BeginBusy('Opening ' + ExtractFileName(FN) + '...');
   try
     D := LoadDocument(FN);
@@ -1849,6 +1898,17 @@ begin
   (* --- end colour management --- *)
   AddDocument(D, ExtractFileName(FN));
   AddRecent(FN);
+  (* layers: what the PSD reader converted or showed as Photoshop drew it *)
+  if PsdLastModeNote <> '' then
+  begin
+    if Note <> '' then Note := Note + ', ';
+    Note := Note + PsdLastModeNote;
+  end;
+  if PsdLastUsedPreview then
+  begin
+    if Note <> '' then Note := Note + ', ';
+    Note := Note + 'showing Photoshop''s preview (the editable layers are in the hidden group)';
+  end;
   if Note <> '' then
     Msg(Format('Opened %s (%d x %d), %s', [FN, D.Width, D.Height, Note]))
   else
@@ -2294,6 +2354,13 @@ begin
   P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
   Row := ObjRowAt(P);
   if Row < 0 then Exit;
+  (* layers: a click on the row (not its mask thumbnail) edits the pixels *)
+  if CurDoc.MaskTarget then
+  begin
+    CurDoc.MaskTarget := False;
+    FNeedObj := True;
+    Msg('Editing the object''s pixels');
+  end;
   FRowPress := Row;
   FRowPressAt := P;
   FRowLastAbs := P;
@@ -2482,10 +2549,21 @@ begin
   FRowSettle := True;
   D := CurDoc;
   N := Length(FObjRows);
-  if Drop and (D <> nil) and (Gap >= 0) and (FromRow >= 0) and (FromRow < N) and (N = D.Count) then
+  if Drop and (D <> nil) and (Gap >= 0) and (FromRow >= 0) and (FromRow < N) and
+    ((N = D.Count) or (GroupCount(D) > 0)) then (* layers: collapsed groups hide rows *)
   begin
     (* gaps count rows top first; the row leaves its old place first *)
     if Gap > FromRow then ToRow := Gap - 1 else ToRow := Gap;
+    (* layers: with groups (or collapsed rows) whole units move *)
+    if (ToRow <> FromRow) and ((GroupCount(D) > 0) or (Length(FObjRows) <> D.Count)) then
+    begin
+      LayerDrop(D, FromRow, Gap);
+      FNeedCmds := True;
+      FNeedHist := True;
+      FNeedObj := True; (* rebuilt later: this runs inside a row's handler *)
+      FRightPanel.Repaint;
+      Exit;
+    end;
     if ToRow <> FromRow then
     begin
       Current.Undo.Push('Move Object');
@@ -2517,15 +2595,15 @@ begin
   FObjOpacityLbl.Text := Format('%d%%', [Round(FObjOpacity.Value)]);
   if FFillingObj then Exit;
   D := CurDoc;
-  if (D = nil) or (D.Active = nil) then Exit;
+  if (D = nil) or (D.ActiveLayer = nil) then Exit; (* layers: never the mask *)
   V := EnsureRange(Round(FObjOpacity.Value * 2.55), 0, 255);
-  if V = D.Active.Opacity then Exit;
-  if FOpacitySession <> D.Active then
+  if V = D.ActiveLayer.Opacity then Exit;
+  if FOpacitySession <> D.ActiveLayer then
   begin
     Current.Undo.Push('Object Opacity');
-    FOpacitySession := D.Active;
+    FOpacitySession := D.ActiveLayer;
   end;
-  D.Active.Opacity := V;
+  D.ActiveLayer.Opacity := V;
   D.Modified := True;
   Current.View.InvalidateAll;
   FNeedStatus := True;
@@ -2537,10 +2615,12 @@ var
 begin
   if FFillingObj then Exit;
   D := CurDoc;
-  if (D = nil) or (D.Active = nil) or (FObjBlend.ItemIndex < 0) then Exit;
-  if TBlendMode(FObjBlend.ItemIndex) = D.Active.BlendMode then Exit;
+  (* layers: the combo lists modes in Photoshop's order; the mask never has one *)
+  if (D = nil) or (D.ActiveLayer = nil) or (FObjBlend.ItemIndex < 0) or
+    (FObjBlend.ItemIndex > High(FBlendMap)) then Exit;
+  if FBlendMap[FObjBlend.ItemIndex] = D.ActiveLayer.BlendMode then Exit;
   Current.Undo.Push('Object Merge Mode');
-  D.Active.BlendMode := TBlendMode(FObjBlend.ItemIndex);
+  D.ActiveLayer.BlendMode := FBlendMap[FObjBlend.ItemIndex];
   D.Changed;
 end;
 
@@ -2807,7 +2887,13 @@ begin
   try
     SB.Append(IntToHex(NativeUInt(D), 16)).Append(':').Append(FThumbSize).Append(':');
     for I := 0 to D.Count - 1 do
+    begin
       SB.Append(IntToHex(NativeUInt(D[I]), 16)).Append(',');
+      (* layers: rows depend on depth, collapse, clipping and the mask *)
+      SB.Append(D[I].Depth).Append(Ord(D[I].Clipped)).Append(Ord(D[I].LayerMask <> nil));
+      if D[I].IsGroup then SB.Append('g').Append(Ord(TImgGroup(D[I]).Collapsed));
+      SB.Append(';');
+    end;
     Result := SB.ToString;
   finally
     SB.Free;
@@ -2846,6 +2932,8 @@ var
   C: TThumbCache;
   R: ^TObjRow;
   RowH: Single;
+  Ind: TLayout;  (* layers *)
+  Pth: TPath;
 begin
   FObjKey := ObjStructureKey(D);
   RowH := FThumbSize + 8;
@@ -2860,10 +2948,15 @@ begin
     for I := D.Count - 1 downto 0 do
     begin
       Obj := D[I];
+      if IsHiddenByCollapse(D, I) then Continue; (* layers: inside a collapsed group *)
       R := @FObjRows[N];
       Inc(N);
       R^.Obj := Obj;
       R^.HasShown := False;
+      R^.Disclose := nil;
+      R^.MaskBox := nil;
+      R^.MaskImg := nil;
+      R^.HasMaskShown := False;
       Item := TListBoxItem.Create(FObjList);
       Item.Height := RowH;
       Item.Tag := I;
@@ -2883,6 +2976,48 @@ begin
       R^.Eye.Hint := 'Visible';
       R^.Eye.ShowHint := True;
       R^.Eye.OnChange := ObjEyeChange;
+      (* ---- layers: indentation, group disclosure, clip arrow ---- *)
+      if (Obj.Depth > 0) or Obj.Clipped or (GroupCount(D) > 0) then
+      begin
+        Ind := TLayout.Create(Item);
+        Ind.Parent := Item;
+        Ind.Align := TAlignLayout.Left;
+        Ind.HitTest := False;
+        Ind.Width := Obj.Depth * 14 + 2;
+        (* drawn shapes: the Wine fonts lack the arrow characters *)
+        Pth := TPath.Create(Item);
+        Pth.Parent := Item;
+        Pth.Align := TAlignLayout.Left;
+        Pth.Width := 16;
+        Pth.Margins.Rect := RectF(3, (RowH - 10) / 2, 3, (RowH - 10) / 2);
+        Pth.WrapMode := TPathWrapMode.Fit;
+        Pth.HitTest := False;
+        Pth.Fill.Color := $FF404040;
+        Pth.Stroke.Color := $FF404040;
+        Pth.Stroke.Thickness := 1.5;
+        if Obj.IsGroup then
+        begin
+          Pth.Stroke.Kind := TBrushKind.None;
+          if TImgGroup(Obj).Collapsed then Pth.Data.Data := 'M0,0 L8,5 L0,10 Z'
+          else Pth.Data.Data := 'M0,0 L10,0 L5,8 Z';
+          Pth.HitTest := True;
+          Pth.Cursor := crHandPoint;
+          Pth.Tag := I;
+          Pth.Hint := 'Show or hide the group''s contents';
+          Pth.ShowHint := True;
+          Pth.OnClick := ObjDiscloseClick;
+          R^.Disclose := Pth;
+        end
+        else if Obj.Clipped then
+        begin
+          (* clipped to the object below: a bent arrow *)
+          Pth.Fill.Kind := TBrushKind.None;
+          Pth.Data.Data := 'M1,0 L1,7 L9,7 M6,4 L9,7 L6,10';
+        end
+        else
+          Pth.Opacity := 0; (* keeps the indentation *)
+      end;
+      (* ---- end layers ---- *)
       R^.Img := TImage.Create(Item);
       R^.Img.Parent := Item;
       R^.Img.Align := TAlignLayout.Left;
@@ -2896,6 +3031,31 @@ begin
         R^.Shown := C.Hash;
         R^.HasShown := True;
       end;
+      (* ---- layers: the layer-mask thumbnail (click: paint on the mask;
+         Shift-click: enable / disable; Alt-click: view the mask alone) ---- *)
+      if Obj.LayerMask <> nil then
+      begin
+        R^.MaskBox := TRectangle.Create(Item);
+        R^.MaskBox.Parent := Item;
+        R^.MaskBox.Align := TAlignLayout.Left;
+        R^.MaskBox.Width := FThumbSize + 2;
+        R^.MaskBox.Margins.Rect := RectF(0, 3, 4, 3);
+        R^.MaskBox.Fill.Kind := TBrushKind.None;
+        R^.MaskBox.Stroke.Color := $FF1E78D6;
+        R^.MaskBox.Stroke.Thickness := 2;
+        R^.MaskBox.Stroke.Kind := TBrushKind.None;
+        R^.MaskBox.Tag := I;
+        R^.MaskBox.Hint := 'Layer mask: click to paint on it, Shift-click to turn it off or on, ' +
+          'Alt-click to view it alone';
+        R^.MaskBox.ShowHint := True;
+        R^.MaskBox.OnMouseDown := ObjMaskThumbDown;
+        R^.MaskImg := TImage.Create(Item);
+        R^.MaskImg.Parent := R^.MaskBox;
+        R^.MaskImg.Align := TAlignLayout.Client;
+        R^.MaskImg.HitTest := False;
+        R^.MaskImg.WrapMode := TImageWrapMode.Center;
+      end;
+      (* ---- end layers ---- *)
       R^.Lock := TCheckBox.Create(Item);
       R^.Lock.Parent := Item;
       R^.Lock.Align := TAlignLayout.Right;
@@ -2927,6 +3087,7 @@ begin
       R^.InfoLbl.TextSettings.Font.Size := 10;
       R^.InfoLbl.TextSettings.FontColor := $FF606060;
     end;
+    SetLength(FObjRows, N); (* layers: rows inside collapsed groups are left out *)
   finally
     FObjList.EndUpdate;
   end;
@@ -2957,7 +3118,26 @@ begin
       Obj := FObjRows[I].Obj;
       if FObjRows[I].NameLbl.Text <> Obj.Name then FObjRows[I].NameLbl.Text := Obj.Name;
       S := Format('%d%%  %s', [Round(Obj.Opacity * 100 / 255), BlendModeName(Obj.BlendMode)]);
+      (* layers: what the row is *)
+      if Obj.Clipped then S := S + '  clipped';
+      case Obj.PsdKind of
+        PsdKindText: S := S + '  text, as drawn';
+        PsdKindSmart: S := S + '  smart object, as drawn';
+        PsdKindFill: S := S + '  fill';
+        PsdKindPreview: S := S + '  appearance';
+      end;
+      if (Obj.LayerMask <> nil) and not Obj.LayerMask.Enabled then S := S + '  mask off';
       if FObjRows[I].InfoLbl.Text <> S then FObjRows[I].InfoLbl.Text := S;
+      if FObjRows[I].MaskBox <> nil then
+      begin
+        if D.MaskTarget and (Obj = D.ActiveLayer) then FObjRows[I].MaskBox.Stroke.Kind := TBrushKind.Solid
+        else FObjRows[I].MaskBox.Stroke.Kind := TBrushKind.None;
+      end;
+      if FObjRows[I].Disclose <> nil then
+      begin
+        if TImgGroup(Obj).Collapsed then S := 'M0,0 L8,5 L0,10 Z' else S := 'M0,0 L10,0 L5,8 Z';
+        if FObjRows[I].Disclose.Data.Data <> S then FObjRows[I].Disclose.Data.Data := S;
+      end;
       if FObjRows[I].Eye.IsChecked <> Obj.Visible then FObjRows[I].Eye.IsChecked := Obj.Visible;
       if FObjRows[I].Lock.IsChecked <> Obj.Locked then FObjRows[I].Lock.IsChecked := Obj.Locked;
       if Obj.Visible then FObjRows[I].NameLbl.Opacity := 1 else FObjRows[I].NameLbl.Opacity := 0.55;
@@ -2966,9 +3146,13 @@ begin
     end;
     if D.Active <> nil then
     begin
-      FObjOpacity.Value := Round(D.Active.Opacity * 100 / 255);
+      FObjOpacity.Value := Round(D.ActiveLayer.Opacity * 100 / 255);
       FObjOpacityLbl.Text := Format('%d%%', [Round(FObjOpacity.Value)]);
-      FObjBlend.ItemIndex := Ord(D.Active.BlendMode);
+      (* layers: Pass Through is offered for groups only *)
+      if D.ActiveLayer.IsGroup <> FBlendForGroup then FillBlendCombo(D.ActiveLayer.IsGroup);
+      FObjBlend.ItemIndex := BlendComboIndex(D.ActiveLayer.BlendMode);
+      if FMaskEditItem <> nil then FMaskEditItem.IsChecked := D.MaskTarget and (D.ActiveLayer.LayerMask <> nil);
+      if FMaskViewItem <> nil then FMaskViewItem.IsChecked := D.MaskView;
     end;
   finally
     FFillingObj := False;
@@ -3000,7 +3184,15 @@ begin
   (* only rows whose picture changed get a new bitmap *)
   for I := 0 to High(FObjRows) do
   begin
-    Th := MakeObjectThumb(FObjRows[I].Obj, D.Width, D.Height, FThumbSize, FObjRows[I].Obj = D.Active);
+    (* layers: groups show a folder, PSD text / smart objects a badge *)
+    if FObjRows[I].Obj.IsGroup then
+      Th := MakeGroupThumb(D.Width, D.Height, FThumbSize, FObjRows[I].Obj = D.ActiveLayer, FObjRows[I].Obj.Visible)
+    else
+    begin
+      Th := MakeObjectThumb(FObjRows[I].Obj, D.Width, D.Height, FThumbSize,
+        (FObjRows[I].Obj = D.ActiveLayer) and not D.MaskTarget);
+      DrawPsdKindBadge(Th, FObjRows[I].Obj.PsdKind);
+    end;
     try
       H := RasterHash(Th);
       if not FThumbs.TryGetValue(FObjRows[I].Obj, C) then
@@ -3022,6 +3214,23 @@ begin
       FObjRows[I].Img.Bitmap.Assign(C.Bmp);
       FObjRows[I].Shown := C.Hash;
       FObjRows[I].HasShown := True;
+    end;
+    (* layers: the layer-mask thumbnail *)
+    if (FObjRows[I].MaskImg <> nil) and (FObjRows[I].Obj.LayerMask <> nil) then
+    begin
+      Th := MakeLayerMaskThumb(FObjRows[I].Obj.LayerMask, D.Width, D.Height, FThumbSize,
+        D.MaskTarget and (FObjRows[I].Obj = D.ActiveLayer));
+      try
+        H := RasterHash(Th);
+        if not FObjRows[I].HasMaskShown or (FObjRows[I].MaskShown <> H) then
+        begin
+          RasterToBitmap(Th, FObjRows[I].MaskImg.Bitmap);
+          FObjRows[I].MaskShown := H;
+          FObjRows[I].HasMaskShown := True;
+        end;
+      finally
+        Th.Free;
+      end;
     end;
   end;
   if HasSel then
@@ -3920,8 +4129,9 @@ var
   P: TMacroParams;
 begin
   if not RequireDoc then Exit;
-  Obj := CurDoc.Active;
+  Obj := CurDoc.ActiveLayer; (* layers: never the mask *)
   if Obj = nil then Exit;
+  B := Obj.BlendMode;
   if not DlgObjectProps(Obj, N, Op, B, V, L) then Exit;
   P := TMacroParams.Create;
   try
@@ -4810,5 +5020,305 @@ begin
   GuidePrefs := P;
   RulerUnitsChanged(nil);
 end;
+
+(* ====================================================================== *)
+(* layers: groups, layer masks, clipping masks (menu, palette, PSD option) *)
+(* ====================================================================== *)
+
+type
+  (* one Object-menu layer command: the ImgMacro command and its parameter *)
+  TLayerMenuCmd = record
+    Id, Key, Value, Undo: string;
+  end;
+
+const
+  LayerMenuCmds: array[0..16] of TLayerMenuCmd = (
+    (Id: 'object.group'; Key: ''; Value: ''; Undo: 'Group Objects'),
+    (Id: 'object.ungroup'; Key: ''; Value: ''; Undo: 'Ungroup'),
+    (Id: 'object.new-group'; Key: ''; Value: ''; Undo: 'New Group'),
+    (Id: 'object.delete-group'; Key: 'contents'; Value: 'false'; Undo: 'Delete Group'),
+    (Id: 'object.merge-group'; Key: ''; Value: ''; Undo: 'Merge Group'),
+    (Id: 'object.move-group'; Key: 'to'; Value: 'in'; Undo: 'Move into Group'),
+    (Id: 'object.move-group'; Key: 'to'; Value: 'out'; Undo: 'Move out of Group'),
+    (Id: 'object.clipping-mask'; Key: 'mode'; Value: 'toggle'; Undo: 'Clipping Mask'),
+    (Id: 'object.mask-add'; Key: 'init'; Value: 'reveal'; Undo: 'Add Layer Mask'),
+    (Id: 'object.mask-add'; Key: 'init'; Value: 'hide'; Undo: 'Add Layer Mask'),
+    (Id: 'object.mask-add'; Key: 'init'; Value: 'selection'; Undo: 'Add Layer Mask'),
+    (Id: 'object.mask-add'; Key: 'init'; Value: 'hide-selection'; Undo: 'Add Layer Mask'),
+    (Id: 'object.mask-enable'; Key: 'on'; Value: '*'; Undo: 'Enable Layer Mask'),
+    (Id: 'object.mask-link'; Key: 'on'; Value: '*'; Undo: 'Link Layer Mask'),
+    (Id: 'object.mask-to-selection'; Key: ''; Value: ''; Undo: 'Layer Mask to Selection'),
+    (Id: 'object.mask-apply'; Key: ''; Value: ''; Undo: 'Apply Layer Mask'),
+    (Id: 'object.mask-delete'; Key: ''; Value: ''; Undo: 'Delete Layer Mask'));
+
+procedure TMainForm.CmdLayerItem(Sender: TObject);
+var
+  K: Integer;
+  C: TLayerMenuCmd;
+  P: TMacroParams;
+  L: TImgObject;
+begin
+  if not RequireDoc or not (Sender is TMenuItem) then Exit;
+  K := TMenuItem(Sender).Tag;
+  if (K < Low(LayerMenuCmds)) or (K > High(LayerMenuCmds)) then Exit;
+  C := LayerMenuCmds[K];
+  L := CurDoc.ActiveLayer;
+  if L = nil then Exit;
+  if (K >= 12) and (L.LayerMask = nil) then
+  begin
+    Msg('The active object has no layer mask');
+    Exit;
+  end;
+  if ((K = 1) or (K = 3) or (K = 4)) and not L.IsGroup then
+  begin
+    Msg('The active object is not a group');
+    Exit;
+  end;
+  if ((K = 8) or (K = 9) or (K = 10) or (K = 11)) and (L.LayerMask <> nil) then
+  begin
+    Msg('The active object already has a layer mask');
+    Exit;
+  end;
+  if ((K = 10) or (K = 11)) and not CurDoc.HasSelection then
+  begin
+    Msg('Select an area first');
+    Exit;
+  end;
+  P := TMacroParams.Create;
+  try
+    if C.Key <> '' then
+    begin
+      if C.Value = '*' then
+      begin
+        (* a toggle: the current state decides *)
+        if K = 12 then P.SetBool(C.Key, not L.LayerMask.Enabled)
+        else P.SetBool(C.Key, not L.LayerMask.Linked);
+      end
+      else if (C.Value = 'true') or (C.Value = 'false') then P.SetBool(C.Key, C.Value = 'true')
+      else P.SetStr(C.Key, C.Value);
+    end;
+    if RunCmd(C.Id, P, C.Undo) then
+    begin
+      if K in [8, 9, 10, 11] then
+      begin
+        CurDoc.MaskTarget := True; (* a new mask is ready to be painted *)
+        Msg('Layer mask added: painting now changes the mask (black hides, white shows)');
+      end;
+      if (K = 15) or (K = 16) then CurDoc.MaskTarget := False;
+    end;
+  finally
+    P.Free;
+  end;
+  Current.View.InvalidateAll;
+  FNeedObj := True;
+  FNeedCmds := True;
+  FNeedHist := True;
+end;
+
+procedure TMainForm.CmdMaskEditToggle(Sender: TObject);
+var
+  D: TImgDocument;
+begin
+  if not RequireDoc then Exit;
+  D := CurDoc;
+  if D.ActiveLayer.LayerMask = nil then
+  begin
+    Msg('The active object has no layer mask');
+    Exit;
+  end;
+  D.MaskTarget := not D.MaskTarget;
+  if D.MaskTarget then Msg('Painting changes the layer mask (black hides, white shows)')
+  else Msg('Editing the object''s pixels');
+  FNeedObj := True;
+  FNeedCmds := True;
+  UpdateThumbs;
+end;
+
+procedure TMainForm.CmdMaskViewToggle(Sender: TObject);
+var
+  D: TImgDocument;
+begin
+  if not RequireDoc then Exit;
+  D := CurDoc;
+  if not D.MaskView and (D.ActiveLayer.LayerMask = nil) then
+  begin
+    Msg('The active object has no layer mask');
+    Exit;
+  end;
+  D.MaskView := not D.MaskView;
+  D.Changed;
+  Current.View.InvalidateAll;
+  FNeedObj := True;
+end;
+
+procedure TMainForm.ObjDiscloseClick(Sender: TObject);
+var
+  D: TImgDocument;
+  I: Integer;
+begin
+  D := CurDoc;
+  if (D = nil) or not (Sender is TControl) then Exit;
+  I := TControl(Sender).Tag;
+  if (I < 0) or (I >= D.Count) or not D[I].IsGroup then Exit;
+  (* view state like a scroll position: not undone *)
+  TImgGroup(D[I]).Collapsed := not TImgGroup(D[I]).Collapsed;
+  if IsHiddenByCollapse(D, D.ActiveIndex) then D.ActiveIndex := I;
+  FNeedObj := True;
+end;
+
+procedure TMainForm.ObjMaskThumbDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Single);
+var
+  D: TImgDocument;
+  I: Integer;
+  P: TMacroParams;
+begin
+  D := CurDoc;
+  if (D = nil) or not (Sender is TControl) or (Button <> TMouseButton.mbLeft) then Exit;
+  I := TControl(Sender).Tag;
+  if (I < 0) or (I >= D.Count) or (D[I].LayerMask = nil) then Exit;
+  if D.ActiveIndex <> I then
+  begin
+    D.ActiveIndex := I;
+    FOpacitySession := nil;
+  end;
+  if ssShift in Shift then
+  begin
+    P := TMacroParams.Create;
+    try
+      P.SetBool('on', not D[I].LayerMask.Enabled);
+      if P.Bool('on') then RunCmd('object.mask-enable', P, 'Enable Layer Mask')
+      else RunCmd('object.mask-enable', P, 'Disable Layer Mask');
+    finally
+      P.Free;
+    end;
+  end
+  else if ssAlt in Shift then
+  begin
+    D.MaskView := not D.MaskView;
+    D.MaskTarget := D.MaskView or D.MaskTarget;
+    D.Changed;
+  end
+  else
+  begin
+    D.MaskTarget := True;
+    Msg('Painting changes the layer mask (black hides, white shows)');
+  end;
+  Current.View.InvalidateAll;
+  FNeedObj := True;
+  FNeedCmds := True;
+  UpdateThumbs;
+end;
+
+procedure TMainForm.FillBlendCombo(ForGroup: Boolean);
+var
+  I: Integer;
+  Old: Boolean;
+begin
+  Old := FFillingObj;
+  FFillingObj := True;
+  try
+    FObjBlend.Items.BeginUpdate;
+    try
+      FObjBlend.Items.Clear;
+      SetLength(FBlendMap, 0);
+      for I := 0 to BlendMenuCount - 1 do
+      begin
+        if (BlendMenuOrder[I] = bmPassThrough) and not ForGroup then Continue;
+        SetLength(FBlendMap, Length(FBlendMap) + 1);
+        FBlendMap[High(FBlendMap)] := BlendMenuOrder[I];
+        FObjBlend.Items.Add(BlendModeName(BlendMenuOrder[I]));
+      end;
+    finally
+      FObjBlend.Items.EndUpdate;
+    end;
+    FBlendForGroup := ForGroup;
+    FObjBlend.ItemIndex := BlendComboIndex(bmNormal);
+  finally
+    FFillingObj := Old;
+  end;
+end;
+
+function TMainForm.BlendComboIndex(M: TBlendMode): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FBlendMap) do
+    if FBlendMap[I] = M then Exit(I);
+  Result := -1;
+end;
+
+procedure TMainForm.LayerDrop(D: TImgDocument; FromRow, Gap: Integer);
+var
+  Top, Before, Depth, A: Integer;
+  Above: TImgObject;
+begin
+  (* rows show objects top first and skip collapsed contents; Gap is the
+     line above row Gap. The unit lands directly under the row above the
+     gap: inside an open group when that row is the group, otherwise next
+     to that row's unit at its depth. *)
+  Top := FObjRows[FromRow].Item.Tag;
+  if Gap <= 0 then
+  begin
+    Before := D.Count;
+    Depth := 0;
+  end
+  else
+  begin
+    A := FObjRows[Gap - 1].Item.Tag;
+    Above := D[A];
+    if Above.IsGroup and not TImgGroup(Above).Collapsed then
+    begin
+      Before := A;
+      Depth := Above.Depth + 1;
+    end
+    else
+    begin
+      Before := UnitStart(D, A);
+      Depth := Above.Depth;
+    end;
+  end;
+  if (Before >= UnitStart(D, Top)) and (Before <= Top) then
+  begin
+    Msg('A group cannot go inside itself');
+    Exit;
+  end;
+  Current.Undo.Push('Move Object');
+  if MoveUnit(D, Top, Before, Depth) then
+  begin
+    FOpacitySession := nil;
+    Current.View.InvalidateAll;
+    Msg('Moved ' + D.ActiveLayer.Name);
+  end
+  else
+  begin
+    Current.Undo.Undo;
+    Msg('');
+  end;
+end;
+
+(* the PSD open option: Photoshop's flattened preview or editable layers *)
+function PsdAskAppearance(const FileName, Reasons: string): Boolean;
+var
+  R: TModalResult;
+begin
+  R := mrNo;
+  TDialogService.MessageDialog('This Photoshop file uses things that editable objects cannot show:' +
+    #13#10#13#10 + StringReplace(Trim(Reasons), #10, #13#10, [rfReplaceAll]) + #13#10#13#10 +
+    'Yes: use Photoshop''s flattened preview for the appearance (the editable layers come too, ' +
+    'in a hidden group).'#13#10 +
+    'No: editable layers (the effects are not shown).',
+    TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0,
+    procedure(const AResult: TModalResult)
+    begin
+      R := AResult;
+    end);
+  Result := R = mrYes;
+end;
+
+(* ---- end layers ---- *)
+
+initialization
+  PsdAppearanceHook := PsdAskAppearance; (* layers: PSD open option *)
 
 end.

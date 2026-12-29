@@ -57,6 +57,7 @@ type
     FPolyOp: TMaskOp;
     FMoveObj: TImgObject;
     FMoveOrig: TPoint;
+    FMoveDone: TPoint; (* layers: offset already applied to a moved group *)
     FMovePushed: Boolean;
     FCropRect: TIntRect;
     FHasCrop: Boolean;
@@ -157,7 +158,8 @@ function KindToFPTool(K: TToolKind): TFPTool;
 implementation
 
 uses
-  ImgHiBit; (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
+  ImgHiBit, (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
+  ImgLayers; (* layers: the move tool moves a whole group *)
 
 function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
 begin
@@ -673,6 +675,9 @@ begin
             (PX < Obj.Left + Obj.Raster.Width) and (PY < Obj.Top + Obj.Raster.Height) and
             (Obj.Raster[PX - Obj.Left, PY - Obj.Top].A > 0) then
           begin
+            (* layers: with a group active, a click on its contents moves the group *)
+            if FDoc.ActiveLayer.IsGroup and (I >= UnitStart(FDoc, FDoc.ActiveIndex)) and
+              (I < FDoc.ActiveIndex) then Break;
             if FDoc.ActiveIndex <> I then
             begin
               FDoc.ActiveIndex := I;
@@ -681,11 +686,12 @@ begin
             Break;
           end;
         end;
-        Obj := FDoc.Active;
+        Obj := FDoc.ActiveLayer; (* layers: the object (its linked mask follows) *)
         if (Obj <> nil) and not Obj.Locked then
         begin
           FMoveObj := Obj;
           FMoveOrig := Point(Obj.Left, Obj.Top);
+          FMoveDone := Point(0, 0);
           FMovePushed := False;
           FView.Cursor := crSizeAll;
         end
@@ -839,7 +845,15 @@ begin
           FUndo.Push('Move Object');
           FMovePushed := True;
         end;
-        if FMovePushed then
+        if FMovePushed and FMoveObj.IsGroup then
+        begin
+          (* layers: every object of the group moves *)
+          OffsetUnit(FDoc, FDoc.ActiveIndex, DX - FMoveDone.X, DY - FMoveDone.Y);
+          FMoveDone := Point(DX, DY);
+          FView.InvalidateAll;
+          Status(Format('Group moved by %d, %d', [DX, DY]));
+        end
+        else if FMovePushed then
         begin
           FMoveObj.Left := FMoveOrig.X + DX;
           FMoveObj.Top := FMoveOrig.Y + DY;
@@ -1097,8 +1111,12 @@ begin
       DX := DX * 10; DY := DY * 10;
     end;
     FUndo.Push('Nudge Object');
-    Obj.Left := Obj.Left + DX;
-    Obj.Top := Obj.Top + DY;
+    if FDoc.ActiveLayer.IsGroup then OffsetUnit(FDoc, FDoc.ActiveIndex, DX, DY) (* layers *)
+    else
+    begin
+      Obj.Left := Obj.Left + DX;
+      Obj.Top := Obj.Top + DY;
+    end;
     FDoc.Changed;
     if FView <> nil then FView.InvalidateAll;
     Result := True;

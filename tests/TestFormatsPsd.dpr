@@ -17,7 +17,7 @@ program TestFormatsPsd;
 {$APPTYPE CONSOLE}
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib, ImgPng, ImgPsd, ImgIco;
+  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib, ImgPng, ImgPsd, ImgIco, ImgLayers;
 
 var
   Passed, Failed: Integer;
@@ -605,6 +605,7 @@ begin
   K := 0;
   for M := Low(TBlendMode) to High(TBlendMode) do
   begin
+    if M = bmPassThrough then Continue; (* for groups only *)
     O := TImgObject.Create('Mode ' + BlendModeName(M), 0, 0);
     R := RandomRaster(3 + K, 2 + K mod 3, True);
     O.Raster.Assign(R);
@@ -673,7 +674,7 @@ begin
   Check(CanLoadExt('.psd') and CanSaveExt('.psd'), 'psd registered');
   for M := Low(TBlendMode) to High(TBlendMode) do
     Check(PsdKeyToBlend(BlendToPsdKey(M)) = M, 'psd blend key ' + BlendModeName(M));
-  Check(PsdKeyToBlend('hue ') = bmNormal, 'psd unknown blend -> normal');
+  Check(PsdKeyToBlend('xxxx') = bmNormal, 'psd unknown blend -> normal');
   Doc := BuildLayeredDoc;
   try
     B := SaveDoc(Doc, '.psd');
@@ -945,6 +946,10 @@ begin
           Meta.LoadFromFile(OutDir + FileName + '.meta');
           for I := Meta.Count - 1 downto 0 do
             if Trim(Meta[I]) = '' then Meta.Delete(I);
+          (* groups are compared through their children, layer masks as alpha *)
+          for I := Doc.Count - 1 downto 0 do
+            if Doc[I].IsGroup then Doc.ExtractObjectAt(I).Free
+            else if Doc[I].LayerMask <> nil then ApplyLayerMask(Doc, I);
           Check(Doc.Count = Meta.Count, Tag + Format(': %d objects (want %d)', [Doc.Count, Meta.Count]));
           for I := 0 to Min(Doc.Count, Meta.Count) - 1 do
           begin
