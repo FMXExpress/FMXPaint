@@ -957,6 +957,12 @@ begin
     Result.Data[I] := MakePixel(B[I * 4 + 2], B[I * 4 + 1], B[I * 4], B[I * 4 + 3]);
 end;
 
+(* a straight contour is written as '' (the default), however it was given *)
+function ContourText(const C: TFxContour): string;
+begin
+  if FxContourIsLinear(C) then Result := '' else Result := FxContourToText(C);
+end;
+
 function EffectToJson(E: TLayerEffect; WithPsd: Boolean): TJsonNode;
 var
   J, P: TJsonNode;
@@ -976,7 +982,7 @@ begin
         J.AddNum('spread', E.Spread);
         J.AddNum('size', E.Size);
         J.AddNum('noise', E.Noise);
-        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddStr('contour', ContourText(E.Contour));
         J.AddBool('anti-alias', E.AntiAlias);
         if E.Kind = fxDropShadow then J.AddBool('knockout', E.Knockout);
       end;
@@ -995,7 +1001,7 @@ begin
         J.AddNum('range', E.Range);
         J.AddNum('jitter', E.Jitter);
         J.AddNum('noise', E.Noise);
-        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddStr('contour', ContourText(E.Contour));
         J.AddBool('anti-alias', E.AntiAlias);
       end;
     fxBevel:
@@ -1009,7 +1015,7 @@ begin
         J.AddBool('global-light', E.UseGlobal);
         J.AddNum('angle', E.Angle);
         J.AddNum('altitude', E.Altitude);
-        J.AddStr('gloss-contour', FxContourToText(E.Gloss));
+        J.AddStr('gloss-contour', ContourText(E.Gloss));
         J.AddBool('anti-alias', E.AntiAlias);
         J.AddStr('highlight-mode', FxBlendId(E.HiMode));
         J.AddStr('highlight-color', ColorText(E.HiColor));
@@ -1017,7 +1023,7 @@ begin
         J.AddStr('shadow-mode', FxBlendId(E.ShMode));
         J.AddStr('shadow-color', ColorText(E.ShColor));
         J.AddNum('shadow-opacity', E.ShOpacity);
-        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddStr('contour', ContourText(E.Contour));
         if E.UseTexture then J.AddBool('texture', True);
       end;
     fxSatin:
@@ -1026,7 +1032,7 @@ begin
         J.AddNum('angle', E.Angle);
         J.AddNum('distance', E.Distance);
         J.AddNum('size', E.Size);
-        J.AddStr('contour', FxContourToText(E.Contour));
+        J.AddStr('contour', ContourText(E.Contour));
         J.AddBool('anti-alias', E.AntiAlias);
         J.AddBool('invert', E.Invert);
       end;
@@ -1479,6 +1485,7 @@ begin
   end;
   NP := 0;
   SetLength(Pts, 2 * Length(St));
+  for K := 0 to 3 do P0[K] := 0;
   for I := 0 to High(St) do
   begin
     P1[0] := St[I].Loc / 4096;
@@ -2235,7 +2242,7 @@ end;
 procedure GradientFill(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
 var
   W, H, X, Y, I, K: Integer;
-  OX, OY, EX, EY, DX, DY, Unt, PX, PY, Along, Beside, Z, R, G, B, A: Double;
+  OX, OY, EX, EY, DX, DY, Unt, PX, PY, Along, Beside, Z: Double;
   SX, SY, WX, WY: Double;
   Lut: array[0..4096] of array[0..3] of Single;
   Tab: TFxSingleArray;

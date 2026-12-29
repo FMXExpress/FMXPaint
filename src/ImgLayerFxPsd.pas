@@ -64,7 +64,6 @@ uses
 var
   GAngle: Integer = 120;
   GAltitude: Integer = 30;
-  GHaveLight: Boolean = False;
 
 function PsdFxIsFxKey(const Key: string): Boolean;
 begin
@@ -75,7 +74,6 @@ procedure PsdFxBeginLoad;
 begin
   GAngle := 120;
   GAltitude := 30;
-  GHaveLight := False;
 end;
 
 function BI32(const D: TBytes; P: Integer): Integer;
@@ -104,12 +102,10 @@ begin
   if Id = 1037 then
   begin
     GAngle := BI32(D, Ofs);
-    GHaveLight := True;
   end
   else if Id = 1049 then
   begin
     GAltitude := BI32(D, Ofs);
-    GHaveLight := True;
   end;
 end;
 
