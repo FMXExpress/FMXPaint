@@ -72,7 +72,7 @@ function PsdReadAdjustmentMore(const Key: string; const D: TBytes; Ofs, Len: Int
 const
   BWKeys: array[0..5] of string = ('Rd  ', 'Yllw', 'Grn ', 'Cyn ', 'Bl  ', 'Mgnt');
 var
-  Desc, N: TPsdDescNode;
+  Desc: TPsdDescNode;
   I, J, Q: Integer;
   Fmt: string;
 begin

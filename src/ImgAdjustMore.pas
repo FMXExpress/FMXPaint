@@ -442,7 +442,7 @@ end;
 procedure EvalClut(const M: TAdjustMore; var R, G, B: Double);
 var
   P: array[0..2] of Double;
-  I0, F: array[0..2] of Integer;
+  I0: array[0..2] of Integer;
   Fr: array[0..2] of Double;
   St: array[0..2] of Integer;
   Ord_: array[0..2] of Integer;
@@ -468,7 +468,6 @@ begin
       I0[K] := 0;
       Fr[K] := 0;
     end;
-    F[K] := 0;
   end;
   (* order of the fractions, largest first *)
   Ord_[0] := 0; Ord_[1] := 1; Ord_[2] := 2;
