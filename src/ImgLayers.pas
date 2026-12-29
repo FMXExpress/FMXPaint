@@ -91,6 +91,12 @@ function MoveUnit(Doc: TImgDocument; Top, Before, NewDepth: Integer): Boolean;
 (* moves a unit into group G (at its top) or out of its group (above it) *)
 function MoveIntoGroup(Doc: TImgDocument; Top, G: Integer): Boolean;
 function MoveOutOfGroup(Doc: TImgDocument; Top: Integer): Boolean;
+(* moves a unit among the units of its own group: 'forward', 'backward',
+   'front' or 'back' (the bottom object of the document stays at the bottom) *)
+function ArrangeUnit(Doc: TImgDocument; Top: Integer; const Where: string): Boolean;
+(* the group unit directly above (else directly below) the unit Top in the
+   same group, or -1 *)
+function AdjacentGroup(Doc: TImgDocument; Top: Integer): Integer;
 (* moves every object of a unit (and linked masks) by DX, DY *)
 procedure OffsetUnit(Doc: TImgDocument; Top, DX, DY: Integer);
 (* duplicates a whole unit above itself; returns the new top index *)
@@ -397,6 +403,79 @@ begin
   Result := MoveUnit(Doc, Top, G + 1, Doc[G].Depth);
 end;
 
+(* the top of the unit directly above the unit Top in the same group, or -1 *)
+function SiblingAboveTop(Doc: TImgDocument; Top: Integer): Integer;
+var
+  I, D: Integer;
+begin
+  Result := -1;
+  D := Doc[Top].Depth;
+  I := Top + 1;
+  if (I >= Doc.Count) or (Doc[I].Depth < D) then Exit;
+  while (I < Doc.Count) and (Doc[I].Depth > D) do Inc(I);
+  if (I < Doc.Count) and (Doc[I].Depth = D) then Result := I;
+end;
+
+(* the lowest index of the unit directly below the unit Top, or -1 *)
+function SiblingBelowStart(Doc: TImgDocument; Top: Integer): Integer;
+var
+  S: Integer;
+begin
+  Result := -1;
+  S := UnitStart(Doc, Top);
+  if (S <= 0) or (Doc[S - 1].Depth <> Doc[Top].Depth) then Exit;
+  Result := UnitStart(Doc, S - 1);
+  if (Result = 0) and (Doc[Top].Depth = 0) and not Doc[0].IsGroup then Result := -1; (* the background *)
+end;
+
+function ArrangeStep(Doc: TImgDocument; var Top: Integer; Up: Boolean): Boolean;
+var
+  T, S, N: Integer;
+begin
+  Result := False;
+  N := Top - UnitStart(Doc, Top) + 1;
+  if Up then
+  begin
+    T := SiblingAboveTop(Doc, Top);
+    if T < 0 then Exit;
+    Result := MoveUnit(Doc, Top, T + 1, Doc[Top].Depth);
+    if Result then Top := T;
+  end
+  else
+  begin
+    S := SiblingBelowStart(Doc, Top);
+    if S < 0 then Exit;
+    Result := MoveUnit(Doc, Top, S, Doc[Top].Depth);
+    if Result then Top := S + N - 1;
+  end;
+end;
+
+function AdjacentGroup(Doc: TImgDocument; Top: Integer): Integer;
+var
+  S: Integer;
+begin
+  Result := SiblingAboveTop(Doc, Top);
+  if (Result >= 0) and Doc[Result].IsGroup then Exit;
+  Result := -1;
+  S := UnitStart(Doc, Top);
+  if (S > 0) and (Doc[S - 1].Depth = Doc[Top].Depth) and Doc[S - 1].IsGroup then Result := S - 1;
+end;
+
+function ArrangeUnit(Doc: TImgDocument; Top: Integer; const Where: string): Boolean;
+var
+  Up: Boolean;
+begin
+  Result := False;
+  if (Top < 0) or (Top >= Doc.Count) then Exit;
+  Up := (Where = 'forward') or (Where = 'front');
+  if (Where = 'front') or (Where = 'back') then
+  begin
+    while ArrangeStep(Doc, Top, Up) do Result := True;
+  end
+  else
+    Result := ArrangeStep(Doc, Top, Up);
+end;
+
 procedure OffsetUnit(Doc: TImgDocument; Top, DX, DY: Integer);
 var
   I: Integer;
@@ -524,21 +603,37 @@ end;
 function ApplyLayerMask(Doc: TImgDocument; Index: Integer): Boolean;
 var
   O: TImgObject;
-  X, Y: Integer;
+  X, Y, V: Integer;
   P: PPixel;
+  H: Pointer;
+  W: PWord;
 begin
   Result := False;
   if (Index < 0) or (Index >= Doc.Count) then Exit;
   O := Doc[Index];
   if (O.LayerMask = nil) or O.IsGroup then Exit;
   O.LayerMask.SyncToOwner(O);
+  (* 16 bits: the full-precision alpha (B, G, R, A words) is masked too and
+     the 8-bit alpha is taken from it, so the two stay in step *)
+  H := nil;
+  if (O.Hi <> nil) and (O.Hi.HiWidth = O.Raster.Width) and (O.Hi.HiHeight = O.Raster.Height) and
+    (O.Hi.DataBytes = Int64(O.Raster.Width) * O.Raster.Height * 8) then
+    H := O.Hi.DataPtr;
   if O.LayerMask.Enabled then
     for Y := 0 to O.Raster.Height - 1 do
     begin
       P := O.Raster.PixelPtr(0, Y);
       for X := 0 to O.Raster.Width - 1 do
       begin
-        P^.A := (P^.A * O.LayerMask.ValueAt(X + O.Left, Y + O.Top) + 127) div 255;
+        V := O.LayerMask.ValueAt(X + O.Left, Y + O.Top);
+        if H <> nil then
+        begin
+          W := PWord(PAnsiChar(H) + (Int64(Y) * O.Raster.Width + X) * 8 + 6);
+          W^ := (Cardinal(W^) * V + 127) div 255;
+          P^.A := (Cardinal(W^) * 255 + 32767) div 65535;
+        end
+        else
+          P^.A := (P^.A * V + 127) div 255;
         Inc(P);
       end;
     end;

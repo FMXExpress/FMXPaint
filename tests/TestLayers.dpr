@@ -21,7 +21,7 @@ program TestLayers;
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgUndo, ImgFile, ImgAdjust,
-  ImgPaint;
+  ImgPaint, ImgMacro, ImgHiBit;
 
 var
   Passed, Failed: Integer;
@@ -606,9 +606,119 @@ begin
   end;
 end;
 
+procedure Run(D: TImgDocument; const Id: string; const K: string = ''; const V: string = '');
+var
+  P: TMacroParams;
+begin
+  P := TMacroParams.Create;
+  try
+    if K <> '' then
+    begin
+      if (V = 'true') or (V = 'false') then P.SetBool(K, V = 'true')
+      else P.SetStr(K, V);
+    end;
+    ExecuteMacroCommand(D, Id, P);
+  finally
+    P.Free;
+  end;
+end;
+
+procedure TestMacroCommands;
+var
+  D: TImgDocument;
+  Ok: Boolean;
+  I, X, Y: Integer;
+  Before: TRaster;
+begin
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    (* D: 0 Background, 1 A, 2 B (in G), 3 G, 4 C *)
+    D.ActiveIndex := 4;
+    Run(D, 'object.group', 'name', 'Outer');
+    Check(D[5].IsGroup and (D[5].Name = 'Outer') and (D[4].Depth = 1), 'macro: object.group');
+    Run(D, 'object.ungroup');
+    Check((D.Count = 5) and (D[4].Depth = 0), 'macro: object.ungroup');
+    D.ActiveIndex := 4;
+    Run(D, 'object.arrange', 'to', 'back');
+    Check((D[1].Name = 'C') and D[4].IsGroup and (D[3].Depth = 1), 'macro: arrange moves a unit past a whole group');
+    D.ActiveIndex := 1;
+    Run(D, 'object.arrange', 'to', 'back');
+    Check(D[4].IsGroup and (D[1].Name = 'C') and (D[0].Name = 'Background'), 'macro: arrange keeps the background at the bottom');
+    D.ActiveIndex := 1;
+    Run(D, 'object.move-group', 'to', 'in');
+    Check((D[3].Name = 'C') and (D[3].Depth = 1), 'macro: move into the adjacent group');
+    D.ActiveIndex := 3;
+    Run(D, 'object.move-group', 'to', 'out');
+    Check((D[4].Name = 'C') and (D[4].Depth = 0), 'macro: move out of the group');
+    D.ActiveIndex := 4;
+    Run(D, 'object.clipping-mask', 'mode', 'create');
+    Check(D[4].Clipped and (ClipBase(D, 4) = 3), 'macro: clipping mask onto a group');
+    Run(D, 'object.clipping-mask', 'mode', 'release');
+    Check(not D[4].Clipped, 'macro: release clipping mask');
+    Run(D, 'object.mask-add', 'init', 'hide');
+    Check((D[4].LayerMask <> nil) and (D[4].LayerMask.DefaultColor = 0), 'macro: hide-all mask');
+    Run(D, 'object.mask-enable', 'on', 'false');
+    Check(not D[4].LayerMask.Enabled, 'macro: disable mask');
+    Run(D, 'object.mask-enable', 'on', 'true');
+    Run(D, 'object.mask-apply');
+    Check((D[4].LayerMask = nil) and (D[4].Raster[2, 2].A = 0), 'macro: apply a hide-all mask');
+    Ok := False;
+    try
+      D.ActiveIndex := 3;
+      Run(D, 'object.blend', 'blend', 'pass-through');
+      D.ActiveIndex := 4;
+      Run(D, 'object.blend', 'blend', 'pass-through');
+    except
+      on E: EMacroError do Ok := True;
+    end;
+    Check(Ok and (D[3].BlendMode = bmPassThrough), 'macro: Pass Through only for groups');
+    D.ActiveIndex := 3;
+    Run(D, 'object.duplicate');
+    Check((D.Count = 8) and D[6].IsGroup and D[3].IsGroup, 'macro: duplicating a group copies its contents');
+    D.ActiveIndex := 6;
+    Run(D, 'object.delete');
+    Check(D.Count = 5, 'macro: deleting a group deletes its contents');
+    D.ActiveIndex := 3;
+    Run(D, 'object.merge-group');
+    Check((D.Count = 3) and not D[1].IsGroup and (D[1].Name = 'G'), 'macro: merge group');
+  finally
+    D.Free;
+  end;
+  (* 16 bits: applying a mask keeps the 16-bit alpha in step *)
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    HiSetDocumentDepth(D, 16);
+    D.ActiveIndex := 4;
+    D.Mask.Clear;
+    for Y := 0 to D.Height - 1 do
+      for X := 25 to 29 do D.Mask[X, Y] := 255;
+    Run(D, 'object.mask-add', 'init', 'selection');
+    Before := D[4].Raster.Clone;
+    try
+      Run(D, 'object.mask-apply');
+      D.SyncHi;
+      Ok := True;
+      for Y := 0 to D[4].Raster.Height - 1 do
+        for X := 0 to D[4].Raster.Width - 1 do
+        begin
+          I := Before[X, Y].A;
+          if X + 25 >= 30 then I := 0;
+          if Abs(D[4].Raster[X, Y].A - I) > 1 then Ok := False;
+        end;
+      Check(Ok, '16-bit: apply mask from a selection');
+      Check(D.HiPrecisionLost = 0, '16-bit: apply mask keeps every pixel at 16 bits');
+    finally
+      Before.Free;
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
 begin
   Passed := 0;
   Failed := 0;
+  TestMacroCommands;
   TestComposite;
   TestClipAndMask;
   TestAdjustInGroup;
