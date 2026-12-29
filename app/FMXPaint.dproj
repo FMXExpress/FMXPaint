@@ -72,6 +72,7 @@
         <DCCReference Include="..\src\ImgMask.pas"/>
         <DCCReference Include="..\src\ImgFilters.pas"/>
         <DCCReference Include="..\src\ImgPaint.pas"/>
+        <DCCReference Include="..\src\ImgHeal.pas"/>
         <DCCReference Include="..\src\ImgUndo.pas"/>
         <DCCReference Include="..\src\ImgGif.pas"/>
         <DCCReference Include="..\src\ImgFile.pas"/>
@@ -120,6 +121,7 @@
         <DCCReference Include="FPPrint.pas"/>
         <DCCReference Include="FP8bf.pas"/>
         <DCCReference Include="FPOsCodecs.pas"/>
+        <DCCReference Include="FPHeal.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

@@ -20,7 +20,7 @@ uses
 type
   TFPTool = (ltPicker, ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon,
     ltMagicWand, ltColorRange, ltMaskPaint, ltCrop, ltHand, ltZoom, ltEyedropper,
-    ltPaint, ltAirbrush, ltEraser, ltClone, ltSmudge, ltBlur, ltSharpen,
+    ltPaint, ltAirbrush, ltEraser, ltClone, ltHeal, ltSpotHeal, ltSmudge, ltBlur, ltSharpen,
     ltLighten, ltDarken, ltTint, ltColorReplace,
     ltFill, ltGradient, ltLine, ltRectShape, ltEllipseShape, ltPolygonShape, ltText);
 
@@ -101,6 +101,7 @@ type
     procedure UpdateTransform(const P: TPointF; Shift: TShiftState);
     procedure EndTransform(Commit: Boolean);
     procedure DrawTransformPreview(ACanvas: TCanvas);
+    procedure DrawCloneSource(ACanvas: TCanvas);
     function ZoomDragged: Boolean;
   public
     Options: TToolOptions;
@@ -155,6 +156,8 @@ begin
     ltAirbrush: K := tkAirbrush;
     ltEraser: K := tkEraser;
     ltClone: K := tkClone;
+    ltHeal: K := tkHeal;
+    ltSpotHeal: K := tkSpotHeal;
     ltSmudge: K := tkSmudge;
     ltBlur: K := tkBlurBrush;
     ltSharpen: K := tkSharpenBrush;
@@ -171,7 +174,8 @@ end;
 function KindToFPTool(K: TToolKind): TFPTool;
 const
   Map: array[TToolKind] of TFPTool = (ltPaint, ltAirbrush, ltEraser, ltClone,
-    ltSmudge, ltBlur, ltSharpen, ltLighten, ltDarken, ltTint, ltColorReplace);
+    ltSmudge, ltBlur, ltSharpen, ltLighten, ltDarken, ltTint, ltColorReplace,
+    ltHeal, ltSpotHeal);
 begin
   Result := Map[K];
 end;
@@ -181,7 +185,7 @@ const
   N: array[TFPTool] of string = ('Object Picker', 'Rectangle Mask', 'Ellipse Mask',
     'Freehand Mask', 'Polygon Mask', 'Magic Wand', 'Color Range Mask', 'Paint-on Mask',
     'Crop', 'Hand', 'Zoom', 'Eyedropper',
-    'Paint Brush', 'Airbrush', 'Eraser', 'Clone', 'Smudge', 'Blur Brush', 'Sharpen Brush',
+    'Paint Brush', 'Airbrush', 'Eraser', 'Clone', 'Healing Brush', 'Spot Healing Brush', 'Smudge', 'Blur Brush', 'Sharpen Brush',
     'Lighten', 'Darken', 'Tint', 'Color Replace',
     'Flood Fill', 'Gradient', 'Line', 'Rectangle', 'Ellipse', 'Polygon', 'Text');
 begin
@@ -206,7 +210,9 @@ begin
     ltPaint: Result := 'Paint Brush (B)';
     ltAirbrush: Result := 'Airbrush (A)';
     ltEraser: Result := 'Eraser (E)';
-    ltClone: Result := 'Clone (S) - Alt-click to set the source';
+    ltClone: Result := 'Clone (S) - Alt-click (or Ctrl-click) to set the source';
+    ltHeal: Result := 'Healing Brush (J) - Alt-click (or Ctrl-click) to set the source; blends texture into the surroundings';
+    ltSpotHeal: Result := 'Spot Healing Brush (J) - paint over a blemish, no source needed';
     ltSmudge: Result := 'Smudge';
     ltBlur: Result := 'Blur Brush';
     ltSharpen: Result := 'Sharpen Brush';
@@ -730,17 +736,19 @@ begin
   else
     if BrushKind(FTool, K) then
     begin
-      if (FTool = ltClone) and (ssAlt in Shift) then
+      (* Alt-click, or Ctrl-click where the window manager takes Alt-click *)
+      if (FTool in [ltClone, ltHeal]) and ((ssAlt in Shift) or (ssCtrl in Shift)) then
       begin
         FDown := False;
         FEngine.SetCloneSource(PX, PY);
-        Status(Format('Clone source set at %d, %d', [PX, PY]));
+        Status(Format('Source set at %d, %d', [PX, PY]));
+        FView.Repaint;
         Exit;
       end;
-      if (FTool = ltClone) and not FEngine.HasCloneSource then
+      if (FTool in [ltClone, ltHeal]) and not FEngine.HasCloneSource then
       begin
         FDown := False;
-        Status('Alt-click to set the clone source first');
+        Status('Alt-click (or Ctrl-click) to set the source first');
         Exit;
       end;
       if not CheckPaintable then
@@ -1055,6 +1063,50 @@ begin
     Result := True;
   end;
   if Result then Key := 0;
+end;
+
+(* ---------- clone / healing source cursor ---------- *)
+
+(* A brush-sized circle with a crosshair where the source tool samples:
+   at the source point right after Alt-click, at cursor + offset while
+   hovering (aligned mode) and during a stroke. Overlay only. *)
+procedure TToolController.DrawCloneSource(ACanvas: TCanvas);
+var
+  Pending: Boolean;
+  SX, SY, DX, DY: Integer;
+  P: TPointF;
+  C: TPointF;
+  R: Single;
+  E: TRectF;
+begin
+  if (FView = nil) or (FEngine = nil) or not (FTool in [ltClone, ltHeal]) then Exit;
+  if not FEngine.GetCloneState(Pending, SX, SY, DX, DY) then Exit;
+  if FStroking and FEngine.IsStroking then
+    P := PointF(FCur.X + DX, FCur.Y + DY)
+  else if Pending then
+    P := PointF(SX + 0.5, SY + 0.5)
+  else if FView.MouseInside then
+  begin
+    P := FView.ScreenToDoc(FView.MousePos);
+    P := PointF(P.X + DX, P.Y + DY);
+  end
+  else
+    Exit;
+  C := FView.DocToScreen(P.X, P.Y);
+  R := Max(3, Brushes[FTool].Size / 2 * FView.Zoom);
+  E := RectF(C.X - R, C.Y - R, C.X + R, C.Y + R);
+  ACanvas.Stroke.Kind := TBrushKind.Solid;
+  ACanvas.Stroke.Dash := TStrokeDash.Solid;
+  ACanvas.Stroke.Thickness := 1;
+  ACanvas.Stroke.Color := $E0000000;
+  ACanvas.DrawEllipse(E, 1);
+  ACanvas.DrawLine(PointF(C.X - 6, C.Y + 0.5), PointF(C.X + 7, C.Y + 0.5), 1);
+  ACanvas.DrawLine(PointF(C.X + 0.5, C.Y - 6), PointF(C.X + 0.5, C.Y + 7), 1);
+  E.Inflate(-1, -1);
+  ACanvas.Stroke.Color := $E0FFFFFF;
+  ACanvas.DrawEllipse(E, 1);
+  ACanvas.DrawLine(PointF(C.X - 6, C.Y - 0.5), PointF(C.X + 7, C.Y - 0.5), 1);
+  ACanvas.DrawLine(PointF(C.X - 0.5, C.Y - 6), PointF(C.X - 0.5, C.Y + 7), 1);
 end;
 
 (* ---------- zoom marquee ---------- *)
@@ -1376,6 +1428,7 @@ begin
     Exit;
   end;
 
+  DrawCloneSource(ACanvas);
   if not FDown then Exit;
   case FTool of
     ltPicker:
