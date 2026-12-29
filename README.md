@@ -207,11 +207,13 @@ Each `tests/Test*.dpr` builds the same way.
 - **16-bit**: `.8bf` plug-ins that only support 8 bits run at 8 bits (the
   status bar says so). Batch saves 16 bits only to PNG, TIFF, PSD and
   `.fxp`; other formats are saved at 8 bits, with a note in the results.
+  A 16-bit image with layer effects is composited on one thread, and
+  objects with effects are drawn over the whole canvas.
 - **Working space**: in Lab, the modes Photoshop doesn't offer there
   (Darken, Lighten, Dodge, Burn, Difference, Exclusion, Subtract, Divide,
-  Darker / Lighter Colour) and Dissolve mix in RGB. Lab blend modes are not
-  yet checked against Photoshop files. Lab and CMYK images composite more
-  slowly than RGB ones.
+  Darker / Lighter Colour) mix in RGB; in Lab and CMYK, Dissolve and
+  layer effects mix in RGB. Lab blend modes are not yet checked against
+  Photoshop files. Lab and CMYK images composite more slowly than RGB ones.
 - **PSD**:
   - Layer effects: bevel and emboss, satin, inner shadows and glows,
     contours, noise, Precise glows, spread and rotated, scaled patterns are
