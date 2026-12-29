@@ -1,0 +1,1326 @@
+unit ImgCore;
+
+(*
+  FMXPaint - core raster engine.
+  Pure Object Pascal: compiles with Free Pascal ({$MODE DELPHI}) and Delphi.
+  No UI dependencies. Every other engine unit builds on the types here.
+
+  Conventions
+  - TPixel is BGRA, 8 bits per channel, straight (non-premultiplied) alpha.
+    That memory layout matches FMX TAlphaColor on little-endian targets.
+  - A document is a stack of "objects" (layers). Objects[0] is the base
+    (background) object and is drawn first; higher indices are drawn on top.
+  - The document selection is a TMask (0 = not selected, 255 = fully
+    selected). An empty mask (HasSelection = False) means "whole image".
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+
+interface
+
+uses
+  SysUtils, Classes, Math, Contnrs;
+
+type
+  TPixel = packed record
+    B, G, R, A: Byte;
+  end;
+  PPixel = ^TPixel;
+  TPixelArray = array[0..(MaxInt div SizeOf(TPixel)) - 1] of TPixel;
+  PPixelArray = ^TPixelArray;
+  TPixelDynArray = array of TPixel;
+
+  TIntRect = record
+    Left, Top, Right, Bottom: Integer; (* Right/Bottom are exclusive *)
+  end;
+
+  TFPoint = record
+    X, Y: Single;
+  end;
+  TFPointArray = array of TFPoint;
+
+  TIntSeg = record
+    X1, Y1, X2, Y2: Integer;
+  end;
+  TIntSegArray = array of TIntSeg;
+
+  TBlendMode = (bmNormal, bmMultiply, bmScreen, bmOverlay, bmDarken,
+    bmLighten, bmDifference, bmAdd, bmSubtract, bmColorDodge, bmColorBurn);
+
+  { TRaster }
+
+  TRaster = class
+  private
+    FWidth, FHeight: Integer;
+    FData: TPixelDynArray;
+    function GetPixel(X, Y: Integer): TPixel;
+    procedure SetPixel(X, Y: Integer; const Value: TPixel);
+  public
+    constructor Create(AWidth, AHeight: Integer); overload;
+    constructor Create(AWidth, AHeight: Integer; const Fill: TPixel); overload;
+    procedure SetSize(AWidth, AHeight: Integer);
+    procedure Clear(const Fill: TPixel);
+    procedure Assign(Source: TRaster);
+    function Clone: TRaster;
+    function Scanline(Y: Integer): PPixelArray; inline;
+    function PixelPtr(X, Y: Integer): PPixel; inline;
+    function InBounds(X, Y: Integer): Boolean; inline;
+    function BoundsRect: TIntRect;
+    (* Copies a rectangle of Source to (DX,DY) in Self, clipped, no blending *)
+    procedure CopyRect(Source: TRaster; const SrcRect: TIntRect; DX, DY: Integer);
+    (* Alpha-composites Source onto Self at (DX,DY) *)
+    procedure Draw(Source: TRaster; DX, DY: Integer; Opacity: Byte = 255;
+      Mode: TBlendMode = bmNormal);
+    procedure Crop(const R: TIntRect);
+    procedure FlipHorizontal;
+    procedure FlipVertical;
+    procedure Rotate90CW;
+    procedure Rotate90CCW;
+    procedure Rotate180;
+    (* Bilinear resample to a new size *)
+    procedure Resample(NewWidth, NewHeight: Integer);
+    (* Enlarge/shrink canvas; old content placed at (OffX,OffY) *)
+    procedure ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer; const Fill: TPixel);
+    (* Bilinear sample with edge clamping, coordinates in pixels *)
+    function SampleBilinear(FX, FY: Single): TPixel;
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    property Pixels[X, Y: Integer]: TPixel read GetPixel write SetPixel; default;
+    property Data: TPixelDynArray read FData;
+  end;
+
+  { TMask }
+
+  TMask = class
+  private
+    FWidth, FHeight: Integer;
+    FData: TBytes;
+    function GetValue(X, Y: Integer): Byte;
+    procedure SetValue(X, Y: Integer; Value: Byte);
+  public
+    constructor Create(AWidth, AHeight: Integer);
+    procedure SetSize(AWidth, AHeight: Integer);
+    procedure Clear;                      (* everything 0 *)
+    procedure Fill(Value: Byte);
+    procedure Assign(Source: TMask);
+    function Clone: TMask;
+    procedure Invert;
+    function IsEmpty: Boolean;            (* all 0 *)
+    function Bounds: TIntRect;            (* bounding box of non-zero, empty rect if none *)
+    function RowPtr(Y: Integer): PByte; inline;
+    (* geometry, mirroring TRaster *)
+    procedure FlipHorizontal;
+    procedure FlipVertical;
+    procedure Rotate90CW;
+    procedure Rotate90CCW;
+    procedure Rotate180;
+    (* new size, old content placed at (OffX,OffY), rest 0 *)
+    procedure ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    property Values[X, Y: Integer]: Byte read GetValue write SetValue; default;
+  end;
+
+  { TImgObject - a layer in Picture-Publisher-style terms }
+
+  TImgObject = class
+  public
+    Name: string;
+    Raster: TRaster;
+    Left, Top: Integer;       (* position of Raster inside the document *)
+    Opacity: Byte;
+    Visible: Boolean;
+    Locked: Boolean;
+    BlendMode: TBlendMode;
+    constructor Create(const AName: string; AWidth, AHeight: Integer);
+    destructor Destroy; override;
+    function Clone: TImgObject;
+    function DocRect: TIntRect;
+  end;
+
+  { TImgDocument }
+
+  TImgDocument = class
+  private
+    FWidth, FHeight: Integer;
+    FObjects: TObjectList;
+    FActiveIndex: Integer;
+    FMask: TMask;
+    FOnChange: TNotifyEvent;
+    FUpdateCount: Integer;
+    function GetObject(Index: Integer): TImgObject;
+    function GetCount: Integer;
+    function GetActive: TImgObject;
+    procedure SetActiveIndex(Value: Integer);
+  public
+    FileName: string;
+    Modified: Boolean;
+    DPI: Integer;
+    constructor Create(AWidth, AHeight: Integer; const Background: TPixel);
+    destructor Destroy; override;
+    function Clone: TImgDocument;
+    procedure AssignFrom(Source: TImgDocument); (* deep copy, keeps OnChange *)
+    procedure Changed;
+    procedure BeginUpdate;
+    procedure EndUpdate;
+    (* Object management *)
+    function AddObject(const AName: string): TImgObject; overload;   (* transparent, doc size *)
+    function AddObject(Obj: TImgObject): TImgObject; overload;       (* takes ownership, inserts above active *)
+    procedure DeleteObject(Index: Integer);
+    procedure MoveObject(FromIndex, ToIndex: Integer);
+    function DuplicateObject(Index: Integer): TImgObject;
+    procedure MergeDown(Index: Integer);
+    procedure Flatten;
+    (* Selection helpers *)
+    function HasSelection: Boolean;
+    procedure SelectAll;
+    procedure SelectNone;
+    (* Raw mask value at a document coordinate. Callers check HasSelection
+       ONCE per operation; when it is False the whole image is selected. *)
+    function SelectionAt(X, Y: Integer): Byte; inline;
+    (* Rendering: composites all visible objects into Dest (resized to doc size).
+       If Checker is True, transparent areas show a grey checkerboard. *)
+    procedure Composite(Dest: TRaster; Checker: Boolean = False);
+    (* Whole-document geometry, applied to every object and the mask *)
+    procedure ResizeImage(NewWidth, NewHeight: Integer);
+    procedure ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
+    procedure CropTo(const R: TIntRect);
+    procedure RotateImage90CW;
+    procedure RotateImage90CCW;
+    procedure RotateImage180;
+    procedure FlipImageHorizontal;
+    procedure FlipImageVertical;
+    property Width: Integer read FWidth;
+    property Height: Integer read FHeight;
+    property Count: Integer read GetCount;
+    property Objects[Index: Integer]: TImgObject read GetObject; default;
+    property ActiveIndex: Integer read FActiveIndex write SetActiveIndex;
+    property Active: TImgObject read GetActive;
+    property Mask: TMask read FMask;
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
+  end;
+
+(* Helpers *)
+function MakePixel(R, G, B: Byte; A: Byte = 255): TPixel; inline;
+function FPoint(X, Y: Single): TFPoint; inline;
+function Clamp255(V: Integer): Byte; inline;
+function ClampF255(V: Single): Byte; inline;
+function IntRect(L, T, R, B: Integer): TIntRect; inline;
+function RectWidth(const R: TIntRect): Integer; inline;
+function RectHeight(const R: TIntRect): Integer; inline;
+function RectIsEmpty(const R: TIntRect): Boolean; inline;
+function IntersectIntRect(const A, B: TIntRect): TIntRect;
+function UnionIntRect(const A, B: TIntRect): TIntRect;
+function Luminance(const P: TPixel): Byte; inline;
+function LerpPixel(const A, B: TPixel; T: Byte): TPixel; inline;
+(* Blends Src over Dst with the given mode and extra 0..255 coverage *)
+procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);   (* H 0..360, S/L 0..1 *)
+procedure HSLToRGB(H, S, L: Single; out R, G, B: Byte);
+function BlendModeName(M: TBlendMode): string;
+
+const
+  clTransparentPx: TPixel = (B: 0; G: 0; R: 0; A: 0);
+  clWhitePx: TPixel = (B: 255; G: 255; R: 255; A: 255);
+  clBlackPx: TPixel = (B: 0; G: 0; R: 0; A: 255);
+
+implementation
+
+(* ---------- helpers ---------- *)
+
+function MakePixel(R, G, B: Byte; A: Byte): TPixel;
+begin
+  Result.R := R; Result.G := G; Result.B := B; Result.A := A;
+end;
+
+function FPoint(X, Y: Single): TFPoint;
+begin
+  Result.X := X; Result.Y := Y;
+end;
+
+function Clamp255(V: Integer): Byte;
+begin
+  if V < 0 then Result := 0
+  else if V > 255 then Result := 255
+  else Result := V;
+end;
+
+function ClampF255(V: Single): Byte;
+begin
+  if V <= 0 then Result := 0
+  else if V >= 255 then Result := 255
+  else Result := Round(V);
+end;
+
+function IntRect(L, T, R, B: Integer): TIntRect;
+begin
+  Result.Left := L; Result.Top := T; Result.Right := R; Result.Bottom := B;
+end;
+
+function RectWidth(const R: TIntRect): Integer;
+begin
+  Result := R.Right - R.Left;
+end;
+
+function RectHeight(const R: TIntRect): Integer;
+begin
+  Result := R.Bottom - R.Top;
+end;
+
+function RectIsEmpty(const R: TIntRect): Boolean;
+begin
+  Result := (R.Right <= R.Left) or (R.Bottom <= R.Top);
+end;
+
+function IntersectIntRect(const A, B: TIntRect): TIntRect;
+begin
+  Result.Left := Max(A.Left, B.Left);
+  Result.Top := Max(A.Top, B.Top);
+  Result.Right := Min(A.Right, B.Right);
+  Result.Bottom := Min(A.Bottom, B.Bottom);
+  if RectIsEmpty(Result) then Result := IntRect(0, 0, 0, 0);
+end;
+
+function UnionIntRect(const A, B: TIntRect): TIntRect;
+begin
+  if RectIsEmpty(A) then Exit(B);
+  if RectIsEmpty(B) then Exit(A);
+  Result.Left := Min(A.Left, B.Left);
+  Result.Top := Min(A.Top, B.Top);
+  Result.Right := Max(A.Right, B.Right);
+  Result.Bottom := Max(A.Bottom, B.Bottom);
+end;
+
+function Luminance(const P: TPixel): Byte;
+begin
+  Result := (P.R * 77 + P.G * 150 + P.B * 29) shr 8;
+end;
+
+function LerpPixel(const A, B: TPixel; T: Byte): TPixel;
+begin
+  Result.R := A.R + ((Integer(B.R) - A.R) * T) div 255;
+  Result.G := A.G + ((Integer(B.G) - A.G) * T) div 255;
+  Result.B := A.B + ((Integer(B.B) - A.B) * T) div 255;
+  Result.A := A.A + ((Integer(B.A) - A.A) * T) div 255;
+end;
+
+function BlendChannel(D, S: Integer; Mode: TBlendMode): Integer; inline;
+begin
+  case Mode of
+    bmMultiply: Result := (D * S) div 255;
+    bmScreen: Result := 255 - ((255 - D) * (255 - S)) div 255;
+    bmOverlay:
+      if D < 128 then Result := (2 * D * S) div 255
+      else Result := 255 - (2 * (255 - D) * (255 - S)) div 255;
+    bmDarken: Result := Min(D, S);
+    bmLighten: Result := Max(D, S);
+    bmDifference: Result := Abs(D - S);
+    bmAdd: Result := Min(255, D + S);
+    bmSubtract: Result := Max(0, D - S);
+    bmColorDodge:
+      if S >= 255 then Result := 255 else Result := Min(255, (D * 255) div (255 - S));
+    bmColorBurn:
+      if S <= 0 then Result := 0 else Result := Max(0, 255 - ((255 - D) * 255) div S);
+  else
+    Result := S;
+  end;
+end;
+
+procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+var
+  SA, DA, OA: Integer;
+  SR, SG, SB: Integer;
+begin
+  SA := (Src.A * Coverage + 127) div 255;
+  if SA = 0 then Exit;
+  DA := Dst.A;
+  if Mode = bmNormal then
+  begin
+    SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else
+  begin
+    (* the blended colour is only used where there is a destination *)
+    SR := Src.R + ((BlendChannel(Dst.R, Src.R, Mode) - Src.R) * DA) div 255;
+    SG := Src.G + ((BlendChannel(Dst.G, Src.G, Mode) - Src.G) * DA) div 255;
+    SB := Src.B + ((BlendChannel(Dst.B, Src.B, Mode) - Src.B) * DA) div 255;
+  end;
+  if DA = 255 then
+  begin
+    Dst.R := Dst.R + ((SR - Dst.R) * SA) div 255;
+    Dst.G := Dst.G + ((SG - Dst.G) * SA) div 255;
+    Dst.B := Dst.B + ((SB - Dst.B) * SA) div 255;
+    Exit;
+  end;
+  OA := SA + (DA * (255 - SA)) div 255;
+  if OA = 0 then
+  begin
+    Dst := clTransparentPx;
+    Exit;
+  end;
+  Dst.R := Clamp255((SR * SA + (Dst.R * DA * (255 - SA)) div 255) div OA);
+  Dst.G := Clamp255((SG * SA + (Dst.G * DA * (255 - SA)) div 255) div OA);
+  Dst.B := Clamp255((SB * SA + (Dst.B * DA * (255 - SA)) div 255) div OA);
+  Dst.A := OA;
+end;
+
+procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);
+var
+  RF, GF, BF, MaxC, MinC, D: Single;
+begin
+  RF := R / 255; GF := G / 255; BF := B / 255;
+  MaxC := Max(RF, Max(GF, BF));
+  MinC := Min(RF, Min(GF, BF));
+  L := (MaxC + MinC) / 2;
+  if MaxC = MinC then
+  begin
+    H := 0; S := 0;
+    Exit;
+  end;
+  D := MaxC - MinC;
+  if L > 0.5 then S := D / (2 - MaxC - MinC) else S := D / (MaxC + MinC);
+  if MaxC = RF then
+  begin
+    H := (GF - BF) / D;
+    if GF < BF then H := H + 6;
+  end
+  else if MaxC = GF then H := (BF - RF) / D + 2
+  else H := (RF - GF) / D + 4;
+  H := H * 60;
+end;
+
+function HueToRGB(P, Q, T: Single): Single;
+begin
+  if T < 0 then T := T + 1;
+  if T > 1 then T := T - 1;
+  if T < 1 / 6 then Exit(P + (Q - P) * 6 * T);
+  if T < 1 / 2 then Exit(Q);
+  if T < 2 / 3 then Exit(P + (Q - P) * (2 / 3 - T) * 6);
+  Result := P;
+end;
+
+procedure HSLToRGB(H, S, L: Single; out R, G, B: Byte);
+var
+  P, Q, HN: Single;
+begin
+  if S <= 0 then
+  begin
+    R := ClampF255(L * 255); G := R; B := R;
+    Exit;
+  end;
+  HN := H / 360;
+  HN := HN - Floor(HN);
+  if L < 0.5 then Q := L * (1 + S) else Q := L + S - L * S;
+  P := 2 * L - Q;
+  R := ClampF255(HueToRGB(P, Q, HN + 1 / 3) * 255);
+  G := ClampF255(HueToRGB(P, Q, HN) * 255);
+  B := ClampF255(HueToRGB(P, Q, HN - 1 / 3) * 255);
+end;
+
+function BlendModeName(M: TBlendMode): string;
+const
+  Names: array[TBlendMode] of string = ('Normal', 'Multiply', 'Screen',
+    'Overlay', 'Darken', 'Lighten', 'Difference', 'Add', 'Subtract',
+    'Color Dodge', 'Color Burn');
+begin
+  Result := Names[M];
+end;
+
+(* ---------- TRaster ---------- *)
+
+constructor TRaster.Create(AWidth, AHeight: Integer);
+begin
+  inherited Create;
+  SetSize(AWidth, AHeight);
+end;
+
+constructor TRaster.Create(AWidth, AHeight: Integer; const Fill: TPixel);
+begin
+  Create(AWidth, AHeight);
+  Clear(Fill);
+end;
+
+procedure TRaster.SetSize(AWidth, AHeight: Integer);
+begin
+  if AWidth < 0 then AWidth := 0;
+  if AHeight < 0 then AHeight := 0;
+  FWidth := AWidth;
+  FHeight := AHeight;
+  FData := nil;
+  SetLength(FData, FWidth * FHeight); (* zero-filled = transparent *)
+end;
+
+procedure TRaster.Clear(const Fill: TPixel);
+var
+  I: Integer;
+begin
+  for I := 0 to High(FData) do FData[I] := Fill;
+end;
+
+procedure TRaster.Assign(Source: TRaster);
+begin
+  FWidth := Source.FWidth;
+  FHeight := Source.FHeight;
+  FData := Copy(Source.FData);
+end;
+
+function TRaster.Clone: TRaster;
+begin
+  Result := TRaster.Create(0, 0);
+  Result.Assign(Self);
+end;
+
+function TRaster.Scanline(Y: Integer): PPixelArray;
+begin
+  if FData = nil then Exit(nil);
+  Result := @FData[Y * FWidth];
+end;
+
+function TRaster.PixelPtr(X, Y: Integer): PPixel;
+begin
+  if FData = nil then Exit(nil);
+  Result := @FData[Y * FWidth + X];
+end;
+
+function TRaster.InBounds(X, Y: Integer): Boolean;
+begin
+  Result := (X >= 0) and (Y >= 0) and (X < FWidth) and (Y < FHeight);
+end;
+
+function TRaster.BoundsRect: TIntRect;
+begin
+  Result := IntRect(0, 0, FWidth, FHeight);
+end;
+
+function TRaster.GetPixel(X, Y: Integer): TPixel;
+begin
+  if InBounds(X, Y) then Result := FData[Y * FWidth + X]
+  else Result := clTransparentPx;
+end;
+
+procedure TRaster.SetPixel(X, Y: Integer; const Value: TPixel);
+begin
+  if InBounds(X, Y) then FData[Y * FWidth + X] := Value;
+end;
+
+procedure TRaster.CopyRect(Source: TRaster; const SrcRect: TIntRect; DX, DY: Integer);
+var
+  R: TIntRect;
+  Y, W: Integer;
+begin
+  R := IntersectIntRect(SrcRect, Source.BoundsRect);
+  Inc(DX, R.Left - SrcRect.Left);
+  Inc(DY, R.Top - SrcRect.Top);
+  (* clip against destination *)
+  if DX < 0 then begin Dec(R.Left, DX); DX := 0; end;
+  if DY < 0 then begin Dec(R.Top, DY); DY := 0; end;
+  if DX + RectWidth(R) > FWidth then R.Right := R.Left + FWidth - DX;
+  if DY + RectHeight(R) > FHeight then R.Bottom := R.Top + FHeight - DY;
+  if RectIsEmpty(R) then Exit;
+  W := RectWidth(R);
+  for Y := 0 to RectHeight(R) - 1 do
+    Move(Source.FData[(R.Top + Y) * Source.FWidth + R.Left],
+      FData[(DY + Y) * FWidth + DX], W * SizeOf(TPixel));
+end;
+
+procedure TRaster.Draw(Source: TRaster; DX, DY: Integer; Opacity: Byte; Mode: TBlendMode);
+var
+  X, Y, X0, Y0, X1, Y1: Integer;
+  S, D: PPixel;
+begin
+  if Opacity = 0 then Exit;
+  X0 := Max(0, DX); Y0 := Max(0, DY);
+  X1 := Min(FWidth, DX + Source.FWidth);
+  Y1 := Min(FHeight, DY + Source.FHeight);
+  if (X1 <= X0) or (Y1 <= Y0) then Exit;
+  for Y := Y0 to Y1 - 1 do
+  begin
+    S := @Source.FData[(Y - DY) * Source.FWidth + (X0 - DX)];
+    D := @FData[Y * FWidth + X0];
+    for X := X0 to X1 - 1 do
+    begin
+      if S^.A <> 0 then BlendPixel(D^, S^, Mode, Opacity);
+      Inc(S); Inc(D);
+    end;
+  end;
+end;
+
+procedure TRaster.Crop(const R: TIntRect);
+var
+  Tmp: TRaster;
+begin
+  if RectIsEmpty(R) then Exit;
+  Tmp := TRaster.Create(RectWidth(R), RectHeight(R));
+  try
+    Tmp.CopyRect(Self, R, 0, 0);
+    Assign(Tmp);
+  finally
+    Tmp.Free;
+  end;
+end;
+
+procedure TRaster.FlipHorizontal;
+var
+  X, Y: Integer;
+  Row: PPixelArray;
+  T: TPixel;
+begin
+  for Y := 0 to FHeight - 1 do
+  begin
+    Row := Scanline(Y);
+    for X := 0 to FWidth div 2 - 1 do
+    begin
+      T := Row^[X];
+      Row^[X] := Row^[FWidth - 1 - X];
+      Row^[FWidth - 1 - X] := T;
+    end;
+  end;
+end;
+
+procedure TRaster.FlipVertical;
+var
+  Y, RowBytes: Integer;
+  Tmp: TPixelDynArray;
+begin
+  RowBytes := FWidth * SizeOf(TPixel);
+  if RowBytes = 0 then Exit;
+  SetLength(Tmp, FWidth);
+  for Y := 0 to FHeight div 2 - 1 do
+  begin
+    Move(FData[Y * FWidth], Tmp[0], RowBytes);
+    Move(FData[(FHeight - 1 - Y) * FWidth], FData[Y * FWidth], RowBytes);
+    Move(Tmp[0], FData[(FHeight - 1 - Y) * FWidth], RowBytes);
+  end;
+end;
+
+procedure TRaster.Rotate90CW;
+var
+  NewData: TPixelDynArray;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[X * NW + (NW - 1 - Y)] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TRaster.Rotate90CCW;
+var
+  NewData: TPixelDynArray;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[(NH - 1 - X) * NW + Y] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TRaster.Rotate180;
+var
+  I, N: Integer;
+  T: TPixel;
+begin
+  N := Length(FData);
+  for I := 0 to N div 2 - 1 do
+  begin
+    T := FData[I];
+    FData[I] := FData[N - 1 - I];
+    FData[N - 1 - I] := T;
+  end;
+end;
+
+function TRaster.SampleBilinear(FX, FY: Single): TPixel;
+var
+  X0, Y0, X1, Y1: Integer;
+  TX, TY: Single;
+  P00, P10, P01, P11: TPixel;
+
+  function Mix(A, B, C, D: Byte): Byte;
+  begin
+    Result := ClampF255((A * (1 - TX) + B * TX) * (1 - TY) + (C * (1 - TX) + D * TX) * TY);
+  end;
+
+begin
+  if (FWidth = 0) or (FHeight = 0) then Exit(clTransparentPx);
+  if FX < 0 then FX := 0;
+  if FY < 0 then FY := 0;
+  if FX > FWidth - 1 then FX := FWidth - 1;
+  if FY > FHeight - 1 then FY := FHeight - 1;
+  X0 := Trunc(FX); Y0 := Trunc(FY);
+  X1 := Min(X0 + 1, FWidth - 1); Y1 := Min(Y0 + 1, FHeight - 1);
+  TX := FX - X0; TY := FY - Y0;
+  P00 := FData[Y0 * FWidth + X0]; P10 := FData[Y0 * FWidth + X1];
+  P01 := FData[Y1 * FWidth + X0]; P11 := FData[Y1 * FWidth + X1];
+  Result.R := Mix(P00.R, P10.R, P01.R, P11.R);
+  Result.G := Mix(P00.G, P10.G, P01.G, P11.G);
+  Result.B := Mix(P00.B, P10.B, P01.B, P11.B);
+  Result.A := Mix(P00.A, P10.A, P01.A, P11.A);
+end;
+
+procedure TRaster.Resample(NewWidth, NewHeight: Integer);
+var
+  Tmp: TRaster;
+  X, Y: Integer;
+  SX, SY: Single;
+begin
+  if (NewWidth < 1) or (NewHeight < 1) then Exit;
+  if (NewWidth = FWidth) and (NewHeight = FHeight) then Exit;
+  Tmp := TRaster.Create(NewWidth, NewHeight);
+  try
+    SX := FWidth / NewWidth;
+    SY := FHeight / NewHeight;
+    for Y := 0 to NewHeight - 1 do
+      for X := 0 to NewWidth - 1 do
+        Tmp.FData[Y * NewWidth + X] := SampleBilinear((X + 0.5) * SX - 0.5, (Y + 0.5) * SY - 0.5);
+    Assign(Tmp);
+  finally
+    Tmp.Free;
+  end;
+end;
+
+procedure TRaster.ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer; const Fill: TPixel);
+var
+  Tmp: TRaster;
+begin
+  Tmp := TRaster.Create(NewWidth, NewHeight, Fill);
+  try
+    Tmp.CopyRect(Self, BoundsRect, OffX, OffY);
+    Assign(Tmp);
+  finally
+    Tmp.Free;
+  end;
+end;
+
+(* ---------- TMask ---------- *)
+
+constructor TMask.Create(AWidth, AHeight: Integer);
+begin
+  inherited Create;
+  SetSize(AWidth, AHeight);
+end;
+
+procedure TMask.SetSize(AWidth, AHeight: Integer);
+begin
+  FWidth := Max(0, AWidth);
+  FHeight := Max(0, AHeight);
+  FData := nil;
+  SetLength(FData, FWidth * FHeight);
+end;
+
+procedure TMask.Clear;
+begin
+  Fill(0);
+end;
+
+procedure TMask.Fill(Value: Byte);
+begin
+  if Length(FData) > 0 then FillChar(FData[0], Length(FData), Value);
+end;
+
+procedure TMask.Assign(Source: TMask);
+begin
+  FWidth := Source.FWidth;
+  FHeight := Source.FHeight;
+  FData := Copy(Source.FData);
+end;
+
+function TMask.Clone: TMask;
+begin
+  Result := TMask.Create(0, 0);
+  Result.Assign(Self);
+end;
+
+procedure TMask.Invert;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FData) do FData[I] := 255 - FData[I];
+end;
+
+function TMask.IsEmpty: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FData) do
+    if FData[I] <> 0 then Exit(False);
+  Result := True;
+end;
+
+function TMask.Bounds: TIntRect;
+var
+  X, Y: Integer;
+  P: PByte;
+begin
+  Result := IntRect(MaxInt, MaxInt, -1, -1);
+  for Y := 0 to FHeight - 1 do
+  begin
+    P := RowPtr(Y);
+    for X := 0 to FWidth - 1 do
+    begin
+      if P^ <> 0 then
+      begin
+        if X < Result.Left then Result.Left := X;
+        if X >= Result.Right then Result.Right := X + 1;
+        if Y < Result.Top then Result.Top := Y;
+        if Y >= Result.Bottom then Result.Bottom := Y + 1;
+      end;
+      Inc(P);
+    end;
+  end;
+  if Result.Right < 0 then Result := IntRect(0, 0, 0, 0);
+end;
+
+function TMask.RowPtr(Y: Integer): PByte;
+begin
+  if FData = nil then Exit(nil);
+  Result := @FData[Y * FWidth];
+end;
+
+procedure TMask.FlipHorizontal;
+var
+  X, Y, Row: Integer;
+  T: Byte;
+begin
+  for Y := 0 to FHeight - 1 do
+  begin
+    Row := Y * FWidth;
+    for X := 0 to FWidth div 2 - 1 do
+    begin
+      T := FData[Row + X];
+      FData[Row + X] := FData[Row + FWidth - 1 - X];
+      FData[Row + FWidth - 1 - X] := T;
+    end;
+  end;
+end;
+
+procedure TMask.FlipVertical;
+var
+  Y: Integer;
+  Tmp: TBytes;
+begin
+  if FWidth = 0 then Exit;
+  SetLength(Tmp, FWidth);
+  for Y := 0 to FHeight div 2 - 1 do
+  begin
+    Move(FData[Y * FWidth], Tmp[0], FWidth);
+    Move(FData[(FHeight - 1 - Y) * FWidth], FData[Y * FWidth], FWidth);
+    Move(Tmp[0], FData[(FHeight - 1 - Y) * FWidth], FWidth);
+  end;
+end;
+
+procedure TMask.Rotate90CW;
+var
+  NewData: TBytes;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[X * NW + (NW - 1 - Y)] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TMask.Rotate90CCW;
+var
+  NewData: TBytes;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[(NH - 1 - X) * NW + Y] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TMask.Rotate180;
+var
+  I, N: Integer;
+  T: Byte;
+begin
+  N := Length(FData);
+  for I := 0 to N div 2 - 1 do
+  begin
+    T := FData[I];
+    FData[I] := FData[N - 1 - I];
+    FData[N - 1 - I] := T;
+  end;
+end;
+
+procedure TMask.ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
+var
+  Old: TMask;
+  Y, X0, X1: Integer;
+begin
+  Old := Clone;
+  try
+    SetSize(NewWidth, NewHeight);
+    X0 := Max(0, OffX);
+    X1 := Min(FWidth, OffX + Old.FWidth);
+    if X1 <= X0 then Exit;
+    for Y := Max(0, OffY) to Min(FHeight, OffY + Old.FHeight) - 1 do
+      Move(Old.FData[(Y - OffY) * Old.FWidth + (X0 - OffX)], FData[Y * FWidth + X0], X1 - X0);
+  finally
+    Old.Free;
+  end;
+end;
+
+function TMask.GetValue(X, Y: Integer): Byte;
+begin
+  if (X >= 0) and (Y >= 0) and (X < FWidth) and (Y < FHeight) then
+    Result := FData[Y * FWidth + X]
+  else
+    Result := 0;
+end;
+
+procedure TMask.SetValue(X, Y: Integer; Value: Byte);
+begin
+  if (X >= 0) and (Y >= 0) and (X < FWidth) and (Y < FHeight) then
+    FData[Y * FWidth + X] := Value;
+end;
+
+(* ---------- TImgObject ---------- *)
+
+constructor TImgObject.Create(const AName: string; AWidth, AHeight: Integer);
+begin
+  inherited Create;
+  Name := AName;
+  Raster := TRaster.Create(AWidth, AHeight);
+  Opacity := 255;
+  Visible := True;
+  BlendMode := bmNormal;
+end;
+
+destructor TImgObject.Destroy;
+begin
+  Raster.Free;
+  inherited;
+end;
+
+function TImgObject.Clone: TImgObject;
+begin
+  Result := TImgObject.Create(Name, 0, 0);
+  Result.Raster.Assign(Raster);
+  Result.Left := Left;
+  Result.Top := Top;
+  Result.Opacity := Opacity;
+  Result.Visible := Visible;
+  Result.Locked := Locked;
+  Result.BlendMode := BlendMode;
+end;
+
+function TImgObject.DocRect: TIntRect;
+begin
+  Result := IntRect(Left, Top, Left + Raster.Width, Top + Raster.Height);
+end;
+
+(* ---------- TImgDocument ---------- *)
+
+constructor TImgDocument.Create(AWidth, AHeight: Integer; const Background: TPixel);
+var
+  Base: TImgObject;
+begin
+  inherited Create;
+  FWidth := Max(1, AWidth);
+  FHeight := Max(1, AHeight);
+  FObjects := TObjectList.Create(True);
+  FMask := TMask.Create(FWidth, FHeight);
+  DPI := 96;
+  Base := TImgObject.Create('Background', FWidth, FHeight);
+  Base.Raster.Clear(Background);
+  FObjects.Add(Base);
+  FActiveIndex := 0;
+end;
+
+destructor TImgDocument.Destroy;
+begin
+  FObjects.Free;
+  FMask.Free;
+  inherited;
+end;
+
+procedure TImgDocument.AssignFrom(Source: TImgDocument);
+var
+  I: Integer;
+begin
+  if Source = Self then Exit;
+  FWidth := Source.FWidth;
+  FHeight := Source.FHeight;
+  FObjects.Clear;
+  for I := 0 to Source.Count - 1 do
+    FObjects.Add(Source[I].Clone);
+  FActiveIndex := Source.FActiveIndex;
+  FMask.Assign(Source.FMask);
+  FileName := Source.FileName;
+  Modified := Source.Modified;
+  DPI := Source.DPI;
+end;
+
+function TImgDocument.Clone: TImgDocument;
+begin
+  Result := TImgDocument.Create(1, 1, clTransparentPx);
+  Result.AssignFrom(Self);
+end;
+
+procedure TImgDocument.Changed;
+begin
+  Modified := True;
+  if (FUpdateCount = 0) and Assigned(FOnChange) then FOnChange(Self);
+end;
+
+procedure TImgDocument.BeginUpdate;
+begin
+  Inc(FUpdateCount);
+end;
+
+procedure TImgDocument.EndUpdate;
+begin
+  Dec(FUpdateCount);
+  if FUpdateCount = 0 then Changed;
+end;
+
+function TImgDocument.GetObject(Index: Integer): TImgObject;
+begin
+  Result := TImgObject(FObjects[Index]);
+end;
+
+function TImgDocument.GetCount: Integer;
+begin
+  Result := FObjects.Count;
+end;
+
+function TImgDocument.GetActive: TImgObject;
+begin
+  if (FActiveIndex >= 0) and (FActiveIndex < FObjects.Count) then
+    Result := GetObject(FActiveIndex)
+  else
+    Result := nil;
+end;
+
+procedure TImgDocument.SetActiveIndex(Value: Integer);
+begin
+  if Value < 0 then Value := 0;
+  if Value >= FObjects.Count then Value := FObjects.Count - 1;
+  FActiveIndex := Value;
+end;
+
+function TImgDocument.AddObject(const AName: string): TImgObject;
+begin
+  Result := AddObject(TImgObject.Create(AName, FWidth, FHeight));
+end;
+
+function TImgDocument.AddObject(Obj: TImgObject): TImgObject;
+begin
+  FActiveIndex := FActiveIndex + 1;
+  if FActiveIndex > FObjects.Count then FActiveIndex := FObjects.Count;
+  FObjects.Insert(FActiveIndex, Obj);
+  Result := Obj;
+  Changed;
+end;
+
+procedure TImgDocument.DeleteObject(Index: Integer);
+begin
+  if (FObjects.Count <= 1) or (Index < 0) or (Index >= FObjects.Count) then Exit;
+  FObjects.Delete(Index);
+  if FActiveIndex >= FObjects.Count then FActiveIndex := FObjects.Count - 1;
+  Changed;
+end;
+
+procedure TImgDocument.MoveObject(FromIndex, ToIndex: Integer);
+begin
+  if (FromIndex < 0) or (FromIndex >= FObjects.Count) then Exit;
+  if ToIndex < 0 then ToIndex := 0;
+  if ToIndex >= FObjects.Count then ToIndex := FObjects.Count - 1;
+  if FromIndex = ToIndex then Exit;
+  FObjects.Move(FromIndex, ToIndex);
+  if FActiveIndex = FromIndex then FActiveIndex := ToIndex;
+  Changed;
+end;
+
+function TImgDocument.DuplicateObject(Index: Integer): TImgObject;
+begin
+  Result := GetObject(Index).Clone;
+  Result.Name := Result.Name + ' copy';
+  FActiveIndex := Index;
+  AddObject(Result);
+end;
+
+procedure TImgDocument.MergeDown(Index: Integer);
+var
+  Upper, Lower: TImgObject;
+  R: TIntRect;
+  Merged: TRaster;
+begin
+  if (Index <= 0) or (Index >= FObjects.Count) then Exit;
+  Upper := GetObject(Index);
+  Lower := GetObject(Index - 1);
+  R := UnionIntRect(Upper.DocRect, Lower.DocRect);
+  Merged := TRaster.Create(RectWidth(R), RectHeight(R));
+  try
+    if Lower.Visible then
+      Merged.Draw(Lower.Raster, Lower.Left - R.Left, Lower.Top - R.Top, Lower.Opacity, bmNormal);
+    if Upper.Visible then
+      Merged.Draw(Upper.Raster, Upper.Left - R.Left, Upper.Top - R.Top, Upper.Opacity, Upper.BlendMode);
+    Lower.Raster.Assign(Merged);
+  finally
+    Merged.Free;
+  end;
+  Lower.Left := R.Left;
+  Lower.Top := R.Top;
+  Lower.Opacity := 255;
+  Lower.Visible := True;
+  Lower.BlendMode := bmNormal;
+  FObjects.Delete(Index);
+  FActiveIndex := Index - 1;
+  Changed;
+end;
+
+procedure TImgDocument.Flatten;
+var
+  Flat: TRaster;
+  Base: TImgObject;
+begin
+  Flat := TRaster.Create(FWidth, FHeight);
+  try
+    Composite(Flat, False);
+    FObjects.Clear;
+    Base := TImgObject.Create('Background', 0, 0);
+    Base.Raster.Assign(Flat);
+    FObjects.Add(Base);
+    FActiveIndex := 0;
+  finally
+    Flat.Free;
+  end;
+  Changed;
+end;
+
+function TImgDocument.HasSelection: Boolean;
+begin
+  Result := not FMask.IsEmpty;
+end;
+
+procedure TImgDocument.SelectAll;
+begin
+  FMask.Fill(255);
+  Changed;
+end;
+
+procedure TImgDocument.SelectNone;
+begin
+  FMask.Clear;
+  Changed;
+end;
+
+function TImgDocument.SelectionAt(X, Y: Integer): Byte;
+begin
+  Result := FMask[X, Y];
+end;
+
+procedure TImgDocument.Composite(Dest: TRaster; Checker: Boolean);
+var
+  I, X, Y: Integer;
+  Obj: TImgObject;
+  P: PPixel;
+  C: Byte;
+begin
+  Dest.SetSize(FWidth, FHeight);
+  if Checker then
+  begin
+    for Y := 0 to FHeight - 1 do
+    begin
+      P := Dest.PixelPtr(0, Y);
+      for X := 0 to FWidth - 1 do
+      begin
+        if ((X shr 3) xor (Y shr 3)) and 1 = 0 then C := 255 else C := 204;
+        P^ := MakePixel(C, C, C);
+        Inc(P);
+      end;
+    end;
+  end;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    if Obj.Visible then
+      Dest.Draw(Obj.Raster, Obj.Left, Obj.Top, Obj.Opacity, Obj.BlendMode);
+  end;
+end;
+
+procedure TImgDocument.ResizeImage(NewWidth, NewHeight: Integer);
+var
+  I: Integer;
+  Obj: TImgObject;
+  SX, SY: Double;
+  NewMask: TMask;
+  X, Y: Integer;
+begin
+  if (NewWidth < 1) or (NewHeight < 1) then Exit;
+  SX := NewWidth / FWidth;
+  SY := NewHeight / FHeight;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    Obj.Raster.Resample(Max(1, Round(Obj.Raster.Width * SX)), Max(1, Round(Obj.Raster.Height * SY)));
+    Obj.Left := Round(Obj.Left * SX);
+    Obj.Top := Round(Obj.Top * SY);
+  end;
+  NewMask := TMask.Create(NewWidth, NewHeight);
+  try
+    if not FMask.IsEmpty then
+      for Y := 0 to NewHeight - 1 do
+        for X := 0 to NewWidth - 1 do
+          NewMask[X, Y] := FMask[Trunc(X / SX), Trunc(Y / SY)];
+    FMask.Assign(NewMask);
+  finally
+    NewMask.Free;
+  end;
+  FWidth := NewWidth;
+  FHeight := NewHeight;
+  Changed;
+end;
+
+procedure TImgDocument.ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  if (NewWidth < 1) or (NewHeight < 1) then Exit;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    if I = 0 then
+    begin
+      (* the background object grows with the canvas, filled with white *)
+      Obj.Raster.ResizeCanvas(NewWidth, NewHeight, Obj.Left + OffX, Obj.Top + OffY, clWhitePx);
+      Obj.Left := 0;
+      Obj.Top := 0;
+    end
+    else
+    begin
+      Inc(Obj.Left, OffX);
+      Inc(Obj.Top, OffY);
+    end;
+  end;
+  FMask.ResizeCanvas(NewWidth, NewHeight, OffX, OffY);
+  FWidth := NewWidth;
+  FHeight := NewHeight;
+  Changed;
+end;
+
+procedure TImgDocument.CropTo(const R: TIntRect);
+var
+  CR: TIntRect;
+  I: Integer;
+  Obj: TImgObject;
+begin
+  CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
+  if RectIsEmpty(CR) then Exit;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    Dec(Obj.Left, CR.Left);
+    Dec(Obj.Top, CR.Top);
+    if I = 0 then
+    begin
+      Obj.Raster.ResizeCanvas(RectWidth(CR), RectHeight(CR), Obj.Left, Obj.Top, clTransparentPx);
+      Obj.Left := 0;
+      Obj.Top := 0;
+    end;
+  end;
+  FMask.ResizeCanvas(RectWidth(CR), RectHeight(CR), -CR.Left, -CR.Top);
+  FWidth := RectWidth(CR);
+  FHeight := RectHeight(CR);
+  Changed;
+end;
+
+procedure TImgDocument.RotateImage90CW;
+var
+  I, OldL: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    OldL := Obj.Left;
+    Obj.Left := FHeight - (Obj.Top + Obj.Raster.Height);
+    Obj.Top := OldL;
+    Obj.Raster.Rotate90CW;
+  end;
+  FMask.Rotate90CW;
+  I := FWidth; FWidth := FHeight; FHeight := I;
+  Changed;
+end;
+
+procedure TImgDocument.RotateImage90CCW;
+var
+  I, OldT: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    OldT := Obj.Top;
+    Obj.Top := FWidth - (Obj.Left + Obj.Raster.Width);
+    Obj.Left := OldT;
+    Obj.Raster.Rotate90CCW;
+  end;
+  FMask.Rotate90CCW;
+  I := FWidth; FWidth := FHeight; FHeight := I;
+  Changed;
+end;
+
+procedure TImgDocument.RotateImage180;
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    Obj.Left := FWidth - (Obj.Left + Obj.Raster.Width);
+    Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
+    Obj.Raster.Rotate180;
+  end;
+  FMask.Rotate180;
+  Changed;
+end;
+
+procedure TImgDocument.FlipImageHorizontal;
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    Obj.Left := FWidth - (Obj.Left + Obj.Raster.Width);
+    Obj.Raster.FlipHorizontal;
+  end;
+  FMask.FlipHorizontal;
+  Changed;
+end;
+
+procedure TImgDocument.FlipImageVertical;
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
+    Obj.Raster.FlipVertical;
+  end;
+  FMask.FlipVertical;
+  Changed;
+end;
+
+end.

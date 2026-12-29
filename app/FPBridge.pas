@@ -1,0 +1,517 @@
+unit FPBridge;
+
+(*
+  FMXPaint - bridge between the pure engine (ImgCore) and FMX.
+  - TRaster (straight-alpha BGRA) <-> FMX TBitmap (premultiplied in memory)
+  - Loading / saving through FMX codecs (PNG, JPEG, TIFF ...) and dispatch
+    to ImgFile for the native and classic formats.
+  - Text rendering into a raster via the FMX canvas.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
+  FMX.Types, FMX.Graphics, FMX.Surfaces,
+  ImgCore, ImgFile;
+
+type
+  TTextParams = record
+    Text: string;
+    FontFamily: string;
+    FontSize: Single;
+    Bold, Italic: Boolean;
+    Color: TPixel;
+  end;
+
+function PixelToAlphaColor(const P: TPixel): TAlphaColor; inline;
+function AlphaColorToPx(C: TAlphaColor): TPixel; inline;
+
+(* Resizes Bmp to the raster size and copies all pixels (premultiplying). *)
+procedure RasterToBitmap(Src: TRaster; Bmp: TBitmap);
+(* Copies only R of Src into Bmp; Bmp must already have the raster's size. *)
+procedure RasterRectToBitmap(Src: TRaster; Bmp: TBitmap; const R: TIntRect);
+(* Reads a bitmap into a new straight-alpha raster. *)
+function BitmapToRaster(Bmp: TBitmap): TRaster;
+(* Composites Src over a checkerboard and puts it into Bmp (display use). *)
+procedure RasterToBitmapChecker(Src: TRaster; Bmp: TBitmap);
+(* Downscaled preview on a checkerboard, fits MaxW x MaxH, never upscales. *)
+function MakeThumbnail(Src: TRaster; MaxW, MaxH: Integer): TRaster;
+(* Nearest/box downscale of a raster (keeps alpha) to fit MaxSide. *)
+function DownscaleRaster(Src: TRaster; MaxSide: Integer): TRaster;
+
+function IsFmxImageExt(const Ext: string): Boolean;
+function OpenFilter: string;
+function SaveFilter: string;
+(* '.png' etc. for the 1-based filter index of a dialog filter string *)
+function ExtFromFilter(const Filter: string; Index: Integer): string;
+function LoadDocument(const FileName: string): TImgDocument;
+procedure SaveDocument(Doc: TImgDocument; const FileName: string; Quality: Integer = 90);
+(* Encodes a raster with an FMX codec (ext like '.png' or '.jpg'). *)
+function EncodeRasterToStream(R: TRaster; Stream: TStream; const Ext: string;
+  Quality: Integer): Boolean;
+function SaveRasterFmx(R: TRaster; const FileName: string; Quality: Integer): Boolean;
+function DecodeRasterFromStream(Stream: TStream): TRaster;
+(* Flattens Src over a solid colour (for formats without alpha). *)
+function FlattenOver(Src: TRaster; const Bg: TPixel): TRaster;
+
+function RenderTextToRaster(const P: TTextParams): TRaster;
+
+implementation
+
+function PixelToAlphaColor(const P: TPixel): TAlphaColor;
+begin
+  Result := (TAlphaColor(P.A) shl 24) or (TAlphaColor(P.R) shl 16) or
+    (TAlphaColor(P.G) shl 8) or TAlphaColor(P.B);
+end;
+
+function AlphaColorToPx(C: TAlphaColor): TPixel;
+begin
+  Result.A := (C shr 24) and $FF;
+  Result.R := (C shr 16) and $FF;
+  Result.G := (C shr 8) and $FF;
+  Result.B := C and $FF;
+end;
+
+function Premul(const P: TPixel): TAlphaColor; inline;
+var
+  A: Cardinal;
+begin
+  A := P.A;
+  if A = 255 then
+    Result := PixelToAlphaColor(P)
+  else if A = 0 then
+    Result := 0
+  else
+    Result := (A shl 24) or (((P.R * A + 127) div 255) shl 16) or
+      (((P.G * A + 127) div 255) shl 8) or ((P.B * A + 127) div 255);
+end;
+
+function Unpremul(C: TAlphaColor): TPixel; inline;
+var
+  A: Cardinal;
+begin
+  A := (C shr 24) and $FF;
+  Result.A := A;
+  if A = 255 then
+  begin
+    Result.R := (C shr 16) and $FF;
+    Result.G := (C shr 8) and $FF;
+    Result.B := C and $FF;
+  end
+  else if A = 0 then
+  begin
+    Result.R := 0; Result.G := 0; Result.B := 0;
+  end
+  else
+  begin
+    Result.R := Min(255, (((C shr 16) and $FF) * 255 + A div 2) div A);
+    Result.G := Min(255, (((C shr 8) and $FF) * 255 + A div 2) div A);
+    Result.B := Min(255, ((C and $FF) * 255 + A div 2) div A);
+  end;
+end;
+
+procedure CopyRows(Src: TRaster; const Data: TBitmapData; const R: TIntRect);
+var
+  X, Y: Integer;
+  S: PPixel;
+  D: PCardinal;
+begin
+  if Data.PixelFormat = TPixelFormat.BGRA then
+  begin
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      S := Src.PixelPtr(R.Left, Y);
+      D := PCardinal(PByte(Data.Data) + NativeInt(Y) * Data.Pitch + R.Left * 4);
+      for X := R.Left to R.Right - 1 do
+      begin
+        D^ := Premul(S^);
+        Inc(S); Inc(D);
+      end;
+    end;
+  end
+  else
+  begin
+    for Y := R.Top to R.Bottom - 1 do
+      for X := R.Left to R.Right - 1 do
+        Data.SetPixel(X, Y, Premul(Src.PixelPtr(X, Y)^));
+  end;
+end;
+
+procedure RasterToBitmap(Src: TRaster; Bmp: TBitmap);
+var
+  Data: TBitmapData;
+begin
+  if (Src.Width < 1) or (Src.Height < 1) then
+  begin
+    Bmp.SetSize(1, 1);
+    Bmp.Clear(0);
+    Exit;
+  end;
+  if (Bmp.Width <> Src.Width) or (Bmp.Height <> Src.Height) then
+    Bmp.SetSize(Src.Width, Src.Height);
+  if Bmp.Map(TMapAccess.Write, Data) then
+  try
+    CopyRows(Src, Data, Src.BoundsRect);
+  finally
+    Bmp.Unmap(Data);
+  end;
+end;
+
+procedure RasterRectToBitmap(Src: TRaster; Bmp: TBitmap; const R: TIntRect);
+var
+  Data: TBitmapData;
+  CR: TIntRect;
+begin
+  if (Bmp.Width <> Src.Width) or (Bmp.Height <> Src.Height) then
+  begin
+    RasterToBitmap(Src, Bmp);
+    Exit;
+  end;
+  CR := IntersectIntRect(R, Src.BoundsRect);
+  if RectIsEmpty(CR) then Exit;
+  if Bmp.Map(TMapAccess.ReadWrite, Data) then
+  try
+    CopyRows(Src, Data, CR);
+  finally
+    Bmp.Unmap(Data);
+  end;
+end;
+
+function BitmapToRaster(Bmp: TBitmap): TRaster;
+var
+  Data: TBitmapData;
+  X, Y: Integer;
+  S: PCardinal;
+  D: PPixel;
+begin
+  Result := TRaster.Create(Bmp.Width, Bmp.Height);
+  if (Bmp.Width < 1) or (Bmp.Height < 1) then Exit;
+  if Bmp.Map(TMapAccess.Read, Data) then
+  try
+    if Data.PixelFormat = TPixelFormat.BGRA then
+    begin
+      for Y := 0 to Result.Height - 1 do
+      begin
+        S := PCardinal(PByte(Data.Data) + NativeInt(Y) * Data.Pitch);
+        D := Result.PixelPtr(0, Y);
+        for X := 0 to Result.Width - 1 do
+        begin
+          D^ := Unpremul(S^);
+          Inc(S); Inc(D);
+        end;
+      end;
+    end
+    else
+      for Y := 0 to Result.Height - 1 do
+        for X := 0 to Result.Width - 1 do
+          Result.PixelPtr(X, Y)^ := Unpremul(Data.GetPixel(X, Y));
+  finally
+    Bmp.Unmap(Data);
+  end;
+end;
+
+procedure CheckerFill(R: TRaster);
+var
+  X, Y: Integer;
+  C: Byte;
+  P: PPixel;
+begin
+  for Y := 0 to R.Height - 1 do
+  begin
+    P := R.PixelPtr(0, Y);
+    for X := 0 to R.Width - 1 do
+    begin
+      if ((X shr 3) xor (Y shr 3)) and 1 = 0 then C := 255 else C := 204;
+      P^ := MakePixel(C, C, C);
+      Inc(P);
+    end;
+  end;
+end;
+
+procedure RasterToBitmapChecker(Src: TRaster; Bmp: TBitmap);
+var
+  Tmp: TRaster;
+begin
+  Tmp := TRaster.Create(Src.Width, Src.Height);
+  try
+    CheckerFill(Tmp);
+    Tmp.Draw(Src, 0, 0);
+    RasterToBitmap(Tmp, Bmp);
+  finally
+    Tmp.Free;
+  end;
+end;
+
+function DownscaleRaster(Src: TRaster; MaxSide: Integer): TRaster;
+var
+  S: Single;
+  W, H, X, Y: Integer;
+  SX, SY: Single;
+begin
+  if (Src.Width <= MaxSide) and (Src.Height <= MaxSide) then
+    Exit(Src.Clone);
+  S := MaxSide / Max(Src.Width, Src.Height);
+  W := Max(1, Round(Src.Width * S));
+  H := Max(1, Round(Src.Height * S));
+  Result := TRaster.Create(W, H);
+  SX := Src.Width / W;
+  SY := Src.Height / H;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+      Result.PixelPtr(X, Y)^ := Src.SampleBilinear((X + 0.5) * SX - 0.5, (Y + 0.5) * SY - 0.5);
+end;
+
+function MakeThumbnail(Src: TRaster; MaxW, MaxH: Integer): TRaster;
+var
+  S: Single;
+  W, H, X, Y, SXi, SYi: Integer;
+  C: Byte;
+  P: TPixel;
+begin
+  if (Src.Width < 1) or (Src.Height < 1) then
+    Exit(TRaster.Create(1, 1, clWhitePx));
+  S := Min(MaxW / Src.Width, MaxH / Src.Height);
+  if S > 1 then S := 1;
+  W := Max(1, Round(Src.Width * S));
+  H := Max(1, Round(Src.Height * S));
+  Result := TRaster.Create(W, H);
+  for Y := 0 to H - 1 do
+  begin
+    SYi := Min(Src.Height - 1, Trunc((Y + 0.5) / S));
+    for X := 0 to W - 1 do
+    begin
+      SXi := Min(Src.Width - 1, Trunc((X + 0.5) / S));
+      if ((X shr 2) xor (Y shr 2)) and 1 = 0 then C := 255 else C := 204;
+      P := MakePixel(C, C, C);
+      BlendPixel(P, Src.PixelPtr(SXi, SYi)^, bmNormal, 255);
+      Result.PixelPtr(X, Y)^ := P;
+    end;
+  end;
+end;
+
+function IsFmxImageExt(const Ext: string): Boolean;
+var
+  E: string;
+begin
+  E := LowerCase(Ext);
+  Result := (E = '.png') or (E = '.jpg') or (E = '.jpeg') or (E = '.tif') or
+    (E = '.tiff') or (E = '.jpe') or (E = '.wdp') or (E = '.jxr') or (E = '.ico');
+end;
+
+function OpenFilter: string;
+begin
+  Result := 'All images|' + AllLoadMask + ';*.png;*.jpg;*.jpeg;*.tif;*.tiff|' +
+    LoadFilterString + '|PNG (*.png)|*.png|JPEG (*.jpg;*.jpeg)|*.jpg;*.jpeg|' +
+    'TIFF (*.tif;*.tiff)|*.tif;*.tiff|All files (*.*)|*.*';
+end;
+
+function SaveFilter: string;
+begin
+  Result := SaveFilterString + '|PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|TIFF (*.tif)|*.tif';
+end;
+
+function ExtFromFilter(const Filter: string; Index: Integer): string;
+var
+  Parts: TStringList;
+  S: string;
+  P: Integer;
+begin
+  Result := '';
+  Parts := TStringList.Create;
+  try
+    Parts.StrictDelimiter := True;
+    Parts.Delimiter := '|';
+    Parts.DelimitedText := Filter;
+    if (Index >= 1) and (Index * 2 - 1 < Parts.Count) then
+    begin
+      S := Parts[Index * 2 - 1];
+      P := Pos(';', S);
+      if P > 0 then S := Copy(S, 1, P - 1);
+      P := Pos('.', S);
+      if P > 0 then Result := LowerCase(Copy(S, P, MaxInt));
+      if Pos('*', Result) > 0 then Result := '';
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
+function LoadDocument(const FileName: string): TImgDocument;
+var
+  Ext: string;
+  Bmp: TBitmap;
+  R: TRaster;
+begin
+  Ext := LowerCase(ExtractFileExt(FileName));
+  if CanLoadExt(Ext) then
+    Result := LoadImageFile(FileName)
+  else
+  begin
+    Bmp := TBitmap.Create;
+    try
+      Bmp.LoadFromFile(FileName);
+      R := BitmapToRaster(Bmp);
+      try
+        Result := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+        Result[0].Raster.Assign(R);
+      finally
+        R.Free;
+      end;
+    finally
+      Bmp.Free;
+    end;
+  end;
+  Result.FileName := FileName;
+  Result.Modified := False;
+end;
+
+function FlattenOver(Src: TRaster; const Bg: TPixel): TRaster;
+begin
+  Result := TRaster.Create(Src.Width, Src.Height, Bg);
+  Result.Draw(Src, 0, 0);
+end;
+
+function EncodeRasterToStream(R: TRaster; Stream: TStream; const Ext: string;
+  Quality: Integer): Boolean;
+var
+  Bmp: TBitmap;
+  Surf: TBitmapSurface;
+  Params: TBitmapCodecSaveParams;
+  Flat: TRaster;
+  E: string;
+begin
+  E := LowerCase(Ext);
+  if (E = '.jpg') or (E = '.jpeg') or (E = '.jpe') then
+    Flat := FlattenOver(R, clWhitePx)
+  else
+    Flat := R.Clone;
+  Bmp := TBitmap.Create;
+  Surf := TBitmapSurface.Create;
+  try
+    RasterToBitmap(Flat, Bmp);
+    Surf.Assign(Bmp);
+    Params.Quality := EnsureRange(Quality, 1, 100);
+    Result := TBitmapCodecManager.SaveToStream(Stream, Surf, E, @Params);
+  finally
+    Surf.Free;
+    Bmp.Free;
+    Flat.Free;
+  end;
+end;
+
+function SaveRasterFmx(R: TRaster; const FileName: string; Quality: Integer): Boolean;
+var
+  FS: TFileStream;
+begin
+  FS := TFileStream.Create(FileName, fmCreate);
+  try
+    Result := EncodeRasterToStream(R, FS, ExtractFileExt(FileName), Quality);
+  finally
+    FS.Free;
+  end;
+end;
+
+function DecodeRasterFromStream(Stream: TStream): TRaster;
+var
+  Bmp: TBitmap;
+begin
+  Bmp := TBitmap.Create;
+  try
+    Stream.Position := 0;
+    Bmp.LoadFromStream(Stream);
+    Result := BitmapToRaster(Bmp);
+  finally
+    Bmp.Free;
+  end;
+end;
+
+procedure SaveDocument(Doc: TImgDocument; const FileName: string; Quality: Integer);
+var
+  Ext: string;
+  Flat: TRaster;
+begin
+  Ext := LowerCase(ExtractFileExt(FileName));
+  if CanSaveExt(Ext) then
+    SaveImageFile(Doc, FileName)
+  else if IsFmxImageExt(Ext) then
+  begin
+    Flat := TRaster.Create(Doc.Width, Doc.Height);
+    try
+      Doc.Composite(Flat, False);
+      if not SaveRasterFmx(Flat, FileName, Quality) then
+        raise EImgFormat.Create('Could not encode ' + Ext + ' file');
+    finally
+      Flat.Free;
+    end;
+  end
+  else
+    raise EImgFormat.Create('Unsupported file type: ' + Ext);
+  Doc.FileName := FileName;
+  Doc.Modified := False;
+end;
+
+function RenderTextToRaster(const P: TTextParams): TRaster;
+var
+  Bmp: TBitmap;
+  Lines: TStringList;
+  I: Integer;
+  LineH, W, H, Y: Single;
+  Style: TFontStyles;
+  Pad, X0, Y0: Integer;
+
+  procedure SetupFont(C: TCanvas);
+  begin
+    C.Font.Family := P.FontFamily;
+    C.Font.Size := P.FontSize;
+    C.Font.Style := Style;
+  end;
+
+begin
+  Style := [];
+  if P.Bold then Include(Style, TFontStyle.fsBold);
+  if P.Italic then Include(Style, TFontStyle.fsItalic);
+  Lines := TStringList.Create;
+  Bmp := TBitmap.Create(1, 1);
+  try
+    Lines.Text := P.Text;
+    if Lines.Count = 0 then Lines.Add(' ');
+    SetupFont(Bmp.Canvas);
+    LineH := Max(1, Bmp.Canvas.TextHeight('Ag'));
+    W := 1;
+    for I := 0 to Lines.Count - 1 do
+      W := Max(W, Bmp.Canvas.TextWidth(Lines[I]));
+    H := LineH * Lines.Count;
+    Pad := Max(2, Round(P.FontSize / 6));
+    Bmp.SetSize(Ceil(W) + Pad * 2, Ceil(H) + Pad * 2);
+    if Bmp.Canvas.BeginScene then
+    try
+      Bmp.Canvas.Clear(0);
+      SetupFont(Bmp.Canvas);
+      Bmp.Canvas.Fill.Kind := TBrushKind.Solid;
+      Bmp.Canvas.Fill.Color := PixelToAlphaColor(MakePixel(P.Color.R, P.Color.G, P.Color.B, 255));
+      Y := Pad;
+      for I := 0 to Lines.Count - 1 do
+      begin
+        Bmp.Canvas.FillText(RectF(Pad, Y, Pad + W + Pad, Y + LineH), Lines[I], False,
+          1, [], TTextAlign.Leading, TTextAlign.Leading);
+        Y := Y + LineH;
+      end;
+    finally
+      Bmp.Canvas.EndScene;
+    end;
+    Result := BitmapToRaster(Bmp);
+  finally
+    Bmp.Free;
+    Lines.Free;
+  end;
+  (* apply the colour's own alpha as opacity *)
+  if P.Color.A < 255 then
+    for Y0 := 0 to Result.Height - 1 do
+      for X0 := 0 to Result.Width - 1 do
+        Result.PixelPtr(X0, Y0)^.A := (Result.PixelPtr(X0, Y0)^.A * P.Color.A) div 255;
+end;
+
+end.
