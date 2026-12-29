@@ -1,7 +1,7 @@
-unit LumMain;
+unit FPMain;
 
 (*
-  Lumina Image Studio - main window.
+  FMXPaint - main window.
   Menu, toolbox, property bar, colour swatches, image tabs, Objects
   palette, Undo History and status bar. Built entirely in code.
 *)
@@ -18,14 +18,14 @@ uses
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif,
-  LumBridge, LumCanvas, LumTools, LumDialogs;
+  FPBridge, FPCanvas, FPTools, FPDialogs;
 
 type
   TDocTab = class
   public
     Doc: TImgDocument;
     Undo: TUndoStack;
-    View: TLumView;
+    View: TFPView;
     Tab: TTabItem;
     Title: string;
     destructor Destroy; override;
@@ -40,7 +40,7 @@ type
     FPropVal: array[0..40] of TLabel;
     FSizeTrack: TTrackBar;
     FToolPanel: TRectangle;
-    FToolBtns: array[TLumTool] of TSpeedButton;
+    FToolBtns: array[TFPTool] of TSpeedButton;
     FPrimarySw, FSecondarySw: TRectangle;
     FComboColor: TComboColorBox;
     FRightPanel: TRectangle;
@@ -144,7 +144,7 @@ type
     procedure RefreshStatus;
     procedure RefreshSwatches;
     procedure RefreshTitle;
-    procedure SelectTool(T: TLumTool);
+    procedure SelectTool(T: TFPTool);
     procedure Msg(const S: string);
     procedure BeginBusy(const S: string);
     procedure EndBusy;
@@ -233,9 +233,9 @@ var
 implementation
 
 const
-  AppTitle = 'Lumina Image Studio';
+  AppTitle = 'FMXPaint';
 
-  ToolGlyphs: array[TLumTool] of string = (
+  ToolGlyphs: array[TFPTool] of string = (
     'M5,2 L5,19 L9,15 L12,22 L15,21 L12,14 L18,14 Z',
     'M3,5 L7,5 M10,5 L14,5 M17,5 L21,5 L21,8 M21,11 L21,13 M21,16 L21,19 L17,19 M14,19 L10,19 M7,19 L3,19 L3,16 M3,13 L3,11 M3,8 L3,5',
     'M2,12 C2,7 7,5 12,5 C17,5 22,7 22,12 C22,17 17,19 12,19 C7,19 2,17 2,12 Z M10,12 L14,12',
@@ -267,7 +267,7 @@ const
     'M12,3 L21,10 L17,21 L7,21 L3,10 Z',
     'M5,4 L19,4 M12,4 L12,20 M8,20 L16,20');
 
-  FilledGlyphs: set of TLumTool = [ltRectShape, ltEllipseShape, ltPolygonShape, ltFill, ltBlur];
+  FilledGlyphs: set of TFPTool = [ltRectShape, ltEllipseShape, ltPolygonShape, ltFill, ltBlur];
 
   PT_SIZE = 1; PT_HARD = 2; PT_BOPAC = 3; PT_FLOW = 4; PT_SHAPE = 5; PT_SPACING = 6;
   PT_TOL = 10; PT_CONTIG = 11; PT_MERGED = 12; PT_MASKOP = 13; PT_FEATHER = 14;
@@ -502,7 +502,7 @@ begin
   FHistItem2.IsChecked := True;
 
   M := AddMenu(FMenu, '&Help', nil);
-  AddMenu(M, '&About Lumina Image Studio...', CmdAbout);
+  AddMenu(M, '&About FMXPaint...', CmdAbout);
 end;
 
 procedure TMainForm.BuildStatusBar;
@@ -539,7 +539,7 @@ end;
 
 procedure TMainForm.BuildToolbox;
 var
-  T: TLumTool;
+  T: TFPTool;
   I: Integer;
   B: TSpeedButton;
   P: TPath;
@@ -553,7 +553,7 @@ begin
   FToolPanel.Fill.Color := $FFE4E6EA;
   FToolPanel.Stroke.Kind := TBrushKind.None;
   I := 0;
-  for T := Low(TLumTool) to High(TLumTool) do
+  for T := Low(TFPTool) to High(TFPTool) do
   begin
     B := TSpeedButton.Create(Self);
     B.Parent := FToolPanel;
@@ -813,7 +813,7 @@ begin
     FPropVal[ATag].Text := S;
 end;
 
-procedure TMainForm.SelectTool(T: TLumTool);
+procedure TMainForm.SelectTool(T: TFPTool);
 var
   B: TBrushSettings;
   L: TLabel;
@@ -930,7 +930,7 @@ end;
 
 procedure TMainForm.PropChange(Sender: TObject);
 var
-  T: TLumTool;
+  T: TFPTool;
   Tag: Integer;
   V: Single;
   Idx: Integer;
@@ -1008,7 +1008,7 @@ begin
   Result.Tab.Parent := FTabs;
   Result.Tab.Text := Result.Title;
   Result.Tab.TagObject := Result;
-  Result.View := TLumView.Create(Result.Tab);
+  Result.View := TFPView.Create(Result.Tab);
   Result.View.Parent := Result.Tab;
   Result.View.Align := TAlignLayout.Client;
   Result.View.OnViewMouseDown := ViewMouseDown;
@@ -1105,15 +1105,15 @@ begin
       SD.Title := 'Save Image As';
       SD.Filter := SaveFilter;
       SD.FilterIndex := 1;
-      if FN <> '' then SD.FileName := ChangeFileExt(ExtractFileName(FN), '.lmi')
-      else SD.FileName := T.Title + '.lmi';
+      if FN <> '' then SD.FileName := ChangeFileExt(ExtractFileName(FN), '.fxp')
+      else SD.FileName := T.Title + '.fxp';
       SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
       if not SD.Execute then Exit;
       FN := SD.FileName;
       if ExtractFileExt(FN) = '' then
       begin
         Ext := ExtFromFilter(SD.Filter, SD.FilterIndex);
-        if Ext = '' then Ext := '.lmi';
+        if Ext = '' then Ext := '.fxp';
         FN := FN + Ext;
       end;
     finally
@@ -1121,7 +1121,7 @@ begin
     end;
   end;
   Ext := LowerCase(ExtractFileExt(FN));
-  if (T.Doc.Count > 1) and (Ext <> '.lmi') and SaveAs then
+  if (T.Doc.Count > 1) and (Ext <> '.fxp') and SaveAs then
   begin
     R := mrNo;
     TDialogService.MessageDialog('This format does not keep objects. The saved file will be flattened ' +
@@ -1167,7 +1167,7 @@ end;
 
 function TMainForm.RecentFileName: string;
 begin
-  Result := System.IOUtils.TPath.Combine(System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetHomePath, 'LuminaImageStudio'), 'recent.txt');
+  Result := System.IOUtils.TPath.Combine(System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetHomePath, 'FMXPaint'), 'recent.txt');
 end;
 
 procedure TMainForm.LoadRecent;
@@ -1334,7 +1334,7 @@ end;
 
 procedure TMainForm.ToolBtnClick(Sender: TObject);
 begin
-  SelectTool(TLumTool(TSpeedButton(Sender).Tag));
+  SelectTool(TFPTool(TSpeedButton(Sender).Tag));
 end;
 
 procedure TMainForm.PrimaryClick(Sender: TObject);
@@ -1608,7 +1608,7 @@ begin
       end;
       if NewTool >= 0 then
       begin
-        SelectTool(TLumTool(NewTool));
+        SelectTool(TFPTool(NewTool));
         Key := 0; KeyChar := #0;
         Exit;
       end;

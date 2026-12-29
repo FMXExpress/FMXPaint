@@ -1,7 +1,7 @@
 unit ImgUndo;
 
 (*
-  Lumina Image Studio - unlimited multi-level undo / redo.
+  FMXPaint - unlimited multi-level undo / redo.
 
   Model
   - Push(Description) is called BEFORE a command modifies the document. It

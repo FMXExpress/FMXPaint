@@ -1,7 +1,7 @@
 program TestFilters;
 
 (*
-  Lumina Image Studio - engine tests for ImgFilters and ImgMask.
+  FMXPaint - engine tests for ImgFilters and ImgMask.
   Console program; prints PASS/FAIL lines and exits with code 1 on failure.
 *)
 

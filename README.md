@@ -1,4 +1,4 @@
-# Lumina Image Studio
+# FMXPaint
 
 An original object-and-mask raster editor in Object Pascal, with a workflow
 modeled on late-90s editors such as Micrografx Picture Publisher 8/9:
@@ -13,13 +13,13 @@ undo, and web / animated-GIF output.
   - `ImgMask`: rect/ellipse/lasso/wand/color-range, feather/grow/shrink, object from mask
   - `ImgPaint`: brush engine (11 tools), fill, gradients, shapes
   - `ImgUndo`: unlimited undo/redo with shared snapshot buffers and a memory cap
-  - `ImgFile`: native `.lmi`, BMP, TGA, PCX, PPM/PGM/PBM
+  - `ImgFile`: native `.fxp`, BMP, TGA, PCX, PPM/PGM/PBM
   - `ImgGif`: GIF87a/89a codec, median-cut quantizer, animation from objects
 - `app/`: the FireMonkey UI (Delphi only; FMX does not exist for FPC). Forms are built in code, so there are no `.fmx` files.
 - `tests/`: FPC console test suites.
 
 ## Build
-FMX app: open `app/Lumina.dproj` in RAD Studio and build Win32/Win64.
+FMX app: open `app/FMXPaint.dproj` in RAD Studio and build Win32/Win64.
 
 Engine tests (FPC):
 ```bash

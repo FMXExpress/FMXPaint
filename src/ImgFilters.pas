@@ -1,7 +1,7 @@
 unit ImgFilters;
 
 (*
-  Lumina Image Studio - filter and effects engine.
+  FMXPaint - filter and effects engine.
 
   Every effect is a plain procedure working on a TRaster in place. The
   registry (FilterCount / FilterInfo / FindFilter) describes the effects

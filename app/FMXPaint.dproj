@@ -8,7 +8,7 @@
         <Platform Condition="'$(Platform)'==''">Win64</Platform>
         <TargetedPlatforms>3</TargetedPlatforms>
         <AppType>Application</AppType>
-        <MainSource>Lumina.dpr</MainSource>
+        <MainSource>FMXPaint.dpr</MainSource>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
         <Base>true</Base>
@@ -34,14 +34,14 @@
         <Base>true</Base>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
-        <SanitizedProjectName>Lumina</SanitizedProjectName>
+        <SanitizedProjectName>FMXPaint</SanitizedProjectName>
         <DCC_DcuOutput>.\$(Platform)\$(Config)\dcu</DCC_DcuOutput>
         <DCC_ExeOutput>.\$(Platform)\$(Config)</DCC_ExeOutput>
         <DCC_UnitSearchPath>..\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;FMX;$(DCC_Namespace)</DCC_Namespace>
         <DCC_UsePackage></DCC_UsePackage>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=;FileDescription=Lumina Image Studio;FileVersion=1.0.0.0;InternalName=Lumina;LegalCopyright=;OriginalFilename=Lumina.exe;ProductName=Lumina Image Studio;ProductVersion=1.0.0.0</VerInfo_Keys>
+        <VerInfo_Keys>CompanyName=;FileDescription=FMXPaint;FileVersion=1.0.0.0;InternalName=FMXPaint;LegalCopyright=;OriginalFilename=FMXPaint.exe;ProductName=FMXPaint;ProductVersion=1.0.0.0</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
@@ -75,11 +75,11 @@
         <DCCReference Include="..\src\ImgUndo.pas"/>
         <DCCReference Include="..\src\ImgGif.pas"/>
         <DCCReference Include="..\src\ImgFile.pas"/>
-        <DCCReference Include="LumBridge.pas"/>
-        <DCCReference Include="LumCanvas.pas"/>
-        <DCCReference Include="LumTools.pas"/>
-        <DCCReference Include="LumDialogs.pas"/>
-        <DCCReference Include="LumMain.pas"/>
+        <DCCReference Include="FPBridge.pas"/>
+        <DCCReference Include="FPCanvas.pas"/>
+        <DCCReference Include="FPTools.pas"/>
+        <DCCReference Include="FPDialogs.pas"/>
+        <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
@@ -98,7 +98,7 @@
         <BorlandProject>
             <Delphi.Personality>
                 <Source>
-                    <Source Name="MainSource">Lumina.dpr</Source>
+                    <Source Name="MainSource">FMXPaint.dpr</Source>
                 </Source>
             </Delphi.Personality>
             <Platforms>

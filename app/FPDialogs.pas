@@ -1,7 +1,7 @@
-unit LumDialogs;
+unit FPDialogs;
 
 (*
-  Lumina Image Studio - dialogs. All forms are built in code with
+  FMXPaint - dialogs. All forms are built in code with
   TForm.CreateNew, so no .fmx resources are needed.
 *)
 
@@ -14,13 +14,13 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Edit,
   FMX.ListBox, FMX.Layouts, FMX.SpinBox, FMX.Colors, FMX.Objects, FMX.Memo,
   FMX.Dialogs,
-  ImgCore, ImgFilters, ImgGif, LumBridge;
+  ImgCore, ImgFilters, ImgGif, FPBridge;
 
 type
   TSingleArray = array of Single;
 
   (* base class with helpers for code-built dialogs *)
-  TLumDialog = class(TForm)
+  TFPDialog = class(TForm)
   protected
     FOkBtn, FCancelBtn: TButton;
     function AddLabel(const AText: string; X, Y: Single; W: Single = 110): TLabel;
@@ -69,9 +69,9 @@ begin
   else Result := Format('%.1f MB', [Bytes / (1024 * 1024)]);
 end;
 
-(* ---------- TLumDialog ---------- *)
+(* ---------- TFPDialog ---------- *)
 
-constructor TLumDialog.CreateDlg(const ACaption: string; AWidth, AHeight: Integer);
+constructor TFPDialog.CreateDlg(const ACaption: string; AWidth, AHeight: Integer);
 begin
   inherited CreateNew(nil);
   Caption := ACaption;
@@ -82,12 +82,12 @@ begin
   ClientHeight := AHeight;
 end;
 
-function TLumDialog.Execute: Boolean;
+function TFPDialog.Execute: Boolean;
 begin
   Result := ShowModal = mrOk;
 end;
 
-function TLumDialog.AddLabel(const AText: string; X, Y: Single; W: Single): TLabel;
+function TFPDialog.AddLabel(const AText: string; X, Y: Single; W: Single): TLabel;
 begin
   Result := TLabel.Create(Self);
   Result.Parent := Self;
@@ -95,7 +95,7 @@ begin
   Result.Text := AText;
 end;
 
-function TLumDialog.AddSpin(X, Y, W: Single; AMin, AMax, AValue: Double): TSpinBox;
+function TFPDialog.AddSpin(X, Y, W: Single; AMin, AMax, AValue: Double): TSpinBox;
 begin
   Result := TSpinBox.Create(Self);
   Result.Parent := Self;
@@ -105,7 +105,7 @@ begin
   Result.Value := AValue;
 end;
 
-function TLumDialog.AddTrack(X, Y, W: Single; AMin, AMax, AValue: Single): TTrackBar;
+function TFPDialog.AddTrack(X, Y, W: Single; AMin, AMax, AValue: Single): TTrackBar;
 begin
   Result := TTrackBar.Create(Self);
   Result.Parent := Self;
@@ -115,7 +115,7 @@ begin
   Result.Value := AValue;
 end;
 
-function TLumDialog.AddCheck(const AText: string; X, Y: Single; Checked: Boolean; W: Single): TCheckBox;
+function TFPDialog.AddCheck(const AText: string; X, Y: Single; Checked: Boolean; W: Single): TCheckBox;
 begin
   Result := TCheckBox.Create(Self);
   Result.Parent := Self;
@@ -124,7 +124,7 @@ begin
   Result.IsChecked := Checked;
 end;
 
-function TLumDialog.AddCombo(X, Y, W: Single; const Items: array of string; Index: Integer): TComboBox;
+function TFPDialog.AddCombo(X, Y, W: Single; const Items: array of string; Index: Integer): TComboBox;
 var
   I: Integer;
 begin
@@ -135,7 +135,7 @@ begin
   if (Index >= 0) and (Index < Result.Items.Count) then Result.ItemIndex := Index;
 end;
 
-function TLumDialog.AddEdit(X, Y, W: Single; const AText: string): TEdit;
+function TFPDialog.AddEdit(X, Y, W: Single; const AText: string): TEdit;
 begin
   Result := TEdit.Create(Self);
   Result.Parent := Self;
@@ -143,7 +143,7 @@ begin
   Result.Text := AText;
 end;
 
-function TLumDialog.AddButton(const AText: string; X, Y, W: Single; AResult: TModalResult): TButton;
+function TFPDialog.AddButton(const AText: string; X, Y, W: Single; AResult: TModalResult): TButton;
 begin
   Result := TButton.Create(Self);
   Result.Parent := Self;
@@ -152,7 +152,7 @@ begin
   Result.ModalResult := AResult;
 end;
 
-procedure TLumDialog.AddOkCancel(const OkText: string);
+procedure TFPDialog.AddOkCancel(const OkText: string);
 begin
   FOkBtn := AddButton(OkText, ClientWidth - 190, ClientHeight - 40, 85, mrOk);
   FOkBtn.Default := True;
@@ -163,7 +163,7 @@ end;
 (* ---------- colour picker ---------- *)
 
 type
-  TColorDlg = class(TLumDialog)
+  TColorDlg = class(TFPDialog)
   private
     FPanel: TColorPanel;
     FHex: TEdit;
@@ -249,7 +249,7 @@ end;
 (* ---------- New image ---------- *)
 
 type
-  TNewImageDlg = class(TLumDialog)
+  TNewImageDlg = class(TFPDialog)
   private
     FPreset: TComboBox;
     FW, FH: TSpinBox;
@@ -328,7 +328,7 @@ end;
 (* ---------- Resize ---------- *)
 
 type
-  TResizeDlg = class(TLumDialog)
+  TResizeDlg = class(TFPDialog)
   private
     FOrigW, FOrigH: Integer;
     FW, FH: TSpinBox;
@@ -455,7 +455,7 @@ end;
 (* ---------- Canvas size ---------- *)
 
 type
-  TCanvasDlg = class(TLumDialog)
+  TCanvasDlg = class(TFPDialog)
   private
     FW, FH: TSpinBox;
     FAnchor: Integer;
@@ -524,10 +524,10 @@ end;
 
 function DlgNumber(const ACaption, APrompt: string; AMin, AMax: Integer; var Value: Integer): Boolean;
 var
-  D: TLumDialog;
+  D: TFPDialog;
   S: TSpinBox;
 begin
-  D := TLumDialog.CreateDlg(ACaption, 300, 120);
+  D := TFPDialog.CreateDlg(ACaption, 300, 120);
   try
     D.AddLabel(APrompt, 12, 16, 150);
     S := D.AddSpin(170, 14, 110, AMin, AMax, Value);
@@ -542,7 +542,7 @@ end;
 (* ---------- Effects gallery ---------- *)
 
 type
-  TEffectsDlg = class(TLumDialog)
+  TEffectsDlg = class(TFPDialog)
   private
     FDoc: TImgDocument;
     FCats: TListBox;
@@ -853,7 +853,7 @@ end;
 (* ---------- Object properties ---------- *)
 
 type
-  TObjPropsDlg = class(TLumDialog)
+  TObjPropsDlg = class(TFPDialog)
   private
     FName: TEdit;
     FOpacity: TTrackBar;
@@ -916,7 +916,7 @@ end;
 (* ---------- Text ---------- *)
 
 type
-  TTextDlg = class(TLumDialog)
+  TTextDlg = class(TFPDialog)
   private
     FMemo: TMemo;
     FFont: TComboBox;
@@ -990,7 +990,7 @@ begin
   else
   begin
     Init := P;
-    Init.Text := 'Lumina';
+    Init.Text := 'FMXPaint';
     Init.FontFamily := 'Arial';
     Init.FontSize := 36;
     Init.Bold := True;
@@ -1019,7 +1019,7 @@ end;
 (* ---------- Export for Web ---------- *)
 
 type
-  TWebDlg = class(TLumDialog)
+  TWebDlg = class(TFPDialog)
   private
     FDoc: TImgDocument;
     FFlat: TRaster;
@@ -1204,12 +1204,12 @@ end;
 function DlgAnimGif(var Delay, Loop, Colors: Integer; var KeepBg: Boolean;
   var Dither: TGifDither): Boolean;
 var
-  D: TLumDialog;
+  D: TFPDialog;
   SDelay, SLoop, SColors: TSpinBox;
   CKeep: TCheckBox;
   CDither: TComboBox;
 begin
-  D := TLumDialog.CreateDlg('Export Animated GIF', 380, 260);
+  D := TFPDialog.CreateDlg('Export Animated GIF', 380, 260);
   try
     D.AddLabel('Each visible object becomes one frame, bottom to top.', 12, 8, 360);
     D.AddLabel('Frame delay (ms)', 12, 40, 130);
@@ -1240,13 +1240,13 @@ end;
 
 procedure DlgAbout;
 var
-  D: TLumDialog;
+  D: TFPDialog;
   L: TLabel;
   B: TButton;
 begin
-  D := TLumDialog.CreateDlg('About Lumina Image Studio', 400, 230);
+  D := TFPDialog.CreateDlg('About FMXPaint', 400, 230);
   try
-    L := D.AddLabel('Lumina Image Studio', 20, 20, 360);
+    L := D.AddLabel('FMXPaint', 20, 20, 360);
     L.StyledSettings := L.StyledSettings - [TStyledSetting.Size, TStyledSetting.Style];
     L.TextSettings.Font.Size := 20;
     L.TextSettings.Font.Style := [TFontStyle.fsBold];
@@ -1266,14 +1266,14 @@ end;
 
 procedure DlgImageInfo(Doc: TImgDocument; UndoBytes: Int64; UndoSteps: Integer);
 var
-  D: TLumDialog;
+  D: TFPDialog;
   M: TMemo;
   B: TButton;
   I: Integer;
   Bytes: Int64;
   S: TStringList;
 begin
-  D := TLumDialog.CreateDlg('Image Info', 420, 330);
+  D := TFPDialog.CreateDlg('Image Info', 420, 330);
   S := TStringList.Create;
   try
     Bytes := 0;

@@ -1,7 +1,7 @@
 unit ImgMask;
 
 (*
-  Lumina Image Studio - selection mask engine.
+  FMXPaint - selection mask engine.
 
   Every shape routine renders into a temporary doc-sized shape mask and then
   combines it with the existing mask:

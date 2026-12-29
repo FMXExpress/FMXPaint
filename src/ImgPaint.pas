@@ -1,7 +1,7 @@
 unit ImgPaint;
 
 (*
-  Lumina Image Studio - painting engine.
+  FMXPaint - painting engine.
   Brush strokes (paint, airbrush, eraser, clone, smudge and the retouch
   brushes), flood fill, gradients, antialiased lines and shapes and the
   colour picker.

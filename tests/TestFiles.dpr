@@ -1,7 +1,7 @@
 program TestFiles;
 
 (*
-  Lumina Image Studio - file format tests (console).
+  FMXPaint - file format tests (console).
   Build:
     fpc -Mdelphi -O2 -Fu../src TestFiles.dpr
   Exit code 1 when any check fails.
@@ -213,11 +213,11 @@ begin
     finally
       Doc2.Free;
     end;
-    SaveImageFile(Doc, OutDir + 'test.lmi');
-    Doc2 := LoadImageFile(OutDir + 'test.lmi');
+    SaveImageFile(Doc, OutDir + 'test.fxp');
+    Doc2 := LoadImageFile(OutDir + 'test.fxp');
     try
       Check(DocsEqual(Doc, Doc2), 'LMI file round trip exact');
-      Check(Doc2.FileName = OutDir + 'test.lmi', 'LMI FileName set');
+      Check(Doc2.FileName = OutDir + 'test.fxp', 'LMI FileName set');
     finally
       Doc2.Free;
     end;
@@ -282,7 +282,7 @@ begin
     RoundTrip(RA, '.pcx', False, 'PCX 24-bit RGB round trip');
     RoundTrip(RO, '.pcx', True, 'PCX 24-bit opaque round trip');
     RoundTrip(RA, '.ppm', False, 'PPM P6 RGB round trip');
-    RoundTrip(RA, '.lmi', True, 'LMI raster round trip');
+    RoundTrip(RA, '.fxp', True, 'LMI raster round trip');
 
     (* uncompressed TGA *)
     M := TMemoryStream.Create;
@@ -701,7 +701,7 @@ end;
 
 procedure TestCorrupt;
 const
-  Exts: array[0..6] of string = ('.lmi', '.bmp', '.tga', '.pcx', '.ppm', '.gif', '.pgm');
+  Exts: array[0..6] of string = ('.fxp', '.bmp', '.tga', '.pcx', '.ppm', '.gif', '.pgm');
 var
   R: TRaster;
   M: TMemoryStream;
@@ -716,7 +716,7 @@ begin
     begin
       M := TMemoryStream.Create;
       try
-        if Exts[I] = '.lmi' then
+        if Exts[I] = '.fxp' then
         begin
           Doc := BuildDoc;
           SaveNativeToStream(Doc, M);
@@ -800,8 +800,8 @@ begin
     M.Free;
   end;
   Check(not CanLoadExt('.png') and not CanLoadExt('.jpg'), 'PNG/JPEG left to FMX');
-  Check(CanLoadExt('.BMP') and CanLoadExt('gif') and CanSaveExt('.Lmi') and CanSaveExt('.pcx'), 'CanLoad/SaveExt');
-  Check((Pos('Lumina Image (*.lmi)|*.lmi|Windows Bitmap', LoadFilterString) = 1) and
+  Check(CanLoadExt('.BMP') and CanLoadExt('gif') and CanSaveExt('.Fxp') and CanSaveExt('.pcx'), 'CanLoad/SaveExt');
+  Check((Pos('FMXPaint Image (*.fxp)|*.fxp|Windows Bitmap', LoadFilterString) = 1) and
     (Pos('|*.gif', SaveFilterString) > 0), 'filter strings');
 end;
 

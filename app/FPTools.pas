@@ -1,7 +1,7 @@
-unit LumTools;
+unit FPTools;
 
 (*
-  Lumina Image Studio - tool controller.
+  FMXPaint - tool controller.
   A mouse state machine that turns view mouse events into engine calls
   (masks, brushes, fills, shapes, crop, text ...). Every modifying action
   pushes an undo step first.
@@ -14,10 +14,10 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Graphics,
-  ImgCore, ImgMask, ImgPaint, ImgUndo, LumBridge, LumCanvas;
+  ImgCore, ImgMask, ImgPaint, ImgUndo, FPBridge, FPCanvas;
 
 type
-  TLumTool = (ltPicker, ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon,
+  TFPTool = (ltPicker, ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon,
     ltMagicWand, ltColorRange, ltMaskPaint, ltCrop, ltHand, ltZoom, ltEyedropper,
     ltPaint, ltAirbrush, ltEraser, ltClone, ltSmudge, ltBlur, ltSharpen,
     ltLighten, ltDarken, ltTint, ltColorReplace,
@@ -42,10 +42,10 @@ type
   TToolController = class
   private
     FDoc: TImgDocument;
-    FView: TLumView;
+    FView: TFPView;
     FUndo: TUndoStack;
     FEngine: TBrushEngine;
-    FTool: TLumTool;
+    FTool: TFPTool;
     FDown: Boolean;
     FButton: TMouseButton;
     FShift: TShiftState;
@@ -72,7 +72,7 @@ type
     function OpFromShift(Shift: TShiftState): TMaskOp;
     function DragRect(Constrain: Boolean): TIntRect;
     function ConstrainEnd(const A, B: TPointF; Shift: TShiftState): TPointF;
-    function BrushKind(T: TLumTool; out K: TToolKind): Boolean;
+    function BrushKind(T: TFPTool; out K: TToolKind): Boolean;
     function CheckPaintable: Boolean;
     procedure FlushDirty;
     procedure FinishPolygon;
@@ -81,15 +81,15 @@ type
     function CompositeSource: TRaster;
     procedure UpdateCursor;
     procedure DrawPolyline(ACanvas: TCanvas; const Pts: TFPointArray; Closed: Boolean);
-    procedure SetTool(const Value: TLumTool);
+    procedure SetTool(const Value: TFPTool);
     procedure HoldTick(Sender: TObject);
   public
     Options: TToolOptions;
-    Brushes: array[TLumTool] of TBrushSettings;
+    Brushes: array[TFPTool] of TBrushSettings;
     Primary, Secondary: TPixel;
     constructor Create;
     destructor Destroy; override;
-    procedure Attach(ADoc: TImgDocument; AView: TLumView; AUndo: TUndoStack);
+    procedure Attach(ADoc: TImgDocument; AView: TFPView; AUndo: TUndoStack);
     procedure Detach;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; const S: TPointF);
     procedure MouseMove(Shift: TShiftState; const S: TPointF);
@@ -103,7 +103,7 @@ type
     procedure UpdateBrushCursor;
     function HasPendingCrop: Boolean;
     procedure CommitCrop;
-    property Tool: TLumTool read FTool write SetTool;
+    property Tool: TFPTool read FTool write SetTool;
     property Doc: TImgDocument read FDoc;
     property Undo: TUndoStack read FUndo;
     property Busy: Boolean read FBusy;
@@ -113,15 +113,15 @@ type
     property OnTextRequest: TTextRequestEvent read FOnTextRequest write FOnTextRequest;
   end;
 
-function ToolName(T: TLumTool): string;
-function ToolHint(T: TLumTool): string;
+function ToolName(T: TFPTool): string;
+function ToolHint(T: TFPTool): string;
 function MaskOpName(Op: TMaskOp): string;
 
 implementation
 
-function ToolName(T: TLumTool): string;
+function ToolName(T: TFPTool): string;
 const
-  N: array[TLumTool] of string = ('Object Picker', 'Rectangle Mask', 'Ellipse Mask',
+  N: array[TFPTool] of string = ('Object Picker', 'Rectangle Mask', 'Ellipse Mask',
     'Freehand Mask', 'Polygon Mask', 'Magic Wand', 'Color Range Mask', 'Paint-on Mask',
     'Crop', 'Hand', 'Zoom', 'Eyedropper',
     'Paint Brush', 'Airbrush', 'Eraser', 'Clone', 'Smudge', 'Blur Brush', 'Sharpen Brush',
@@ -131,7 +131,7 @@ begin
   Result := N[T];
 end;
 
-function ToolHint(T: TLumTool): string;
+function ToolHint(T: TFPTool): string;
 begin
   case T of
     ltPicker: Result := 'Object Picker (V) - click to pick the object under the cursor, drag to move it';
@@ -184,10 +184,10 @@ end;
 
 constructor TToolController.Create;
 var
-  T: TLumTool;
+  T: TFPTool;
 begin
   inherited Create;
-  for T := Low(TLumTool) to High(TLumTool) do
+  for T := Low(TFPTool) to High(TFPTool) do
     Brushes[T] := DefaultBrushSettings;
   Brushes[ltAirbrush].Hardness := 0.1;
   Brushes[ltAirbrush].Flow := 40;
@@ -222,7 +222,7 @@ begin
   inherited;
 end;
 
-procedure TToolController.Attach(ADoc: TImgDocument; AView: TLumView; AUndo: TUndoStack);
+procedure TToolController.Attach(ADoc: TImgDocument; AView: TFPView; AUndo: TUndoStack);
 begin
   Cancel;
   FDoc := ADoc;
@@ -252,7 +252,7 @@ begin
   if Assigned(FOnStatus) then FOnStatus(Self, S);
 end;
 
-procedure TToolController.SetTool(const Value: TLumTool);
+procedure TToolController.SetTool(const Value: TFPTool);
 begin
   if FTool = Value then Exit;
   Cancel;
@@ -299,7 +299,7 @@ begin
   end;
 end;
 
-function TToolController.BrushKind(T: TLumTool; out K: TToolKind): Boolean;
+function TToolController.BrushKind(T: TFPTool; out K: TToolKind): Boolean;
 begin
   Result := True;
   case T of

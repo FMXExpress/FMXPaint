@@ -1,9 +1,9 @@
 unit ImgFile;
 
 (*
-  Lumina Image Studio - file formats.
+  FMXPaint - file formats.
 
-  Native:  .lmi  (chunked, objects + mask, PackBits per channel)
+  Native:  .fxp  (chunked, objects + mask, PackBits per channel)
   Raster:  .bmp/.dib, .tga, .pcx, .ppm/.pgm/.pbm/.pnm, .gif
   PNG and JPEG are handled by the UI through FMX codecs.
 
@@ -46,10 +46,10 @@ function LoadImageFromStream(S: TStream; const Ext: string): TImgDocument;
 procedure SaveImageToStream(Doc: TImgDocument; S: TStream; const Ext: string);
 function LoadRasterFromStream(S: TStream; const Ext: string): TRaster;
 procedure SaveRasterToStream(R: TRaster; S: TStream; const Ext: string; DPI: Integer = 96);
-(* Returns '.lmi', '.bmp', '.gif', '.pcx', '.ppm' (any PNM) or '' from the
+(* Returns '.fxp', '.bmp', '.gif', '.pcx', '.ppm' (any PNM) or '' from the
    first bytes; TGA has no magic and is never detected. Position is kept. *)
 function DetectImageFormat(S: TStream): string;
-(* '*.lmi;*.bmp;...' - every extension LoadImageFile accepts *)
+(* '*.fxp;*.bmp;...' - every extension LoadImageFile accepts *)
 function AllLoadMask: string;
 
 (* Individual codecs (S is read from its current position to the end) *)
@@ -63,13 +63,13 @@ function ReadPNM(S: TStream): TRaster;
 (* Kind: 4 = PBM binary (threshold), 5 = PGM binary (luminance), 6 = PPM binary *)
 procedure WritePNM(R: TRaster; S: TStream; Kind: Integer = 6);
 
-(* PackBits helpers used by .lmi (exposed for tests/other tools) *)
+(* PackBits helpers used by .fxp (exposed for tests/other tools) *)
 function PackBitsEncode(const Src: TBytes; Count: Integer): TBytes;
 procedure PackBitsDecode(const Src: TBytes; SrcPos, SrcLen: Integer;
   var Dest: TBytes; DestCount: Integer);
 
 const
-  LmiVersion = 1;
+  FxpVersion = 1;
   MaxImageDim = 30000;
 
 implementation
@@ -324,11 +324,11 @@ begin
 end;
 
 (* ====================================================================== *)
-(* Lumina native (.lmi)                                                   *)
+(* FMXPaint native (.fxp)                                                   *)
 (* ====================================================================== *)
 (*
   File layout (all integers little-endian):
-    'LUMI'  u16 version (1)  u16 flags (0)
+    'FXPT'  u16 version (1)  u16 flags (0)
     chunks: char[4] id, u32 length, <length bytes>
       'HEAD' i32 width, i32 height, i32 dpi, i32 activeIndex, i32 objectCount
       'OBJ ' u32 nameLen, UTF-8 name, i32 left, i32 top, u8 opacity,
@@ -395,8 +395,8 @@ var
 begin
   M := TMemoryStream.Create;
   try
-    WAscii(S, 'LUMI');
-    WU16(S, LmiVersion);
+    WAscii(S, 'FXPT');
+    WU16(S, FxpVersion);
     WU16(S, 0);
 
     M.Clear;
@@ -510,13 +510,13 @@ var
 begin
   BinLoad(B, S);
   Need(B, 8);
-  if (B.Data[0] <> Ord('L')) or (B.Data[1] <> Ord('U')) or (B.Data[2] <> Ord('M')) or
-    (B.Data[3] <> Ord('I')) then Fail('Not a Lumina image (bad magic)');
+  if (B.Data[0] <> Ord('F')) or (B.Data[1] <> Ord('X')) or (B.Data[2] <> Ord('P')) or
+    (B.Data[3] <> Ord('T')) then Fail('Not a FMXPaint image (bad magic)');
   B.Pos := 4;
   Version := RdU16(B);
   RdU16(B);
-  if (Version < 1) or (Version > LmiVersion) then
-    Fail(Format('Unsupported Lumina image version %d', [Version]));
+  if (Version < 1) or (Version > FxpVersion) then
+    Fail(Format('Unsupported FMXPaint image version %d', [Version]));
   Result := nil;
   HaveHead := False;
   Done := False;
@@ -1656,7 +1656,7 @@ end;
 
 function CanLoadExt(const Ext: string): Boolean;
 begin
-  Result := ExtIn(NormExt(Ext), ['.lmi', '.bmp', '.dib', '.tga', '.pcx', '.ppm', '.pgm',
+  Result := ExtIn(NormExt(Ext), ['.fxp', '.bmp', '.dib', '.tga', '.pcx', '.ppm', '.pgm',
     '.pbm', '.pnm', '.gif']);
 end;
 
@@ -1667,7 +1667,7 @@ end;
 
 function LoadFilterString: string;
 begin
-  Result := 'Lumina Image (*.lmi)|*.lmi|' +
+  Result := 'FMXPaint Image (*.fxp)|*.fxp|' +
     'Windows Bitmap (*.bmp;*.dib)|*.bmp;*.dib|' +
     'Truevision Targa (*.tga)|*.tga|' +
     'ZSoft Paintbrush (*.pcx)|*.pcx|' +
@@ -1677,7 +1677,7 @@ end;
 
 function SaveFilterString: string;
 begin
-  Result := 'Lumina Image (*.lmi)|*.lmi|' +
+  Result := 'FMXPaint Image (*.fxp)|*.fxp|' +
     'Windows Bitmap (*.bmp)|*.bmp|' +
     'Truevision Targa (*.tga)|*.tga|' +
     'ZSoft Paintbrush (*.pcx)|*.pcx|' +
@@ -1689,7 +1689,7 @@ end;
 
 function AllLoadMask: string;
 begin
-  Result := '*.lmi;*.bmp;*.dib;*.tga;*.pcx;*.ppm;*.pgm;*.pbm;*.pnm;*.gif';
+  Result := '*.fxp;*.bmp;*.dib;*.tga;*.pcx;*.ppm;*.pgm;*.pbm;*.pnm;*.gif';
 end;
 
 function DetectImageFormat(S: TStream): string;
@@ -1704,8 +1704,8 @@ begin
   N := S.Read(Hdr, SizeOf(Hdr));
   S.Position := Pos0;
   if N < 3 then Exit;
-  if (N >= 4) and (Hdr[0] = Ord('L')) and (Hdr[1] = Ord('U')) and (Hdr[2] = Ord('M')) and (Hdr[3] = Ord('I')) then
-    Result := '.lmi'
+  if (N >= 4) and (Hdr[0] = Ord('F')) and (Hdr[1] = Ord('X')) and (Hdr[2] = Ord('P')) and (Hdr[3] = Ord('T')) then
+    Result := '.fxp'
   else if (Hdr[0] = Ord('B')) and (Hdr[1] = Ord('M')) then
     Result := '.bmp'
   else if (Hdr[0] = Ord('G')) and (Hdr[1] = Ord('I')) and (Hdr[2] = Ord('F')) then
@@ -1779,7 +1779,7 @@ begin
   if not CanLoadExt(E) then E := DetectImageFormat(S);
   if E = '' then raise EImgFormat.Create('Unsupported or unrecognised file format');
   try
-    if E = '.lmi' then Result := LoadNativeFromStream(S)
+    if E = '.fxp' then Result := LoadNativeFromStream(S)
     else if E = '.gif' then Result := DocFromGif(S)
     else if (E = '.bmp') or (E = '.dib') then
     begin
@@ -1813,7 +1813,7 @@ begin
     else if ExtIn(E, ['.ppm', '.pgm', '.pbm', '.pnm']) then Result := ReadPNM(S)
     else
     begin
-      (* .lmi: flattened; .gif: first frame *)
+      (* .fxp: flattened; .gif: first frame *)
       Doc := LoadImageFromStream(S, E);
       try
         Result := TRaster.Create(0, 0);
@@ -1868,7 +1868,7 @@ begin
       Anim.Free;
     end;
   end
-  else if E = '.lmi' then
+  else if E = '.fxp' then
   begin
     CheckSaveRaster(R, MaxImageDim);
     Doc := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
@@ -1888,7 +1888,7 @@ procedure SaveImageToStream(Doc: TImgDocument; S: TStream; const Ext: string);
 var
   Flat: TRaster;
 begin
-  if NormExt(Ext) = '.lmi' then
+  if NormExt(Ext) = '.fxp' then
   begin
     SaveNativeToStream(Doc, S);
     Exit;

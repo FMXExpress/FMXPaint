@@ -1,7 +1,7 @@
-unit LumBridge;
+unit FPBridge;
 
 (*
-  Lumina Image Studio - bridge between the pure engine (ImgCore) and FMX.
+  FMXPaint - bridge between the pure engine (ImgCore) and FMX.
   - TRaster (straight-alpha BGRA) <-> FMX TBitmap (premultiplied in memory)
   - Loading / saving through FMX codecs (PNG, JPEG, TIFF ...) and dispatch
     to ImgFile for the native and classic formats.

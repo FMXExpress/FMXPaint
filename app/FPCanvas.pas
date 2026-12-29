@@ -1,7 +1,7 @@
-unit LumCanvas;
+unit FPCanvas;
 
 (*
-  Lumina Image Studio - the image view control.
+  FMXPaint - the image view control.
   Draws the document composite (cached bitmap, partial updates during
   strokes), marching ants, grids, object handles and tool overlays.
   Handles zoom, scrolling and panning, and maps mouse positions to
@@ -15,7 +15,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Graphics, FMX.StdCtrls,
-  ImgCore, ImgMask, LumBridge;
+  ImgCore, ImgMask, FPBridge;
 
 type
   TOverlayEvent = procedure(Sender: TObject; ACanvas: TCanvas) of object;
@@ -24,7 +24,7 @@ type
   TViewMoveEvent = procedure(Sender: TObject; Shift: TShiftState;
     const ScreenPt: TPointF) of object;
 
-  TLumView = class(TControl)
+  TFPView = class(TControl)
   private
     FDoc: TImgDocument;
     FComp: TRaster;
@@ -225,9 +225,9 @@ begin
   SetLength(Result, N);
 end;
 
-(* ---------- TLumView ---------- *)
+(* ---------- TFPView ---------- *)
 
-constructor TLumView.Create(AOwner: TComponent);
+constructor TFPView.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   HitTest := True;
@@ -258,7 +258,7 @@ begin
   Cursor := crCross;
 end;
 
-destructor TLumView.Destroy;
+destructor TFPView.Destroy;
 begin
   FAntTimer.Enabled := False;
   FComp.Free;
@@ -266,7 +266,7 @@ begin
   inherited;
 end;
 
-procedure TLumView.SetDocument(ADoc: TImgDocument);
+procedure TFPView.SetDocument(ADoc: TImgDocument);
 begin
   FDoc := ADoc;
   FNeedFull := True;
@@ -275,7 +275,7 @@ begin
   Repaint;
 end;
 
-procedure TLumView.InvalidateAll;
+procedure TFPView.InvalidateAll;
 begin
   FNeedFull := True;
   FMaskDirty := True;
@@ -283,25 +283,25 @@ begin
   Repaint;
 end;
 
-procedure TLumView.InvalidateDocRect(const R: TIntRect);
+procedure TFPView.InvalidateDocRect(const R: TIntRect);
 begin
   if RectIsEmpty(R) then Exit;
   FDirty := UnionIntRect(FDirty, R);
   Repaint;
 end;
 
-procedure TLumView.MaskChanged;
+procedure TFPView.MaskChanged;
 begin
   FMaskDirty := True;
   Repaint;
 end;
 
-function TLumView.ViewRect: TRectF;
+function TFPView.ViewRect: TRectF;
 begin
   Result := RectF(0, 0, Max(1, Width - BarSize), Max(1, Height - BarSize));
 end;
 
-function TLumView.OriginX: Single;
+function TFPView.OriginX: Single;
 var
   IW, VW: Single;
 begin
@@ -312,7 +312,7 @@ begin
   else Result := -Round(FScrollX);
 end;
 
-function TLumView.OriginY: Single;
+function TFPView.OriginY: Single;
 var
   IH, VH: Single;
 begin
@@ -323,24 +323,24 @@ begin
   else Result := -Round(FScrollY);
 end;
 
-function TLumView.DocToScreen(const P: TPointF): TPointF;
+function TFPView.DocToScreen(const P: TPointF): TPointF;
 begin
   Result.X := OriginX + P.X * FZoom;
   Result.Y := OriginY + P.Y * FZoom;
 end;
 
-function TLumView.DocToScreen(X, Y: Single): TPointF;
+function TFPView.DocToScreen(X, Y: Single): TPointF;
 begin
   Result := DocToScreen(PointF(X, Y));
 end;
 
-function TLumView.ScreenToDoc(const P: TPointF): TPointF;
+function TFPView.ScreenToDoc(const P: TPointF): TPointF;
 begin
   Result.X := (P.X - OriginX) / FZoom;
   Result.Y := (P.Y - OriginY) / FZoom;
 end;
 
-function TLumView.DocRectToScreen(const R: TIntRect): TRectF;
+function TFPView.DocRectToScreen(const R: TIntRect): TRectF;
 var
   A, B: TPointF;
 begin
@@ -349,7 +349,7 @@ begin
   Result := RectF(A.X, A.Y, B.X, B.Y);
 end;
 
-procedure TLumView.ClampScroll;
+procedure TFPView.ClampScroll;
 var
   MX, MY: Single;
 begin
@@ -360,7 +360,7 @@ begin
   FScrollY := EnsureRange(FScrollY, 0, MY);
 end;
 
-procedure TLumView.UpdateBars;
+procedure TFPView.UpdateBars;
 var
   VR: TRectF;
   IW, IH: Single;
@@ -391,7 +391,7 @@ begin
   end;
 end;
 
-procedure TLumView.BarChange(Sender: TObject);
+procedure TFPView.BarChange(Sender: TObject);
 begin
   if FUpdatingBars then Exit;
   FScrollX := FHBar.Value;
@@ -400,7 +400,7 @@ begin
   Repaint;
 end;
 
-procedure TLumView.Resize;
+procedure TFPView.Resize;
 begin
   inherited;
   if FFitPending and (Width > BarSize * 3) and (Height > BarSize * 3) then
@@ -409,7 +409,7 @@ begin
     UpdateBars;
 end;
 
-procedure TLumView.RequestFit;
+procedure TFPView.RequestFit;
 begin
   if (FDoc = nil) or (Width <= BarSize * 3) or (Height <= BarSize * 3) then
   begin
@@ -421,12 +421,12 @@ begin
   if FZoom > 1 then ZoomActual;
 end;
 
-procedure TLumView.SetZoomValue(Z: Single);
+procedure TFPView.SetZoomValue(Z: Single);
 begin
   ZoomAt(Z, PointF(ViewRect.Width / 2, ViewRect.Height / 2));
 end;
 
-procedure TLumView.ZoomAt(NewZoom: Single; const ScreenPt: TPointF);
+procedure TFPView.ZoomAt(NewZoom: Single; const ScreenPt: TPointF);
 var
   D: TPointF;
 begin
@@ -445,7 +445,7 @@ begin
   if Assigned(FOnZoomChanged) then FOnZoomChanged(Self);
 end;
 
-procedure TLumView.ZoomInAt(const ScreenPt: TPointF);
+procedure TFPView.ZoomInAt(const ScreenPt: TPointF);
 var
   I: Integer;
 begin
@@ -457,7 +457,7 @@ begin
     end;
 end;
 
-procedure TLumView.ZoomOutAt(const ScreenPt: TPointF);
+procedure TFPView.ZoomOutAt(const ScreenPt: TPointF);
 var
   I: Integer;
 begin
@@ -469,17 +469,17 @@ begin
     end;
 end;
 
-procedure TLumView.ZoomIn;
+procedure TFPView.ZoomIn;
 begin
   ZoomInAt(PointF(ViewRect.Width / 2, ViewRect.Height / 2));
 end;
 
-procedure TLumView.ZoomOut;
+procedure TFPView.ZoomOut;
 begin
   ZoomOutAt(PointF(ViewRect.Width / 2, ViewRect.Height / 2));
 end;
 
-procedure TLumView.ZoomFit;
+procedure TFPView.ZoomFit;
 var
   VR: TRectF;
   Z: Single;
@@ -495,12 +495,12 @@ begin
   if Assigned(FOnZoomChanged) then FOnZoomChanged(Self);
 end;
 
-procedure TLumView.ZoomActual;
+procedure TFPView.ZoomActual;
 begin
   ZoomAt(1, PointF(ViewRect.Width / 2, ViewRect.Height / 2));
 end;
 
-procedure TLumView.ScrollBy(DX, DY: Single);
+procedure TFPView.ScrollBy(DX, DY: Single);
 begin
   FScrollX := FScrollX + DX;
   FScrollY := FScrollY + DY;
@@ -508,7 +508,7 @@ begin
   Repaint;
 end;
 
-procedure TLumView.BeginPan(const ScreenPt: TPointF);
+procedure TFPView.BeginPan(const ScreenPt: TPointF);
 begin
   FPanning := True;
   FPanStart := ScreenPt;
@@ -516,7 +516,7 @@ begin
   Cursor := crSizeAll;
 end;
 
-procedure TLumView.PanTo(const ScreenPt: TPointF);
+procedure TFPView.PanTo(const ScreenPt: TPointF);
 begin
   if not FPanning then Exit;
   FScrollX := FPanScroll.X - (ScreenPt.X - FPanStart.X);
@@ -525,19 +525,19 @@ begin
   Repaint;
 end;
 
-procedure TLumView.EndPan;
+procedure TFPView.EndPan;
 begin
   FPanning := False;
   Cursor := crCross;
 end;
 
-procedure TLumView.SetShowGrid(const Value: Boolean);
+procedure TFPView.SetShowGrid(const Value: Boolean);
 begin
   FShowGrid := Value;
   Repaint;
 end;
 
-procedure TLumView.SetBrushRadius(const Value: Single);
+procedure TFPView.SetBrushRadius(const Value: Single);
 begin
   if FBrushRadius <> Value then
   begin
@@ -546,7 +546,7 @@ begin
   end;
 end;
 
-procedure TLumView.SetShowObjectBox(const Value: Boolean);
+procedure TFPView.SetShowObjectBox(const Value: Boolean);
 begin
   FShowObjectBox := Value;
   Repaint;
@@ -554,7 +554,7 @@ end;
 
 (* ---------- compositing ---------- *)
 
-procedure TLumView.CompositeRect(const R: TIntRect);
+procedure TFPView.CompositeRect(const R: TIntRect);
 var
   X, Y, I: Integer;
   P, S: PPixel;
@@ -591,7 +591,7 @@ begin
   end;
 end;
 
-procedure TLumView.EnsureBitmap;
+procedure TFPView.EnsureBitmap;
 var
   R: TIntRect;
 begin
@@ -617,7 +617,7 @@ begin
   end;
 end;
 
-procedure TLumView.RebuildAnts;
+procedure TFPView.RebuildAnts;
 var
   Segs: TIntSegArray;
 begin
@@ -631,13 +631,13 @@ begin
   FAntTimer.Enabled := (Length(FAnts) > 0) and (Length(FAnts) < 150000);
 end;
 
-procedure TLumView.AntTick(Sender: TObject);
+procedure TFPView.AntTick(Sender: TObject);
 begin
   FAntPhase := (FAntPhase + 1) mod 8;
   if Length(FAnts) > 0 then Repaint;
 end;
 
-procedure TLumView.DrawAnts;
+procedure TFPView.DrawAnts;
 var
   I: Integer;
   A, B: TPointF;
@@ -674,7 +674,7 @@ begin
   Canvas.Stroke.Dash := TStrokeDash.Solid;
 end;
 
-procedure TLumView.DrawGrid(const ViewR: TRectF);
+procedure TFPView.DrawGrid(const ViewR: TRectF);
 var
   X0, Y0, X1, Y1, I: Integer;
   TL, BR: TPointF;
@@ -726,7 +726,7 @@ begin
   end;
 end;
 
-procedure TLumView.DrawObjectBox;
+procedure TFPView.DrawObjectBox;
 var
   Obj: TImgObject;
   R: TRectF;
@@ -762,7 +762,7 @@ begin
   end;
 end;
 
-procedure TLumView.DrawBrushCursor;
+procedure TFPView.DrawBrushCursor;
 var
   R: Single;
   E: TRectF;
@@ -780,7 +780,7 @@ begin
   Canvas.DrawEllipse(E, 1);
 end;
 
-procedure TLumView.Paint;
+procedure TFPView.Paint;
 var
   VR, Src, Dst: TRectF;
   TL, BR: TPointF;
@@ -830,7 +830,7 @@ end;
 
 (* ---------- mouse ---------- *)
 
-procedure TLumView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+procedure TFPView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 begin
   inherited;
   if CanFocus and not IsFocused then SetFocus;
@@ -845,7 +845,7 @@ begin
   if Assigned(FOnViewMouseDown) then FOnViewMouseDown(Self, Button, Shift, FMouse);
 end;
 
-procedure TLumView.MouseMove(Shift: TShiftState; X, Y: Single);
+procedure TFPView.MouseMove(Shift: TShiftState; X, Y: Single);
 begin
   inherited;
   FMouse := PointF(X, Y);
@@ -859,7 +859,7 @@ begin
   if FBrushRadius > 0 then Repaint;
 end;
 
-procedure TLumView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+procedure TFPView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 begin
   inherited;
   FMouse := PointF(X, Y);
@@ -872,7 +872,7 @@ begin
   if Assigned(FOnViewMouseUp) then FOnViewMouseUp(Self, Button, Shift, FMouse);
 end;
 
-procedure TLumView.MouseWheel(Shift: TShiftState; WheelDelta: Integer; var Handled: Boolean);
+procedure TFPView.MouseWheel(Shift: TShiftState; WheelDelta: Integer; var Handled: Boolean);
 begin
   inherited;
   if Handled then Exit;
@@ -888,7 +888,7 @@ begin
     ZoomOutAt(FMouse);
 end;
 
-procedure TLumView.DoMouseLeave;
+procedure TFPView.DoMouseLeave;
 begin
   inherited;
   FMouseInside := False;

@@ -1,7 +1,7 @@
 unit ImgCore;
 
 (*
-  Lumina Image Studio - core raster engine.
+  FMXPaint - core raster engine.
   Pure Object Pascal: compiles with Free Pascal ({$MODE DELPHI}) and Delphi.
   No UI dependencies. Every other engine unit builds on the types here.
 

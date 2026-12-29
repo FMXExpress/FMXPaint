@@ -1,7 +1,7 @@
-program Lumina;
+program FMXPaint;
 
 (*
-  Lumina Image Studio - an object-and-mask raster image editor (FMX).
+  FMXPaint - an object-and-mask raster image editor (FMX).
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -16,16 +16,16 @@ uses
   ImgUndo in '..\src\ImgUndo.pas',
   ImgGif in '..\src\ImgGif.pas',
   ImgFile in '..\src\ImgFile.pas',
-  LumBridge in 'LumBridge.pas',
-  LumCanvas in 'LumCanvas.pas',
-  LumTools in 'LumTools.pas',
-  LumDialogs in 'LumDialogs.pas',
-  LumMain in 'LumMain.pas';
+  FPBridge in 'FPBridge.pas',
+  FPCanvas in 'FPCanvas.pas',
+  FPTools in 'FPTools.pas',
+  FPDialogs in 'FPDialogs.pas',
+  FPMain in 'FPMain.pas';
 
 begin
   ReportMemoryLeaksOnShutdown := False;
   Application.Initialize;
-  Application.Title := 'Lumina Image Studio';
+  Application.Title := 'FMXPaint';
   Application.CreateForm(TMainForm, MainForm);
   Application.Run;
 end.

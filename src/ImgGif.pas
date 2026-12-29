@@ -1,7 +1,7 @@
 unit ImgGif;
 
 (*
-  Lumina Image Studio - GIF engine.
+  FMXPaint - GIF engine.
 
   - TGifAnimation: frame list with GIF87a/89a decoder and GIF89a encoder
     (LZW with variable code size, clear codes, 12-bit maximum).
