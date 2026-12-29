@@ -201,9 +201,11 @@ begin
         Req.Free;
       end;
     end;
-    (* through the macro command: a cut-out copy *)
+    (* through the macro command: the matte becomes the object's layer mask
+       (AiApplyMatte); the object and its pixels stay as they were *)
     ExecuteMacroCommandSimple(Doc, 'local-remove-bg');
-    Check((Doc.Count = 2) and not Doc[0].Visible, 'ai.run local: cut-out copy, original hidden');
+    Check((Doc.Count = 1) and Doc[0].Visible and (Doc[0].LayerMask <> nil),
+      'ai.run local: matte added as a layer mask');
   finally
     Job.Free;
     V.Free;
