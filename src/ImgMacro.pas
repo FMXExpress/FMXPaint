@@ -331,6 +331,9 @@ const
 
 implementation
 
+uses
+  ImgHiFx; (* hifx: 16-bit resampling *)
+
 var
   GCommands: TObjectList;   (* TMacroCommand, owned *)
   GFS: TFormatSettings;
@@ -2132,7 +2135,11 @@ begin
       A := P.Float('angle');
       if Abs(A) < 0.01 then
       begin
-        if (W <> Obj.Raster.Width) or (H <> Obj.Raster.Height) then ResizeObject(Obj, W, H, Q);
+        if (W <> Obj.Raster.Width) or (H <> Obj.Raster.Height) then
+        begin
+          if HiDocIs16(Doc) then HiFxResizeObject(Doc, Obj, W, H, Q) (* hifx: 16-bit resample *)
+          else ResizeObject(Obj, W, H, Q);
+        end;
       end
       else
       begin
@@ -2140,7 +2147,7 @@ begin
         T.ScaleX := W / Max(1, Obj.Raster.Width);
         T.ScaleY := H / Max(1, Obj.Raster.Height);
         T.Angle := A;
-        HiTransformObject(Doc, Obj, T, Q); (* hibit: 8-bit result, Hi rebuilt *)
+        HiTransformObject(Doc, Obj, T, Q); (* hibit / hifx: resampled at 16 bits *)
       end;
     end;
   end;
@@ -2169,7 +2176,7 @@ begin
   if not ParamsToEffect(Cmd, P, Idx, V, C) then
     raise EMacroError.CreateFmt('Effect "%s" is not available', [Cmd.Data]);
   Obj := Doc.Active;
-  if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C)) then (* hibit: 16-bit effects *)
+  if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C, Ctx.Progress)) then (* hibit: 16-bit effects *)
     ApplyFilter(Idx, Obj.Raster, Doc.Mask, Obj.Left, Obj.Top, V, C, Ctx.Progress);
 end;
 

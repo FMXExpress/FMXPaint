@@ -319,6 +319,12 @@ type
     procedure CmdSaveAs(Sender: TObject);
     procedure CmdRevert(Sender: TObject);
     procedure CmdExportWeb(Sender: TObject);
+    (* ---- PDF / SVG import and export (FPPdfSvg) ---- *)
+    procedure CmdExportPdf(Sender: TObject);
+    procedure CmdExportSvg(Sender: TObject);
+    procedure ExportPdfSvgCopy(const Ext, Filter: string);
+    function OpenPdfSvgFile(const FN: string): Boolean;
+    (* ---- end PDF / SVG ---- *)
     procedure CmdClose(Sender: TObject);
     procedure CmdExit(Sender: TObject);
     procedure CmdRecent(Sender: TObject);
@@ -404,7 +410,8 @@ var
 implementation
 
 uses
-  FPAdjust; (* adjustment layers *)
+  FPAdjust, (* adjustment layers *)
+  FPPdfSvg; (* PDF / SVG import and export *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -451,6 +458,9 @@ const
     'M4,14 L12,6 L16,10 L8,18 Z M14,4 L18,8 M19,2 L20,2 M21,5 L22,5 M19,8 L20,8 M22,1 L23,1',
     'M3,15 L12,6 L19,13 L13,19 L7,19 Z M8,10 L15,17',
     'M3,3 L13,3 L13,13 L3,13 Z M10,10 L21,10 L21,21 L10,21 Z',
+    (* healing brush: a plaster; spot healing: a small plaster and a sparkle *)
+    'M3.5,14.5 L14.5,3.5 C16.5,1.5 20.5,1.5 21.5,3.5 C22.5,5.5 22.5,7.5 20.5,9.5 L9.5,20.5 C7.5,22.5 3.5,22.5 2.5,20.5 C1.5,18.5 1.5,16.5 3.5,14.5 Z M8.5,9.5 L14.5,15.5 M9.5,8.5 L15.5,14.5 M11,12 L13,12',
+    'M3,15 L10,8 C11.5,6.5 14.5,6.5 15.5,8 C16.5,9.5 16.5,11 15,12.5 L8,19.5 C6.5,21 3.5,21 2.5,19.5 C1.5,18 1.5,16.5 3,15 Z M6.5,11.5 L11.5,16.5 M19,1 L19,7 M16,4 L22,4 M20,14 L20,18 M18,16 L22,16',
     'M12,22 L12,12 M9,12 L9,3 L15,3 L15,12 Z M5,22 C8,17 16,17 19,22',
     'M12,3 C16,9 19,12 19,15 C19,19 16,21 12,21 C8,21 5,19 5,15 C5,12 8,9 12,3 Z',
     'M12,2 L20,22 L4,22 Z M12,9 L12,18',
@@ -761,6 +771,10 @@ begin
   NeedItem(AddMenu(M, 'Re&vert', CmdRevert), cnRevert);
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S')), cnDoc);
+  (* ---- PDF / SVG export (FPPdfSvg) ---- *)
+  NeedItem(AddMenu(M, 'Export as P&DF...', CmdExportPdf), cnDoc);
+  NeedItem(AddMenu(M, 'Export as S&VG...', CmdExportSvg), cnDoc);
+  (* ---- end PDF / SVG ---- *)
   AddPluginItems(M, 'File');
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W')), cnDoc);
@@ -1429,7 +1443,7 @@ begin
     L.TextSettings.Font.Style := [TFontStyle.fsBold];
     B := FTools.Brushes[T];
     case T of
-      ltPaint, ltAirbrush, ltEraser, ltClone, ltSmudge, ltBlur, ltSharpen,
+      ltPaint, ltAirbrush, ltEraser, ltClone, ltHeal, ltSpotHeal, ltSmudge, ltBlur, ltSharpen,
       ltLighten, ltDarken, ltTint, ltColorReplace:
         begin
           FSizeTrack := PBTrack('Size', 1, 300, B.Size, PT_SIZE);
@@ -1445,7 +1459,8 @@ begin
           end;
           PBCombo('Shape', Shapes, Ord(B.Shape), PT_SHAPE, 100);
           PBTrack('Spacing', 1, 100, Round(B.Spacing * 100), PT_SPACING, 60);
-          if T = ltClone then PBLabel('Alt-click sets the source');
+          if T in [ltClone, ltHeal] then PBLabel('Alt-click or Ctrl-click sets the source');
+          if T = ltSpotHeal then PBLabel('Paint over a blemish; it is healed on release');
         end;
       ltMaskPaint:
         begin
@@ -1743,7 +1758,8 @@ begin
   Ext := LowerCase(ExtractFileExt(FN));
   (* .fxp and .psd keep objects; GIF, WebP and TIFF keep them as frames/pages
      only through their own export commands *)
-  if (T.Doc.Count > 1) and (Ext <> '.fxp') and (Ext <> '.psd') and SaveAs then
+  if (T.Doc.Count > 1) and (Ext <> '.fxp') and (Ext <> '.psd') and SaveAs and
+    not IsPdfSvgExt(Ext) (* PDF / SVG: their options dialog offers objects as pages / images *) then
   begin
     R := mrNo;
     TDialogService.MessageDialog('This format does not keep objects. The saved file will be flattened ' +
@@ -1771,9 +1787,21 @@ begin
     FAvifQuality := Q;
   end;
   if not HiBitSaveOptions(T.Doc, Ext, SaveAs) then Exit; (* hibit: bits per channel *)
+  (* ---- PDF / SVG options (FPPdfSvg) ---- *)
+  if IsPdfSvgExt(Ext) and SaveAs and not AskPdfSvgExportOptions(T.Doc, Ext) then Exit;
+  (* ---- end PDF / SVG ---- *)
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   ColourBeforeSave(T.Doc, Ext); (* colour management *)
   try
+    (* ---- PDF / SVG (FPPdfSvg) ---- *)
+    if IsPdfSvgExt(Ext) then
+    begin
+      SavePdfSvgFile(T.Doc, FN);
+      T.Doc.FileName := FN;
+      T.Doc.Modified := False;
+    end
+    else
+    (* ---- end PDF / SVG ---- *)
     if Ext = '.webp' then
       SaveWebPFile(T.Doc, FN, Q)
     else if Ext = '.avif' then
@@ -1798,6 +1826,13 @@ var
   D: TImgDocument;
   Note: string;
 begin
+  (* ---- PDF / SVG import: own dialog, may give several documents (FPPdfSvg) ---- *)
+  if IsPdfSvgExt(ExtractFileExt(FN)) then
+  begin
+    OpenPdfSvgFile(FN);
+    Exit;
+  end;
+  (* ---- end PDF / SVG ---- *)
   BeginBusy('Opening ' + ExtractFileName(FN) + '...');
   try
     D := LoadDocument(FN);
@@ -2686,6 +2721,7 @@ begin
         vkK: NewTool := Ord(ltFill);
         vkA: NewTool := Ord(ltAirbrush);
         vkS: NewTool := Ord(ltClone);
+        vkJ: if FTools.Tool = ltSpotHeal then NewTool := Ord(ltHeal) else NewTool := Ord(ltSpotHeal);
         vkN: NewTool := Ord(ltLine);
         vkR: NewTool := Ord(ltRectShape);
         vkO: NewTool := Ord(ltEllipseShape);
@@ -3241,6 +3277,68 @@ procedure TMainForm.CmdExportWeb(Sender: TObject);
 begin
   if RequireDoc then DlgExportWeb(CurDoc);
 end;
+
+(* ---- PDF / SVG import and export (FPPdfSvg) ---- *)
+
+function TMainForm.OpenPdfSvgFile(const FN: string): Boolean;
+var
+  Docs: TDocumentArray;
+  Titles: TTitleArray;
+  I: Integer;
+begin
+  Result := ImportPdfSvgFile(FN, Docs, Titles);
+  if not Result then Exit;
+  for I := 0 to High(Docs) do AddDocument(Docs[I], Titles[I]);
+  AddRecent(FN);
+  if Length(Docs) = 1 then
+    Msg(Format('Opened %s (%d x %d)', [FN, Docs[0].Width, Docs[0].Height]))
+  else
+    Msg(Format('Opened %d pages of %s', [Length(Docs), FN]));
+end;
+
+(* saves a copy: the open image keeps its own file name *)
+procedure TMainForm.ExportPdfSvgCopy(const Ext, Filter: string);
+var
+  SD: TSaveDialog;
+  FN: string;
+begin
+  if not RequireDoc then Exit;
+  SD := TSaveDialog.Create(nil);
+  try
+    SD.Title := 'Export as ' + UpperCase(Copy(Ext, 2, MaxInt));
+    SD.Filter := Filter;
+    SD.DefaultExt := Copy(Ext, 2, MaxInt);
+    if CurDoc.FileName <> '' then SD.FileName := ChangeFileExt(ExtractFileName(CurDoc.FileName), Ext)
+    else SD.FileName := Current.Title + Ext;
+    SD.FileName := ChangeFileExt(SD.FileName, Ext);
+    SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
+    if not SD.Execute then Exit;
+    FN := SD.FileName;
+  finally
+    SD.Free;
+  end;
+  if not IsPdfSvgExt(ExtractFileExt(FN)) then FN := FN + Ext;
+  if not AskPdfSvgExportOptions(CurDoc, ExtractFileExt(FN)) then Exit;
+  BeginBusy('Exporting ' + ExtractFileName(FN) + '...');
+  try
+    SavePdfSvgFile(CurDoc, FN);
+  finally
+    EndBusy;
+  end;
+  Msg('Exported ' + FN);
+end;
+
+procedure TMainForm.CmdExportPdf(Sender: TObject);
+begin
+  ExportPdfSvgCopy('.pdf', 'PDF document (*.pdf)|*.pdf');
+end;
+
+procedure TMainForm.CmdExportSvg(Sender: TObject);
+begin
+  ExportPdfSvgCopy('.svg', 'SVG drawing (*.svg)|*.svg|SVG drawing, compressed (*.svgz)|*.svgz');
+end;
+
+(* ---- end PDF / SVG ---- *)
 
 procedure TMainForm.CmdClose(Sender: TObject);
 begin
