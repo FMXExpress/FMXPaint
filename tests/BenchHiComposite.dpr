@@ -7,6 +7,7 @@ program BenchHiComposite;
 
   Usage: BenchHiComposite [width height [threads]]   (default 4000 3000 0)
          BenchHiComposite --hash [threads]           (checksums only)
+         BenchHiComposite --save file [width height] (writes the document, e.g. .fxp / .psd)
 
   threads: 0 = one worker per CPU, 1 = no threads.
   The document: an opaque background, nine layers and objects (an
@@ -26,7 +27,7 @@ program BenchHiComposite;
 uses
   {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgAdjust, ImgHiBit,
-  ImgLayersHi, ImgHiPar, ImgTone;
+  ImgLayersHi, ImgHiPar, ImgTone, ImgFile;
 
 var
   Seed: Cardinal = 12345;
@@ -341,6 +342,23 @@ begin
     else HiParallelInstall(1);
     HiBandMinPixels := 0;
     DoHash;
+    Exit;
+  end;
+  if (ParamCount >= 2) and (ParamStr(1) = '--save') then
+  begin
+    W := 4000;
+    H := 3000;
+    if ParamCount >= 4 then
+    begin
+      W := StrToInt(ParamStr(3));
+      H := StrToInt(ParamStr(4));
+    end;
+    D := BigDoc(W, H);
+    try
+      SaveImageFile(D, ParamStr(2));
+    finally
+      D.Free;
+    end;
     Exit;
   end;
   W := 4000;
