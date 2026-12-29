@@ -16,6 +16,7 @@ undo, and web / animated-GIF output.
   - `ImgFile`: native `.fxp`, BMP, TGA, PCX, PPM/PGM/PBM
   - `ImgGif`: GIF87a/89a codec, median-cut quantizer, animation from objects
   - `ImgTransform`: object scale/rotate/flip (bicubic, premultiplied)
+  - `ImgBrushPresets`: brush preset list, built-ins, INI save/load, stroke previews
 - `app/`: the FireMonkey UI (Delphi only; FMX does not exist for FPC). Forms are built in code, so there are no `.fmx` files.
 - `tests/`: FPC console test suites.
 

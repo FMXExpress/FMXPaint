@@ -44,6 +44,8 @@ function DlgTransform(Obj: TImgObject; var NewW, NewH: Integer; var Angle: Singl
   var Quality: TResampleQuality): Boolean;
 function DlgCanvasSize(Doc: TImgDocument; var W, H, OffX, OffY: Integer): Boolean;
 function DlgNumber(const ACaption, APrompt: string; AMin, AMax: Integer; var Value: Integer): Boolean;
+(* single-line text prompt; False on Cancel or an empty (trimmed) answer *)
+function DlgString(const ACaption, APrompt: string; var Value: string): Boolean;
 function DlgEffectsGallery(Doc: TImgDocument; var FilterIndex: Integer;
   var Params: TSingleArray; var Color: TPixel): Boolean;
 function DlgObjectProps(Obj: TImgObject; var AName: string; var AOpacity: Byte;
@@ -519,6 +521,7 @@ type
 constructor TCanvasDlg.Create(W, H: Integer);
 var
   I: Integer;
+  Dot: TCircle;
 begin
   inherited CreateDlg('Canvas Size', 360, 230);
   AddLabel('Width', 12, 14);
@@ -535,7 +538,14 @@ begin
     FBtns[I].StaysPressed := True;
     FBtns[I].GroupName := 'anchor';
     FBtns[I].Tag := I;
-    FBtns[I].Text := #$25CF;
+    FBtns[I].Text := '';
+    (* a drawn dot: the U+25CF glyph is missing from Wine's fonts *)
+    Dot := TCircle.Create(FBtns[I]);
+    Dot.Parent := FBtns[I];
+    Dot.HitTest := False;
+    Dot.SetBounds(11, 11, 10, 10);
+    Dot.Fill.Color := $FF37474F;
+    Dot.Stroke.Kind := TBrushKind.None;
     FBtns[I].IsPressed := I = FAnchor;
     FBtns[I].OnClick := AnchorClick;
   end;
@@ -585,6 +595,25 @@ begin
     D.AddOkCancel;
     Result := D.Execute;
     if Result then Value := Round(S.Value);
+  finally
+    D.Free;
+  end;
+end;
+
+function DlgString(const ACaption, APrompt: string; var Value: string): Boolean;
+var
+  D: TFPDialog;
+  E: TEdit;
+begin
+  D := TFPDialog.CreateDlg(ACaption, 340, 120);
+  try
+    D.AddLabel(APrompt, 12, 16, 80);
+    E := D.AddEdit(92, 14, 236, Value);
+    E.SelectAll;
+    D.AddOkCancel;
+    D.ActiveControl := E;
+    Result := D.Execute and (Trim(E.Text) <> '');
+    if Result then Value := Trim(E.Text);
   finally
     D.Free;
   end;

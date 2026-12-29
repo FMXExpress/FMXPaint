@@ -22,10 +22,12 @@ uses
   ImgGif in '..\src\ImgGif.pas',
   ImgFile in '..\src\ImgFile.pas',
   ImgTransform in '..\src\ImgTransform.pas',
+  ImgBrushPresets in '..\src\ImgBrushPresets.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
   FPTools in 'FPTools.pas',
   FPDialogs in 'FPDialogs.pas',
+  FPBrushPanel in 'FPBrushPanel.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

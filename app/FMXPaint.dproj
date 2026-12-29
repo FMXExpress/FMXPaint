@@ -76,10 +76,12 @@
         <DCCReference Include="..\src\ImgGif.pas"/>
         <DCCReference Include="..\src\ImgFile.pas"/>
         <DCCReference Include="..\src\ImgTransform.pas"/>
+        <DCCReference Include="..\src\ImgBrushPresets.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>
         <DCCReference Include="FPDialogs.pas"/>
+        <DCCReference Include="FPBrushPanel.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

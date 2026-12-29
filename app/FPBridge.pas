@@ -42,6 +42,19 @@ function MakeThumbnail(Src: TRaster; MaxW, MaxH: Integer): TRaster;
 (* Nearest/box downscale of a raster (keeps alpha) to fit MaxSide. *)
 function DownscaleRaster(Src: TRaster; MaxSide: Integer): TRaster;
 
+(* Layer-palette thumbnails, framed in DOCUMENT space: the box has the
+   document's aspect ratio and fits MaxSide x MaxSide (1px border included).
+   The object is drawn at its Left/Top position and scale over a small
+   checkerboard, so a small object shows where it sits. The active object
+   gets a highlighted border, a hidden one is dimmed. *)
+function MakeObjectThumb(Obj: TImgObject; DocW, DocH, MaxSide: Integer;
+  Active: Boolean): TRaster;
+(* Grayscale picture of the selection mask in the same frame. *)
+function MakeMaskThumb(Mask: TMask; DocW, DocH, MaxSide: Integer): TRaster;
+(* Cheap FNV-1a digest of all pixels and the size (used to skip unchanged
+   thumbnails). *)
+function RasterHash(R: TRaster): Cardinal;
+
 function IsFmxImageExt(const Ext: string): Boolean;
 function OpenFilter: string;
 function SaveFilter: string;
@@ -289,6 +302,166 @@ begin
       BlendPixel(P, Src.PixelPtr(SXi, SYi)^, bmNormal, 255);
       Result.PixelPtr(X, Y)^ := P;
     end;
+  end;
+end;
+
+(* ---------- layer thumbnails ---------- *)
+
+const
+  ThumbBorder: TPixel = (B: 150; G: 150; R: 150; A: 255);
+  ThumbActiveBorder: TPixel = (B: 214; G: 120; R: 30; A: 255);
+  ThumbDimTo: TPixel = (B: 234; G: 230; R: 228; A: 255);
+
+procedure ThumbBox(DocW, DocH, MaxSide: Integer; out IW, IH: Integer; out Scale: Single);
+begin
+  DocW := Max(1, DocW);
+  DocH := Max(1, DocH);
+  Scale := Max(1, MaxSide - 2) / Max(DocW, DocH);
+  IW := Max(1, Round(DocW * Scale));
+  IH := Max(1, Round(DocH * Scale));
+end;
+
+(* doc coordinate of each 2x2 sub-sample along one axis *)
+procedure SubSamples(N: Integer; Scale: Single; Offset, Limit: Integer; out Idx: TArray<Integer>);
+var
+  I, V: Integer;
+begin
+  SetLength(Idx, N * 2);
+  for I := 0 to N * 2 - 1 do
+  begin
+    V := Floor(((I + 0.5) / 2) / Scale) - Offset;
+    if (V < 0) or (V >= Limit) then V := -1;
+    Idx[I] := V;
+  end;
+end;
+
+procedure FrameThumb(R: TRaster; const C: TPixel; Thick: Integer);
+var
+  X, Y, T: Integer;
+begin
+  for T := 0 to Thick - 1 do
+  begin
+    for X := 0 to R.Width - 1 do
+    begin
+      R.PixelPtr(X, T)^ := C;
+      R.PixelPtr(X, R.Height - 1 - T)^ := C;
+    end;
+    for Y := 0 to R.Height - 1 do
+    begin
+      R.PixelPtr(T, Y)^ := C;
+      R.PixelPtr(R.Width - 1 - T, Y)^ := C;
+    end;
+  end;
+end;
+
+function MakeObjectThumb(Obj: TImgObject; DocW, DocH, MaxSide: Integer;
+  Active: Boolean): TRaster;
+var
+  IW, IH, X, Y, SX, SY, OX, OY: Integer;
+  Scale: Single;
+  XS, YS: TArray<Integer>;
+  SR, SG, SB, SA: Cardinal;
+  P: TPixel;
+  Q: PPixel;
+  C: Byte;
+  Src: TRaster;
+begin
+  ThumbBox(DocW, DocH, MaxSide, IW, IH, Scale);
+  Result := TRaster.Create(IW + 2, IH + 2);
+  Src := Obj.Raster;
+  SubSamples(IW, Scale, Obj.Left, Src.Width, XS);
+  SubSamples(IH, Scale, Obj.Top, Src.Height, YS);
+  for Y := 0 to IH - 1 do
+    for X := 0 to IW - 1 do
+    begin
+      SR := 0; SG := 0; SB := 0; SA := 0;
+      for SY := 0 to 1 do
+      begin
+        OY := YS[Y * 2 + SY];
+        if OY < 0 then Continue;
+        for SX := 0 to 1 do
+        begin
+          OX := XS[X * 2 + SX];
+          if OX < 0 then Continue;
+          Q := Src.PixelPtr(OX, OY);
+          Inc(SR, Q^.R * Q^.A); Inc(SG, Q^.G * Q^.A); Inc(SB, Q^.B * Q^.A);
+          Inc(SA, Q^.A);
+        end;
+      end;
+      if ((X shr 2) xor (Y shr 2)) and 1 = 0 then C := 255 else C := 214;
+      P := MakePixel(C, C, C);
+      if SA > 0 then
+        BlendPixel(P, MakePixel(SR div SA, SG div SA, SB div SA, SA div 4), bmNormal, 255);
+      if not Obj.Visible then P := LerpPixel(P, ThumbDimTo, 160);
+      Result.PixelPtr(X + 1, Y + 1)^ := P;
+    end;
+  if Active then
+  begin
+    FrameThumb(Result, ThumbActiveBorder, 1);
+    (* second, inner line so the highlight reads at small sizes *)
+    if (Result.Width > 6) and (Result.Height > 6) then
+      for X := 1 to Result.Width - 2 do
+      begin
+        Result.PixelPtr(X, 1)^ := LerpPixel(Result.PixelPtr(X, 1)^, ThumbActiveBorder, 150);
+        Result.PixelPtr(X, Result.Height - 2)^ := LerpPixel(Result.PixelPtr(X, Result.Height - 2)^, ThumbActiveBorder, 150);
+      end;
+    if (Result.Width > 6) and (Result.Height > 6) then
+      for Y := 2 to Result.Height - 3 do
+      begin
+        Result.PixelPtr(1, Y)^ := LerpPixel(Result.PixelPtr(1, Y)^, ThumbActiveBorder, 150);
+        Result.PixelPtr(Result.Width - 2, Y)^ := LerpPixel(Result.PixelPtr(Result.Width - 2, Y)^, ThumbActiveBorder, 150);
+      end;
+  end
+  else
+    FrameThumb(Result, ThumbBorder, 1);
+end;
+
+function MakeMaskThumb(Mask: TMask; DocW, DocH, MaxSide: Integer): TRaster;
+var
+  IW, IH, X, Y, SX, SY, OX, OY: Integer;
+  Scale: Single;
+  XS, YS: TArray<Integer>;
+  S: Cardinal;
+  V: Byte;
+begin
+  ThumbBox(DocW, DocH, MaxSide, IW, IH, Scale);
+  Result := TRaster.Create(IW + 2, IH + 2);
+  SubSamples(IW, Scale, 0, Mask.Width, XS);
+  SubSamples(IH, Scale, 0, Mask.Height, YS);
+  for Y := 0 to IH - 1 do
+    for X := 0 to IW - 1 do
+    begin
+      S := 0;
+      for SY := 0 to 1 do
+      begin
+        OY := YS[Y * 2 + SY];
+        if OY < 0 then Continue;
+        for SX := 0 to 1 do
+        begin
+          OX := XS[X * 2 + SX];
+          if OX >= 0 then Inc(S, Mask.RowPtr(OY)[OX]);
+        end;
+      end;
+      V := S div 4;
+      Result.PixelPtr(X + 1, Y + 1)^ := MakePixel(V, V, V);
+    end;
+  FrameThumb(Result, ThumbBorder, 1);
+end;
+
+function RasterHash(R: TRaster): Cardinal;
+var
+  I: Integer;
+  P: PByte;
+begin
+  Result := 2166136261;
+  Result := (Result xor Cardinal(R.Width)) * 16777619;
+  Result := (Result xor Cardinal(R.Height)) * 16777619;
+  if (R.Width < 1) or (R.Height < 1) then Exit;
+  P := PByte(R.PixelPtr(0, 0));
+  for I := 0 to R.Width * R.Height * 4 - 1 do
+  begin
+    Result := (Result xor P^) * 16777619;
+    Inc(P);
   end;
 end;
 

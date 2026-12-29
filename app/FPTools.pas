@@ -122,7 +122,13 @@ type
     procedure UpdateBrushCursor;
     function HasPendingCrop: Boolean;
     procedure CommitCrop;
+    (* Applies brush settings to tool T (brush presets): the settings the
+       property bar shows and the engine uses from the next stroke. The
+       colour field is left to the primary / secondary colour. *)
+    procedure ApplyBrush(T: TFPTool; const S: TBrushSettings);
     property Tool: TFPTool read FTool write SetTool;
+    (* a mouse drag (stroke, move, mask drag ...) is in progress *)
+    property Dragging: Boolean read FDown;
     property Doc: TImgDocument read FDoc;
     property Undo: TUndoStack read FUndo;
     property Busy: Boolean read FBusy;
@@ -135,8 +141,40 @@ type
 function ToolName(T: TFPTool): string;
 function ToolHint(T: TFPTool): string;
 function MaskOpName(Op: TMaskOp): string;
+(* engine brush kind of a toolbox tool; False for non-brush tools *)
+function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
+function KindToFPTool(K: TToolKind): TFPTool;
 
 implementation
+
+function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
+begin
+  Result := True;
+  case T of
+    ltPaint: K := tkPaint;
+    ltAirbrush: K := tkAirbrush;
+    ltEraser: K := tkEraser;
+    ltClone: K := tkClone;
+    ltSmudge: K := tkSmudge;
+    ltBlur: K := tkBlurBrush;
+    ltSharpen: K := tkSharpenBrush;
+    ltLighten: K := tkLighten;
+    ltDarken: K := tkDarken;
+    ltTint: K := tkTint;
+    ltColorReplace: K := tkColorReplace;
+  else
+    K := tkPaint;
+    Result := False;
+  end;
+end;
+
+function KindToFPTool(K: TToolKind): TFPTool;
+const
+  Map: array[TToolKind] of TFPTool = (ltPaint, ltAirbrush, ltEraser, ltClone,
+    ltSmudge, ltBlur, ltSharpen, ltLighten, ltDarken, ltTint, ltColorReplace);
+begin
+  Result := Map[K];
+end;
 
 function ToolName(T: TFPTool): string;
 const
@@ -321,23 +359,26 @@ end;
 
 function TToolController.BrushKind(T: TFPTool; out K: TToolKind): Boolean;
 begin
-  Result := True;
-  case T of
-    ltPaint: K := tkPaint;
-    ltAirbrush: K := tkAirbrush;
-    ltEraser: K := tkEraser;
-    ltClone: K := tkClone;
-    ltSmudge: K := tkSmudge;
-    ltBlur: K := tkBlurBrush;
-    ltSharpen: K := tkSharpenBrush;
-    ltLighten: K := tkLighten;
-    ltDarken: K := tkDarken;
-    ltTint: K := tkTint;
-    ltColorReplace: K := tkColorReplace;
-  else
-    K := tkPaint;
-    Result := False;
+  Result := FPToolToKind(T, K);
+end;
+
+procedure TToolController.ApplyBrush(T: TFPTool; const S: TBrushSettings);
+var
+  C: TPixel;
+  K: TToolKind;
+begin
+  C := Brushes[T].Color;
+  Brushes[T] := S;
+  Brushes[T].Color := C;
+  (* the engine copies the settings at StrokeBegin; keep it in step when idle *)
+  if (FEngine <> nil) and not FStroking and FPToolToKind(T, K) and (T = FTool) then
+  begin
+    FEngine.Tool := K;
+    C := FEngine.Settings.Color;
+    FEngine.Settings := S;
+    FEngine.Settings.Color := C;
   end;
+  if T = FTool then UpdateBrushCursor;
 end;
 
 function TToolController.OpFromShift(Shift: TShiftState): TMaskOp;

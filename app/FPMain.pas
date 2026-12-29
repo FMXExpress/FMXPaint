@@ -12,13 +12,13 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
-  System.IOUtils, System.Generics.Collections,
+  System.IOUtils, System.IniFiles, System.Generics.Collections,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Menus,
   FMX.ListBox, FMX.Layouts, FMX.Edit, FMX.SpinBox, FMX.Colors, FMX.Objects,
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
-  FPBridge, FPCanvas, FPTools, FPDialogs;
+  ImgBrushPresets, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel;
 
 type
   TDocTab = class
@@ -40,6 +40,26 @@ type
     Need: TCmdNeed;
   end;
 
+  (* cached Objects-palette thumbnail of one object (keyed by instance) *)
+  TThumbCache = class
+  public
+    Bmp: TBitmap;
+    Hash: Cardinal;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  (* one row of the Objects palette *)
+  TObjRow = record
+    Obj: TImgObject;
+    Item: TListBoxItem;
+    Img: TImage;
+    NameLbl, InfoLbl: TLabel;
+    Eye, Lock: TCheckBox;
+    Shown: Cardinal;     (* hash of the bitmap the row shows *)
+    HasShown: Boolean;
+  end;
+
   TMainForm = class(TForm)
   private
     FMenu: TMainMenu;
@@ -59,8 +79,25 @@ type
     FObjOpacity: TTrackBar;
     FObjOpacityLbl: TLabel;
     FObjBlend: TComboBox;
-    FHistPanel: TLayout;
     FHistList: TListBox;
+    FBottomTabs: TTabControl;
+    FHistTab, FBrushTab: TTabItem;
+    FBrushPanel: TBrushPanel;
+    FBrushItem: TMenuItem;
+    (* Objects palette thumbnails *)
+    FThumbSize: Integer;
+    FThumbs: TObjectDictionary<TImgObject, TThumbCache>;
+    FObjRows: array of TObjRow;
+    FObjKey: string;
+    FLastThumb: Cardinal;
+    FThumbItems: array[0..2] of TMenuItem;
+    FMaskRow: TRectangle;
+    FMaskImg: TImage;
+    FMaskInfo: TLabel;
+    FMaskTxt: TLayout;
+    FMaskHash: Cardinal;
+    FMaskShown: Boolean;
+    FShowBrushes: Boolean;
     FTabs: TTabControl;
     FStatus: TStatusBar;
     FLblSize, FLblZoom, FLblPos, FLblColor, FLblMem, FLblMsg: TLabel;
@@ -124,6 +161,17 @@ type
     procedure SaveRecent;
     procedure RebuildRecentMenu;
     function RecentFileName: string;
+    function SettingsFileName: string;
+    procedure LoadSettings;
+    procedure SaveSettings;
+    procedure LayoutRightPanel;
+    function ObjStructureKey(D: TImgDocument): string;
+    procedure RebuildObjRows(D: TImgDocument);
+    procedure UpdateThumbs;
+    procedure PruneThumbs;
+    procedure BrushPresetApply(Sender: TObject; P: TBrushPreset);
+    function BrushPresetCurrent(Sender: TObject; out K: TToolKind; out S: TBrushSettings): Boolean;
+    procedure BrushPresetMsg(Sender: TObject; const S: string);
     (* events *)
     procedure TabsChange(Sender: TObject);
     procedure DocChanged(Sender: TObject);
@@ -241,6 +289,8 @@ type
     procedure CmdShowGrid(Sender: TObject);
     procedure CmdShowObjects(Sender: TObject);
     procedure CmdShowHistory(Sender: TObject);
+    procedure CmdShowBrushes(Sender: TObject);
+    procedure CmdThumbSize(Sender: TObject);
     procedure CmdAbout(Sender: TObject);
   public
     procedure KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
@@ -296,6 +346,20 @@ const
   PT_GRADKIND = 20; PT_REPEATS = 21; PT_LINEW = 22; PT_FILLED = 23; PT_OPAC = 24;
   PT_CROPOK = 30; PT_CROPCANCEL = 31; PT_RESETCLONE = 32;
 
+  ThumbSizes: array[0..2] of Integer = (32, 48, 72);
+  ThumbThrottleMs = 250;
+
+  (* palette button glyphs (vector: the Unicode arrows and crosses used
+     before are missing from Wine's fonts and showed as boxes) *)
+  GlyphPlus = 'M12,4 L12,20 M4,12 L20,12';
+  GlyphDup = 'M3,8 L14,8 L14,21 L3,21 Z M8,8 L8,3 L21,3 L21,16 L14,16';
+  GlyphDelete = 'M5,5 L19,19 M19,5 L5,19';
+  GlyphUp = 'M12,5 L20,18 L4,18 Z';
+  GlyphDown = 'M4,6 L20,6 L12,19 Z';
+  GlyphProps = 'M3,10 L7,10 L7,14 L3,14 Z M10,10 L14,10 L14,14 L10,14 Z M17,10 L21,10 L21,14 L17,14 Z';
+  GlyphMerge = 'M12,3 L12,15 M6,10 L12,16 L18,10 M4,21 L20,21';
+  GlyphSwap = 'M4,8 L17,8 M13,4 L17,8 L13,12 M20,16 L7,16 M11,12 L7,16 L11,20';
+
 (* ---------- TDocTab ---------- *)
 
 destructor TDocTab.Destroy;
@@ -304,6 +368,20 @@ begin
   if Undo <> nil then Undo.OnChange := nil;
   Undo.Free;
   Doc.Free;
+  inherited;
+end;
+
+(* ---------- TThumbCache ---------- *)
+
+constructor TThumbCache.Create;
+begin
+  inherited Create;
+  Bmp := TBitmap.Create;
+end;
+
+destructor TThumbCache.Destroy;
+begin
+  Bmp.Free;
   inherited;
 end;
 
@@ -331,7 +409,11 @@ begin
   FGifDelay := 200; FGifLoop := 0; FGifColors := 256; FGifKeepBg := True;
   FGifDither := gdFloydSteinberg;
   FXformQuality := rqBicubic;
+  FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues]);
+  FThumbSize := 48;
+  FShowBrushes := True;
   LoadRecent;
+  LoadSettings;
   BuildMenu;
   BuildStatusBar;
   BuildPropBar;
@@ -359,6 +441,8 @@ begin
   FTools.Free;
   FRecent.Free;
   inherited;
+  (* after inherited: the palette rows (and their images) are gone by now *)
+  FThumbs.Free;
 end;
 
 function TMainForm.AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
@@ -606,6 +690,20 @@ begin
   FObjPalItem.IsChecked := True;
   FHistItem2 := AddMenu(M, 'Show &History', CmdShowHistory);
   FHistItem2.IsChecked := True;
+  FBrushItem := AddMenu(M, '&Brush Presets', CmdShowBrushes);
+  FBrushItem.IsChecked := FShowBrushes;
+  Sub := AddMenu(M, 'Object &Thumbnails', nil);
+  for I := 0 to 2 do
+  begin
+    case I of
+      0: FThumbItems[I] := AddMenu(Sub, '&Small (32)', CmdThumbSize);
+      1: FThumbItems[I] := AddMenu(Sub, '&Medium (48)', CmdThumbSize);
+    else
+      FThumbItems[I] := AddMenu(Sub, '&Large (72)', CmdThumbSize);
+    end;
+    FThumbItems[I].TagFloat := ThumbSizes[I];
+    FThumbItems[I].IsChecked := ThumbSizes[I] = FThumbSize;
+  end;
 
   M := AddMenu(FMenu, '&Help', nil);
   AddMenu(M, '&About FMXPaint...', CmdAbout);
@@ -707,7 +805,16 @@ begin
   SwapBtn := TSpeedButton.Create(Self);
   SwapBtn.Parent := FToolPanel;
   SwapBtn.SetBounds(46, Y - 2, 22, 20);
-  SwapBtn.Text := #$21C4;
+  SwapBtn.Text := '';
+  P := TPath.Create(Self);
+  P.Parent := SwapBtn;
+  P.HitTest := False;
+  P.SetBounds(4, 3, 14, 14);
+  P.WrapMode := TPathWrapMode.Fit;
+  P.Data.Data := GlyphSwap;
+  P.Stroke.Color := $FF263238;
+  P.Stroke.Thickness := 1.4;
+  P.Fill.Kind := TBrushKind.None;
   SwapBtn.Hint := 'Swap colours (X)';
   SwapBtn.ShowHint := True;
   SwapBtn.OnClick := SwapClick;
@@ -741,23 +848,43 @@ var
   Bar: TLayout;
   L: TLabel;
   M: TBlendMode;
+  K: TToolKind;
+  Txt: TLayout;
 
-  function Btn(const ACaption, AHint: string; X: Single; Handler: TNotifyEvent): TSpeedButton;
+  function Btn(const Glyph, AHint: string; X: Single; Handler: TNotifyEvent;
+    Filled: Boolean = False): TSpeedButton;
+  var
+    P: TPath;
   begin
     Result := TSpeedButton.Create(Self);
     Result.Parent := Bar;
     Result.SetBounds(X, 2, 34, 24);
-    Result.Text := ACaption;
+    Result.Text := '';
     Result.Hint := AHint;
     Result.ShowHint := True;
     Result.OnClick := Handler;
+    P := TPath.Create(Self);
+    P.Parent := Result;
+    P.HitTest := False;
+    P.SetBounds(10, 5, 14, 14);
+    P.WrapMode := TPathWrapMode.Fit;
+    P.Data.Data := Glyph;
+    P.Stroke.Color := $FF263238;
+    P.Stroke.Thickness := 1.5;
+    if Filled then
+    begin
+      P.Fill.Kind := TBrushKind.Solid;
+      P.Fill.Color := $FF37474F;
+    end
+    else
+      P.Fill.Kind := TBrushKind.None;
   end;
 
 begin
   FRightPanel := TRectangle.Create(Self);
   FRightPanel.Parent := Self;
   FRightPanel.Align := TAlignLayout.Right;
-  FRightPanel.Width := 260;
+  FRightPanel.Width := 264;
   FRightPanel.Fill.Color := $FFE4E6EA;
   FRightPanel.Stroke.Kind := TBrushKind.None;
   FSplitter := TSplitter.Create(Self);
@@ -765,21 +892,35 @@ begin
   FSplitter.Align := TAlignLayout.Right;
   FSplitter.Width := 4;
 
-  (* history at the bottom *)
-  FHistPanel := TLayout.Create(Self);
-  FHistPanel.Parent := FRightPanel;
-  FHistPanel.Align := TAlignLayout.Bottom;
-  FHistPanel.Height := 230;
-  L := TLabel.Create(Self);
-  L.Parent := FHistPanel;
-  L.Align := TAlignLayout.Top;
-  L.Height := 22;
-  L.Text := '  Undo History';
+  (* Undo History and Brushes share a tab control at the bottom *)
+  FBottomTabs := TTabControl.Create(Self);
+  FBottomTabs.Parent := FRightPanel;
+  FBottomTabs.Align := TAlignLayout.Bottom;
+  FBottomTabs.Height := 300;
+  FBottomTabs.Margins.Rect := RectF(2, 2, 2, 2);
+  FHistTab := TTabItem.Create(FBottomTabs);
+  FHistTab.Parent := FBottomTabs;
+  FHistTab.Text := 'Undo History';
+  FBrushTab := TTabItem.Create(FBottomTabs);
+  FBrushTab.Parent := FBottomTabs;
+  FBrushTab.Text := 'Brushes';
   FHistList := TListBox.Create(Self);
-  FHistList.Parent := FHistPanel;
+  FHistList.Parent := FHistTab;
   FHistList.Align := TAlignLayout.Client;
-  FHistList.Margins.Rect := RectF(4, 0, 4, 4);
+  FHistList.Margins.Rect := RectF(2, 2, 2, 2);
   FHistList.OnChange := HistListChange;
+  FBrushPanel := TBrushPanel.Create(Self);
+  FBrushPanel.Parent := FBrushTab;
+  FBrushPanel.Align := TAlignLayout.Client;
+  for K := Low(TToolKind) to High(TToolKind) do
+    FBrushPanel.ToolGlyph[K] := ToolGlyphs[KindToFPTool(K)];
+  FBrushPanel.OnApply := BrushPresetApply;
+  FBrushPanel.OnCurrentBrush := BrushPresetCurrent;
+  FBrushPanel.OnMessage := BrushPresetMsg;
+  FBrushPanel.SetColor(FTools.Primary);
+  FBrushPanel.LoadPresets;
+  FBrushPanel.Build;
+  FBottomTabs.ActiveTab := FHistTab;
 
   (* objects palette *)
   FObjPanel := TLayout.Create(Self);
@@ -794,13 +935,13 @@ begin
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
   Bar.Height := 28;
-  Need(Btn('+', 'New object', 4, CmdObjNew), cnDoc);
-  Need(Btn('Dup', 'Duplicate object', 40, CmdObjDuplicate), cnDoc);
-  Need(Btn(#$2715, 'Delete object', 76, CmdObjDelete), cnTwoObjects);
-  Need(Btn(#$25B2, 'Bring forward', 112, CmdObjForward), cnForward);
-  Need(Btn(#$25BC, 'Send backward', 148, CmdObjBackward), cnBackward);
-  Need(Btn('...', 'Object properties', 184, CmdObjProps), cnDoc);
-  Need(Btn(#$2193, 'Merge down', 220, CmdObjMergeDown), cnMergeDown);
+  Need(Btn(GlyphPlus, 'New object', 4, CmdObjNew), cnDoc);
+  Need(Btn(GlyphDup, 'Duplicate object', 40, CmdObjDuplicate), cnDoc);
+  Need(Btn(GlyphDelete, 'Delete object', 76, CmdObjDelete), cnTwoObjects);
+  Need(Btn(GlyphUp, 'Bring forward', 112, CmdObjForward, True), cnForward);
+  Need(Btn(GlyphDown, 'Send backward', 148, CmdObjBackward, True), cnBackward);
+  Need(Btn(GlyphProps, 'Object properties', 184, CmdObjProps, True), cnDoc);
+  Need(Btn(GlyphMerge, 'Merge down', 220, CmdObjMergeDown), cnMergeDown);
   Bar := TLayout.Create(Self);
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
@@ -831,13 +972,81 @@ begin
   for M := Low(TBlendMode) to High(TBlendMode) do FObjBlend.Items.Add(BlendModeName(M));
   FObjBlend.ItemIndex := 0;
   FObjBlend.OnChange := ObjBlendChange;
+  (* the selection mask, shown under the object rows while a mask exists *)
+  FMaskRow := TRectangle.Create(Self);
+  FMaskRow.Parent := FObjPanel;
+  FMaskRow.Align := TAlignLayout.Bottom;
+  FMaskRow.Height := FThumbSize + 8;
+  FMaskRow.Margins.Rect := RectF(4, 0, 4, 2);
+  FMaskRow.Fill.Color := $FFF4F5F7;
+  FMaskRow.Stroke.Color := $FFC8CCD2;
+  FMaskRow.Visible := False;
+  FMaskRow.Hint := 'Selection mask (white = selected)';
+  FMaskRow.ShowHint := True;
+  FMaskImg := TImage.Create(Self);
+  FMaskImg.Parent := FMaskRow;
+  FMaskImg.HitTest := False;
+  FMaskImg.Align := TAlignLayout.Left;
+  FMaskImg.Width := FThumbSize;
+  FMaskImg.Margins.Rect := RectF(26, 4, 6, 4);
+  FMaskImg.WrapMode := TImageWrapMode.Center;
+  Txt := TLayout.Create(Self);
+  Txt.Parent := FMaskRow;
+  Txt.Align := TAlignLayout.Client;
+  Txt.HitTest := False;
+  Txt.Padding.Rect := RectF(0, Max(0, (FThumbSize + 8 - 36) / 2), 0, 0);
+  FMaskTxt := Txt;
+  L := TLabel.Create(Self);
+  L.Parent := Txt;
+  L.HitTest := False;
+  L.Position.Y := 0;
+  L.Align := TAlignLayout.Top;
+  L.Height := 18;
+  L.Text := 'Mask';
+  L.StyledSettings := L.StyledSettings - [TStyledSetting.Style];
+  L.TextSettings.Font.Style := [TFontStyle.fsBold];
+  FMaskInfo := TLabel.Create(Self);
+  FMaskInfo.Parent := Txt;
+  FMaskInfo.HitTest := False;
+  FMaskInfo.Position.Y := 40;
+  FMaskInfo.Align := TAlignLayout.Top;
+  FMaskInfo.Height := 16;
+  FMaskInfo.StyledSettings := FMaskInfo.StyledSettings - [TStyledSetting.Size, TStyledSetting.FontColor];
+  FMaskInfo.TextSettings.Font.Size := 10;
+  FMaskInfo.TextSettings.FontColor := $FF606060;
   FObjList := TListBox.Create(Self);
   FObjList.Parent := FObjPanel;
   FObjList.Align := TAlignLayout.Client;
   FObjList.Margins.Rect := RectF(4, 0, 4, 4);
-  FObjList.ItemHeight := 46;
+  FObjList.ItemHeight := FThumbSize + 8;
   FObjList.OnChange := ObjListChange;
   FObjList.OnDblClick := ObjListDblClick;
+  LayoutRightPanel;
+end;
+
+procedure TMainForm.LayoutRightPanel;
+var
+  ObjOn, HistOn, BrushOn: Boolean;
+begin
+  if FBottomTabs = nil then Exit;
+  ObjOn := (FObjPalItem = nil) or FObjPalItem.IsChecked;
+  HistOn := (FHistItem = nil) or FHistItem.IsChecked;
+  BrushOn := FShowBrushes;
+  FHistTab.Visible := HistOn;
+  FBrushTab.Visible := BrushOn;
+  FBottomTabs.Visible := HistOn or BrushOn;
+  if (FBottomTabs.ActiveTab = FHistTab) and not HistOn and BrushOn then FBottomTabs.ActiveTab := FBrushTab
+  else if (FBottomTabs.ActiveTab = FBrushTab) and not BrushOn and HistOn then FBottomTabs.ActiveTab := FHistTab;
+  if FObjPanel <> nil then FObjPanel.Visible := ObjOn;
+  if ObjOn then
+  begin
+    FBottomTabs.Align := TAlignLayout.Bottom;
+    FBottomTabs.Height := 300;
+  end
+  else
+    FBottomTabs.Align := TAlignLayout.Client;
+  FRightPanel.Visible := ObjOn or HistOn or BrushOn;
+  FSplitter.Visible := FRightPanel.Visible;
 end;
 
 (* ---------- property bar ---------- *)
@@ -1277,6 +1486,50 @@ begin
   Result := System.IOUtils.TPath.Combine(System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetHomePath, 'FMXPaint'), 'recent.txt');
 end;
 
+function TMainForm.SettingsFileName: string;
+begin
+  Result := System.IOUtils.TPath.Combine(ExtractFilePath(RecentFileName), 'settings.ini');
+end;
+
+procedure TMainForm.LoadSettings;
+var
+  Ini: TMemIniFile;
+  V: Integer;
+begin
+  try
+    if not FileExists(SettingsFileName) then Exit;
+    Ini := TMemIniFile.Create(SettingsFileName);
+    try
+      V := Ini.ReadInteger('Palette', 'ThumbnailSize', FThumbSize);
+      if (V = 32) or (V = 48) or (V = 72) then FThumbSize := V;
+      FShowBrushes := Ini.ReadBool('Palette', 'ShowBrushPresets', FShowBrushes);
+    finally
+      Ini.Free;
+    end;
+  except
+    (* defaults *)
+  end;
+end;
+
+procedure TMainForm.SaveSettings;
+var
+  Ini: TMemIniFile;
+begin
+  try
+    ForceDirectories(ExtractFilePath(SettingsFileName));
+    Ini := TMemIniFile.Create(SettingsFileName);
+    try
+      Ini.WriteInteger('Palette', 'ThumbnailSize', FThumbSize);
+      Ini.WriteBool('Palette', 'ShowBrushPresets', FShowBrushes);
+      Ini.UpdateFile;
+    finally
+      Ini.Free;
+    end;
+  except
+    (* not fatal *)
+  end;
+end;
+
 procedure TMainForm.LoadRecent;
 begin
   try
@@ -1353,9 +1606,24 @@ begin
 end;
 
 procedure TMainForm.UiTick(Sender: TObject);
+var
+  Elapsed: Cardinal;
 begin
   if FBusy then Exit;
-  if FNeedObj then RefreshObjects;
+  (* palette thumbnails follow a drag at most every ThumbThrottleMs; the
+     release (StrokeEnd), undo / redo and tab switches refresh at once *)
+  Elapsed := TThread.GetTickCount - FLastThumb;
+  if FNeedObj then
+  begin
+    if not FTools.Dragging or (Elapsed >= ThumbThrottleMs) then RefreshObjects;
+  end
+  else if FTools.Dragging and (Elapsed >= ThumbThrottleMs) then
+    UpdateThumbs;
+  if not FTools.Dragging then
+  begin
+    FBrushPanel.SetColor(FTools.Primary);
+    FBrushPanel.CheckModified;
+  end;
   if FNeedHist then RefreshHistory;
   if FNeedStatus then
   begin
@@ -1414,6 +1682,11 @@ begin
     on E: Exception do ShowError(E.Message);
   end;
   FNeedStatus := True;
+  (* end of a stroke / drag: thumbnails catch up immediately *)
+  if not FBusy and not FTools.Dragging then
+  begin
+    if FNeedObj then RefreshObjects else UpdateThumbs;
+  end;
 end;
 
 procedure TMainForm.ViewZoomChanged(Sender: TObject);
@@ -1523,6 +1796,8 @@ begin
     Current.View.Repaint;
     FNeedObj := True;
     FNeedCmds := True;
+    (* only the highlight moves: re-render the two affected thumbnails now *)
+    UpdateThumbs;
   end;
 end;
 
@@ -1605,7 +1880,7 @@ begin
   FTools.Cancel;
   Current.Undo.RevertTo(FHistList.Selected.Tag);
   FNeedHist := True;
-  FNeedObj := True;
+  RefreshObjects;
 end;
 
 procedure TMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -1760,76 +2035,165 @@ begin
   UpdateCommandStates;
 end;
 
+function TMainForm.ObjStructureKey(D: TImgDocument): string;
+var
+  I: Integer;
+  SB: TStringBuilder;
+begin
+  if D = nil then Exit('');
+  SB := TStringBuilder.Create;
+  try
+    SB.Append(IntToHex(NativeUInt(D), 16)).Append(':').Append(FThumbSize).Append(':');
+    for I := 0 to D.Count - 1 do
+      SB.Append(IntToHex(NativeUInt(D[I]), 16)).Append(',');
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TMainForm.PruneThumbs;
+var
+  Live: TList<TImgObject>;
+  Gone: TList<TImgObject>;
+  T: TDocTab;
+  I: Integer;
+  O: TImgObject;
+begin
+  (* drop cached thumbnails of objects that no open image holds any more *)
+  Live := TList<TImgObject>.Create;
+  Gone := TList<TImgObject>.Create;
+  try
+    for T in FDocs do
+      for I := 0 to T.Doc.Count - 1 do Live.Add(T.Doc[I]);
+    for O in FThumbs.Keys do
+      if not Live.Contains(O) then Gone.Add(O);
+    for O in Gone do FThumbs.Remove(O);
+  finally
+    Gone.Free;
+    Live.Free;
+  end;
+end;
+
+procedure TMainForm.RebuildObjRows(D: TImgDocument);
+var
+  I, N: Integer;
+  Item: TListBoxItem;
+  Txt: TLayout;
+  Obj: TImgObject;
+  C: TThumbCache;
+  R: ^TObjRow;
+  RowH: Single;
+begin
+  FObjKey := ObjStructureKey(D);
+  RowH := FThumbSize + 8;
+  FObjList.BeginUpdate;
+  try
+    FObjList.Clear;
+    SetLength(FObjRows, 0);
+    FObjList.ItemHeight := RowH;
+    if D = nil then Exit;
+    SetLength(FObjRows, D.Count);
+    N := 0;
+    for I := D.Count - 1 downto 0 do
+    begin
+      Obj := D[I];
+      R := @FObjRows[N];
+      Inc(N);
+      R^.Obj := Obj;
+      R^.HasShown := False;
+      Item := TListBoxItem.Create(FObjList);
+      Item.Height := RowH;
+      Item.Tag := I;
+      Item.Text := '';
+      Item.OnDblClick := ObjListDblClick;
+      FObjList.AddObject(Item);
+      R^.Item := Item;
+      R^.Eye := TCheckBox.Create(Item);
+      R^.Eye.Parent := Item;
+      R^.Eye.Align := TAlignLayout.Left;
+      R^.Eye.Width := 22;
+      R^.Eye.Margins.Rect := RectF(2, (RowH - 22) / 2, 0, (RowH - 22) / 2);
+      R^.Eye.Tag := I;
+      R^.Eye.Hint := 'Visible';
+      R^.Eye.ShowHint := True;
+      R^.Eye.OnChange := ObjEyeChange;
+      R^.Img := TImage.Create(Item);
+      R^.Img.Parent := Item;
+      R^.Img.Align := TAlignLayout.Left;
+      R^.Img.Width := FThumbSize;
+      R^.Img.Margins.Rect := RectF(2, 4, 4, 4);
+      R^.Img.HitTest := False;
+      R^.Img.WrapMode := TImageWrapMode.Center;
+      if FThumbs.TryGetValue(Obj, C) and not C.Bmp.IsEmpty then
+      begin
+        R^.Img.Bitmap.Assign(C.Bmp);
+        R^.Shown := C.Hash;
+        R^.HasShown := True;
+      end;
+      R^.Lock := TCheckBox.Create(Item);
+      R^.Lock.Parent := Item;
+      R^.Lock.Align := TAlignLayout.Right;
+      R^.Lock.Width := 50;
+      R^.Lock.Margins.Rect := RectF(0, (RowH - 22) / 2, 2, (RowH - 22) / 2);
+      R^.Lock.Text := 'Lock';
+      R^.Lock.Tag := I;
+      R^.Lock.OnChange := ObjLockChange;
+      Txt := TLayout.Create(Item);
+      Txt.Parent := Item;
+      Txt.Align := TAlignLayout.Client;
+      Txt.HitTest := False;
+      Txt.Padding.Rect := RectF(0, Max(0, (RowH - 36) / 2), 0, 0);
+      R^.NameLbl := TLabel.Create(Item);
+      R^.NameLbl.Parent := Txt;
+      R^.NameLbl.Align := TAlignLayout.Top;
+      R^.NameLbl.Height := 18;
+      R^.NameLbl.HitTest := False;
+      R^.NameLbl.WordWrap := False;
+      R^.NameLbl.Trimming := TTextTrimming.Character;
+      R^.InfoLbl := TLabel.Create(Item);
+      R^.InfoLbl.Parent := Txt;
+      R^.InfoLbl.Align := TAlignLayout.Top;
+      R^.InfoLbl.Height := 16;
+      R^.InfoLbl.HitTest := False;
+      R^.InfoLbl.WordWrap := False;
+      R^.InfoLbl.Trimming := TTextTrimming.Character;
+      R^.InfoLbl.StyledSettings := R^.InfoLbl.StyledSettings - [TStyledSetting.Size, TStyledSetting.FontColor];
+      R^.InfoLbl.TextSettings.Font.Size := 10;
+      R^.InfoLbl.TextSettings.FontColor := $FF606060;
+    end;
+  finally
+    FObjList.EndUpdate;
+  end;
+  PruneThumbs;
+end;
+
 procedure TMainForm.RefreshObjects;
 var
   D: TImgDocument;
   I: Integer;
-  Item: TListBoxItem;
-  Img: TImage;
-  Lbl: TLabel;
-  Eye, Lock: TCheckBox;
-  Th: TRaster;
   Obj: TImgObject;
-  SelItem: TListBoxItem;
+  S: string;
 begin
   FNeedObj := False;
   D := CurDoc;
   FFillingObj := True;
-  FObjList.BeginUpdate;
   try
-    FObjList.Clear;
+    if ObjStructureKey(D) <> FObjKey then RebuildObjRows(D);
     if D = nil then Exit;
-    SelItem := nil;
-    for I := D.Count - 1 downto 0 do
+    (* names, flags and the selection change in place; no rebuild *)
+    for I := 0 to High(FObjRows) do
     begin
-      Obj := D[I];
-      Item := TListBoxItem.Create(FObjList);
-      Item.Height := 46;
-      Item.Tag := I;
-      Item.Text := '';
-      FObjList.AddObject(Item);
-      Eye := TCheckBox.Create(Item);
-      Eye.Parent := Item;
-      Eye.SetBounds(2, 12, 22, 22);
-      Eye.IsChecked := Obj.Visible;
-      Eye.Tag := I;
-      Eye.Hint := 'Visible';
-      Eye.ShowHint := True;
-      Eye.OnChange := ObjEyeChange;
-      Img := TImage.Create(Item);
-      Img.Parent := Item;
-      Img.SetBounds(26, 3, 40, 40);
-      Img.HitTest := False;
-      Img.WrapMode := TImageWrapMode.Fit;
-      Th := MakeThumbnail(Obj.Raster, 40, 40);
-      try
-        RasterToBitmap(Th, Img.Bitmap);
-      finally
-        Th.Free;
-      end;
-      Lbl := TLabel.Create(Item);
-      Lbl.Parent := Item;
-      Lbl.SetBounds(72, 4, 120, 20);
-      Lbl.Text := Obj.Name;
-      Lbl.HitTest := False;
-      Lbl := TLabel.Create(Item);
-      Lbl.Parent := Item;
-      Lbl.SetBounds(72, 22, 120, 20);
-      Lbl.HitTest := False;
-      Lbl.Text := Format('%d%%  %s', [Round(Obj.Opacity * 100 / 255), BlendModeName(Obj.BlendMode)]);
-      Lbl.StyledSettings := Lbl.StyledSettings - [TStyledSetting.Size, TStyledSetting.FontColor];
-      Lbl.TextSettings.Font.Size := 10;
-      Lbl.TextSettings.FontColor := $FF606060;
-      Lock := TCheckBox.Create(Item);
-      Lock.Parent := Item;
-      Lock.SetBounds(196, 12, 50, 22);
-      Lock.Text := 'Lock';
-      Lock.IsChecked := Obj.Locked;
-      Lock.Tag := I;
-      Lock.OnChange := ObjLockChange;
-      if I = D.ActiveIndex then SelItem := Item;
+      Obj := FObjRows[I].Obj;
+      if FObjRows[I].NameLbl.Text <> Obj.Name then FObjRows[I].NameLbl.Text := Obj.Name;
+      S := Format('%d%%  %s', [Round(Obj.Opacity * 100 / 255), BlendModeName(Obj.BlendMode)]);
+      if FObjRows[I].InfoLbl.Text <> S then FObjRows[I].InfoLbl.Text := S;
+      if FObjRows[I].Eye.IsChecked <> Obj.Visible then FObjRows[I].Eye.IsChecked := Obj.Visible;
+      if FObjRows[I].Lock.IsChecked <> Obj.Locked then FObjRows[I].Lock.IsChecked := Obj.Locked;
+      if Obj.Visible then FObjRows[I].NameLbl.Opacity := 1 else FObjRows[I].NameLbl.Opacity := 0.55;
+      if (Obj = D.Active) and (FObjList.ItemIndex <> FObjRows[I].Item.Index) then
+        FObjList.ItemIndex := FObjRows[I].Item.Index;
     end;
-    if SelItem <> nil then FObjList.ItemIndex := SelItem.Index;
     if D.Active <> nil then
     begin
       FObjOpacity.Value := Round(D.Active.Opacity * 100 / 255);
@@ -1837,8 +2201,75 @@ begin
       FObjBlend.ItemIndex := Ord(D.Active.BlendMode);
     end;
   finally
-    FObjList.EndUpdate;
     FFillingObj := False;
+  end;
+  UpdateThumbs;
+end;
+
+procedure TMainForm.UpdateThumbs;
+var
+  D: TImgDocument;
+  I: Integer;
+  Th: TRaster;
+  H: Cardinal;
+  C: TThumbCache;
+  R: TIntRect;
+  HasSel: Boolean;
+begin
+  FLastThumb := TThread.GetTickCount;
+  D := CurDoc;
+  HasSel := (D <> nil) and D.HasSelection;
+  if FMaskRow.Visible <> HasSel then
+  begin
+    FMaskRow.Visible := HasSel;
+    (* the GDI+ canvas (Wine) leaves a stale strip without a full repaint *)
+
+    FRightPanel.Repaint;
+  end;
+  if D = nil then Exit;
+  (* only rows whose picture changed get a new bitmap *)
+  for I := 0 to High(FObjRows) do
+  begin
+    Th := MakeObjectThumb(FObjRows[I].Obj, D.Width, D.Height, FThumbSize, FObjRows[I].Obj = D.Active);
+    try
+      H := RasterHash(Th);
+      if not FThumbs.TryGetValue(FObjRows[I].Obj, C) then
+      begin
+        C := TThumbCache.Create;
+        C.Hash := not H;
+        FThumbs.Add(FObjRows[I].Obj, C);
+      end;
+      if (C.Hash <> H) or C.Bmp.IsEmpty then
+      begin
+        RasterToBitmap(Th, C.Bmp);
+        C.Hash := H;
+      end;
+    finally
+      Th.Free;
+    end;
+    if not FObjRows[I].HasShown or (FObjRows[I].Shown <> C.Hash) then
+    begin
+      FObjRows[I].Img.Bitmap.Assign(C.Bmp);
+      FObjRows[I].Shown := C.Hash;
+      FObjRows[I].HasShown := True;
+    end;
+  end;
+  if HasSel then
+  begin
+    Th := MakeMaskThumb(D.Mask, D.Width, D.Height, FThumbSize);
+    try
+      H := RasterHash(Th);
+      if not FMaskShown or (H <> FMaskHash) then
+      begin
+        RasterToBitmap(Th, FMaskImg.Bitmap);
+        FMaskHash := H;
+        FMaskShown := True;
+        R := D.Mask.Bounds;
+        FMaskInfo.Text := Format('%d x %d at %d, %d', [RectWidth(R), RectHeight(R), R.Left, R.Top]);
+      end;
+    finally
+      Th.Free;
+    end;
   end;
 end;
 
@@ -2129,6 +2560,7 @@ begin
   begin
     Msg('Undo ' + Current.Undo.UndoDescription);
     Current.Undo.Undo;
+    RefreshObjects;
   end;
 end;
 
@@ -2139,6 +2571,7 @@ begin
   begin
     Msg('Redo ' + Current.Undo.RedoDescription);
     Current.Undo.Redo;
+    RefreshObjects;
   end;
 end;
 
@@ -2888,35 +3321,63 @@ end;
 procedure TMainForm.CmdShowObjects(Sender: TObject);
 begin
   FObjPalItem.IsChecked := not FObjPalItem.IsChecked;
-  FObjPanel.Visible := FObjPalItem.IsChecked;
-  FRightPanel.Visible := FObjPanel.Visible or FHistPanel.Visible;
-  FSplitter.Visible := FRightPanel.Visible;
-  if FObjPanel.Visible and FHistPanel.Visible then
-  begin
-    FHistPanel.Align := TAlignLayout.Bottom;
-    FHistPanel.Height := 230;
-  end
-  else if FHistPanel.Visible then
-    FHistPanel.Align := TAlignLayout.Client;
+  LayoutRightPanel;
 end;
 
 procedure TMainForm.CmdShowHistory(Sender: TObject);
 begin
   FHistItem.IsChecked := not FHistItem.IsChecked;
   FHistItem2.IsChecked := FHistItem.IsChecked;
-  FHistPanel.Visible := FHistItem.IsChecked;
-  if FHistPanel.Visible then
-  begin
-    if FObjPanel.Visible then
-    begin
-      FHistPanel.Align := TAlignLayout.Bottom;
-      FHistPanel.Height := 230;
-    end
-    else
-      FHistPanel.Align := TAlignLayout.Client;
-  end;
-  FRightPanel.Visible := FObjPanel.Visible or FHistPanel.Visible;
-  FSplitter.Visible := FRightPanel.Visible;
+  LayoutRightPanel;
+  if FHistItem.IsChecked then FBottomTabs.ActiveTab := FHistTab;
+end;
+
+procedure TMainForm.CmdShowBrushes(Sender: TObject);
+begin
+  FShowBrushes := not FShowBrushes;
+  FBrushItem.IsChecked := FShowBrushes;
+  LayoutRightPanel;
+  if FShowBrushes then FBottomTabs.ActiveTab := FBrushTab;
+  SaveSettings;
+end;
+
+procedure TMainForm.CmdThumbSize(Sender: TObject);
+var
+  I: Integer;
+begin
+  FThumbSize := Round(TMenuItem(Sender).TagFloat);
+  for I := 0 to High(FThumbItems) do
+    FThumbItems[I].IsChecked := ThumbSizes[I] = FThumbSize;
+  SaveSettings;
+  FThumbs.Clear;
+  FObjKey := '';
+  FMaskShown := False;
+  FMaskRow.Height := FThumbSize + 8;
+  FMaskImg.Width := FThumbSize;
+  FMaskTxt.Padding.Rect := RectF(0, Max(0, (FThumbSize + 8 - 36) / 2), 0, 0);
+  RefreshObjects;
+end;
+
+(* ---------- brush presets ---------- *)
+
+procedure TMainForm.BrushPresetApply(Sender: TObject; P: TBrushPreset);
+var
+  T: TFPTool;
+begin
+  T := KindToFPTool(P.Tool);
+  FTools.ApplyBrush(T, ClampBrushSettings(P.Settings));
+  SelectTool(T);
+end;
+
+function TMainForm.BrushPresetCurrent(Sender: TObject; out K: TToolKind; out S: TBrushSettings): Boolean;
+begin
+  Result := FPToolToKind(FTools.Tool, K);
+  S := FTools.Brushes[FTools.Tool];
+end;
+
+procedure TMainForm.BrushPresetMsg(Sender: TObject; const S: string);
+begin
+  Msg(S);
 end;
 
 procedure TMainForm.CmdAbout(Sender: TObject);
