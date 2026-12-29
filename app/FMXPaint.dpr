@@ -39,6 +39,7 @@ uses
   ImgTone in '..\src\ImgTone.pas',
   ImgAdjust in '..\src\ImgAdjust.pas',
   ImgHiBit in '..\src\ImgHiBit.pas',
+  ImgHiPaint in '..\src\ImgHiPaint.pas',
   ImgBatch in '..\src\ImgBatch.pas',
   ImgMacro in '..\src\ImgMacro.pas',
   ImgWarp in '..\src\ImgWarp.pas',
