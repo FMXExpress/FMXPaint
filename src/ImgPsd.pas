@@ -87,7 +87,8 @@ implementation
 
 uses
   ImgAdjust, ImgLayers, ImgPsdLayers,
-  ImgWorkSpace, ImgWorkSpaceAdj; (* labmix *)
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
+  ImgSmartObj; (* smartadj *)
 
 type
   TIntArray = array of Integer;
@@ -730,8 +731,8 @@ begin
     else if (Key = 'SoLd') or (Key = 'PlLd') or (Key = 'SoLE') then
     begin
       Result.Kind := PsdKindSmart;
-      if PsdDescFind(R.D, R.P, BlkLen, 'filterFX', 'Objc') >= 0 then
-        PsdAddReason(Result.Reasons, 'smart filters');
+      (* smartadj: the smart filter reasons come from PsdSmartImport
+         (ImgSmartObj), which names the filter or draws them *)
     end
     else if (Key = 'SoCo') or (Key = 'GdFl') or (Key = 'PtFl') or (Key = 'vscg') then
     begin
@@ -1758,6 +1759,9 @@ begin
       Doc.ExtractObjectAt(0).Free;
       Doc.NormalizeDepths;
       Doc.PsdGlobalKeep := GlobalKeep;
+      (* ---- smartadj: smart objects keep their source and filters ---- *)
+      PsdSmartImport(Doc, Reasons);
+      (* ---- end smartadj ---- *)
     end;
     PsdLastReasons := Reasons;
     if MergedShort then
@@ -2405,6 +2409,13 @@ begin
         (* ---- end labmix ---- *)
       end;
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
+      (* ---- smartadj: an edited or new smart object (ImgSmartObj) ---- *)
+      if (O is TSmartObject) and not KeepOk then
+      begin
+        AdjData := SmartPsdLayerBlock(TSmartObject(O));
+        if Length(AdjData) > 0 then WriteBlock(Extra, 'SoLd', AdjData, Big);
+      end;
+      (* ---- end smartadj ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;
@@ -2426,6 +2437,16 @@ begin
       if N > 0 then Body.WriteBuffer(Doc.PsdGlobalKeep[X], N);
       while Body.Size mod 4 <> 0 do W8(Body, 0);
     end;
+    (* ---- smartadj: embedded files of edited or new smart objects ---- *)
+    if SmartPsdGlobalBlock(Doc, AdjKey, AdjData) then
+    begin
+      WKey(Body, '8BIM');
+      WKey(Body, AdjKey);
+      WLen(Body, Length(AdjData), Big and PsdIsBigKey(AdjKey));
+      WBuf(Body, AdjData);
+      while Body.Size mod 4 <> 0 do W8(Body, 0);
+    end;
+    (* ---- end smartadj ---- *)
     WLen(S, Body.Size, Big);
     S.CopyFrom(Body, 0);
   finally

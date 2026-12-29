@@ -47,12 +47,15 @@ unit ImgAdjust;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgBlend;
+  SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgBlend,
+  ImgAdjustMore; (* smartadj: Black & White, Selective Color, Vibrance, Color Lookup *)
 
 type
   TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
     akExposure, akInvert, akThreshold, akPosterize, akGradientMap, akChannelMixer,
-    akPhotoFilter, akFilter);
+    akPhotoFilter, akFilter,
+    (* ---- smartadj: engine in ImgAdjustMore (parameters in TAdjustParams.More) ---- *)
+    akBlackWhite, akSelectiveColor, akVibrance, akColorLookup);
 
   (* one output channel of the channel mixer: percent of R, G, B and a
      constant (percent of 255) *)
@@ -96,6 +99,9 @@ type
     FilterName: string;
     FilterParams: TAdjustFilterParams;
     FilterColor: TPixel;
+    (* ---- smartadj: akBlackWhite, akSelectiveColor, akVibrance, akColorLookup ---- *)
+    More: TAdjustMore;
+    (* ---- end smartadj ---- *)
   end;
 
   { TAdjustmentObject }
@@ -162,9 +168,13 @@ type
 const
   AdjustKindNames: array[TAdjustKind] of string = ('Levels', 'Curves',
     'Brightness/Contrast', 'Hue/Saturation', 'Color Balance', 'Exposure', 'Invert',
-    'Threshold', 'Posterize', 'Gradient Map', 'Channel Mixer', 'Photo Filter', 'Filter');
-  (* stable ids for files (never renumber) *)
-  AdjustKindIds: array[TAdjustKind] of Byte = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    'Threshold', 'Posterize', 'Gradient Map', 'Channel Mixer', 'Photo Filter', 'Filter',
+    'Black & White', 'Selective Color', 'Vibrance', 'Color Lookup' (* smartadj *));
+  (* stable ids for files (never renumber); 14..17: smartadj, written only in
+     the payload's extension (the version-1 part holds a stand-in kind that
+     older readers know) *)
+  AdjustKindIds: array[TAdjustKind] of Byte = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+    14, 15, 16, 17);
 
 function AdjustDefaults(Kind: TAdjustKind): TAdjustParams;
 (* Channel Mixer preset that turns the picture to grey (40 % R, 40 % G, 20 % B) *)
@@ -213,6 +223,14 @@ procedure DrawAdjustBadge(Thumb: TRaster);
 function AdjustParamsToBytes(const P: TAdjustParams): TBytes;
 (* False on a malformed or unknown payload *)
 function AdjustParamsFromBytes(const B: TBytes; Ofs, Len: Integer; out P: TAdjustParams): Boolean;
+
+(* ---- smartadj ---- *)
+(* the ImgAdjustMore kind of K; False for the older kinds *)
+function AdjustMoreKindOf(K: TAdjustKind; out MK: TMoreKind): Boolean;
+(* the kind older readers get in place of a newer one (Black & White: the
+   channel mixer's grey; the others: Curves without points) *)
+function AdjustStandIn(const P: TAdjustParams): TAdjustParams;
+(* ---- end smartadj ---- *)
 
 (* the compositor installed into ImgCore *)
 procedure AdjustComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
@@ -269,6 +287,7 @@ begin
   Result.FilterParams[1] := 0;
   Result.FilterParams[2] := 0;
   Result.FilterColor := clBlackPx;
+  Result.More := AdjustMoreDefaults; (* smartadj *)
 end;
 
 function AdjustBlackWhiteDefaults: TAdjustParams;
@@ -541,8 +560,17 @@ begin
 end;
 
 procedure TAdjustmentObject.ApplyKernel(R: TRaster);
+var
+  MK: TMoreKind; (* smartadj *)
 begin
   Compile;
+  (* ---- smartadj ---- *)
+  if AdjustMoreKindOf(FParams.Kind, MK) then
+  begin
+    MoreApply8(MK, FParams.More, R);
+    Exit;
+  end;
+  (* ---- end smartadj ---- *)
   case FParams.Kind of
     akLevels, akCurves, akExposure:
       ApplyToneLuts(R, nil, 0, 0, FLuts);
@@ -1210,11 +1238,15 @@ begin
   for I := 1 to Length(U) do WB(W, Ord(U[I]));
 end;
 
-function AdjustParamsToBytes(const P: TAdjustParams): TBytes;
+(* smartadj: P is what version-1 readers get (AdjustStandIn), P0 the real
+   parameters *)
+function ParamsToBytesOf(const P, P0: TAdjustParams): TBytes;
 var
   W: TByteWriter;
   C: TToneChannel;
   I, J: Integer;
+  MK: TMoreKind;    (* smartadj *)
+  XB: TBytes;       (* smartadj *)
 begin
   W.B := nil;
   W.N := 0;
@@ -1262,8 +1294,24 @@ begin
   WStr(W, P.FilterName);
   for I := 0 to 2 do WF(W, P.FilterParams[I]);
   WPx(W, P.FilterColor);
+  (* ---- smartadj: extension 'MORE', u8 real kind id, u32 length, ImgAdjustMore
+     payload (readers of version 1 ignore what follows the fields above) ---- *)
+  if AdjustMoreKindOf(P0.Kind, MK) then
+  begin
+    WB(W, Ord('M')); WB(W, Ord('O')); WB(W, Ord('R')); WB(W, Ord('E'));
+    WB(W, AdjustKindIds[P0.Kind]);
+    XB := AdjustMoreToBytes(P0.More);
+    W32(W, Length(XB));
+    for I := 0 to High(XB) do WB(W, XB[I]);
+  end;
+  (* ---- end smartadj ---- *)
   SetLength(W.B, W.N);
   Result := W.B;
+end;
+
+function AdjustParamsToBytes(const P: TAdjustParams): TBytes;
+begin
+  Result := ParamsToBytesOf(AdjustStandIn(P), P); (* smartadj *)
 end;
 
 type
@@ -1413,9 +1461,63 @@ begin
   P.FilterName := RStr(R);
   for I := 0 to 2 do P.FilterParams[I] := RF(R);
   P.FilterColor := RPx(R);
+  (* ---- smartadj: the extension of the newer kinds ---- *)
+  if R.Ok and (R.P + 9 <= R.Lim) and (R.B[R.P] = Ord('M')) and (R.B[R.P + 1] = Ord('O')) and
+    (R.B[R.P + 2] = Ord('R')) and (R.B[R.P + 3] = Ord('E')) then
+  begin
+    Inc(R.P, 4);
+    Id := RB(R);
+    N := R32(R);
+    HasKind := False;
+    for K := Low(TAdjustKind) to High(TAdjustKind) do
+      if AdjustKindIds[K] = Id then
+      begin
+        Found := K;
+        HasKind := True;
+      end;
+    if (not HasKind) or (N < 0) or (N > R.Lim - R.P) then Exit;
+    if not AdjustMoreFromBytes(R.B, R.P, N, P.More) then Exit;
+    Inc(R.P, N);
+    P.Kind := Found;
+  end;
+  (* ---- end smartadj ---- *)
   (* later versions may append fields: they are ignored here *)
   Result := R.Ok;
 end;
+
+(* ---- smartadj ---- *)
+function AdjustMoreKindOf(K: TAdjustKind; out MK: TMoreKind): Boolean;
+begin
+  Result := True;
+  MK := mkBlackWhite;
+  case K of
+    akBlackWhite: MK := mkBlackWhite;
+    akSelectiveColor: MK := mkSelectiveColor;
+    akVibrance: MK := mkVibrance;
+    akColorLookup: MK := mkColorLookup;
+  else
+    Result := False;
+  end;
+end;
+
+function AdjustStandIn(const P: TAdjustParams): TAdjustParams;
+var
+  MK: TMoreKind;
+begin
+  Result := P;
+  if not AdjustMoreKindOf(P.Kind, MK) then Exit;
+  if P.Kind = akBlackWhite then
+  begin
+    Result := AdjustBlackWhiteDefaults;
+    Result.More := P.More;
+  end
+  else
+  begin
+    Result := AdjustDefaults(akCurves);
+    Result.More := P.More;
+  end;
+end;
+(* ---- end smartadj ---- *)
 
 initialization
   AdjustCompositeProc := AdjustComposite;

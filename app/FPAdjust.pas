@@ -35,7 +35,8 @@ uses
   System.TypInfo,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Menus, FMX.Dialogs,
-  ImgCore, ImgTone, ImgFilters, ImgAdjust, FPBridge, FPPlugins, FPDialogs, FPTone;
+  ImgCore, ImgTone, ImgFilters, ImgAdjust, FPBridge, FPPlugins, FPDialogs, FPTone,
+  FPAdjustMore; (* smartadj *)
 
 (* the plain commands (no dialog): for macros and scripts *)
 procedure AdjustNewLayer(Host: TFPHost; const P: TAdjustParams);
@@ -55,13 +56,17 @@ implementation
 type
   TNewKind = (nkLevels, nkCurves, nkBrightContrast, nkHueSat, nkColorBalance, nkExposure,
     nkInvert, nkThreshold, nkPosterize, nkGradientMap, nkBlackWhite, nkChannelMixer,
-    nkPhotoFilter, nkFilter);
+    nkPhotoFilter,
+    nkSelectiveColor, nkVibrance, nkColorLookup, (* smartadj *)
+    nkFilter);
 
 const
   NewCaptions: array[TNewKind] of string = ('Levels...', 'Curves...',
     'Brightness/Contrast...', 'Hue/Saturation...', 'Color Balance...', 'Exposure...',
     'Invert', 'Threshold...', 'Posterize...', 'Gradient Map...', 'Black && White...',
-    'Channel Mixer...', 'Photo Filter...', 'Filter Layer...');
+    'Channel Mixer...', 'Photo Filter...',
+    'Selective Color...', 'Vibrance...', 'Color Lookup...', (* smartadj *)
+    'Filter Layer...');
 
 function NewParams(K: TNewKind): TAdjustParams;
 begin
@@ -76,7 +81,12 @@ begin
     nkThreshold: Result := AdjustDefaults(akThreshold);
     nkPosterize: Result := AdjustDefaults(akPosterize);
     nkGradientMap: Result := AdjustDefaults(akGradientMap);
-    nkBlackWhite: Result := AdjustBlackWhiteDefaults;
+    nkBlackWhite: Result := AdjustDefaults(akBlackWhite); (* smartadj: was a mono Channel Mixer *)
+    (* ---- smartadj ---- *)
+    nkSelectiveColor: Result := AdjustDefaults(akSelectiveColor);
+    nkVibrance: Result := AdjustDefaults(akVibrance);
+    nkColorLookup: Result := AdjustDefaults(akColorLookup);
+    (* ---- end smartadj ---- *)
     nkChannelMixer: Result := AdjustDefaults(akChannelMixer);
     nkPhotoFilter: Result := AdjustDefaults(akPhotoFilter);
   else
@@ -749,6 +759,10 @@ begin
               if Result then P.Curves := CS;
             end;
           end;
+      (* ---- smartadj ---- *)
+        akBlackWhite, akSelectiveColor, akVibrance, akColorLookup:
+          Result := EditMoreAdjustment(P, Sess.Preview);
+      (* ---- end smartadj ---- *)
       else
         Dlg := TAdjParamDlg.CreateFor(P, Sess.Preview);
         try
@@ -852,11 +866,18 @@ procedure CmdNewBW(Host: TFPHost); begin CmdNew(Host, nkBlackWhite); end;
 procedure CmdNewMixer(Host: TFPHost); begin CmdNew(Host, nkChannelMixer); end;
 procedure CmdNewPhoto(Host: TFPHost); begin CmdNew(Host, nkPhotoFilter); end;
 procedure CmdNewFilter(Host: TFPHost); begin CmdNew(Host, nkFilter); end;
+(* ---- smartadj ---- *)
+procedure CmdNewSelColor(Host: TFPHost); begin CmdNew(Host, nkSelectiveColor); end;
+procedure CmdNewVibrance(Host: TFPHost); begin CmdNew(Host, nkVibrance); end;
+procedure CmdNewLookup(Host: TFPHost); begin CmdNew(Host, nkColorLookup); end;
+(* ---- end smartadj ---- *)
 
 const
   NewProcs: array[TNewKind] of TFPCommandProc = (CmdNewLevels, CmdNewCurves, CmdNewBC,
     CmdNewHueSat, CmdNewBalance, CmdNewExposure, CmdNewInvert, CmdNewThreshold,
-    CmdNewPosterize, CmdNewGradient, CmdNewBW, CmdNewMixer, CmdNewPhoto, CmdNewFilter);
+    CmdNewPosterize, CmdNewGradient, CmdNewBW, CmdNewMixer, CmdNewPhoto,
+    CmdNewSelColor, CmdNewVibrance, CmdNewLookup, (* smartadj *)
+    CmdNewFilter);
 
 procedure CmdEdit(Host: TFPHost);
 begin

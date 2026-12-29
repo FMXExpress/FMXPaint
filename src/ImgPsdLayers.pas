@@ -134,7 +134,8 @@ procedure PsdAddReason(var Reasons: string; const Reason: string);
 implementation
 
 uses
-  ImgFile, ImgIcc, ImgCmyk;
+  ImgFile, ImgIcc, ImgCmyk,
+  ImgPsdAdjMore; (* smartadj *)
 
 (* ====================================================================== *)
 (* byte helpers                                                            *)
@@ -815,12 +816,21 @@ var
   Ok: Boolean;
   LabL, LabA, LabB, FR, FG, FB: Double;
   Stops: Integer;
+  Handled, MoreOk: Boolean; (* smartadj *)
 begin
   Result := False;
   Exact := True;
   P := AdjustDefaults(akInvert);
   E := Min(Length(D), Ofs + Len);
   Q := Ofs;
+  (* ---- smartadj: blwh, selc, vibA, clrL (ImgPsdAdjMore) ---- *)
+  MoreOk := PsdReadAdjustmentMore(Key, D, Ofs, Len, P, Exact, Handled);
+  if Handled then
+  begin
+    Result := MoreOk;
+    Exit;
+  end;
+  (* ---- end smartadj ---- *)
   if Key = 'nvrt' then
   begin
     P := AdjustDefaults(akInvert);
@@ -1047,7 +1057,12 @@ end;
 function PsdAdjustmentMatchesPhotoshop(const P: TAdjustParams): Boolean;
 var
   C: TToneChannel;
+  Known: Boolean; (* smartadj *)
 begin
+  (* ---- smartadj ---- *)
+  Result := PsdAdjustmentMoreMatches(P, Known);
+  if Known then Exit;
+  (* ---- end smartadj ---- *)
   Result := True;
   case P.Kind of
     akCurves:
@@ -1067,6 +1082,9 @@ var
   Mask: Integer;
 begin
   Result := True;
+  (* ---- smartadj ---- *)
+  if PsdWriteAdjustmentMore(P, Key, D) then Exit;
+  (* ---- end smartadj ---- *)
   O.N := 0;
   O.B := nil;
   Key := '';

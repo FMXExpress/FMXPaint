@@ -70,7 +70,8 @@ implementation
 
 uses
   ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar,
-  ImgWorkSpace, ImgWorkSpaceAdj; (* labmix *)
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
+  ImgAdjustMore; (* smartadj *)
 
 type
   TIntArr = array of Integer;
@@ -832,8 +833,16 @@ end;
 procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
 var
   P: TAdjustParams;
+  MK: TMoreKind; (* smartadj *)
 begin
   P := A.Params;
+  (* ---- smartadj: Black & White, Selective Color, Vibrance, Color Lookup ---- *)
+  if AdjustMoreKindOf(P.Kind, MK) then
+  begin
+    MoreApply16(MK, P.More, R);
+    Exit;
+  end;
+  (* ---- end smartadj ---- *)
   case P.Kind of
     (* hiperf: the tables come from CachedLuts *)
     akLevels, akCurves: KernelLuts(R, P);

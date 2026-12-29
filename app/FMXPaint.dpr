@@ -50,6 +50,10 @@ uses
   ImgAnim in '..\src\ImgAnim.pas',
   ImgTone in '..\src\ImgTone.pas',
   ImgAdjust in '..\src\ImgAdjust.pas',
+  ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
+  ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
+  ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
+  ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',
   ImgHiPaint in '..\src\ImgHiPaint.pas',
   ImgHiHeal in '..\src\ImgHiHeal.pas',
@@ -106,6 +110,8 @@ uses
   FPGifOpen in 'FPGifOpen.pas',
   FPTone in 'FPTone.pas',
   FPAdjust in 'FPAdjust.pas',
+  FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
+  FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
   FPBrowser in 'FPBrowser.pas',
