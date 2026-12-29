@@ -88,6 +88,9 @@ type
     procedure SetDocument(ADoc: TImgDocument);
     procedure InvalidateAll;
     procedure InvalidateDocRect(const R: TIntRect);
+    (* adjustment layers: recomposite everything but keep the document's
+       adjustment caches (after an adjustment's parameters changed) *)
+    procedure RefreshComposite;
     procedure MaskChanged;
     function ViewRect: TRectF;
     function OriginX: Single;
@@ -299,6 +302,7 @@ end;
 
 procedure TFPView.InvalidateAll;
 begin
+  if FDoc <> nil then FDoc.InvalidateAdjustCaches; (* adjustment layers *)
   FNeedFull := True;
   FMaskDirty := True;
   UpdateBars;
@@ -308,9 +312,18 @@ end;
 procedure TFPView.InvalidateDocRect(const R: TIntRect);
 begin
   if RectIsEmpty(R) then Exit;
+  if FDoc <> nil then FDoc.InvalidateAdjustCaches(R); (* adjustment layers *)
   FDirty := UnionIntRect(FDirty, R);
   Repaint;
 end;
+
+(* ---- adjustment layers ---- *)
+procedure TFPView.RefreshComposite;
+begin
+  FNeedFull := True;
+  Repaint;
+end;
+(* ---- end adjustment layers ---- *)
 
 procedure TFPView.MaskChanged;
 begin
@@ -676,6 +689,13 @@ var
   Obj: TImgObject;
   OR_: TIntRect;
 begin
+  (* ---- adjustment layers: the engine composites them ---- *)
+  if FDoc.HasAdjustments then
+  begin
+    FDoc.CompositeRect(FComp, R, True);
+    Exit;
+  end;
+  (* ---- end adjustment layers ---- *)
   for Y := R.Top to R.Bottom - 1 do
   begin
     P := FComp.PixelPtr(R.Left, Y);

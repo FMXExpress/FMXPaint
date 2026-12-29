@@ -234,6 +234,7 @@ type
     procedure ObjEyeChange(Sender: TObject);
     procedure ObjLockChange(Sender: TObject);
     procedure ObjListDblClick(Sender: TObject);
+    procedure ObjAdjustBtnClick(Sender: TObject); (* adjustment layers *)
     procedure ObjRowMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
     procedure ObjRowMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Single);
     procedure ObjRowMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
@@ -353,6 +354,9 @@ var
 
 implementation
 
+uses
+  FPAdjust; (* adjustment layers *)
+
 type
   (* TFPHost for the feature modules: forwards to the main form *)
   TMainHost = class(TFPHost)
@@ -371,6 +375,7 @@ type
     procedure OpenFile(const FileName: string); override;
     procedure SetStatus(const Text: string); override;
     function SettingsDir: string; override;
+    procedure RefreshView; override; (* adjustment layers *)
   end;
 
 procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
@@ -430,6 +435,8 @@ const
   GlyphDown = 'M4,6 L20,6 L12,19 Z';
   GlyphProps = 'M3,10 L7,10 L7,14 L3,14 Z M10,10 L14,10 L14,14 L10,14 Z M17,10 L21,10 L21,14 L17,14 Z';
   GlyphMerge = 'M12,3 L12,15 M6,10 L12,16 L18,10 M4,21 L20,21';
+  (* adjustment layers: a half-filled disc *)
+  GlyphAdjust = 'M12,2 A10,10 0 0 0 12,22 Z M12,2 A10,10 0 0 1 12,22';
   GlyphSwap = 'M4,8 L17,8 M13,4 L17,8 L13,12 M20,16 L7,16 M11,12 L7,16 L11,20';
 
 (* ---------- TDocTab ---------- *)
@@ -638,7 +645,7 @@ begin
   begin
     case FCmds[I].Need of
       cnSelection: E := HasSel;
-      cnMergeDown: E := AI > 0;
+      cnMergeDown: E := (AI > 0) and not D[AI - 1].IsAdjustment; (* nothing merges into an adjustment *)
       cnTwoObjects: E := N > 1;
       cnForward: E := (AI > 0) and (AI < N - 1);
       cnBackward: E := AI > 1;
@@ -1054,6 +1061,14 @@ begin
   L.Align := TAlignLayout.Top;
   L.Height := 22;
   L.Text := '  Objects';
+  (* ---- adjustment layers: 'New adjustment layer' button in the header ---- *)
+  L.HitTest := True;
+  Bar := TLayout.Create(Self);
+  Bar.Parent := L;
+  Bar.Align := TAlignLayout.Right;
+  Bar.Width := 40;
+  Need(Btn(GlyphAdjust, 'New adjustment layer', 2, ObjAdjustBtnClick, True), cnDoc).Height := 20;
+  (* ---- end adjustment layers ---- *)
   Bar := TLayout.Create(Self);
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
@@ -2002,6 +2017,7 @@ begin
   begin
     D.ActiveIndex := FObjList.Selected.Tag;
     FOpacitySession := nil;
+    if (D.Active <> nil) and D.Active.IsAdjustment then Msg(AdjustActiveHint); (* adjustment layers *)
     Current.View.Repaint;
     FNeedObj := True;
     FNeedCmds := True;
@@ -2044,8 +2060,22 @@ end;
 
 procedure TMainForm.ObjListDblClick(Sender: TObject);
 begin
+  (* adjustment layers: double-click opens the adjustment's dialog *)
+  if (CurDoc <> nil) and (CurDoc.Active <> nil) and CurDoc.Active.IsAdjustment then
+  begin
+    EditActiveAdjustment(FHost);
+    Exit;
+  end;
   CmdObjProps(Sender);
 end;
+
+(* ---- adjustment layers: Objects-palette button ---- *)
+procedure TMainForm.ObjAdjustBtnClick(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  PopupNewAdjustmentMenu(FHost, TControl(Sender));
+end;
+(* ---- end adjustment layers ---- *)
 
 (* ---------- Objects palette: drag rows to reorder ---------- *)
 
@@ -3726,6 +3756,7 @@ begin
   FLastParams := Copy(P);
   FLastColor := C;
   Msg('Applied ' + Info.Name);
+  if Obj.IsAdjustment then Msg('Applied ' + Info.Name + ' to the adjustment layer''s mask'); (* adjustment layers *)
 end;
 
 procedure TMainForm.CmdEffect(Sender: TObject);
@@ -3982,6 +4013,13 @@ procedure TMainHost.SetStatus(const Text: string);
 begin
   F.Msg(Text);
 end;
+
+(* ---- adjustment layers ---- *)
+procedure TMainHost.RefreshView;
+begin
+  if F.Current <> nil then F.Current.View.RefreshComposite;
+end;
+(* ---- end adjustment layers ---- *)
 
 function TMainHost.SettingsDir: string;
 begin

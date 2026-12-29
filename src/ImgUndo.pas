@@ -53,6 +53,9 @@ type
     Locked: Boolean;
     BlendMode: TBlendMode;
     Buffer: TUndoBuffer;
+    (* ---- adjustment layers: for objects of a subclass (TImgObject.Clone is
+       virtual), a pixel-less clone that Restore clones back; nil otherwise ---- *)
+    Proto: TImgObject;
   end;
 
   TUndoSnapshot = class
@@ -278,7 +281,10 @@ var
 begin
   if Snap = nil then Exit;
   for I := 0 to High(Snap.Objects) do
+  begin
     ReleaseBuffer(Snap.Objects[I].Buffer);
+    Snap.Objects[I].Proto.Free; (* adjustment layers *)
+  end;
   ReleaseBuffer(Snap.MaskBuffer);
   Dec(FMemory, 256 + Length(Snap.Objects) * 64);
   Snap.Free;
@@ -288,6 +294,7 @@ function TUndoStack.Capture(const Desc: string): TUndoSnapshot;
 var
   I: Integer;
   Obj: TImgObject;
+  Keep: TRaster;
 begin
   Result := TUndoSnapshot.Create;
   Result.Description := Desc;
@@ -309,6 +316,21 @@ begin
     Result.Objects[I].Locked := Obj.Locked;
     Result.Objects[I].BlendMode := Obj.BlendMode;
     Result.Objects[I].Buffer := AcquireRaster(Obj.Raster);
+    (* ---- adjustment layers: keep the subclass and its parameters; the
+       pixels stay in the shared buffer ---- *)
+    Result.Objects[I].Proto := nil;
+    if Obj.ClassType <> TImgObject then
+    begin
+      Keep := Obj.Raster;
+      Obj.Raster := TRaster.Create(0, 0);
+      try
+        Result.Objects[I].Proto := Obj.Clone;
+      finally
+        Obj.Raster.Free;
+        Obj.Raster := Keep;
+      end;
+    end;
+    (* ---- end adjustment layers ---- *)
   end;
   Result.MaskBuffer := AcquireMask(FDoc.Mask);
   Inc(FMemory, 256 + Length(Result.Objects) * 64);
@@ -329,7 +351,18 @@ begin
   try
     for I := 0 to High(Snap.Objects) do
     begin
-      if I = 0 then
+      if Snap.Objects[I].Proto <> nil then
+      begin
+        (* ---- adjustment layers ---- *)
+        Obj := Snap.Objects[I].Proto.Clone;
+        if I = 0 then Tmp.ReplaceObject(0, Obj)
+        else
+        begin
+          Tmp.ActiveIndex := I - 1;
+          Tmp.AddObject(Obj);
+        end;
+      end
+      else if I = 0 then
         Obj := Tmp[0]
       else
       begin

@@ -421,7 +421,9 @@ function TToolController.CheckPaintable: Boolean;
 begin
   Result := (FDoc <> nil) and CanPaintActive(FDoc);
   if not Result then
-    Status('The active object is hidden or locked');
+    Status('The active object is hidden or locked')
+  else if FDoc.Active.IsAdjustment then (* adjustment layers *)
+    Status('Painting the adjustment layer''s mask: white = full effect, black or erased = none');
 end;
 
 function TToolController.CompositeSource: TRaster;

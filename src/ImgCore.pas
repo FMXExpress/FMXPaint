@@ -134,11 +134,31 @@ type
     BlendMode: TBlendMode;
     constructor Create(const AName: string; AWidth, AHeight: Integer);
     destructor Destroy; override;
-    function Clone: TImgObject;
+    function Clone: TImgObject; virtual;
     function DocRect: TIntRect;
+    (* ---- adjustment layers (ImgAdjust) ----
+       An adjustment object holds no picture: its Raster is its mask and it
+       changes the composite of everything below it. Plain objects answer
+       False / do nothing. *)
+    function IsAdjustment: Boolean; virtual;
+    (* Applies the adjustment, through its mask, opacity and blend mode, to
+       Dest inside R (Dest coordinates); Dest pixel (x,y) is document pixel
+       (x + DestLeft, y + DestTop). *)
+    procedure ApplyAdjustment(Dest: TRaster; DestLeft, DestTop: Integer;
+      const R: TIntRect); virtual;
+    (* the pixels below changed inside R (document coordinates): drop
+       whatever the object cached about them *)
+    procedure InvalidateAdjustCache(const R: TIntRect); virtual;
+    (* ---- end adjustment layers ---- *)
   end;
 
   { TImgDocument }
+
+  TImgDocument = class;
+  (* ImgAdjust installs this: composites a document holding adjustment
+     objects into Dest (document size) inside R *)
+  TAdjustCompositeProc = procedure(Doc: TImgDocument; Dest: TRaster;
+    const R: TIntRect; Checker: Boolean);
 
   TImgDocument = class
   private
@@ -181,6 +201,19 @@ type
     (* Rendering: composites all visible objects into Dest (resized to doc size).
        If Checker is True, transparent areas show a grey checkerboard. *)
     procedure Composite(Dest: TRaster; Checker: Boolean = False);
+    (* ---- adjustment layers ----
+       HasAdjustments: some visible object is an adjustment.
+       CompositeRect renders only R (document coordinates) into Dest, which
+       must already be document-sized (the view's partial updates).
+       InvalidateAdjustCaches: pixels changed outside the document's own
+       methods (all, or inside R); Changed does it for everything. *)
+    function HasAdjustments: Boolean;
+    procedure CompositeRect(Dest: TRaster; const R: TIntRect; Checker: Boolean);
+    procedure InvalidateAdjustCaches; overload;
+    procedure InvalidateAdjustCaches(const R: TIntRect); overload;
+    (* replaces Objects[Index] (freed) by Obj (owned) *)
+    procedure ReplaceObject(Index: Integer; Obj: TImgObject);
+    (* ---- end adjustment layers ---- *)
     (* Whole-document geometry, applied to every object and the mask *)
     procedure ResizeImage(NewWidth, NewHeight: Integer);
     procedure ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
@@ -218,6 +251,10 @@ procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Cover
 procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);   (* H 0..360, S/L 0..1 *)
 procedure HSLToRGB(H, S, L: Single; out R, G, B: Byte);
 function BlendModeName(M: TBlendMode): string;
+
+var
+  (* set by ImgAdjust's initialization *)
+  AdjustCompositeProc: TAdjustCompositeProc = nil;
 
 const
   clTransparentPx: TPixel = (B: 0; G: 0; R: 0; A: 0);
@@ -923,6 +960,23 @@ begin
   Result := IntRect(Left, Top, Left + Raster.Width, Top + Raster.Height);
 end;
 
+(* ---- adjustment layers: plain objects ---- *)
+
+function TImgObject.IsAdjustment: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TImgObject.ApplyAdjustment(Dest: TRaster; DestLeft, DestTop: Integer;
+  const R: TIntRect);
+begin
+end;
+
+procedure TImgObject.InvalidateAdjustCache(const R: TIntRect);
+begin
+end;
+(* ---- end adjustment layers ---- *)
+
 (* ---------- TImgDocument ---------- *)
 
 constructor TImgDocument.Create(AWidth, AHeight: Integer; const Background: TPixel);
@@ -973,6 +1027,7 @@ end;
 
 procedure TImgDocument.Changed;
 begin
+  InvalidateAdjustCaches;
   Modified := True;
   if (FUpdateCount = 0) and Assigned(FOnChange) then FOnChange(Self);
 end;
@@ -1063,6 +1118,19 @@ begin
   if (Index <= 0) or (Index >= FObjects.Count) then Exit;
   Upper := GetObject(Index);
   Lower := GetObject(Index - 1);
+  (* ---- adjustment layers: an adjustment merges into the pixels below it;
+     nothing merges into an adjustment ---- *)
+  if Lower.IsAdjustment then Exit;
+  if Upper.IsAdjustment then
+  begin
+    if Upper.Visible and Lower.Visible then
+      Upper.ApplyAdjustment(Lower.Raster, Lower.Left, Lower.Top, Lower.Raster.BoundsRect);
+    FObjects.Delete(Index);
+    FActiveIndex := Index - 1;
+    Changed;
+    Exit;
+  end;
+  (* ---- end adjustment layers ---- *)
   R := UnionIntRect(Upper.DocRect, Lower.DocRect);
   Merged := TRaster.Create(RectWidth(R), RectHeight(R));
   try
@@ -1132,6 +1200,14 @@ var
   P: PPixel;
   C: Byte;
 begin
+  (* ---- adjustment layers ---- *)
+  if Assigned(AdjustCompositeProc) and HasAdjustments then
+  begin
+    if (Dest.Width <> FWidth) or (Dest.Height <> FHeight) then Dest.SetSize(FWidth, FHeight);
+    AdjustCompositeProc(Self, Dest, IntRect(0, 0, FWidth, FHeight), Checker);
+    Exit;
+  end;
+  (* ---- end adjustment layers ---- *)
   Dest.SetSize(FWidth, FHeight);
   if Checker then
   begin
@@ -1153,6 +1229,93 @@ begin
       Dest.Draw(Obj.Raster, Obj.Left, Obj.Top, Obj.Opacity, Obj.BlendMode);
   end;
 end;
+
+(* ---- adjustment layers ---- *)
+
+function TImgDocument.HasAdjustments: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to FObjects.Count - 1 do
+    if GetObject(I).Visible and GetObject(I).IsAdjustment then Exit(True);
+  Result := False;
+end;
+
+procedure TImgDocument.CompositeRect(Dest: TRaster; const R: TIntRect; Checker: Boolean);
+var
+  CR, OR_: TIntRect;
+  I, X, Y: Integer;
+  Obj: TImgObject;
+  P, S: PPixel;
+  C: Byte;
+begin
+  if (Dest.Width <> FWidth) or (Dest.Height <> FHeight) then
+  begin
+    Composite(Dest, Checker);
+    Exit;
+  end;
+  CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
+  if RectIsEmpty(CR) then Exit;
+  if Assigned(AdjustCompositeProc) and HasAdjustments then
+  begin
+    AdjustCompositeProc(Self, Dest, CR, Checker);
+    Exit;
+  end;
+  for Y := CR.Top to CR.Bottom - 1 do
+  begin
+    P := Dest.PixelPtr(CR.Left, Y);
+    for X := CR.Left to CR.Right - 1 do
+    begin
+      if not Checker then P^ := clTransparentPx
+      else
+      begin
+        if ((X shr 3) xor (Y shr 3)) and 1 = 0 then C := 255 else C := 204;
+        P^ := MakePixel(C, C, C);
+      end;
+      Inc(P);
+    end;
+  end;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    if not Obj.Visible or (Obj.Opacity = 0) then Continue;
+    OR_ := IntersectIntRect(CR, Obj.DocRect);
+    if RectIsEmpty(OR_) then Continue;
+    for Y := OR_.Top to OR_.Bottom - 1 do
+    begin
+      P := Dest.PixelPtr(OR_.Left, Y);
+      S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
+      for X := OR_.Left to OR_.Right - 1 do
+      begin
+        if S^.A <> 0 then BlendPixel(P^, S^, Obj.BlendMode, Obj.Opacity);
+        Inc(P); Inc(S);
+      end;
+    end;
+  end;
+end;
+
+procedure TImgDocument.InvalidateAdjustCaches;
+begin
+  InvalidateAdjustCaches(IntRect(-MaxInt div 2, -MaxInt div 2, MaxInt div 2, MaxInt div 2));
+end;
+
+procedure TImgDocument.InvalidateAdjustCaches(const R: TIntRect);
+var
+  I: Integer;
+begin
+  if FObjects = nil then Exit;
+  for I := 0 to FObjects.Count - 1 do
+    GetObject(I).InvalidateAdjustCache(R);
+end;
+
+procedure TImgDocument.ReplaceObject(Index: Integer; Obj: TImgObject);
+begin
+  if (Index < 0) or (Index >= FObjects.Count) or (Obj = nil) then Exit;
+  if FObjects[Index] = Obj then Exit;
+  FObjects[Index] := Obj; (* the list owns its objects: the old one is freed *)
+  Changed;
+end;
+(* ---- end adjustment layers ---- *)
 
 procedure TImgDocument.ResizeImage(NewWidth, NewHeight: Integer);
 var

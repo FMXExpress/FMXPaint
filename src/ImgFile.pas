@@ -88,6 +88,9 @@ const
 
 implementation
 
+uses
+  ImgAdjust; (* adjustment layers: the 'ADJL' chunk *)
+
 const
   Mega16 = 16 * 1000 * 1000;
 
@@ -351,6 +354,13 @@ end;
              then 4 planes in order B, G, R, A: u32 len + data
              (one OBJ chunk per object, bottom to top)
       'MASK' i32 width, i32 height, u8 compression, u32 len, data
+      'ADJL' adjustment layer data for one object (follows its OBJ chunk):
+             u32 objectIndex, u32 paramLen, <paramLen bytes of
+             ImgAdjust.AdjustParamsToBytes>, i32 maskW, i32 maskH,
+             u8 compression (1), 4 planes B, G, R, A of the mask raster
+             (u32 len + PackBits data). The object's own OBJ chunk then
+             holds a 1x1 transparent raster, so a reader that skips ADJL
+             still loads every object and shows nothing for this one.
       'END '  (length 0)
     Unknown chunks are skipped; a file with a newer major version is refused.
 *)
@@ -397,6 +407,59 @@ begin
   WBytes(M, PackedB, Length(PackedB));
 end;
 
+(* ---- adjustment layers: raster planes of a mask, and the ADJL chunk ---- *)
+
+procedure WriteRasterPlanes(M: TMemoryStream; R: TRaster);
+var
+  N, K, Ch: Integer;
+  Plane: TBytes;
+  P: PPixel;
+begin
+  WI32(M, R.Width);
+  WI32(M, R.Height);
+  WU8(M, 1);
+  N := R.Width * R.Height;
+  SetLength(Plane, N);
+  for Ch := 0 to 3 do
+  begin
+    if N > 0 then
+    begin
+      P := R.PixelPtr(0, 0);
+      for K := 0 to N - 1 do
+      begin
+        case Ch of
+          0: Plane[K] := P^.B;
+          1: Plane[K] := P^.G;
+          2: Plane[K] := P^.R;
+        else
+          Plane[K] := P^.A;
+        end;
+        Inc(P);
+      end;
+    end;
+    WritePlane(M, Plane, N);
+  end;
+end;
+
+procedure WriteAdjustChunk(S: TStream; Index: Integer; Obj: TAdjustmentObject);
+var
+  M: TMemoryStream;
+  PB: TBytes;
+begin
+  M := TMemoryStream.Create;
+  try
+    WU32(M, Cardinal(Index));
+    PB := AdjustParamsToBytes(Obj.Params);
+    WU32(M, Length(PB));
+    WBytes(M, PB, Length(PB));
+    WriteRasterPlanes(M, Obj.Raster);
+    WriteChunk(S, 'ADJL', M);
+  finally
+    M.Free;
+  end;
+end;
+(* ---- end adjustment layers ---- *)
+
 procedure SaveNativeToStream(Doc: TImgDocument; S: TStream);
 var
   M: TMemoryStream;
@@ -406,6 +469,7 @@ var
   Ch: Integer;
   P: PPixel;
   Row: PByte;
+  AdjKeep: TRaster;
 begin
   M := TMemoryStream.Create;
   try
@@ -424,6 +488,15 @@ begin
     for I := 0 to Doc.Count - 1 do
     begin
       Obj := Doc[I];
+      (* ---- adjustment layers: the OBJ chunk gets a 1x1 transparent raster ---- *)
+      AdjKeep := nil;
+      if Obj is TAdjustmentObject then
+      begin
+        AdjKeep := Obj.Raster;
+        Obj.Raster := TRaster.Create(1, 1);
+      end;
+      try
+      (* ---- end adjustment layers ---- *)
       M.Clear;
       NameB := StrToUtf8Bytes(Obj.Name);
       WU32(M, Length(NameB));
@@ -459,6 +532,16 @@ begin
         WritePlane(M, Plane, N);
       end;
       WriteChunk(S, 'OBJ ', M);
+      (* ---- adjustment layers ---- *)
+      finally
+        if AdjKeep <> nil then
+        begin
+          Obj.Raster.Free;
+          Obj.Raster := AdjKeep;
+        end;
+      end;
+      if Obj is TAdjustmentObject then WriteAdjustChunk(S, I, TAdjustmentObject(Obj));
+      (* ---- end adjustment layers ---- *)
     end;
 
     if (Doc.Mask.Width = Doc.Width) and (Doc.Mask.Height = Doc.Height) then
@@ -521,6 +604,13 @@ var
   P: PPixel;
   Row: PByte;
   Version: Integer;
+  (* adjustment layers *)
+  AdjList: TObjectList;
+  AdjIdx: array of Integer;
+  AdjObj: TAdjustmentObject;
+  AdjPrm: TAdjustParams;
+  AdjLen: Cardinal;
+  Plain: TImgObject;
 begin
   BinLoad(B, S);
   Need(B, 8);
@@ -537,6 +627,8 @@ begin
   ObjIndex := 0;
   ObjCount := 0;
   Active := 0;
+  AdjList := TObjectList.Create(True);
+  AdjIdx := nil;
   try
     while (not Done) and (B.Pos < B.Limit) do
     begin
@@ -645,6 +737,51 @@ begin
         end;
         (* a mask of another size is ignored *)
       end
+      (* ---- adjustment layers ---- *)
+      else if Id = 'ADJL' then
+      begin
+        if not HaveHead then Fail('LMI: adjustment before header');
+        K := RdI32(B);
+        if (K < 0) or (K >= ObjCount) then Fail('LMI: adjustment for a missing object');
+        AdjLen := RdU32(B);
+        Need(B, AdjLen);
+        if not AdjustParamsFromBytes(B.Data, B.Pos, AdjLen, AdjPrm) then
+          Fail('LMI: bad adjustment layer data');
+        Inc(B.Pos, AdjLen);
+        RW := RdI32(B);
+        RH := RdI32(B);
+        CheckDims(RW, RH, True);
+        Comp := RdU8(B);
+        if Comp > 1 then Fail('LMI: unknown mask compression');
+        if Comp = 1 then CheckRatio(RW, RH, Remaining(B), 16)
+        else Need(B, Int64(RW) * RH * 4);
+        AdjObj := TAdjustmentObject.CreateAdjust('', RW, RH, AdjPrm);
+        AdjList.Add(AdjObj);
+        SetLength(AdjIdx, Length(AdjIdx) + 1);
+        AdjIdx[High(AdjIdx)] := K;
+        N := RW * RH;
+        SetLength(Plane, N);
+        for Ch := 0 to 3 do
+        begin
+          ReadPlane(B, Comp, Plane, N);
+          if N > 0 then
+          begin
+            P := AdjObj.Raster.PixelPtr(0, 0);
+            for I := 0 to N - 1 do
+            begin
+              case Ch of
+                0: P^.B := Plane[I];
+                1: P^.G := Plane[I];
+                2: P^.R := Plane[I];
+              else
+                P^.A := Plane[I];
+              end;
+              Inc(P);
+            end;
+          end;
+        end;
+      end
+      (* ---- end adjustment layers ---- *)
       else if Id = 'END ' then
         Done := True;
       (* anything else: unknown chunk, skipped *)
@@ -653,9 +790,27 @@ begin
     end;
     if not HaveHead then Fail('LMI: missing header');
     if ObjIndex <> ObjCount then Fail('LMI: file is missing objects');
+    (* ---- adjustment layers: the plain placeholders become adjustment objects ---- *)
+    AdjList.OwnsObjects := False;
+    for I := 0 to High(AdjIdx) do
+    begin
+      AdjObj := TAdjustmentObject(AdjList[I]);
+      Plain := Result[AdjIdx[I]];
+      AdjObj.Name := Plain.Name;
+      AdjObj.Left := Plain.Left;
+      AdjObj.Top := Plain.Top;
+      AdjObj.Opacity := Plain.Opacity;
+      AdjObj.Visible := Plain.Visible;
+      AdjObj.Locked := Plain.Locked;
+      AdjObj.BlendMode := Plain.BlendMode;
+      Result.ReplaceObject(AdjIdx[I], AdjObj);
+    end;
+    AdjList.Free;
+    (* ---- end adjustment layers ---- *)
     Result.ActiveIndex := Active;
     Result.Modified := False;
   except
+    AdjList.Free; (* adjustment layers *)
     Result.Free;
     raise;
   end;

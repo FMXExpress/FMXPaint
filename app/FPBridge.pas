@@ -74,6 +74,9 @@ function RenderTextToRaster(const P: TTextParams): TRaster;
 
 implementation
 
+uses
+  ImgAdjust; (* adjustment layers: palette badge *)
+
 function PixelToAlphaColor(const P: TPixel): TAlphaColor;
 begin
   Result := (TAlphaColor(P.A) shl 24) or (TAlphaColor(P.R) shl 16) or
@@ -414,6 +417,7 @@ begin
   end
   else
     FrameThumb(Result, ThumbBorder, 1);
+  if Obj.IsAdjustment then DrawAdjustBadge(Result); (* adjustment layers *)
 end;
 
 function MakeMaskThumb(Mask: TMask; DocW, DocH, MaxSide: Integer): TRaster;
