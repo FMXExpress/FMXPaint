@@ -11,6 +11,11 @@ unit FPHeal;
 
   The command's parameters are a plain TContentFillOptions record;
   RunContentAwareFill applies them without the dialog.
+
+  hiperf: both apply the fill through the macro command
+  edit.content-aware-fill (ImgHealMacro) with Host.RunCommand, so it is
+  recorded in macros; the dialog hands the command the result its worker
+  thread computed, so the fill is not computed twice.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
@@ -22,7 +27,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Objects,
   FMX.ListBox, FMX.SpinBox,
   ImgCore, ImgHeal, FPBridge, FPDialogs, FPPlugins,
-  ImgHiBit, ImgHiPaint, ImgHiHeal; (* hipaint: 16-bit fill *)
+  ImgHiBit, ImgHiPaint, ImgHiHeal, (* hipaint: 16-bit fill *)
+  ImgMacro, ImgHealMacro; (* hiperf: the fill runs as the edit.content-aware-fill macro command *)
 
 var
   (* last used options, the dialog's starting point *)
@@ -104,15 +110,23 @@ begin
   if T <> nil then Result := T.Clone;
 end;
 
-(* the filled copy R becomes the active object's pixels: one undo step *)
-procedure ApplyFill(Host: TFPHost; Obj: TImgObject; R: TRaster; Hi: TRaster16 = nil);
+(* ---- hiperf: through the macro command (recorded); R / Hi, when given,
+   are the result computed ahead for Obj with Opt (ownership taken) ---- *)
+function RunFillCommand(Host: TFPHost; Obj: TImgObject; const Opt: TContentFillOptions;
+  R: TRaster; Hi: TRaster16): Boolean;
+var
+  P: TMacroParams;
 begin
-  Host.Undo.Push('Content-Aware Fill');
-  Obj.Raster.Assign(R);
-  if (Hi <> nil) and (Obj.Hi is TRaster16) then TRaster16(Obj.Hi).Assign(Hi); (* hipaint *)
-  Host.Doc.Changed;
-  Host.DocChanged;
+  if R <> nil then CafOfferResult(Host.Doc, Obj, Opt, R, Hi);
+  P := CafParams(Opt);
+  try
+    Result := Host.RunCommand(CafCommandId, P, 'Content-Aware Fill');
+  finally
+    P.Free;
+    CafDropOffer;
+  end;
 end;
+(* ---- end hiperf ---- *)
 
 function RunContentAwareFill(Host: TFPHost; const Opt: TContentFillOptions;
   Progress: THealProgress): Boolean;
@@ -135,12 +149,14 @@ begin
       if not HiContentAwareFill(R, Hi, D.Mask, Obj.Left, Obj.Top, Opt, Progress) then Exit;
     end
     else if not ContentAwareFill(R, D.Mask, Obj.Left, Obj.Top, Opt, Progress) then Exit;
-    ApplyFill(Host, Obj, R, Hi);
+    (* hiperf: applied by the macro command, which records it *)
+    Result := RunFillCommand(Host, Obj, Opt, R, Hi);
+    R := nil;
+    Hi := nil;
   finally
     R.Free;
     Hi.Free;
   end;
-  Result := True;
 end;
 
 { TFillThread }
@@ -383,7 +399,13 @@ begin
   FThread.WaitFor;
   OK := FThread.OK and not FCancel;
   try
-    if OK then ApplyFill(FHost, FObj, FThread.R, FThread.Hi);
+    if OK then
+    begin
+      (* hiperf: through the macro command, recorded; it takes R and Hi *)
+      OK := RunFillCommand(FHost, FObj, FThread.Opt, FThread.R, FThread.Hi);
+      FThread.R := nil;
+      FThread.Hi := nil;
+    end;
   finally
     FThread.R.Free;
     FThread.Hi.Free; (* hipaint *)

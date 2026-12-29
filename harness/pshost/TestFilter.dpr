@@ -9,7 +9,11 @@ library TestFilter;
   - the handle suite (parameters are kept in a host handle),
   - advanceState tile requests (top half of the image, from Start),
   - the classic Start/Continue protocol (bottom half, one tile per call),
-  - the progress and abort callbacks, and the about selector.
+  - the progress and abort callbacks, and the about selector;
+  - 16-bit images (hiperf): its PiPL lists RGB48, so in a 16-bit document
+    the host passes depth 16 / image mode RGB48 with samples 0..32768; the
+    parameters box says which depth it got and the inversion works on
+    words then.
   A second filter, "Test Crash", faults on purpose to test error handling.
   The PiPL resources come from TestFilter.rc (raw bytes, type PIPL, ids
   16000 and 16001).
@@ -78,10 +82,18 @@ var
   R: Integer;
 begin
   EnsureParams(FR);
-  R := MessageBox(HostWnd(FR^.PlatformData),
-    'Invert the colours fully?' + #13#10#13#10 +
-    'Yes = full inversion, No = 50% strength.',
-    'Test Invert', MB_YESNOCANCEL or MB_ICONQUESTION);
+  if FR^.Depth = 16 then
+    R := MessageBox(HostWnd(FR^.PlatformData),
+      'Invert the colours fully?' + #13#10#13#10 +
+      'Yes = full inversion, No = 50% strength.' + #13#10#13#10 +
+      'Image data: 16 bits per channel (RGB48, 0..32768).',
+      'Test Invert', MB_YESNOCANCEL or MB_ICONQUESTION)
+  else
+    R := MessageBox(HostWnd(FR^.PlatformData),
+      'Invert the colours fully?' + #13#10#13#10 +
+      'Yes = full inversion, No = 50% strength.' + #13#10#13#10 +
+      'Image data: 8 bits per channel.',
+      'Test Invert', MB_YESNOCANCEL or MB_ICONQUESTION);
   if R = IDCANCEL then Exit(psUserCanceled);
   P := FR^.HandleProcs^.LockH(FR^.Parameters, 0);
   if R = IDYES then P^.Strength := 100 else P^.Strength := 50;
@@ -120,11 +132,32 @@ procedure ProcessCurrent(FR: PPsFilterRec);
 var
   X, Y, W, H, N, P, V: Integer;
   Src, Dst: PByte;
+  S16, D16: PWord;
 begin
   if (FR^.InData = nil) or (FR^.OutData = nil) then Exit;
   W := FR^.OutRect.Right - FR^.OutRect.Left;
   H := FR^.OutRect.Bottom - FR^.OutRect.Top;
   N := FR^.OutHiPlane - FR^.OutLoPlane + 1;
+  if FR^.Depth = 16 then
+  begin
+    (* 16 bits: words, white = 32768 *)
+    for Y := 0 to H - 1 do
+    begin
+      S16 := PWord(NativeInt(FR^.InData) + NativeInt(Y) * FR^.InRowBytes);
+      D16 := PWord(NativeInt(FR^.OutData) + NativeInt(Y) * FR^.OutRowBytes);
+      for X := 0 to W * N - 1 do
+      begin
+        P := S16^;
+        V := P + ((32768 - 2 * P) * GStrength) div 100;
+        if V < 0 then V := 0;
+        if V > 32768 then V := 32768;
+        D16^ := Word(V);
+        Inc(S16);
+        Inc(D16);
+      end;
+    end;
+    Exit;
+  end;
   for Y := 0 to H - 1 do
   begin
     Src := PByte(NativeInt(FR^.InData) + NativeInt(Y) * FR^.InRowBytes);
@@ -224,7 +257,7 @@ begin
       Result := DoParameters(FR);
     psSelPrepare:
       begin
-        if FR^.ImageMode <> psModeRGB then
+        if (FR^.ImageMode <> psModeRGB) and not ((FR^.ImageMode = psModeRGB48) and (FR^.Depth = 16)) then
           Result := psErrBadMode
         else
         begin

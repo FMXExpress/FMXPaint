@@ -84,7 +84,14 @@
         <DCCReference Include="..\src\ImgBlend.pas"/>
         <DCCReference Include="..\src\ImgLayers.pas"/>
         <DCCReference Include="..\src\ImgLayersHi.pas"/>
+        <DCCReference Include="..\src\ImgHiPar.pas"/>
+        <DCCReference Include="..\src\ImgBatchHi.pas"/>
+        <DCCReference Include="..\src\Img8bfHi.pas"/>
+        <DCCReference Include="..\src\ImgHealMacro.pas"/>
         <DCCReference Include="..\src\ImgPsdLayers.pas"/>
+        <DCCReference Include="..\src\ImgWorkSpace.pas"/>
+        <DCCReference Include="..\src\ImgWorkSpaceAdj.pas"/>
+        <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
         <DCCReference Include="..\src\ImgFormatsExtra.pas"/>
@@ -97,6 +104,10 @@
         <DCCReference Include="..\src\ImgAnim.pas"/>
         <DCCReference Include="..\src\ImgTone.pas"/>
         <DCCReference Include="..\src\ImgAdjust.pas"/>
+        <DCCReference Include="..\src\ImgPsdDesc.pas"/>
+        <DCCReference Include="..\src\ImgAdjustMore.pas"/>
+        <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
+        <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>
         <DCCReference Include="..\src\ImgHiPaint.pas"/>
         <DCCReference Include="..\src\ImgHiHeal.pas"/>
@@ -130,6 +141,9 @@
         <DCCReference Include="..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\src\ImgPdf.pas"/>
         <DCCReference Include="..\src\ImgSvgRaster.pas"/>
+        <!-- svgplus -->
+        <DCCReference Include="..\src\ImgSvgFilter.pas"/>
+        <!-- end svgplus -->
         <DCCReference Include="..\src\ImgSvg.pas"/>
         <DCCReference Include="..\src\ImgJson.pas"/>
         <DCCReference Include="..\src\ImgAi.pas"/>
@@ -149,6 +163,8 @@
         <DCCReference Include="FPGifOpen.pas"/>
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPAdjust.pas"/>
+        <DCCReference Include="FPAdjustMore.pas"/>
+        <DCCReference Include="FPSmartObj.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
@@ -165,7 +181,6 @@
         <DCCReference Include="FPHeal.pas"/>
         <DCCReference Include="FPPdfSvg.pas"/>
         <!-- fxpsd: layer effects -->
-        <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgLayerFx.pas"/>
         <DCCReference Include="..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\src\ImgLayerFxCmd.pas"/>
@@ -174,6 +189,12 @@
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>
+        <DCCReference Include="..\src\ImgEngineData.pas"/>
+        <DCCReference Include="..\src\ImgTextLayer.pas"/>
+        <DCCReference Include="..\src\ImgPsdText.pas"/>
+        <DCCReference Include="..\src\ImgTextCmds.pas"/>
+        <DCCReference Include="FPTextRender.pas"/>
+        <DCCReference Include="FPTextEdit.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

@@ -17,7 +17,8 @@ program TestAdjust;
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgUndo, ImgFile, ImgPsd,
-  ImgTiff, ImgPng, ImgPaint, ImgAdjust;
+  ImgTiff, ImgPng, ImgPaint, ImgAdjust,
+  ImgAdjustMore, ImgHiBit, ImgPsdLayers; (* smartadj *)
 
 var
   Passed, Failed: Integer;
@@ -163,6 +164,29 @@ begin
   end;
 end;
 
+(* ---- smartadj ---- *)
+function StrBytes(const S: string): TBytes;
+begin
+  SetLength(Result, Length(S));
+  if S <> '' then Move(S[1], Result[0], Length(S));
+end;
+
+(* a 2x2x2 .cube table: identity, or red and blue swapped *)
+function CubeBytes(Swap: Boolean): TBytes;
+var
+  S: string;
+  R, G, B: Integer;
+begin
+  S := 'TITLE "t"'#10'# comment'#10'LUT_3D_SIZE 2'#10;
+  for B := 0 to 1 do
+    for G := 0 to 1 do
+      for R := 0 to 1 do
+        if Swap then S := S + Format('%d %d %d'#10, [B, G, R])
+        else S := S + Format('%d %d %d'#10, [R, G, B]);
+  Result := StrBytes(S);
+end;
+(* ---- end smartadj ---- *)
+
 function SampleParams(K: TAdjustKind): TAdjustParams;
 begin
   Result := AdjustDefaults(K);
@@ -221,6 +245,32 @@ begin
         Result := AdjustFilterDefaults('Gaussian Blur');
         Result.FilterParams[0] := 2.5;
       end;
+    (* ---- smartadj ---- *)
+    akBlackWhite:
+      begin
+        Result.More.BW[0] := 70;
+        Result.More.BW[4] := -20;
+        Result.More.BWTint := True;
+      end;
+    akSelectiveColor:
+      begin
+        Result.More.Sel[0][0] := -40;
+        Result.More.Sel[4][2] := 30;
+        Result.More.Sel[8][3] := 15;
+      end;
+    akVibrance:
+      begin
+        Result.More.Vibrance := 50;
+        Result.More.VibSaturation := -10;
+      end;
+    akColorLookup:
+      begin
+        Result.More.LutName := 'swap';
+        Result.More.LutFormat := 'CUBE';
+        Result.More.LutFile := CubeBytes(True);
+        MoreCompileLut(Result.More);
+      end;
+    (* ---- end smartadj ---- *)
   end;
 end;
 
@@ -879,6 +929,216 @@ begin
   Check(AdjustParamsCaption(P) = 'Black & White', 'black and white caption');
 end;
 
+(* ---- smartadj: Black & White, Selective Color, Vibrance, Color Lookup ---- *)
+
+function Px1(R, G, B: Byte): TRaster;
+begin
+  Result := TRaster.Create(1, 1);
+  Result[0, 0] := MakePixel(R, G, B);
+end;
+
+function ApplyOne(K: TAdjustKind; const M: TAdjustMore; R, G, B: Byte): TPixel;
+var
+  T: TRaster;
+  MK: TMoreKind;
+begin
+  T := Px1(R, G, B);
+  try
+    AdjustMoreKindOf(K, MK);
+    MoreApply8(MK, M, T);
+    Result := T[0, 0];
+  finally
+    T.Free;
+  end;
+end;
+
+function Near(const P: TPixel; R, G, B, Tol: Integer): Boolean;
+begin
+  Result := (Abs(P.R - R) <= Tol) and (Abs(P.G - G) <= Tol) and (Abs(P.B - B) <= Tol);
+end;
+
+procedure TestMoreKinds;
+var
+  P, Q: TAdjustParams;
+  M: TAdjustMore;
+  Px: TPixel;
+  B1, B2, Link: TBytes;
+  Ok, Prefix: Boolean;
+  I, D, MaxD: Integer;
+  Photo, Copy8: TRaster;
+  H: TRaster16;
+  MK: TMoreKind;
+  K: TAdjustKind;
+  Doc, L: TImgDocument;
+  S: TMemoryStream;
+begin
+  (* Black & White: Photoshop's default weights; a primary takes its weight *)
+  M := AdjustMoreDefaults;
+  Px := ApplyOne(akBlackWhite, M, 255, 0, 0);
+  Check(Near(Px, 102, 102, 102, 1), 'B&W: red becomes 40% grey');
+  Px := ApplyOne(akBlackWhite, M, 0, 0, 255);
+  Check(Near(Px, 51, 51, 51, 1), 'B&W: blue becomes 20% grey');
+  Px := ApplyOne(akBlackWhite, M, 128, 128, 128);
+  Check(Near(Px, 128, 128, 128, 0), 'B&W: grey unchanged');
+  M.BWTint := True;
+  Px := ApplyOne(akBlackWhite, M, 128, 128, 128);
+  Check((Px.R > Px.G) and (Px.G > Px.B), 'B&W: tint colours the grey');
+
+  (* Selective Color *)
+  M := AdjustMoreDefaults;
+  Check(MoreIsIdentity(mkSelectiveColor, M), 'Selective Color: defaults are identity');
+  M.Sel[0][0] := 100; (* reds: +100% cyan, absolute *)
+  M.SelAbsolute := True;
+  Px := ApplyOne(akSelectiveColor, M, 255, 0, 0);
+  Check(Px.R < 128, 'Selective Color: cyan in reds removes red');
+  Px := ApplyOne(akSelectiveColor, M, 128, 128, 128);
+  Check(Near(Px, 128, 128, 128, 0), 'Selective Color: reds leave neutrals alone');
+  Px := ApplyOne(akSelectiveColor, M, 0, 0, 255);
+  Check(Near(Px, 0, 0, 255, 0), 'Selective Color: reds leave blue alone');
+
+  (* Vibrance *)
+  M := AdjustMoreDefaults;
+  M.Vibrance := 80;
+  Px := ApplyOne(akVibrance, M, 128, 128, 128);
+  Check(Near(Px, 128, 128, 128, 0), 'Vibrance: grey unchanged');
+  Px := ApplyOne(akVibrance, M, 100, 140, 180);
+  Check((Px.B - Px.R) > 80, 'Vibrance: a muted colour gets more saturated');
+  Px := ApplyOne(akVibrance, M, 0, 0, 255);
+  Check(Near(Px, 0, 0, 255, 0), 'Vibrance: a saturated colour stays');
+  M.Vibrance := 0;
+  M.VibSaturation := -100;
+  Px := ApplyOne(akVibrance, M, 40, 90, 200);
+  Check((Abs(Px.R - Px.G) <= 1) and (Abs(Px.G - Px.B) <= 1), 'Vibrance: saturation -100 is grey');
+
+  (* Color Lookup from .cube and .3dl text *)
+  M := AdjustMoreDefaults;
+  Check(MoreLoadLutFile(M, CubeBytes(False), 'id.cube') and (M.LutFormat = 'CUBE'), 'LUT: identity .cube loads');
+  Px := ApplyOne(akColorLookup, M, 10, 120, 240);
+  Check(Near(Px, 10, 120, 240, 1), 'LUT: identity .cube keeps colours');
+  M := AdjustMoreDefaults;
+  Check(MoreLoadLutFile(M, CubeBytes(True), 'swap.cube'), 'LUT: swap .cube loads');
+  Px := ApplyOne(akColorLookup, M, 10, 120, 240);
+  Check(Near(Px, 240, 120, 10, 1), 'LUT: .cube swaps red and blue (red index fastest)');
+  M := AdjustMoreDefaults;
+  Check(MoreLoadLutFile(M, StrBytes('0 1023'#10'0 0 0'#10'1023 0 0'#10'0 1023 0'#10'1023 1023 0'#10 +
+    '0 0 1023'#10'1023 0 1023'#10'0 1023 1023'#10'1023 1023 1023'#10), 'swap.3dl') and (M.LutFormat = '3DL'),
+    'LUT: .3dl loads');
+  Px := ApplyOne(akColorLookup, M, 10, 120, 240);
+  Check(Near(Px, 240, 120, 10, 1), 'LUT: .3dl table (blue index fastest)');
+  M := AdjustMoreDefaults;
+  Check(not MoreLoadLutFile(M, StrBytes('nothing here'), 'x.cube'), 'LUT: junk is refused');
+
+  (* the ICC device link written to PSD reads back as the same lookup *)
+  M := AdjustMoreDefaults;
+  MoreLoadLutFile(M, CubeBytes(True), 'swap.cube');
+  Link := MoreMakeDeviceLink(M, 'swap');
+  Q := AdjustDefaults(akColorLookup);
+  Q.More.LutProfile := Link;
+  Check(MoreCompileLut(Q.More), 'LUT: generated device link parses');
+  Photo := MakePhoto(40, 30);
+  Copy8 := Photo.Clone;
+  try
+    MoreApply8(mkColorLookup, M, Photo);
+    MoreApply8(mkColorLookup, Q.More, Copy8);
+    Check(MaxDiff(Photo, Copy8) <= 1, 'LUT: device link = .cube table');
+  finally
+    Photo.Free;
+    Copy8.Free;
+  end;
+
+  (* 16 bits per channel agree with 8 *)
+  Ok := True;
+  for K := akBlackWhite to akColorLookup do
+  begin
+    P := SampleParams(K);
+    AdjustMoreKindOf(K, MK);
+    Photo := MakePhoto(32, 24);
+    H := TRaster16.Create(32, 24);
+    Copy8 := TRaster.Create(32, 24);
+    try
+      H.FromRaster(Photo);
+      MoreApply8(MK, P.More, Photo);
+      MoreApply16(MK, P.More, H);
+      H.ToRaster(Copy8);
+      MaxD := MaxDiff(Photo, Copy8);
+      if MaxD > 1 then
+      begin
+        Ok := False;
+        WriteLn('  16-bit ', AdjustKindNames[K], ' max ', MaxD);
+      end;
+    finally
+      Photo.Free;
+      H.Free;
+      Copy8.Free;
+    end;
+  end;
+  Check(Ok, '16-bit results = 8-bit results (within 1)');
+
+  (* .fxp: a version-1 reader (which ignores trailing bytes) sees the stand-in *)
+  Ok := True;
+  for K := akBlackWhite to akColorLookup do
+  begin
+    P := SampleParams(K);
+    B1 := AdjustParamsToBytes(P);
+    B2 := AdjustParamsToBytes(AdjustStandIn(P));
+    Prefix := Length(B1) > Length(B2);
+    if Prefix then
+      for I := 0 to Length(B2) - 1 do
+        if B1[I] <> B2[I] then Prefix := False;
+    if not Prefix then Ok := False;
+    if AdjustStandIn(P).Kind in [akBlackWhite..akColorLookup] then Ok := False;
+    if not AdjustParamsFromBytes(B1, 0, Length(B1), Q) or (Q.Kind <> K) or
+      not AdjustParamsEqual(P, Q) then Ok := False;
+  end;
+  Check(Ok, '.fxp: new kinds extend a valid version-1 payload');
+  P := AdjustStandIn(SampleParams(akBlackWhite));
+  Check(P.Kind = akChannelMixer, '.fxp: Black & White stands in as a monochrome Channel Mixer');
+
+  (* PSD round trip of all four *)
+  Doc := MakeDoc;
+  try
+    for K := akBlackWhite to akColorLookup do AddAdjustmentLayer(Doc, SampleParams(K));
+    S := TMemoryStream.Create;
+    try
+      SavePsdToStream(Doc, S);
+      S.Position := 0;
+      L := LoadPsdFromStream(S);
+      try
+        Ok := L.Count = Doc.Count;
+        D := 0;
+        for I := 0 to Doc.Count - 1 do
+          if Ok and (Doc[I] is TAdjustmentObject) then
+          begin
+            Inc(D);
+            if not (L[I] is TAdjustmentObject) then begin Ok := False; WriteLn('  not adj ', I, ' ', L[I].ClassName); end
+            else
+            begin
+              P := TAdjustmentObject(Doc[I]).Params;
+              Q := TAdjustmentObject(L[I]).Params;
+              if (Q.Kind <> P.Kind) then Ok := False
+              else if (P.Kind = akColorLookup) then
+              begin
+                (* written as an ICC device link: same colours *)
+                Px := ApplyOne(akColorLookup, Q.More, 10, 120, 240);
+                if not Near(Px, 240, 120, 10, 1) then Ok := False;
+              end
+              else if not AdjustMoreEqual(P.More, Q.More) then Ok := False;
+            end;
+          end;
+        if not Ok then WriteLn('  PSD round trip: object ', I, ' count ', L.Count, '/', Doc.Count);
+        Check(Ok and (D = 4), 'PSD: Black & White, Selective Color, Vibrance, Color Lookup round-trip');
+      finally
+        L.Free;
+      end;
+    finally
+      S.Free;
+    end;
+  finally
+    Doc.Free;
+  end;
+end;
+(* ---- end smartadj ---- *)
+
 begin
   Passed := 0;
   Failed := 0;
@@ -892,6 +1152,7 @@ begin
   TestFxp;
   TestUndo;
   TestSerialiseAll;
+  TestMoreKinds; (* smartadj *)
   WriteLn(Format('TestAdjust: %d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then Halt(1);
 end.

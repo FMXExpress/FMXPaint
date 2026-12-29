@@ -24,7 +24,7 @@ program TestLayerFx;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgPsd, ImgPsdLayers, ImgLayers, ImgHiBit,
-  ImgUndo, ImgMacro, ImgLayerFx, ImgLayerFxPsd, ImgLayerFxCmd;
+  ImgUndo, ImgMacro, ImgLayerFx, ImgLayerFxPsd, ImgLayerFxCmd, ImgLayersHi, ImgHiPar;
 
 var
   NPass, NFail: Integer;
@@ -498,6 +498,106 @@ begin
   end;
 end;
 
+(* 16 bits with the compositor's bounds and row bands on threads: the
+   effects reach past their layers (a shadow inside a group, a stroked
+   clipping base) and come out the same as drawn plainly *)
+procedure TestHiBands;
+var
+  D: TImgDocument;
+  O, C: TImgObject;
+  E: TLayerEffect;
+  SavedPar: THiParallelProc;
+  SavedMin: Integer;
+
+  procedure Compare(const What: string);
+  var
+    A, B: TRaster16;
+    CR: TIntRect;
+    Q: TPixel16;
+  begin
+    A := TRaster16.Create(0, 0);
+    B := TRaster16.Create(0, 0);
+    try
+      CR := IntRect(0, 0, D.Width, D.Height);
+      HiParallel := nil;
+      HiBandMinPixels := SavedMin;
+      HiLayersBounds := False;
+      HiLayersRender(D, A, CR);
+      HiLayersBounds := True;
+      Q := A.PixelPtr(50, 86)^;
+      Check(Q.R < 20000, What + ': the shadow inside a group reaches past the layer');
+      HiLayersRender(D, B, CR);
+      Check(CompareMem(@A.Data[0], @B.Data[0], Length(A.Data) * SizeOf(TPixel16)),
+        What + ': bounds on, the same picture');
+      HiBandMinPixels := 1;
+      HiParallelInstall(4);
+      HiLayersRender(D, B, CR);
+      Check(CompareMem(@A.Data[0], @B.Data[0], Length(A.Data) * SizeOf(TPixel16)),
+        What + ': bands on four threads, the same picture');
+      HiParallelInstall(1);
+    finally
+      A.Free;
+      B.Free;
+    end;
+  end;
+
+begin
+  D := TImgDocument.Create(240, 200, MakePixel(255, 255, 255));
+  SavedPar := HiParallel;
+  SavedMin := HiBandMinPixels;
+  try
+    O := TImgObject.Create('Shadowed', 40, 40);
+    O.Raster.Clear(MakePixel(255, 0, 0));
+    O.Left := 30;
+    O.Top := 30;
+    D.AddObject(O);
+    E := EnsureObjFx(O).AddNew(fxDropShadow);
+    E.Size := 6;
+    E.Distance := 20;
+    E.Angle := 90;
+    E.UseGlobal := False;
+    E.Opacity := 100;
+    E.Mode := bmNormal;
+    E := EnsureObjFx(O).AddNew(fxOuterGlow);
+    E.Size := 8;
+    E.Color := MakePixel(255, 255, 0);
+    E.Mode := bmNormal;
+    E.Opacity := 80;
+    GroupRange(D, 1, 1, 'G');
+    O := TImgObject.Create('Plain', 50, 50);
+    O.Raster.Clear(MakePixel(0, 128, 0));
+    O.Left := 150;
+    O.Top := 20;
+    D.AddObject(O);
+    E := EnsureObjFx(O).AddNew(fxStroke);
+    E.Size := 4;
+    E.Position := 0;
+    E.Color := MakePixel(0, 0, 0);
+    HiSetDocumentDepth(D, 16);
+    Compare('group');
+    O := TImgObject.Create('Base', 60, 50);
+    O.Raster.Clear(MakePixel(0, 0, 255));
+    O.Left := 140;
+    O.Top := 100;
+    D.AddObject(O);
+    E := EnsureObjFx(O).AddNew(fxStroke);
+    E.Size := 5;
+    E.Position := 0;
+    E.Color := MakePixel(0, 0, 0);
+    C := TImgObject.Create('Clip', 240, 200);
+    C.Raster.Clear(MakePixel(0, 255, 0));
+    C.Clipped := True;
+    D.AddObject(C);
+    HiSetDocumentDepth(D, 16);
+    Compare('clipping base');
+  finally
+    HiParallel := SavedPar;
+    HiBandMinPixels := SavedMin;
+    HiLayersBounds := True;
+    D.Free;
+  end;
+end;
+
 begin
   NPass := 0;
   NFail := 0;
@@ -505,6 +605,7 @@ begin
     TestJson;
     TestDrawing;
     TestClipping;
+    TestHiBands;
     TestFxp;
     TestPsd;
     TestUndoMacro;

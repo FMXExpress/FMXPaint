@@ -3,9 +3,13 @@ unit FPMixing;
 (*
   FMXPaint - how a document mixes colours: commands and settings.
 
-  - Image > Mode > Mix Colours in Lab / Mix Colours in RGB: semi-
-    transparent pixels (Normal mode) mix in CIE Lab, as Photoshop does in a
-    Lab file (TImgDocument.LabBlend; a Lab PSD opens with it on). Undoable.
+  - Image > Mode > Working Space > RGB / Lab / CMYK / CMYK with Profile...:
+    the colour space layers composite in (ImgWorkSpace: blend modes,
+    semi-transparent pixels, group opacity and adjustment layers), as
+    Photoshop composites a Lab or CMYK file (TImgDocument.LabBlend /
+    CmykBlend; a Lab or CMYK PSD opens with its own). The current one is
+    checked. Each runs the macro command mode.working-space
+    (ImgWorkSpaceCmd) through the host: undoable, recordable.
   - Image > Mode > Text Gamma...: the gamma that text objects' anti-aliased
     edges mix with (TImgDocument.TextGamma, Photoshop's colour setting
     "Blend Text Colors Using Gamma"), and the preference for Photoshop
@@ -23,11 +27,15 @@ interface
 uses
   System.SysUtils, System.Classes, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.StdCtrls, FMX.ListBox, FMX.SpinBox,
-  ImgCore, ImgUndo, ImgPsd, FPPlugins, FPDialogs;
+  FMX.Menus, FMX.Dialogs,
+  ImgCore, ImgUndo, ImgPsd, ImgMacro, ImgWorkSpace, ImgWorkSpaceCmd, FPPlugins, FPDialogs;
 
 (* reads the settings (the PSD text gamma preference); called once by the
    main form *)
 procedure MixingAttach(Host: TFPHost);
+(* FPMain's command-state update: checks the Working Space item of the
+   document's space (other items are left alone) *)
+procedure MixingCheckItem(Host: TFPHost; Item: TMenuItem; const Cmd: TFPCommand);
 
 implementation
 
@@ -123,36 +131,100 @@ end;
 
 (* ---------- commands ---------- *)
 
-procedure SetLab(Host: TFPHost; Value: Boolean);
+const
+  WsSubMenu = 'Mode|Working Space';
+  WsCaptions: array[TWorkSpace] of string = ('RGB', 'Lab', 'CMYK');
+
+procedure SetWorkSpace(Host: TFPHost; const W: TWorkSpaceParams);
 var
   D: TImgDocument;
+  P: TMacroParams;
 begin
   D := Host.Doc;
   if D = nil then Exit;
-  if D.LabBlend = Value then
+  if (DocWorkSpace(D) = W.Space) and (W.ProfileFile = '') then
   begin
-    if Value then Host.SetStatus('The image already mixes colours in Lab')
-    else Host.SetStatus('The image already mixes colours in RGB');
+    Host.SetStatus('The image already composites in ' + WorkSpaceNames[W.Space]);
     Exit;
   end;
-  if Value then Host.Undo.Push('Mix Colours in Lab')
-  else Host.Undo.Push('Mix Colours in RGB');
-  D.LabBlend := Value;
-  D.Modified := True;
-  D.Changed;
-  Host.DocChanged;
-  if Value then Host.SetStatus('Semi-transparent pixels mix in Lab')
-  else Host.SetStatus('Semi-transparent pixels mix in RGB');
+  P := WorkSpaceParamsToMacro(W);
+  try
+    if Host.RunCommand(WorkSpaceCommandId, P, 'Working Space: ' + WorkSpaceNames[W.Space]) then
+    begin
+      Host.Doc.Modified := True;
+      case W.Space of
+        wsLab: Host.SetStatus('Layers composite in Lab (blend modes, semi-transparent pixels, adjustments)');
+        wsCmyk: Host.SetStatus('Layers composite in CMYK (blend modes, semi-transparent pixels, adjustments)');
+      else
+        Host.SetStatus('Layers composite in RGB');
+      end;
+    end;
+  finally
+    P.Free;
+  end;
 end;
 
-procedure CmdMixLab(Host: TFPHost);
+procedure CmdWsRgb(Host: TFPHost);
+var
+  W: TWorkSpaceParams;
 begin
-  SetLab(Host, True);
+  W.Space := wsRGB;
+  W.ProfileFile := '';
+  SetWorkSpace(Host, W);
 end;
 
-procedure CmdMixRgb(Host: TFPHost);
+procedure CmdWsLab(Host: TFPHost);
+var
+  W: TWorkSpaceParams;
 begin
-  SetLab(Host, False);
+  W.Space := wsLab;
+  W.ProfileFile := '';
+  SetWorkSpace(Host, W);
+end;
+
+procedure CmdWsCmyk(Host: TFPHost);
+var
+  W: TWorkSpaceParams;
+begin
+  W.Space := wsCmyk;
+  W.ProfileFile := '';
+  SetWorkSpace(Host, W);
+end;
+
+procedure CmdWsCmykProfile(Host: TFPHost);
+var
+  Dlg: TOpenDialog;
+  W: TWorkSpaceParams;
+begin
+  Dlg := TOpenDialog.Create(nil);
+  try
+    Dlg.Title := 'CMYK Profile for the Working Space';
+    Dlg.Filter := 'ICC profiles (*.icc;*.icm)|*.icc;*.icm|All files (*.*)|*.*';
+    if not Dlg.Execute then Exit;
+    W.Space := wsCmyk;
+    W.ProfileFile := Dlg.FileName;
+    try
+      SetWorkSpace(Host, W);
+    except
+      on E: Exception do ShowMessage(E.Message);
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure MixingCheckItem(Host: TFPHost; Item: TMenuItem; const Cmd: TFPCommand);
+var
+  W: TWorkSpace;
+  On_: Boolean;
+begin
+  if (Item = nil) or (Cmd.SubMenu <> WsSubMenu) then Exit;
+  for W := Low(TWorkSpace) to High(TWorkSpace) do
+    if Cmd.Caption = WsCaptions[W] then
+    begin
+      On_ := (Host.Doc <> nil) and (DocWorkSpace(Host.Doc) = W);
+      if Item.IsChecked <> On_ then Item.IsChecked := On_;
+    end;
 end;
 
 procedure CmdTextGamma(Host: TFPHost);
@@ -191,7 +263,9 @@ begin
 end;
 
 initialization
-  RegisterCommand('Image', 'Mode', 'Mix Colours in Lab', 0, fnDoc, CmdMixLab);
-  RegisterCommand('Image', 'Mode', 'Mix Colours in RGB', 0, fnDoc, CmdMixRgb);
+  RegisterCommand('Image', WsSubMenu, WsCaptions[wsRGB], 0, fnDoc, CmdWsRgb);
+  RegisterCommand('Image', WsSubMenu, WsCaptions[wsLab], 0, fnDoc, CmdWsLab);
+  RegisterCommand('Image', WsSubMenu, WsCaptions[wsCmyk], 0, fnDoc, CmdWsCmyk);
+  RegisterCommand('Image', WsSubMenu, 'CMYK with Profile...', 0, fnDoc, CmdWsCmykProfile);
   RegisterCommand('Image', 'Mode', 'Text Gamma...', 0, fnNone, CmdTextGamma);
 end.

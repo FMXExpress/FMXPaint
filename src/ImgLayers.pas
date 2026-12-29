@@ -163,6 +163,7 @@ implementation
 uses
   ImgAdjust, ImgFile,
   ImgPsdLayers, (* Lab mixing *)
+  ImgWorkSpace, ImgWorkSpaceAdj, (* labmix: Lab / CMYK working space *)
   ImgLayersHi,  (* 16-bit documents *)
   ImgLayerFx;   (* fxpsd: layer effects *)
 
@@ -1071,7 +1072,8 @@ var
   R: TIntRect;
   X, Y, Cov: Integer;
   S, D: PPixel;
-  Special: Integer; (* 0 plain, 1 text gamma, 2 Lab *)
+  Special: Integer; (* 0 plain, 1 text gamma, 2 Lab, 3 working space *)
+  Ws: TWsBlender; (* labmix *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -1080,6 +1082,14 @@ begin
     if (Gamma > 0) and (Abs(Gamma - 1) > 0.001) then Special := 1
     else if C.Doc.LabBlend then Special := 2;
   end;
+  (* ---- labmix ---- the document's working space (ImgWorkSpace) *)
+  Ws := nil;
+  if Special = 0 then
+  begin
+    Ws := WsBlenderFor(C.Doc, Mode);
+    if Ws <> nil then Special := 3;
+  end;
+  (* ---- end labmix ---- *)
   R := IntersectIntRect(C.CR, IntRect(SrcL, SrcT, SrcL + Src.Width, SrcT + Src.Height));
   if RectIsEmpty(R) then Exit;
   for Y := R.Top to R.Bottom - 1 do
@@ -1096,6 +1106,7 @@ begin
           case Special of
             1: GammaMixPixel(D^, S^, Cov, Gamma);
             2: PsdLabMixPixel(D^, S^, Cov);
+            3: Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
             BlendPixelAt(D^, S^, Mode, Cov, X, Y);
           end;
@@ -1112,12 +1123,33 @@ var
   X, Y, K, Ab, At, A: Integer;
   B, P: PPixel;
   Mf, Wb, Wt: Double;
+  Ws: TWsBlender; (* labmix *)
 begin
   if (Opacity = 255) and (M = nil) then
   begin
     Buf.Assign(T);
     Exit;
   end;
+  (* ---- labmix ---- mixed in the document's working space *)
+  Ws := WsMixerFor(C.Doc);
+  if Ws <> nil then
+  begin
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      P := T.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if M = nil then K := Opacity
+        else K := (Opacity * M.ValueAt(X + C.CR.Left, Y + C.CR.Top) + 127) div 255;
+        Ws.Mix8(B^, P^, K / 255);
+        Inc(B);
+        Inc(P);
+      end;
+    end;
+    Exit;
+  end;
+  (* ---- end labmix ---- *)
   for Y := 0 to Buf.Height - 1 do
   begin
     B := Buf.PixelPtr(0, Y);
@@ -1252,6 +1284,9 @@ begin
       AC.N := NClips;
       TAdjustmentObject(O).ApplyAdjustmentClipped(Buf, C.CR.Left, C.CR.Top, AdjClips, @AC);
     end
+    (* ---- labmix ---- in the document's working space *)
+    else if WsApplyAdjustment8(C.Doc, O, Buf, C.CR.Left, C.CR.Top) then
+    (* ---- end labmix ---- *)
     else
       O.ApplyAdjustment(Buf, C.CR.Left, C.CR.Top, Buf.BoundsRect);
     Exit;

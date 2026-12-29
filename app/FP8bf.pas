@@ -35,10 +35,12 @@ unit FP8bf;
   the object's transparency as a fourth plane when the plug-in says it can
   filter layers with editable transparency (otherwise only RGB is passed
   and alpha is kept). The result is blended with the selection mask unless
-  the plug-in turns automatic masking off. In a 16-bit image a plug-in
-  still gets (and returns) the 8-bit proxy: the pixels it changes lose
-  their extra precision when the 16-bit data is next synchronised, with the
-  usual one-time notice (the built-in effects run at 16 bits, see ImgHiFx).
+  the plug-in turns automatic masking off. In a 16-bit image, a plug-in
+  whose PiPL lists 16-bit RGB (the 'mode' flags or the 'enbl' expression)
+  gets 16-bit data (image mode RGB48, depth 16, samples 0..32768, see
+  Img8bfHi) and its result is written into the 16-bit pixels; any other
+  plug-in gets (and returns) the 8-bit proxy, as before, and the status
+  line says so: the pixels it changes lose their extra precision.
   Parameters are kept per filter
   for the session and in <settings>\PlugInParams\*.bin between sessions.
 
@@ -55,7 +57,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.StdCtrls, FMX.Memo, FMX.Layouts,
   FMX.ListBox, FMX.Colors, FMX.Dialogs,
   {$IFDEF MSWINDOWS}Winapi.Windows, FMX.Platform.Win,{$ENDIF}
-  ImgCore, ImgUndo, FPPlugins;
+  ImgCore, ImgUndo, FPPlugins,
+  ImgHiBit, Img8bfHi; (* hiperf: 16-bit plug-in data *)
 
 (* number of filters found at startup *)
 function PlugInFilterCount: Integer;
@@ -99,6 +102,7 @@ type
     AltEntryName: string;
     HasCases: Boolean;
     Cases: TCaseTable;
+    Supports16: Boolean;   (* hiperf: the PiPL lists 16-bit RGB *)
     Legacy: Boolean;
     (* run-time state *)
     Lib: HMODULE;
@@ -129,6 +133,11 @@ type
     W, H: Integer;
     NPlanes: Integer;
     Src, Dst: TRaster;
+    (* ---- hiperf: 16-bit data for plug-ins that take it ---- *)
+    Is16: Boolean;
+    Src16, Dst16: TRaster16;
+    InBuf16, OutBuf16: TWordBuf;
+    (* ---- end hiperf ---- *)
     MaskBytes: TByteBuf;
     HasMask: Boolean;
     Rec: TPsFilterRec;
@@ -406,6 +415,12 @@ begin
             Move(D^, PI.Cases, SizeOf(TCaseTable));
             PI.HasCases := True;
           end;
+        (* ---- hiperf: 16-bit RGB ---- *)
+        Ps4cModes:
+          if PiplModeSupports(D, Len, PsModeRGB48) then PI.Supports16 := True;
+        Ps4cEnable:
+          if PiplEnableSupportsRGB48(CStr(D, Len)) then PI.Supports16 := True;
+        (* ---- end hiperf ---- *)
       end;
       Off := DataOff + ((Len + 3) and not 3);
     end;
@@ -1135,6 +1150,8 @@ destructor TFilterSession.Destroy;
 begin
   Src.Free;
   Dst.Free;
+  Src16.Free; (* hiperf *)
+  Dst16.Free;
   inherited;
 end;
 
@@ -1230,6 +1247,19 @@ begin
   end;
   Src := Obj.Raster.Clone;
   Dst := Obj.Raster.Clone;
+  (* ---- hiperf: 16-bit data when the plug-in takes it ---- *)
+  Is16 := False;
+  if HiDocIs16(Doc) and PlugIn.Supports16 then
+  begin
+    Doc.SyncHi;
+    if (ObjHi(Obj) <> nil) and (ObjHi(Obj).Width = W) and (ObjHi(Obj).Height = H) then
+    begin
+      Is16 := True;
+      Src16 := ObjHi(Obj).Clone;
+      Dst16 := ObjHi(Obj).Clone;
+    end;
+  end;
+  (* ---- end hiperf ---- *)
 
   FillChar(Rec, SizeOf(Rec), 0);
   FillChar(ErrText, SizeOf(ErrText), 0);
@@ -1330,6 +1360,11 @@ begin
   Rec.ErrorString := @ErrText[0];
   Rec.BasicSuite := @GBasicSuite;
   Rec.Depth := 8;
+  if Is16 then (* hiperf *)
+  begin
+    Rec.ImageMode := PsModeRGB48;
+    Rec.Depth := 16;
+  end;
   Result := True;
 end;
 
@@ -1421,6 +1456,13 @@ var
   RW, RH, N, X, Y, SX, SY, P: Integer;
   Px, B: PByte;
 begin
+  if Is16 then (* hiperf *)
+  begin
+    PsFlush16(Dst16, Src16, OutR.Left, OutR.Top, OutR.Right, OutR.Bottom, OutLo, OutHi, OutBuf16,
+      OutRow div 2);
+    SetLength(OutBuf16, 0);
+    Exit;
+  end;
   if Length(OutBuf) = 0 then Exit;
   RW := OutR.Right - OutR.Left;
   RH := OutR.Bottom - OutR.Top;
@@ -1468,7 +1510,19 @@ begin
   (* input *)
   Lo := Rec.InLoPlane;
   Hi := Rec.InHiPlane;
-  if not RectEmpty16(Rec.InRect) and ClampPlanes(Lo, Hi, NPlanes) then
+  SetLength(InBuf16, 0); (* hiperf *)
+  if Is16 and not RectEmpty16(Rec.InRect) and ClampPlanes(Lo, Hi, NPlanes) then
+  begin
+    (* hiperf: 16-bit samples, two bytes each *)
+    PsFill16(Src16, Rec.InRect.Left, Rec.InRect.Top, Rec.InRect.Right, Rec.InRect.Bottom, Lo, Hi,
+      Rec.InputPadding = psPadReplicateEdge, Rec.InputPadding, InBuf16);
+    if Length(InBuf16) = 0 then SetLength(InBuf16, 1);
+    Rec.InData := @InBuf16[0];
+    Rec.InRowBytes := (Rec.InRect.Right - Rec.InRect.Left) * (Hi - Lo + 1) * 2;
+    Rec.InColumnBytes := (Hi - Lo + 1) * 2;
+    Rec.InPlaneBytes := 2;
+  end
+  else if not RectEmpty16(Rec.InRect) and ClampPlanes(Lo, Hi, NPlanes) then
   begin
     FillPlanes(Rec.InRect, Lo, Hi, Src, Rec.InputPadding, InBuf);
     Rec.InData := @InBuf[0];
@@ -1479,7 +1533,22 @@ begin
   (* output, starting from the current working pixels *)
   Lo := Rec.OutLoPlane;
   Hi := Rec.OutHiPlane;
-  if not RectEmpty16(Rec.OutRect) and ClampPlanes(Lo, Hi, NPlanes) then
+  if Is16 and not RectEmpty16(Rec.OutRect) and ClampPlanes(Lo, Hi, NPlanes) then
+  begin
+    (* hiperf: 16-bit samples; OutRow counts bytes *)
+    PsFill16(Dst16, Rec.OutRect.Left, Rec.OutRect.Top, Rec.OutRect.Right, Rec.OutRect.Bottom, Lo, Hi,
+      Rec.OutputPadding = psPadReplicateEdge, Rec.OutputPadding, OutBuf16);
+    if Length(OutBuf16) = 0 then SetLength(OutBuf16, 1);
+    OutR := Rec.OutRect;
+    OutLo := Lo;
+    OutHi := Hi;
+    OutRow := (OutR.Right - OutR.Left) * (Hi - Lo + 1) * 2;
+    Rec.OutData := @OutBuf16[0];
+    Rec.OutRowBytes := OutRow;
+    Rec.OutColumnBytes := (Hi - Lo + 1) * 2;
+    Rec.OutPlaneBytes := 2;
+  end
+  else if not RectEmpty16(Rec.OutRect) and ClampPlanes(Lo, Hi, NPlanes) then
   begin
     FillPlanes(Rec.OutRect, Lo, Hi, Dst, Rec.OutputPadding, OutBuf);
     OutR := Rec.OutRect;
@@ -1510,6 +1579,13 @@ var
 begin
   UseMask := HasMask and (Rec.AutoMask <> 0);
   Host.Undo.Push(PlugIn.Name);
+  if Is16 then (* hiperf: into the 16-bit pixels, proxy rounded from them *)
+  begin
+    PsCommit16(Obj, Src16, Dst16, TMaskBytes(MaskBytes), UseMask);
+    Host.Doc.Changed;
+    Host.DocChanged;
+    Exit;
+  end;
   for Y := 0 to H - 1 do
   begin
     S := Src.PixelPtr(0, Y);
@@ -1794,6 +1870,13 @@ begin
     begin
       S.Commit;
       StoreParams(Host, PI);
+      (* ---- hiperf ---- *)
+      if S.Is16 then Host.SetStatus(PI.Name + ' applied at 16 bits per channel')
+      else if HiDocIs16(Host.Doc) then
+        Host.SetStatus(PI.Name + ' applied at 8 bits: this plug-in does not take 16-bit images, ' +
+          'so the pixels it changed lost their extra precision')
+      else
+      (* ---- end hiperf ---- *)
       Host.SetStatus(PI.Name + ' applied');
     end
     else if Msg <> '' then

@@ -234,6 +234,11 @@ type
     (* ---- fxpsd ---- layer effects (ImgLayerFx.TLayerFx), nil = none *)
     LayerFx: TImgObjectExtra;
     (* ---- end fxpsd ---- *)
+    (* ---- labmix ---- an adjustment's own data for a CMYK / Lab working
+       space (ImgWorkSpaceAdj; e.g. the C, M, Y, K curves of a CMYK file),
+       with a signature of the parameters it belongs to *)
+    WsAdjust: TBytes;
+    (* ---- end labmix ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -334,6 +339,13 @@ type
        (degrees; defaults 120 / 30) *)
     FxGlobalAngle, FxGlobalAltitude: Double;
     (* ---- end fxpsd ---- *)
+    (* ---- labmix ---- the CMYK working space (ImgWorkSpace): True = a
+       CMYK file; blending and semi-transparent mixing happen in CMYK
+       through CmykBlendIcc (empty = FMXPaint's generic CMYK profile).
+       The pixels stay RGB. Never together with LabBlend. *)
+    CmykBlend: Boolean;
+    CmykBlendIcc: TBytes;
+    (* ---- end labmix ---- *)
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -1240,6 +1252,7 @@ begin
   FreeAndNil(LayerFx);
   if Source.LayerFx <> nil then LayerFx := Source.LayerFx.CloneExtra;
   (* ---- end fxpsd ---- *)
+  WsAdjust := Copy(Source.WsAdjust, 0, Length(Source.WsAdjust)); (* labmix *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
@@ -1404,6 +1417,8 @@ begin
   LabBlend := Source.LabBlend; (* layers *)
   FxGlobalAngle := Source.FxGlobalAngle; (* fxpsd *)
   FxGlobalAltitude := Source.FxGlobalAltitude; (* fxpsd *)
+  CmykBlend := Source.CmykBlend; (* labmix *)
+  CmykBlendIcc := Source.CmykBlendIcc; (* labmix: shared, never written in place *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1457,6 +1472,7 @@ begin
     if (O.LayerFx <> nil) and O.LayerFx.IsActive then Exit; (* fxpsd *)
   end;
   if LabBlend and (FObjects.Count > 1) then Exit;
+  if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)
   Result := False;
 end;
 
