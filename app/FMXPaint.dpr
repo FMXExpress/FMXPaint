@@ -76,6 +76,9 @@ uses
   ImgPdfParser in '..\src\ImgPdfParser.pas',
   ImgPdf in '..\src\ImgPdf.pas',
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
+  (* ---- svgplus ---- *)
+  ImgSvgFilter in '..\src\ImgSvgFilter.pas',
+  (* ---- end svgplus ---- *)
   ImgSvg in '..\src\ImgSvg.pas',
   (* AI (Effects > AI) *)
   ImgJson in '..\src\ImgJson.pas',
