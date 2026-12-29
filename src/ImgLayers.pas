@@ -817,9 +817,37 @@ begin
     Result.CopyRect(O.Raster, O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
 end;
 
+function ClampB(V: Integer): Byte;
+begin
+  if V < 0 then Result := 0 else if V > 255 then Result := 255 else Result := V;
+end;
+
+type
+  TAdjClipCtx = record
+    C: ^TCtx;
+    ClipS, ClipK: TIntArr;
+    N: Integer;
+  end;
+  PAdjClipCtx = ^TAdjClipCtx;
+
+procedure AdjClips(T: TRaster; Ctx: Pointer);
+var
+  I: Integer;
+  NoClips: TIntArr;
+  A: PAdjClipCtx;
+begin
+  A := PAdjClipCtx(Ctx);
+  NoClips := nil;
+  for I := 0 to A^.N - 1 do DrawUnit(A^.C^, A^.ClipS[I], A^.ClipK[I], NoClips, NoClips, 0, T);
+end;
+
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster);
 var
+  AC: TAdjClipCtx;
+  PT: TRaster;
+  B: PPixel;
+  Ai: Integer;
   O: TImgObject;
   T, Seed: TRaster;
   I, N: Integer;
@@ -832,9 +860,18 @@ begin
   NoClips := nil;
   if O.IsAdjustment and not O.IsGroup then
   begin
-    O.ApplyAdjustment(Buf, C.CR.Left, C.CR.Top, Buf.BoundsRect);
-    (* nothing can be clipped to an adjustment: its clips draw as plain units *)
-    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Buf);
+    if (NClips > 0) and (O is TAdjustmentObject) then
+    begin
+      (* Photoshop: the clips paint onto the adjusted colours, which then
+         go through the adjustment's mask and opacity; alpha is unchanged *)
+      AC.C := @C;
+      AC.ClipS := ClipS;
+      AC.ClipK := ClipK;
+      AC.N := NClips;
+      TAdjustmentObject(O).ApplyAdjustmentClipped(Buf, C.CR.Left, C.CR.Top, AdjClips, @AC);
+    end
+    else
+      O.ApplyAdjustment(Buf, C.CR.Left, C.CR.Top, Buf.BoundsRect);
     Exit;
   end;
   if NClips = 0 then
@@ -872,6 +909,35 @@ begin
   try
     Seed := T.Clone;
     N := Seed.Width * Seed.Height;
+    (* a Pass Through group as the base: its colour is what its contents
+       make of the backdrop (Photoshop), taken back out of the backdrop by
+       the group's own coverage *)
+    if O.IsGroup and (O.BlendMode = bmPassThrough) and (N > 0) then
+    begin
+      PT := Buf.Clone;
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, PT);
+        P := Seed.PixelPtr(0, 0);
+        Q := PT.PixelPtr(0, 0);
+        B := Buf.PixelPtr(0, 0);
+        for I := 0 to N - 1 do
+        begin
+          if P^.A > 0 then
+          begin
+            (* premultiplied: result = iso * a + backdrop * (1 - a) *)
+            Ai := P^.A;
+            P^.R := ClampB((Q^.R * Q^.A - B^.R * B^.A * (255 - Ai) div 255) div Ai);
+            P^.G := ClampB((Q^.G * Q^.A - B^.G * B^.A * (255 - Ai) div 255) div Ai);
+            P^.B := ClampB((Q^.B * Q^.A - B^.B * B^.A * (255 - Ai) div 255) div Ai);
+          end;
+          Inc(P);
+          Inc(Q);
+          Inc(B);
+        end;
+      finally
+        PT.Free;
+      end;
+    end;
     if N > 0 then
     begin
       P := Seed.PixelPtr(0, 0);

@@ -419,6 +419,68 @@ begin
   end;
 end;
 
+(* Photoshop's rules for two kinds of clipping base: layers clipped to an
+   adjustment paint onto the adjusted colours, through the adjustment's
+   coverage (the alpha below is kept); a Pass Through group as the base
+   gives its composite over the backdrop, inside the group's own coverage *)
+procedure TestClipBases;
+var
+  D: TImgDocument;
+  O, K: TImgObject;
+  R: TRaster;
+  X, Y: Integer;
+  G: TImgGroup;
+  Ok: Boolean;
+begin
+  D := TImgDocument.Create(10, 10, clTransparentPx);
+  try
+    O := D[0];
+    O.Raster.Clear(clTransparentPx);
+    for Y := 0 to 9 do
+      for X := 0 to 4 do O.Raster[X, Y] := MakePixel(200, 100, 50, 255);
+    D.ActiveIndex := 0;
+    AddAdjustmentLayer(D, AdjustDefaults(akInvert));
+    K := TImgObject.Create('Black', 10, 10);
+    K.Raster.Clear(MakePixel(0, 0, 0, 255));
+    K.Opacity := 128;
+    D.AddObject(K);
+    Check(SetClipped(D, 2, True), 'clip a layer to an adjustment');
+    R := Comp(D);
+    Ok := (Abs(R[2, 2].R - 27) <= 1) and (Abs(R[2, 2].G - 77) <= 1) and (Abs(R[2, 2].B - 102) <= 1) and
+      (R[2, 2].A = 255) and (R[7, 7].A = 0);
+    Check(Ok, Format('clip onto an adjustment: half black over the inverted colour (%d,%d,%d,%d), nothing where there was nothing (alpha %d)',
+      [R[2, 2].R, R[2, 2].G, R[2, 2].B, R[2, 2].A, R[7, 7].A]));
+    R.Free;
+  finally
+    D.Free;
+  end;
+  D := TImgDocument.Create(10, 10, clWhitePx);
+  try
+    O := TImgObject.Create('Red', 4, 4);
+    O.Left := 2;
+    O.Top := 2;
+    O.Raster.Clear(MakePixel(255, 0, 0, 255));
+    O.BlendMode := bmDifference;
+    D.AddObject(O);
+    Check(GroupRange(D, 1, 1, 'G'), 'group the difference layer');
+    G := TImgGroup(D[2]);
+    G.BlendMode := bmPassThrough;
+    K := TImgObject.Create('White', 10, 10);
+    K.Raster.Clear(MakePixel(255, 255, 255, 255));
+    K.BlendMode := bmMultiply;
+    D.AddObject(K);
+    Check(SetClipped(D, 3, True), 'clip a layer to a pass-through group');
+    R := Comp(D);
+    Ok := (R[3, 3].R = 0) and (R[3, 3].G = 255) and (R[3, 3].B = 255) and
+      (R[8, 8].R = 255) and (R[8, 8].G = 255) and (R[8, 8].B = 255);
+    Check(Ok, Format('clip onto a pass-through group sees its composite over the backdrop (%d,%d,%d), limited to the group (%d,%d,%d)',
+      [R[3, 3].R, R[3, 3].G, R[3, 3].B, R[8, 8].R, R[8, 8].G, R[8, 8].B]));
+    R.Free;
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TestCommands;
 var
   D, L: TImgDocument;
@@ -746,6 +808,7 @@ begin
   TestComposite;
   TestClipAndMask;
   TestAdjustInGroup;
+  TestClipBases;
   TestCommands;
   TestGeometryAndOldReader;
   TestNormalize;

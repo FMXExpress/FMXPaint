@@ -1047,6 +1047,16 @@ end;
 
 (* ---------------- merged image ---------------- *)
 
+function HasSoftEdges(R: TRaster): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 0 to R.Width * R.Height - 1 do
+    if (R.Data[I].A > 0) and (R.Data[I].A < 255) then Exit;
+  Result := False;
+end;
+
 procedure ReadMerged(var R: TRd; Channels, W, H, Bps: Integer; out Planes, Planes16: TBytesArray);
 var
   Comp, I, J, RowB, CntB: Integer;
@@ -1240,7 +1250,8 @@ var
   R, Sub, LRd: TRd;
   Channels, W, H, Depth, Mode, Bps, Len, LMEnd, LILen, I, J, K, Comp, BlkLen, NColor, NOut, NAlpha: Integer;
   Pal: array[0..767] of Byte;
-  HasPal, MergedAlpha, Big8, HasMerged, MergedShort: Boolean;
+  HasPal, MergedAlpha, Big8, HasMerged, MergedShort, HasAlphaNames: Boolean;
+  FirstAlphaName: string;
   Layers: TPsdLayerArray;
   ResEnd, RId, RNameLen, RSize, RNext: Integer;
   HRes: Cardinal;
@@ -1268,6 +1279,9 @@ begin
   Objs := nil;
   HasMerged := True;
   MergedShort := False;
+  PsdLastWriter := '';
+  HasAlphaNames := False;
+  FirstAlphaName := '';
   PsdLastReasons := '';
   PsdLastUsedPreview := False;
   PsdLastModeNote := '';
@@ -1330,10 +1344,28 @@ begin
         DPI := Round(HRes / 65536);
       if (DPI < 1) or (DPI > 100000) then DPI := 0;
     end
+    else if ((RId = 1006) or (RId = 1045)) and (RSize >= 1) then
+    begin
+      HasAlphaNames := True;
+      if (RId = 1006) and (FirstAlphaName = '') then
+        for I := 1 to Min(Sub.D[Sub.P], RSize - 1) do
+          FirstAlphaName := FirstAlphaName + Char(Sub.D[Sub.P + I]);
+    end
     else if (RId = 1039) and (RSize > 128) then
       Icc := Copy(Sub.D, Sub.P, RSize)
     else if (RId = 1057) and (RSize >= 5) then
+    begin
       HasMerged := Sub.D[Sub.P + 4] <> 0; (* "maximize compatibility" was off: no real merged image *)
+      (* the program that wrote the file (UTF-16BE, length-prefixed) *)
+      if RSize >= 9 then
+      begin
+        J := (Sub.D[Sub.P + 5] shl 24) or (Sub.D[Sub.P + 6] shl 16) or (Sub.D[Sub.P + 7] shl 8) or Sub.D[Sub.P + 8];
+        if (J > 0) and (J < 256) and (9 + 2 * J <= RSize) then
+          for I := 0 to J - 1 do
+            PsdLastWriter := PsdLastWriter +
+              Char((Sub.D[Sub.P + 9 + 2 * I] shl 8) or Sub.D[Sub.P + 10 + 2 * I]);
+      end;
+    end;
     if RNext > ResEnd then Break;
     Sub.P := RNext;
   end;
@@ -1455,6 +1487,11 @@ begin
           if Why <> '' then PsdAddReason(Reasons, Why);
           if Mode <> 3 then
             PsdAddReason(Reasons, 'adjustment layers work in the file''s own colour mode');
+          (* layers with adjustments are composited at 8 bits: in a 16- or
+             32-bit file the hard band edges of these move by a level *)
+          if (Depth >= 16) and (Obj is TAdjustmentObject) and
+            (TAdjustmentObject(Obj).Kind in [akPosterize, akThreshold]) then
+            PsdAddReason(Reasons, 'Posterize / Threshold on a 16-bit file are composited at 8 bits here');
           if (Obj is TAdjustmentObject) and not PsdAdjustmentMatchesPhotoshop(TAdjustmentObject(Obj).Params) then
             PsdAddReason(Reasons, AdjustKindNames[TAdjustmentObject(Obj).Kind] + ' is computed differently');
         end
@@ -1466,6 +1503,14 @@ begin
         end;
         if (Mode <> 3) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
           PsdAddReason(Reasons, 'blend modes work in the file''s own colour mode');
+        (* even Normal: Photoshop mixes semi-transparent pixels in Lab or
+           CMYK, the image here is mixed after conversion to RGB *)
+        if (Mode in [4, 9]) and (I > 0) and HasSoftEdges(Obj.Raster) then
+          PsdAddReason(Reasons, 'semi-transparent pixels mix in the file''s own colour mode, not RGB');
+        (* Photoshop's colour setting "Blend Text Colors Using Gamma 1.45"
+           (not stored in the file) changes how anti-aliased text edges mix *)
+        if (Obj.PsdKind = PsdKindText) and HasSoftEdges(Obj.Raster) then
+          PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
         Objs[I] := Obj;
         Obj.Depth := Depths[I];
         Obj.Clipped := Layers[I].Clipping <> 0;
@@ -1540,7 +1585,10 @@ begin
       NAlpha := -1;
       if (Added > 0) and (Channels > NColor) then
       begin
-        if MergedAlpha then NAlpha := NColor;
+        (* Photoshop names its saved channels (resources 1006 / 1045); the
+           transparency channel is called "Transparency", and a file that
+           names none has nothing but transparency there *)
+        if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames then NAlpha := NColor;
       end
       else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
       else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;

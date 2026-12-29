@@ -72,6 +72,8 @@ var
   PsdLastUsedPreview: Boolean = False;
   (* False: the file's merged image is blank ("maximize compatibility" off) *)
   PsdLastMergedValid: Boolean = True;
+  (* the writing program named in the file's version information ('' = none) *)
+  PsdLastWriter: string = '';
   (* a note about the colour mode of the last file read ('' = RGB / grey) *)
   PsdLastModeNote: string = '';
 
