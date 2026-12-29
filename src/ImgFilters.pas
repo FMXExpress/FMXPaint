@@ -340,7 +340,7 @@ procedure FltPosterize(R: TRaster; const P: TFParams; const C: TPixel);
 var
   L: TLut;
 begin
-  MakePosterLut(Round(P[0]), L);
+  MakeBandLut(Round(P[0]), L);
   ApplyLut(R, L, L, L);
 end;
 

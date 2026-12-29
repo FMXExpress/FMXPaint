@@ -475,8 +475,19 @@ begin
   if N > 256 then N := 256;
   FxLutInit(L);
   for I := 0 to FXMAX do
-    (* N equal bands of the input, as Photoshop *)
-    L[I] := ClampFxI(Round(Min(N - 1, (Int64(I) * N) div (FXMAX + 1)) * FXMAX / (N - 1)));
+    L[I] := ClampFxI(Round(Round(I * (N - 1) / FXMAX) * FXMAX / (N - 1)));
+end;
+
+(* Posterize: N equal bands of the input, as Photoshop *)
+procedure MakeBandLut(N: Integer; var L: TFxLut);
+var
+  I: Integer;
+begin
+  if N < 2 then N := 2;
+  if N > 256 then N := 256;
+  FxLutInit(L);
+  for I := 0 to FXMAX do
+    L[I] := ClampFxI(Round(Min(N - 1, (Int64(I) * N * 255) div (Int64(FXMAX) * 256)) * FXMAX / (N - 1)));
 end;
 
 procedure CombinedHistogram(R: TFxRaster; var Hist: array of Integer; out Total: Integer);

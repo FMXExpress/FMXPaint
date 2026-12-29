@@ -561,8 +561,10 @@ begin
   Result.Left := I32(R);
   Result.Bottom := I32(R);
   Result.Right := I32(R);
-  if (Int64(Result.Bottom) - Result.Top < 0) or (Int64(Result.Right) - Result.Left < 0) or
-    (Int64(Result.Bottom) - Result.Top > MaxDim(R)) or (Int64(Result.Right) - Result.Left > MaxDim(R)) then
+  (* an empty layer may be stored with bottom above top: treat it as empty *)
+  if Int64(Result.Bottom) < Result.Top then Result.Bottom := Result.Top;
+  if Int64(Result.Right) < Result.Left then Result.Right := Result.Left;
+  if (Int64(Result.Bottom) - Result.Top > MaxDim(R)) or (Int64(Result.Right) - Result.Left > MaxDim(R)) then
     Fail('PSD: bad layer bounds');
   Result.NCh := U16(R);
   if Result.NCh > 56 then Fail('PSD: too many channels in layer');
@@ -1238,7 +1240,7 @@ var
   R, Sub, LRd: TRd;
   Channels, W, H, Depth, Mode, Bps, Len, LMEnd, LILen, I, J, K, Comp, BlkLen, NColor, NOut, NAlpha: Integer;
   Pal: array[0..767] of Byte;
-  HasPal, MergedAlpha, Big8, HasMerged: Boolean;
+  HasPal, MergedAlpha, Big8, HasMerged, MergedShort: Boolean;
   Layers: TPsdLayerArray;
   ResEnd, RId, RNameLen, RSize, RNext: Integer;
   HRes: Cardinal;
@@ -1265,6 +1267,7 @@ begin
   GlobalKeep := nil;
   Objs := nil;
   HasMerged := True;
+  MergedShort := False;
   PsdLastReasons := '';
   PsdLastUsedPreview := False;
   PsdLastModeNote := '';
@@ -1356,7 +1359,8 @@ begin
       Fail('PSD: unknown compression of the merged image');
       MinBytes := 0;
     end;
-    if Sub.Lim - Sub.P < MinBytes then Fail('PSD: merged image data too short');
+    (* a short merged image only matters when there are no layers *)
+    if Sub.Lim - Sub.P < MinBytes then MergedShort := True;
   end;
   if Len > 0 then
   begin
@@ -1500,6 +1504,13 @@ begin
       Doc.PsdGlobalKeep := GlobalKeep;
     end;
     PsdLastReasons := Reasons;
+    if MergedShort then
+    begin
+      (* on a large canvas a short merged image means a damaged or
+         forged header: do not allocate the canvas *)
+      if (Added = 0) or (Int64(W) * H > 4096 * 4096) then Fail('PSD: merged image data too short');
+      HasMerged := False;
+    end;
     PsdLastMergedValid := HasMerged;
     if (Added = 0) or (HasMerged and (PsdForcePreview or
       ((Reasons <> '') and Assigned(PsdAppearanceHook) and PsdAppearanceHook('', Reasons)))) then
