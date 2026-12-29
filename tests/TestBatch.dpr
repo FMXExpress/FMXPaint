@@ -12,7 +12,7 @@ program TestBatch;
 {$APPTYPE CONSOLE}
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgBatch;
+  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgMacro, ImgBatch;
 
 type
   TEvents = class
@@ -526,6 +526,162 @@ begin
   end;
 end;
 
+(* bsMacro: a recorded .fxmacro replayed headless on every file *)
+procedure TestMacroStep;
+var
+  J, J2: TBatchJob;
+  Run: TBatchRunner;
+  S: TBatchStep;
+  M: TMacro;
+  St: TMacroStep;
+  Dir, MacroFN, BadFN: string;
+  I, W, H: Integer;
+  R, Want, Got: TRaster;
+  D: TImgDocument;
+  Same: Boolean;
+  L: TStringList;
+const
+  Names: array[0..2] of string = ('m1.bmp', 'm2.tga', 'm3.ppm');
+  Sizes: array[0..2, 0..1] of Integer = ((90, 60), (40, 80), (33, 33));
+begin
+  Dir := Root + 'macro' + PathDelim;
+  ForceDirectories(Dir + 'in');
+  for I := 0 to 2 do MakeFile('macro' + PathDelim + 'in' + PathDelim + Names[I], Sizes[I, 0], Sizes[I, 1]);
+  (* Image Size 50% -> Invert -> Rotate 90 -> export a TGA copy *)
+  M := TMacro.Create;
+  try
+    M.Name := 'Half, invert, rotate';
+    St := M.Add('image.size', nil);
+    St.Params.SetInt('width', 50);
+    St.Params.SetInt('height', 50);
+    St.Params.SetStr('units', 'percent');
+    M.Add('effect.invert', nil);
+    St := M.Add('image.rotate', nil);
+    St.Params.SetInt('angle', 90);
+    St := M.Add('file.export', nil);
+    St.Params.SetStr('folder', Dir + 'extra');
+    St.Params.SetStr('name', '{name}_{n}');
+    St.Params.SetStr('format', '.tga');
+    MacroFN := Dir + 'half' + MacroFileExt;
+    M.SaveToFile(MacroFN);
+    (* the same macro with a bad second step *)
+    M[1].CommandId := 'effect.no-such-effect';
+    BadFN := Dir + 'bad' + MacroFileExt;
+    M.SaveToFile(BadFN);
+  finally
+    M.Free;
+  end;
+
+  J := TBatchJob.Create;
+  J2 := TBatchJob.Create;
+  L := TStringList.Create;
+  try
+    J.UseFolder := True;
+    J.Folder := Dir + 'in';
+    J.OutputDir := Dir + 'out';
+    S := J.AddStep(bsMacro);
+    S.MacroFile := MacroFN;
+    S := J.AddStep(bsConvert);
+    S.Ext := '.bmp';
+    Check(Pos('half', J[0].Describe) > 0, 'macro step describe: ' + J[0].Describe);
+    (* job file round trip keeps the macro step *)
+    J.SaveToStrings(L);
+    J2.LoadFromStrings(L);
+    Check((J2.StepCount = 2) and (J2[0].Kind = bsMacro) and (J2[0].MacroFile = MacroFN),
+      'macro step in job file');
+    (* dry run: processes, writes nothing (not even the macro's exports) *)
+    Run := TBatchRunner.Create(J);
+    try
+      Run.DryRun := True;
+      Run.Run;
+      Check((Run.OKCount = 3) and not DirectoryExists(Dir + 'out') and
+        not DirectoryExists(Dir + 'extra'), 'macro dry run writes nothing');
+    finally
+      Run.Free;
+    end;
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check(Run.OKCount = 3, Format('macro batch: %d ok, %d failed', [Run.OKCount, Run.FailCount]));
+      for I := 0 to Run.ResultCount - 1 do
+        if Run.Results[I].Status <> bfOK then WriteLn('  ', Run.Results[I].Message);
+    finally
+      Run.Free;
+    end;
+    for I := 0 to 2 do
+    begin
+      Check(SizeOfFile(Dir + 'out' + PathDelim + ChangeFileExt(Names[I], '.bmp'), W, H) and
+        (W = Round(Sizes[I, 1] / 2)) and (H = Round(Sizes[I, 0] / 2)), 'macro output size ' + Names[I]);
+      (* the same steps run directly on a document give the same pixels *)
+      R := LoadRasterFromFile(Dir + 'in' + PathDelim + Names[I]);
+      D := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+      Want := TRaster.Create(1, 1);
+      Got := nil;
+      try
+        D[0].Raster.Assign(R);
+        D.ResizeImage(Max(1, Round(R.Width * 50 / 100)), Max(1, Round(R.Height * 50 / 100)));
+        ApplyFilter(FindFilter('Invert'), D[0].Raster, D.Mask, 0, 0, [], clBlackPx);
+        D.RotateImage90CW;
+        D.Composite(Want);
+        Got := LoadRasterFromFile(Dir + 'out' + PathDelim + ChangeFileExt(Names[I], '.bmp'));
+        Same := (Got.Width = Want.Width) and (Got.Height = Want.Height);
+        if Same then
+          for W := 0 to Want.Width * Want.Height - 1 do
+            if PCardinal(@Got.Data[W])^ <> PCardinal(@Want.Data[W])^ then Same := False;
+        Check(Same, 'macro pixels = direct ' + Names[I]);
+      finally
+        R.Free;
+        D.Free;
+        Want.Free;
+        Got.Free;
+      end;
+    end;
+    (* the macro's own export step ran for each file, {n} = file number *)
+    Check(FileExists(Dir + 'extra' + PathDelim + 'm1_1.tga') and
+      FileExists(Dir + 'extra' + PathDelim + 'm2_2.tga') and
+      FileExists(Dir + 'extra' + PathDelim + 'm3_3.tga'), 'macro export step per file');
+    (* a failing macro fails each file with the step in the message *)
+    J[0].MacroFile := BadFN;
+    J.OutputDir := Dir + 'out2';
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check((Run.FailCount = 3) and (Pos('Step 2', Run.Results[0].Message) > 0) and
+        (Pos('unknown command', Run.Results[0].Message) > 0), 'bad macro: ' + Run.Results[0].Message);
+      Check(not DirectoryExists(Dir + 'out2'), 'bad macro writes nothing');
+    finally
+      Run.Free;
+    end;
+    J[0].MacroFile := Dir + 'missing' + MacroFileExt;
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check((Run.FailCount = 3) and (Pos('not found', Run.Results[0].Message) > 0),
+        'missing macro: ' + Run.Results[0].Message);
+    finally
+      Run.Free;
+    end;
+    (* ApplyBatchStep runs a macro step too *)
+    R := Gradient(20, 10);
+    try
+      S := TBatchStep.Create(bsMacro);
+      try
+        S.MacroFile := MacroFN;
+        ApplyBatchStep(S, R);
+        Check((R.Width = 5) and (R.Height = 10), 'ApplyBatchStep macro');
+      finally
+        S.Free;
+      end;
+    finally
+      R.Free;
+    end;
+  finally
+    J.Free;
+    J2.Free;
+    L.Free;
+  end;
+end;
+
 begin
   Passed := 0;
   Failed := 0;
@@ -538,6 +694,7 @@ begin
     TestRename;
     TestJobFile;
     TestRun;
+    TestMacroStep;
   except
     on E: Exception do
     begin

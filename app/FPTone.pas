@@ -24,7 +24,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.Objects, FMX.Dialogs, FMX.Edit, FMX.EditBox,
   System.TypInfo, System.Math.Vectors,
-  ImgCore, ImgGif, ImgTone, FPBridge, FPPlugins;
+  ImgCore, ImgGif, ImgTone, ImgMacro, FPBridge, FPPlugins;
 
 (* entry points (also registered as commands) *)
 procedure CmdCurves(Host: TFPHost);
@@ -223,6 +223,10 @@ type
     procedure Preview(const L: TToneLuts);
     procedure Revert;
     procedure Commit(const L: TToneLuts; const UndoName: string);
+    (* macro-recordable commit: restores the original pixels and runs the
+       ImgMacro command Id with P (which applies the same tables) *)
+    procedure CommitCmd(const L: TToneLuts; const Id: string; P: TMacroParams;
+      const UndoName: string);
     property Backup: TRaster read FBackup;
     property Mask: TMask read FMask;
     property Obj: TImgObject read FObj;
@@ -272,6 +276,19 @@ begin
   ApplyToneLuts(FObj.Raster, FMask, FObj.Left, FObj.Top, L);
   FHost.Doc.Changed;
   FHost.DocChanged;
+end;
+
+procedure TToneSession.CommitCmd(const L: TToneLuts; const Id: string; P: TMacroParams;
+  const UndoName: string);
+begin
+  FObj.Raster.Assign(FBackup);
+  FDirty := False;
+  if LutsAreIdentity(L) then
+  begin
+    FHost.DocChanged;
+    Exit;
+  end;
+  FHost.RunCommand(Id, P, UndoName);
 end;
 
 (* ====================================================================== *)
@@ -847,13 +864,20 @@ end;
 procedure TCurvesDlg.Finish(Ok: Boolean);
 var
   L: TToneLuts;
+  P: TMacroParams;
 begin
   FTimer.Enabled := False;
   FDragOff := False;
   if Ok then
   begin
     CurrentLuts(L);
-    FSession.Commit(L, 'Curves');
+    P := TMacroParams.Create;
+    try
+      CurveSetToParams(FSet, P);
+      FSession.CommitCmd(L, 'tone.curves', P, 'Curves');
+    finally
+      P.Free;
+    end;
   end
   else
     FSession.Revert;
@@ -1212,12 +1236,19 @@ end;
 procedure TLevelsDlg.Finish(Ok: Boolean);
 var
   L: TToneLuts;
+  P: TMacroParams;
 begin
   FTimer.Enabled := False;
   if Ok then
   begin
     LevelsSetToLuts(FSet, L);
-    FSession.Commit(L, 'Levels');
+    P := TMacroParams.Create;
+    try
+      LevelsSetToParams(FSet, P);
+      FSession.CommitCmd(L, 'tone.levels', P, 'Levels');
+    finally
+      P.Free;
+    end;
   end
   else
     FSession.Revert;
@@ -1240,39 +1271,58 @@ end;
 (* Auto Enhance and the simple modes                                       *)
 (* ====================================================================== *)
 
+(* runs an ImgMacro command through the host (undo + macro recording) *)
+function RunTone(Host: TFPHost; const Id: string; const NV: array of string;
+  const UndoName: string): Boolean;
+var
+  P: TMacroParams;
+  I: Integer;
+begin
+  P := TMacroParams.Create;
+  try
+    I := 0;
+    while I < High(NV) do
+    begin
+      P.SetStr(NV[I], NV[I + 1]);
+      Inc(I, 2);
+    end;
+    Result := Host.RunCommand(Id, P, UndoName);
+  finally
+    P.Free;
+  end;
+end;
+
 procedure CmdAutoEnhance(Host: TFPHost);
+var
+  H: TToneHistograms;
+  S: TLevelsSet;
+  L: TToneLuts;
 begin
   if not ActiveEditable(Host) then Exit;
-  Host.Undo.Push('Auto Enhance');
-  if AutoToneObject(Host.Doc, atColor, DefaultAutoClip) then
+  (* the same decision AutoToneObject makes, without touching the image *)
+  ObjectHistogram(Host.Doc, Host.Doc.ActiveIndex, True, H);
+  AutoToneLevels(H, atColor, DefaultAutoClip, S);
+  LevelsSetToLuts(S, L);
+  if LutsAreIdentity(L) then
   begin
-    Host.Doc.Changed;
-    Host.DocChanged;
-    Host.SetStatus('Auto Enhance applied');
-  end
-  else
-  begin
-    Host.Undo.DiscardLast;
     Host.SetStatus('Auto Enhance: the image already uses the full tonal range');
+    Exit;
   end;
+  if RunTone(Host, 'tone.auto', ['kind', 'color', 'clip', MacroFloatStr(DefaultAutoClip)],
+    'Auto Enhance') then
+    Host.SetStatus('Auto Enhance applied');
 end;
 
 procedure CmdGrayscale(Host: TFPHost);
 begin
   if Host.Doc = nil then Exit;
-  Host.Undo.Push('Grayscale');
-  DocToGrayscale(Host.Doc);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunTone(Host, 'mode.grayscale', [], 'Grayscale');
 end;
 
 procedure CmdSepia(Host: TFPHost);
 begin
   if Host.Doc = nil then Exit;
-  Host.Undo.Push('Sepia');
-  DocToSepia(Host.Doc);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunTone(Host, 'mode.sepia', [], 'Sepia');
 end;
 
 (* ---------- Black & White / Indexed Color dialog with a small preview ---------- *)
@@ -1471,6 +1521,10 @@ begin
   Render;
 end;
 
+const
+  BWMethodNames: array[TBWMethod] of string = ('threshold', 'pattern', 'diffusion');
+  DitherNames: array[TGifDither] of string = ('none', 'pattern', 'diffusion');
+
 procedure CmdBlackWhite(Host: TFPHost);
 var
   Dlg: TModeDlg;
@@ -1481,10 +1535,8 @@ begin
     if Dlg.ShowModal <> mrOk then Exit;
     GLastThreshold := Dlg.Threshold;
     GLastBWMethod := Dlg.FMethod.ItemIndex;
-    Host.Undo.Push('Black & White');
-    DocToBlackWhite(Host.Doc, Dlg.Threshold, Dlg.BWMethod);
-    Host.Doc.Changed;
-    Host.DocChanged;
+    RunTone(Host, 'mode.black-white', ['threshold', IntToStr(Dlg.Threshold),
+      'method', BWMethodNames[Dlg.BWMethod]], 'Black & White');
   finally
     Dlg.Free;
   end;
@@ -1494,6 +1546,7 @@ procedure CmdIndexed(Host: TFPHost);
 var
   Dlg: TModeDlg;
   N: Integer;
+  Comp: TRaster;
 begin
   if Host.Doc = nil then Exit;
   Dlg := TModeDlg.CreateMode(Host, mkIndexed);
@@ -1501,11 +1554,19 @@ begin
     if Dlg.ShowModal <> mrOk then Exit;
     GLastColors := Dlg.Colors;
     GLastDither := Dlg.FMethod.ItemIndex;
-    Host.Undo.Push('Indexed Color');
-    N := DocToIndexed(Host.Doc, Dlg.Colors, Dlg.Dither);
-    Host.Doc.Changed;
-    Host.DocChanged;
-    Host.SetStatus(Format('Indexed Color: %d colors', [N]));
+    if RunTone(Host, 'mode.indexed', ['colors', IntToStr(Dlg.Colors),
+      'dither', DitherNames[Dlg.Dither]], 'Indexed Color') then
+    begin
+      (* colours actually in the result (the palette size is at most Colors) *)
+      Comp := TRaster.Create(1, 1);
+      try
+        Host.Doc.Composite(Comp);
+        N := CountColors(Comp);
+      finally
+        Comp.Free;
+      end;
+      Host.SetStatus(Format('Indexed Color: %d colors', [N]));
+    end;
   finally
     Dlg.Free;
   end;

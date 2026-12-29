@@ -92,6 +92,7 @@
         <DCCReference Include="..\src\ImgAnim.pas"/>
         <DCCReference Include="..\src\ImgTone.pas"/>
         <DCCReference Include="..\src\ImgBatch.pas"/>
+        <DCCReference Include="..\src\ImgMacro.pas"/>
         <DCCReference Include="..\src\ImgWarp.pas"/>
         <DCCReference Include="..\src\ImgPrintLayout.pas"/>
         <DCCReference Include="..\src\ImgHeifOrient.pas"/>
@@ -116,6 +117,7 @@
         <DCCReference Include="FPGifOpen.pas"/>
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
+        <DCCReference Include="FPMacro.pas"/>
         <DCCReference Include="FPWarp.pas"/>
         <DCCReference Include="FPPrint.pas"/>
         <DCCReference Include="FP8bf.pas"/>

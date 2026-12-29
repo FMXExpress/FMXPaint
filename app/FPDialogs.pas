@@ -48,6 +48,10 @@ function DlgNumber(const ACaption, APrompt: string; AMin, AMax: Integer; var Val
 function DlgString(const ACaption, APrompt: string; var Value: string): Boolean;
 function DlgEffectsGallery(Doc: TImgDocument; var FilterIndex: Integer;
   var Params: TSingleArray; var Color: TPixel): Boolean;
+(* macro playback: the gallery opens on FilterIndex with Params as the
+   starting values (DlgEffectsGallery starts from the defaults) *)
+function DlgEffectsGalleryWith(Doc: TImgDocument; var FilterIndex: Integer;
+  var Params: TSingleArray; var Color: TPixel): Boolean;
 function DlgObjectProps(Obj: TImgObject; var AName: string; var AOpacity: Byte;
   var ABlend: TBlendMode; var AVisible, ALocked: Boolean): Boolean;
 function DlgText(var P: TTextParams): Boolean;
@@ -60,7 +64,15 @@ procedure DlgImageInfo(Doc: TImgDocument; UndoBytes: Int64; UndoSteps: Integer);
 function PixelHex(const P: TPixel): string;
 function SizeText(Bytes: Int64): string;
 
+var
+  (* anchor (0..8, row-major, 4 = centre) chosen in the last DlgCanvasSize *)
+  DlgCanvasLastAnchor: Integer = 4;
+
 implementation
+
+var
+  GEffectsInit: TSingleArray;      (* DlgEffectsGalleryWith: starting values *)
+  GEffectsInitIndex: Integer = -1;
 
 function PixelHex(const P: TPixel): string;
 begin
@@ -572,6 +584,7 @@ begin
       H := Round(D.FH.Value);
       AX := D.FAnchor mod 3;
       AY := D.FAnchor div 3;
+      DlgCanvasLastAnchor := D.FAnchor;
       OffX := ((W - Doc.Width) * AX) div 2;
       OffY := ((H - Doc.Height) * AY) div 2;
       Result := (W <> Doc.Width) or (H <> Doc.Height);
@@ -1000,6 +1013,8 @@ begin
           (Info.Params[I].MaxValue - Info.Params[I].MinValue >= 4);
         if Integral then FSliders[I].Frequency := 1 else FSliders[I].Frequency := 0;
         FSliders[I].Value := Info.Params[I].DefValue;
+        if (FIndex = GEffectsInitIndex) and (I < Length(GEffectsInit)) then
+          FSliders[I].Value := GEffectsInit[I];
         FSliderVal[I].Text := ValueText(I);
       end;
     end;
@@ -1119,6 +1134,19 @@ begin
     end;
   finally
     D.Free;
+  end;
+end;
+
+function DlgEffectsGalleryWith(Doc: TImgDocument; var FilterIndex: Integer;
+  var Params: TSingleArray; var Color: TPixel): Boolean;
+begin
+  GEffectsInit := Copy(Params);
+  GEffectsInitIndex := FilterIndex;
+  try
+    Result := DlgEffectsGallery(Doc, FilterIndex, Params, Color);
+  finally
+    GEffectsInitIndex := -1;
+    GEffectsInit := nil;
   end;
 end;
 
