@@ -31,6 +31,9 @@ uses
   ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgHiPar in '..\src\ImgHiPar.pas',  (* hiperf: row-band threads for the 16-bit compositor *)
+  ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
+  Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
+  ImgHealMacro in '..\src\ImgHealMacro.pas',  (* hiperf: Content-Aware Fill macro command *)
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
