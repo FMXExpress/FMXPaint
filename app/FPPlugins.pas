@@ -21,7 +21,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.UITypes,
   FMX.Types, FMX.Controls, FMX.Forms,
-  ImgCore, ImgUndo;
+  ImgCore, ImgUndo, ImgMacro;
 
 type
   TFPHost = class
@@ -48,6 +48,13 @@ type
        document's caches already know about (an adjustment's parameters),
        without dropping those caches. Defaults to DocChanged. ---- *)
     procedure RefreshView; virtual;
+    (* ---- macro-recordable commands (ImgMacro) ----
+       Runs the registered command Id on Doc with parameters P (not freed;
+       nil = defaults) as one undo step named UndoName, records it while a
+       macro is being recorded and refreshes the view. Bad parameters or a
+       failing command raise (Exception), after the document is restored.
+       FPMain overrides this with its central command runner. *)
+    function RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean; virtual;
   end;
 
   (* what must be true for a command to be enabled *)
@@ -93,6 +100,32 @@ implementation
 procedure TFPHost.RefreshView;
 begin
   DocChanged;
+end;
+
+function TFPHost.RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean;
+var
+  Cmd: TMacroCommand;
+  R: TMacroParams;
+begin
+  Result := False;
+  if (Doc = nil) or (Undo = nil) then Exit;
+  Cmd := FindMacroCommand(Id);
+  if Cmd = nil then raise EMacroError.CreateFmt('Unknown command "%s"', [Id]);
+  R := ResolveMacroParams(Cmd, P);
+  try
+    Undo.Push(UndoName);
+    try
+      ExecuteMacroCommand(Doc, Id, R);
+    except
+      Undo.Undo;
+      raise;
+    end;
+    MacroRecorder.Add(Id, R);
+    DocChanged;
+    Result := True;
+  finally
+    R.Free;
+  end;
 end;
 
 var

@@ -18,7 +18,8 @@ uses
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
-  ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins;
+  ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
+  ImgMacro, FPMacro;
 
 type
   TDocTab = class
@@ -272,6 +273,17 @@ type
     procedure MoveActive(Delta: Integer; Absolute: Boolean);
     function RequireTransformable: Boolean;
     procedure TransformActive(const Desc: string; SX, SY, Angle: Single; Q: TResampleQuality);
+  private
+    (* ---- macro recording (ImgMacro / FPMacro) ---- *)
+    FLblRec: TLabel;
+    (* the one place recordable commands run: validates P, pushes undo,
+       executes the ImgMacro command on the current document and records it
+       while a macro is being recorded. P is not freed. False (and a status
+       message) when the command reported a problem. *)
+    function RunCmd(const Id: string; P: TMacroParams; const UndoName: string;
+      Busy: Boolean = False): Boolean;
+    procedure RecorderChanged(Sender: TObject);
+    procedure BuildRecIndicator;
     (* menu commands *)
     procedure CmdNew(Sender: TObject);
     procedure CmdOpen(Sender: TObject);
@@ -376,6 +388,7 @@ type
     procedure SetStatus(const Text: string); override;
     function SettingsDir: string; override;
     procedure RefreshView; override; (* adjustment layers *)
+    function RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean; override;
   end;
 
 procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
@@ -499,6 +512,7 @@ begin
   LoadSettings;
   BuildMenu;
   BuildStatusBar;
+  BuildRecIndicator;
   BuildPropBar;
   BuildToolbox;
   BuildRightPanel;
@@ -533,6 +547,7 @@ end;
 
 destructor TMainForm.Destroy;
 begin
+  MacroRecorder.OnChange := nil;
   FUiTimer.Enabled := False;
   FTools.Detach;
   FDocs.Free;
@@ -1892,6 +1907,9 @@ begin
   except
     on E: Exception do ShowError(E.Message);
   end;
+  (* macro recording: tools act by hand and are not recorded *)
+  if MacroRecorder.Recording and (FTools.Tool in [ltMaskRect..ltCrop, ltPaint..ltText]) then
+    Msg('(painting is not recorded)');
   FNeedStatus := True;
   (* end of a stroke / drag: thumbnails catch up immediately *)
   if not FBusy and not FTools.Dragging then
@@ -3166,37 +3184,15 @@ end;
 
 procedure TMainForm.ClearSelection(const Desc: string);
 var
-  D: TImgDocument;
-  Obj: TImgObject;
-  X, Y, DX, DY: Integer;
-  P: PPixel;
-  M: Byte;
-  HasSel, IsBg: Boolean;
-  Bg: TPixel;
+  P: TMacroParams;
 begin
-  D := CurDoc;
-  Obj := D.Active;
-  HasSel := D.HasSelection;
-  IsBg := D.ActiveIndex = 0;
-  Bg := FTools.Secondary;
-  Current.Undo.Push(Desc);
-  for Y := 0 to Obj.Raster.Height - 1 do
-  begin
-    P := Obj.Raster.PixelPtr(0, Y);
-    DY := Y + Obj.Top;
-    for X := 0 to Obj.Raster.Width - 1 do
-    begin
-      DX := X + Obj.Left;
-      if HasSel then M := D.Mask[DX, DY] else M := 255;
-      if M > 0 then
-      begin
-        if IsBg then BlendPixel(P^, Bg, bmNormal, M)
-        else P^.A := (P^.A * (255 - M)) div 255;
-      end;
-      Inc(P);
-    end;
+  P := TMacroParams.Create;
+  try
+    P.SetColor('background', FTools.Secondary);
+    RunCmd('edit.clear', P, Desc);
+  finally
+    P.Free;
   end;
-  D.Changed;
 end;
 
 procedure TMainForm.CmdCut(Sender: TObject);
@@ -3283,31 +3279,16 @@ end;
 
 procedure TMainForm.CmdFillPrimary(Sender: TObject);
 var
-  D: TImgDocument;
-  Obj: TImgObject;
-  X, Y: Integer;
-  P: PPixel;
-  M: Byte;
-  HasSel: Boolean;
-  C: TPixel;
+  P: TMacroParams;
 begin
   if not RequirePaintable then Exit;
-  D := CurDoc;
-  Obj := D.Active;
-  HasSel := D.HasSelection;
-  C := FTools.Primary;
-  Current.Undo.Push('Fill');
-  for Y := 0 to Obj.Raster.Height - 1 do
-  begin
-    P := Obj.Raster.PixelPtr(0, Y);
-    for X := 0 to Obj.Raster.Width - 1 do
-    begin
-      if HasSel then M := D.Mask[X + Obj.Left, Y + Obj.Top] else M := 255;
-      if M > 0 then BlendPixel(P^, C, bmNormal, M);
-      Inc(P);
-    end;
+  P := TMacroParams.Create;
+  try
+    P.SetColor('color', FTools.Primary);
+    RunCmd('edit.fill', P, 'Fill');
+  finally
+    P.Free;
   end;
-  D.Changed;
 end;
 
 (* ---------- Image ---------- *)
@@ -3315,15 +3296,17 @@ end;
 procedure TMainForm.CmdImageSize(Sender: TObject);
 var
   W, H: Integer;
+  P: TMacroParams;
 begin
   if not RequireDoc then Exit;
   if not DlgResize(CurDoc, W, H) then Exit;
-  BeginBusy('Resizing...');
+  P := TMacroParams.Create;
   try
-    Current.Undo.Push('Image Size');
-    CurDoc.ResizeImage(W, H);
+    P.SetInt('width', W);
+    P.SetInt('height', H);
+    RunCmd('image.size', P, 'Image Size', True);
   finally
-    EndBusy;
+    P.Free;
   end;
   Current.View.ZoomFit;
 end;
@@ -3331,47 +3314,51 @@ end;
 procedure TMainForm.CmdCanvasSize(Sender: TObject);
 var
   W, H, OX, OY: Integer;
+  P: TMacroParams;
 begin
   if not RequireDoc then Exit;
   if not DlgCanvasSize(CurDoc, W, H, OX, OY) then Exit;
-  Current.Undo.Push('Canvas Size');
-  CurDoc.ResizeCanvas(W, H, OX, OY);
+  P := TMacroParams.Create;
+  try
+    P.SetInt('width', W);
+    P.SetInt('height', H);
+    (* the anchor, not the offsets, so a replay fits other image sizes *)
+    P.SetStr('anchor', AnchorName(DlgCanvasLastAnchor));
+    RunCmd('image.canvas-size', P, 'Canvas Size');
+  finally
+    P.Free;
+  end;
   Current.View.ZoomFit;
 end;
 
 procedure TMainForm.CmdRotCW(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Rotate 90 CW');
-  CurDoc.RotateImage90CW;
+  RunCmd('image.rotate', MacroParams(['angle', '90']), 'Rotate 90 CW');
 end;
 
 procedure TMainForm.CmdRotCCW(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Rotate 90 CCW');
-  CurDoc.RotateImage90CCW;
+  RunCmd('image.rotate', MacroParams(['angle', '-90']), 'Rotate 90 CCW');
 end;
 
 procedure TMainForm.CmdRot180(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Rotate 180');
-  CurDoc.RotateImage180;
+  RunCmd('image.rotate', MacroParams(['angle', '180']), 'Rotate 180');
 end;
 
 procedure TMainForm.CmdFlipH(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Flip Horizontal');
-  CurDoc.FlipImageHorizontal;
+  RunCmd('image.flip', MacroParams(['direction', 'horizontal']), 'Flip Horizontal');
 end;
 
 procedure TMainForm.CmdFlipV(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Flip Vertical');
-  CurDoc.FlipImageVertical;
+  RunCmd('image.flip', MacroParams(['direction', 'vertical']), 'Flip Vertical');
 end;
 
 procedure TMainForm.CmdCropToMask(Sender: TObject);
@@ -3382,17 +3369,14 @@ begin
     Msg('Crop to Mask needs a mask');
     Exit;
   end;
-  Current.Undo.Push('Crop to Mask');
-  CropDocToMask(CurDoc);
-  CurDoc.Changed;
+  RunCmd('image.crop-to-mask', nil, 'Crop to Mask');
   Current.View.ZoomFit;
 end;
 
 procedure TMainForm.CmdFlatten(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Flatten');
-  CurDoc.Flatten;
+  RunCmd('image.flatten', nil, 'Flatten');
 end;
 
 procedure TMainForm.CmdImageInfo(Sender: TObject);
@@ -3405,24 +3389,20 @@ end;
 procedure TMainForm.CmdSelectAll(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Mask All');
-  CurDoc.SelectAll;
+  RunCmd('mask.all', nil, 'Mask All');
 end;
 
 procedure TMainForm.CmdSelectNone(Sender: TObject);
 begin
   if not RequireDoc then Exit;
   if not CurDoc.HasSelection then Exit;
-  Current.Undo.Push('Mask None');
-  CurDoc.SelectNone;
+  RunCmd('mask.none', nil, 'Mask None');
 end;
 
 procedure TMainForm.CmdInvertMask(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Invert Mask');
-  CurDoc.Mask.Invert;
-  CurDoc.Changed;
+  RunCmd('mask.invert', nil, 'Invert Mask');
 end;
 
 procedure TMainForm.MaskCommand(const Desc: string; Op: Integer);
@@ -3430,6 +3410,8 @@ const
   Defaults: array[0..4] of Integer = (4, 4, 4, 4, 3);
   Prompts: array[0..4] of string = ('Feather radius (px)', 'Grow by (px)', 'Shrink by (px)',
     'Border width (px)', 'Smooth radius (px)');
+  Ids: array[0..4] of string = ('mask.feather', 'mask.grow', 'mask.shrink', 'mask.border',
+    'mask.smooth');
 var
   V: Integer;
 begin
@@ -3441,20 +3423,7 @@ begin
   end;
   V := Defaults[Op];
   if not DlgNumber(Desc, Prompts[Op], 1, 250, V) then Exit;
-  BeginBusy(Desc + '...');
-  try
-    Current.Undo.Push(Desc);
-    case Op of
-      0: MaskFeather(CurDoc.Mask, V);
-      1: MaskGrow(CurDoc.Mask, V);
-      2: MaskShrink(CurDoc.Mask, V);
-      3: MaskBorder(CurDoc.Mask, V);
-      4: MaskSmooth(CurDoc.Mask, V);
-    end;
-    CurDoc.Changed;
-  finally
-    EndBusy;
-  end;
+  RunCmd(Ids[Op], MacroParams(['pixels', IntToStr(V)]), Desc, True);
 end;
 
 procedure TMainForm.CmdFeather(Sender: TObject);
@@ -3485,43 +3454,21 @@ end;
 procedure TMainForm.CmdMaskFromAlpha(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Mask from Object');
-  MaskFromAlpha(CurDoc.Mask, CurDoc.Active, moReplace);
-  CurDoc.Changed;
+  RunCmd('mask.from-alpha', nil, 'Mask from Object');
 end;
 
 procedure TMainForm.CmdObjFromMask(Sender: TObject);
-var
-  Obj: TImgObject;
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Create Object from Mask');
-  Obj := CreateObjectFromMask(CurDoc, False);
-  if Obj = nil then
-  begin
-    Current.Undo.DiscardLast;
-    Msg('Nothing to copy into a new object');
-    Exit;
-  end;
-  CurDoc.Changed;
-  SelectTool(ltPicker);
+  if RunCmd('mask.to-object', MacroParams(['cut', 'false']), 'Create Object from Mask') then
+    SelectTool(ltPicker);
 end;
 
 procedure TMainForm.CmdCutObjFromMask(Sender: TObject);
-var
-  Obj: TImgObject;
 begin
   if not RequirePaintable then Exit;
-  Current.Undo.Push('Cut Object from Mask');
-  Obj := CreateObjectFromMask(CurDoc, True);
-  if Obj = nil then
-  begin
-    Current.Undo.DiscardLast;
-    Msg('Nothing to cut into a new object');
-    Exit;
-  end;
-  CurDoc.Changed;
-  SelectTool(ltPicker);
+  if RunCmd('mask.to-object', MacroParams(['cut', 'true']), 'Cut Object from Mask') then
+    SelectTool(ltPicker);
 end;
 
 (* ---------- Object ---------- *)
@@ -3529,15 +3476,13 @@ end;
 procedure TMainForm.CmdObjNew(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('New Object');
-  CurDoc.AddObject(Format('Object %d', [CurDoc.Count]));
+  RunCmd('object.new', nil, 'New Object');
 end;
 
 procedure TMainForm.CmdObjDuplicate(Sender: TObject);
 begin
   if not RequireDoc then Exit;
-  Current.Undo.Push('Duplicate Object');
-  CurDoc.DuplicateObject(CurDoc.ActiveIndex);
+  RunCmd('object.duplicate', nil, 'Duplicate Object');
 end;
 
 procedure TMainForm.CmdObjDelete(Sender: TObject);
@@ -3548,30 +3493,28 @@ begin
     Msg('The last object cannot be deleted');
     Exit;
   end;
-  Current.Undo.Push('Delete Object');
-  CurDoc.DeleteObject(CurDoc.ActiveIndex);
+  RunCmd('object.delete', nil, 'Delete Object');
 end;
 
 procedure TMainForm.CmdObjMergeDown(Sender: TObject);
 begin
   if not RequireDoc then Exit;
   if CurDoc.ActiveIndex <= 0 then Exit;
-  Current.Undo.Push('Merge Down');
-  CurDoc.MergeDown(CurDoc.ActiveIndex);
+  RunCmd('object.merge-down', nil, 'Merge Down');
 end;
 
 procedure TMainForm.CmdObjCombineAll(Sender: TObject);
 begin
   if not RequireDoc then Exit;
   if CurDoc.Count <= 1 then Exit;
-  Current.Undo.Push('Combine All Objects');
-  CurDoc.Flatten;
+  RunCmd('image.flatten', nil, 'Combine All Objects');
 end;
 
 procedure TMainForm.MoveActive(Delta: Integer; Absolute: Boolean);
 var
   D: TImgDocument;
   I, Target: Integer;
+  Where: string;
 begin
   if not RequireDoc then Exit;
   D := CurDoc;
@@ -3589,8 +3532,13 @@ begin
     Target := I + Delta;
   Target := EnsureRange(Target, 1, D.Count - 1);
   if Target = I then Exit;
-  Current.Undo.Push('Arrange Object');
-  D.MoveObject(I, Target);
+  if Absolute then
+  begin
+    if Delta > 0 then Where := 'front' else Where := 'back';
+  end
+  else if Delta > 0 then Where := 'forward'
+  else Where := 'backward';
+  RunCmd('object.arrange', MacroParams(['to', Where]), 'Arrange Object');
 end;
 
 procedure TMainForm.CmdObjForward(Sender: TObject);
@@ -3620,18 +3568,23 @@ var
   Op: Byte;
   B: TBlendMode;
   V, L: Boolean;
+  P: TMacroParams;
 begin
   if not RequireDoc then Exit;
   Obj := CurDoc.Active;
   if Obj = nil then Exit;
   if not DlgObjectProps(Obj, N, Op, B, V, L) then Exit;
-  Current.Undo.Push('Object Properties');
-  Obj.Name := N;
-  Obj.Opacity := Op;
-  Obj.BlendMode := B;
-  Obj.Visible := V;
-  Obj.Locked := L;
-  CurDoc.Changed;
+  P := TMacroParams.Create;
+  try
+    P.SetStr('name', N);
+    P.SetInt('opacity', Op);
+    P.SetStr('blend', MacroSlug(BlendModeName(B)));
+    P.SetBool('visible', V);
+    P.SetBool('locked', L);
+    RunCmd('object.properties', P, 'Object Properties');
+  finally
+    P.Free;
+  end;
 end;
 
 procedure TMainForm.CmdObjAlignCenter(Sender: TObject);
@@ -3641,10 +3594,7 @@ begin
   if not RequireDoc then Exit;
   Obj := CurDoc.Active;
   if (Obj = nil) or Obj.Locked then Exit;
-  Current.Undo.Push('Align Center');
-  Obj.Left := (CurDoc.Width - Obj.Raster.Width) div 2;
-  Obj.Top := (CurDoc.Height - Obj.Raster.Height) div 2;
-  CurDoc.Changed;
+  RunCmd('object.align-center', nil, 'Align Center');
 end;
 
 function TMainForm.RequireTransformable: Boolean;
@@ -3656,33 +3606,57 @@ begin
 end;
 
 procedure TMainForm.TransformActive(const Desc: string; SX, SY, Angle: Single; Q: TResampleQuality);
+const
+  QNames: array[TResampleQuality] of string = ('nearest', 'bilinear', 'bicubic');
 var
   Obj: TImgObject;
-  T: TObjTransform;
+  P: TMacroParams;
+  Id: string;
 begin
   if not RequireTransformable then Exit;
   Obj := CurDoc.Active;
-  T := IdentityTransform(Obj.Left + Obj.Raster.Width / 2, Obj.Top + Obj.Raster.Height / 2);
-  T.ScaleX := SX;
-  T.ScaleY := SY;
-  T.Angle := Angle;
-  BeginBusy(Desc + '...');
+  P := TMacroParams.Create;
   try
-    Current.Undo.Push(Desc);
-    TransformObject(Obj, T, Q);
-    CurDoc.Changed;
+    (* quarter turns and flips have their own commands (lossless) *)
+    if (SX = -1) and (SY = 1) and (Angle = 0) then
+    begin
+      Id := 'object.flip';
+      P.SetStr('direction', 'horizontal');
+    end
+    else if (SX = 1) and (SY = -1) and (Angle = 0) then
+    begin
+      Id := 'object.flip';
+      P.SetStr('direction', 'vertical');
+    end
+    else if (SX = 1) and (SY = 1) and (Abs(Angle) = 90) then
+    begin
+      Id := 'object.rotate';
+      P.SetInt('angle', Round(Angle));
+    end
+    else
+    begin
+      Id := 'object.transform';
+      P.SetInt('width', Max(1, Round(Obj.Raster.Width * SX)));
+      P.SetInt('height', Max(1, Round(Obj.Raster.Height * SY)));
+      P.SetFloat('angle', Angle);
+      P.SetStr('quality', QNames[Q]);
+    end;
+    if not RunCmd(Id, P, Desc, True) then Exit;
   finally
-    EndBusy;
+    P.Free;
   end;
   Msg(Format('%s: %d x %d', [Desc, Obj.Raster.Width, Obj.Raster.Height]));
 end;
 
 procedure TMainForm.CmdObjTransform(Sender: TObject);
+const
+  QNames: array[TResampleQuality] of string = ('nearest', 'bilinear', 'bicubic');
 var
   Obj: TImgObject;
   W, H: Integer;
   A: Single;
   Q: TResampleQuality;
+  P: TMacroParams;
 begin
   if not RequireTransformable then Exit;
   Obj := CurDoc.Active;
@@ -3693,22 +3667,21 @@ begin
   if not DlgTransform(Obj, W, H, A, Q) then Exit;
   FXformQuality := Q;
   if (W = Obj.Raster.Width) and (H = Obj.Raster.Height) and (Abs(A) < 0.01) then Exit;
+  (* angle 0 is a plain resize to the exact pixel size *)
+  P := TMacroParams.Create;
+  try
+    P.SetInt('width', W);
+    P.SetInt('height', H);
+    if Abs(A) < 0.01 then P.SetFloat('angle', 0) else P.SetFloat('angle', A);
+    P.SetStr('quality', QNames[Q]);
+    if not RunCmd('object.transform', P, 'Transform Object', True) then Exit;
+  finally
+    P.Free;
+  end;
   if Abs(A) < 0.01 then
-  begin
-    (* plain resize: exact pixel size *)
-    BeginBusy('Resizing object...');
-    try
-      Current.Undo.Push('Transform Object');
-      ResizeObject(Obj, W, H, Q);
-      CurDoc.Changed;
-    finally
-      EndBusy;
-    end;
-    Msg(Format('Object resized to %d x %d', [Obj.Raster.Width, Obj.Raster.Height]));
-  end
+    Msg(Format('Object resized to %d x %d', [Obj.Raster.Width, Obj.Raster.Height]))
   else
-    TransformActive('Transform Object', W / Max(1, Obj.Raster.Width),
-      H / Max(1, Obj.Raster.Height), A, Q);
+    Msg(Format('%s: %d x %d', ['Transform Object', Obj.Raster.Width, Obj.Raster.Height]));
 end;
 
 (* quarter turns and flips land on whole pixels, so nearest keeps them lossless *)
@@ -3736,21 +3709,17 @@ end;
 
 procedure TMainForm.RunFilter(Index: Integer; const P: TSingleArray; const C: TPixel);
 var
-  D: TImgDocument;
-  Obj: TImgObject;
   Info: TFilterInfo;
+  MP: TMacroParams;
 begin
   if not RequirePaintable then Exit;
-  D := CurDoc;
-  Obj := D.Active;
   Info := FilterInfo(Index);
-  BeginBusy('Applying ' + Info.Name + '...');
+  MP := TMacroParams.Create;
   try
-    Current.Undo.Push('Effect: ' + Info.Name);
-    ApplyFilter(Index, Obj.Raster, D.Mask, Obj.Left, Obj.Top, P, C, FilterProgress);
-    D.Changed;
+    EffectToParams(Index, P, C, MP);
+    if not RunCmd(EffectCommandId(Index), MP, 'Effect: ' + Info.Name, True) then Exit;
   finally
-    EndBusy;
+    MP.Free;
   end;
   FLastFilter := Index;
   FLastParams := Copy(P);
@@ -4027,6 +3996,87 @@ begin
      8BF plug-in scan reads plugins.ini from here before any host exists) *)
   Result := ExtractFilePath(F.SettingsFileName);
   ForceDirectories(Result);
+end;
+
+function TMainHost.RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean;
+begin
+  Result := (F.Current <> nil) and F.RunCmd(Id, P, UndoName, True);
+  if Result then DocChanged;
+end;
+
+(* ---------- macro-recordable commands: the central runner ---------- *)
+
+function TMainForm.RunCmd(const Id: string; P: TMacroParams; const UndoName: string;
+  Busy: Boolean): Boolean;
+var
+  T: TDocTab;
+  Cmd: TMacroCommand;
+  R: TMacroParams;
+  Ctx: TMacroContext;
+begin
+  Result := False;
+  T := Current;
+  if T = nil then Exit;
+  Cmd := FindMacroCommand(Id);
+  if Cmd = nil then raise EMacroError.CreateFmt('Unknown command "%s"', [Id]);
+  R := ResolveMacroParams(Cmd, P);
+  Ctx := TMacroContext.Create;
+  try
+    Ctx.SourceFile := T.Doc.FileName;
+    Ctx.Progress := FilterProgress;
+    Ctx.SaveRaster := MacroSaveRaster;
+    if Busy then BeginBusy(UndoName + '...');
+    try
+      T.Undo.Push(UndoName);
+      try
+        Cmd.Exec(Cmd, T.Doc, R, Ctx);
+      except
+        on E: EMacroError do
+        begin
+          (* a problem the command reports (nothing to copy, locked ...) *)
+          T.Undo.Undo;
+          EndBusy;
+          Msg(E.Message);
+          Exit;
+        end;
+        on Exception do
+        begin
+          T.Undo.Undo;
+          raise;
+        end;
+      end;
+      T.Doc.Changed;
+    finally
+      if Busy then EndBusy;
+    end;
+    MacroRecorder.Add(Id, R);
+    Result := True;
+  finally
+    Ctx.Free;
+    R.Free;
+  end;
+end;
+
+procedure TMainForm.BuildRecIndicator;
+begin
+  FLblRec := TLabel.Create(Self);
+  FLblRec.Parent := FStatus;
+  FLblRec.Align := TAlignLayout.Right;
+  FLblRec.Width := 230;
+  FLblRec.StyledSettings := FLblRec.StyledSettings - [TStyledSetting.FontColor, TStyledSetting.Style];
+  FLblRec.TextSettings.FontColor := $FFD01818;
+  FLblRec.TextSettings.Font.Style := [TFontStyle.fsBold];
+  FLblRec.Visible := False;
+  MacroRecorder.OnChange := RecorderChanged;
+end;
+
+procedure TMainForm.RecorderChanged(Sender: TObject);
+begin
+  if FLblRec = nil then Exit;
+  FLblRec.Visible := MacroRecorder.Recording;
+  if MacroRecorder.Recording then
+    FLblRec.Text := Format(#$25CF' REC  %s (%d steps)', [MacroRecorder.Macro.Name,
+      MacroRecorder.Macro.Count]);
 end;
 
 procedure TMainForm.AddPluginItems(Parent: TMenuItem; const MenuName: string);

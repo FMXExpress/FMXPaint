@@ -27,7 +27,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Edit,
   FMX.ListBox, FMX.Layouts, FMX.SpinBox, FMX.Colors, FMX.Objects, FMX.Memo,
   FMX.Dialogs, FMX.Memo.Types,
-  ImgCore, ImgFilters, ImgFile, ImgBatch, FPBridge, FPPlugins;
+  ImgCore, ImgFilters, ImgFile, ImgBatch, FPBridge, FPPlugins, FPMacro;
 
 (* shows the batch dialog; Folder presets the source folder when no saved job exists *)
 procedure ShowBatchDialog(Host: TFPHost; const Folder: string = '');
@@ -143,6 +143,7 @@ type
     EdKeep, EdNoEnlarge, EdRelative: TCheckBox;
     EdColor: TComboColorBox;
     EdPattern: TEdit;
+    EdMacro: TEdit;           (* bsMacro: the .fxmacro file *)
     EdExample: TLabel;
     (* output *)
     FOutDir: TEdit;
@@ -173,6 +174,8 @@ type
     procedure EditorChange(Sender: TObject);
     procedure EffectChange(Sender: TObject);
     procedure ModeChange(Sender: TObject);
+    procedure MacroBrowseClick(Sender: TObject);
+    procedure MacroManageClick(Sender: TObject);
     procedure RebuildTick(Sender: TObject);
     procedure UpdateEditorEnabled;
     procedure UpdateExample;
@@ -975,8 +978,8 @@ end;
 (* ====================================================================== *)
 
 const
-  KindOrder: array[0..9] of TBatchStepKind = (bsResize, bsCanvas, bsRotate, bsFlip,
-    bsEffect, bsAutoLevels, bsGrayscale, bsFrame, bsConvert, bsRename);
+  KindOrder: array[0..10] of TBatchStepKind = (bsResize, bsCanvas, bsRotate, bsFlip,
+    bsEffect, bsAutoLevels, bsGrayscale, bsFrame, bsMacro, bsConvert, bsRename);
   AnchorCaptions: array[0..8] of string = ('Top left', 'Top', 'Top right', 'Left', 'Centre',
     'Right', 'Bottom left', 'Bottom', 'Bottom right');
 
@@ -1305,6 +1308,7 @@ begin
   for I := 0 to 2 do EdP[I] := nil;
   EdKeep := nil; EdNoEnlarge := nil; EdRelative := nil;
   EdColor := nil; EdPattern := nil; EdExample := nil;
+  EdMacro := nil;
 end;
 
 procedure TBatchDialog.BuildEditor;
@@ -1456,6 +1460,17 @@ begin
           EdExample := AddLabel(FEditor, '', 0, 88, 310);
           SetLabelFont(EdExample, 11, $FF2060A0);
         end;
+      bsMacro:
+        begin
+          AddLabel(FEditor, 'Macro', 0, 2, 60);
+          EdMacro := AddEdit(FEditor, 70, 0, 240, S.MacroFile);
+          EdMacro.OnChangeTracking := EditorChange;
+          AddButton(FEditor, 'Choose...', 70, 30, 100, MacroBrowseClick);
+          AddButton(FEditor, 'Manage...', 176, 30, 100, MacroManageClick);
+          AddLabel(FEditor, 'Plays a recorded macro (Macro > Record...) on each', 0, 66, 320);
+          AddLabel(FEditor, 'image before it is saved. Its Export steps write', 0, 86, 320);
+          AddLabel(FEditor, 'extra files; {name} there is the source name.', 0, 106, 320);
+        end;
     end;
   finally
     FBuilding := False;
@@ -1512,12 +1527,31 @@ begin
   if (EdFormat <> nil) and (EdFormat.ItemIndex >= 0) then S.Ext := FFormats[EdFormat.ItemIndex];
   if EdQuality <> nil then S.Quality := Round(EdQuality.Value);
   if EdPattern <> nil then S.Pattern := EdPattern.Text;
+  if EdMacro <> nil then S.MacroFile := Trim(EdMacro.Text);
   if EdStart <> nil then S.StartNumber := Round(EdStart.Value);
   I := FStepList.ItemIndex;
   if (I >= 0) and (I < FStepList.Count) then
     FStepList.ListItems[I].Text := Format('%d. %s', [I + 1, S.Describe]);
   UpdateEditorEnabled;
   UpdateExample;
+end;
+
+procedure TBatchDialog.MacroBrowseClick(Sender: TObject);
+var
+  S: TBatchStep;
+  FN: string;
+begin
+  S := CurStep;
+  if (S = nil) or (EdMacro = nil) or (FHost = nil) then Exit;
+  FN := S.MacroFile;
+  if not DlgPickMacro(FHost, FN) then Exit;
+  EdMacro.Text := FN;
+  EditorChange(Sender);
+end;
+
+procedure TBatchDialog.MacroManageClick(Sender: TObject);
+begin
+  if FHost <> nil then CmdMacroManage(FHost);
 end;
 
 procedure TBatchDialog.ModeChange(Sender: TObject);

@@ -14,6 +14,11 @@ unit ImgBatch;
   through FMX codecs) go through the injectable LoadFunc / SaveFunc, so the
   UI can pass its FPBridge helpers while the engine stays FMX free.
 
+  A bsMacro step runs a recorded .fxmacro (ImgMacro) on each image: the
+  raster is wrapped in a one-object document, the macro is played headless
+  and the result is flattened back. Its file.export steps can write extra
+  outputs; {name} there is the source file name.
+
   Jobs are stored as .fxbatch text files (key=value lines, one Step= line
   per step, its fields as name=value pairs separated by '|').
 
@@ -25,11 +30,11 @@ unit ImgBatch;
 interface
 
 uses
-  SysUtils, Classes, Math, Contnrs, ImgCore, ImgFilters, ImgFile, ImgTransform;
+  SysUtils, Classes, Math, Contnrs, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgMacro;
 
 type
   TBatchStepKind = (bsResize, bsCanvas, bsRotate, bsFlip, bsEffect, bsAutoLevels,
-    bsGrayscale, bsFrame, bsConvert, bsRename);
+    bsGrayscale, bsFrame, bsConvert, bsRename, bsMacro);
 
   TBatchResizeMode = (rmFit, rmPercent, rmExact);
 
@@ -50,7 +55,8 @@ type
        bsAutoLevels, bsGrayscale: no fields
        bsFrame    Size (pixels, grows the image), Color
        bsConvert  Ext ('.png', '.bmp' ...), Quality 1..100
-       bsRename   Pattern, StartNumber *)
+       bsRename   Pattern, StartNumber
+       bsMacro    MacroFile (.fxmacro, played headless on each image) *)
   TBatchStep = class
   public
     Kind: TBatchStepKind;
@@ -72,6 +78,7 @@ type
     Quality: Integer;
     Pattern: string;
     StartNumber: Integer;
+    MacroFile: string;
     constructor Create(AKind: TBatchStepKind);
     function Clone: TBatchStep;
     procedure Assign(Src: TBatchStep);
@@ -140,6 +147,8 @@ type
     FCancelled: Boolean;
     FCancelRequest: Boolean;
     FUsedNames: TStringList;
+    FMacros: TStringList;     (* file name -> TMacro, loaded once per run *)
+    function GetMacro(const FileName: string): TMacro;
     function GetResult(I: Integer): TBatchFileResult;
     function GetResultCount: Integer;
     function CountStatus(S: TBatchStatus): Integer;
@@ -168,6 +177,9 @@ type
 
 (* applies one step to R in place (bsConvert / bsRename do nothing to pixels) *)
 procedure ApplyBatchStep(Step: TBatchStep; R: TRaster);
+(* plays Macro headless on R (wrapped in a one-object document, flattened back).
+   Ctx may be nil. Raises EMacroStepError on a failing step. *)
+procedure ApplyMacroToRaster(Macro: TMacro; R: TRaster; Ctx: TMacroContext);
 (* fills {name} {n} {n:3} {w} {h} {ext} {N} (same as {n}); illegal filename chars become '_' *)
 function ExpandRenamePattern(const Pattern, BaseName: string; N, W, H: Integer;
   const SrcExt: string): string;
@@ -189,9 +201,10 @@ implementation
 
 const
   KindNames: array[TBatchStepKind] of string = ('resize', 'canvas', 'rotate', 'flip',
-    'effect', 'autolevels', 'grayscale', 'frame', 'convert', 'rename');
+    'effect', 'autolevels', 'grayscale', 'frame', 'convert', 'rename', 'macro');
   KindCaptions: array[TBatchStepKind] of string = ('Resize', 'Canvas Size', 'Rotate',
-    'Flip', 'Effect', 'Auto Levels', 'Grayscale', 'Frame', 'Convert Format', 'Rename');
+    'Flip', 'Effect', 'Auto Levels', 'Grayscale', 'Frame', 'Convert Format', 'Rename',
+    'Run Macro');
   ModeNames: array[TBatchResizeMode] of string = ('fit', 'percent', 'exact');
   ExistingNames: array[TBatchExisting] of string = ('unique', 'overwrite', 'skip');
 
@@ -478,6 +491,7 @@ begin
   Quality := Src.Quality;
   Pattern := Src.Pattern;
   StartNumber := Src.StartNumber;
+  MacroFile := Src.MacroFile;
 end;
 
 function TBatchStep.Describe: string;
@@ -535,6 +549,9 @@ begin
       else
         Result := 'Convert to ' + UpperCase(Copy(Ext, 2, MaxInt));
     bsRename: Result := 'Rename: ' + Pattern;
+    bsMacro:
+      if MacroFile = '' then Result := 'Run macro: (none chosen)'
+      else Result := 'Run macro: ' + ChangeFileExt(ExtractFileName(MacroFile), '');
   else
     Result := '?';
   end;
@@ -593,6 +610,7 @@ begin
         Add('pattern', Pattern);
         Add('start', IntToStr(StartNumber));
       end;
+    bsMacro: Add('file', MacroFile);
   end;
 end;
 
@@ -655,7 +673,8 @@ begin
       else if K = 'ext' then Ext := NormExtB(V)
       else if K = 'quality' then Quality := EnsureRange(StrToIntDef(V, Quality), 1, 100)
       else if K = 'pattern' then Pattern := V
-      else if K = 'start' then StartNumber := StrToIntDef(V, StartNumber);
+      else if K = 'start' then StartNumber := StrToIntDef(V, StartNumber)
+      else if K = 'file' then MacroFile := V;
     end;
   finally
     L.Free;
@@ -777,6 +796,7 @@ var
   P: TFilterParamArray;
   Info: TFilterInfo;
   Fit: TBatchStep;
+  M: TMacro;
 begin
   if (Step = nil) or not Step.Enabled then Exit;
   if (R.Width < 1) or (R.Height < 1) then Exit;
@@ -849,6 +869,32 @@ begin
           raise Exception.Create('Frame makes the image too large');
         R.ResizeCanvas(NW, NH, Step.Size, Step.Size, Step.Color);
       end;
+    bsMacro:
+      begin
+        if Step.MacroFile = '' then raise Exception.Create('No macro file chosen');
+        M := TMacro.Create;
+        try
+          M.LoadFromFile(Step.MacroFile);
+          ApplyMacroToRaster(M, R, nil);
+        finally
+          M.Free;
+        end;
+      end;
+  end;
+end;
+
+procedure ApplyMacroToRaster(Macro: TMacro; R: TRaster; Ctx: TMacroContext);
+var
+  D: TImgDocument;
+begin
+  D := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+  try
+    D[0].Raster.Assign(R);
+    if Ctx <> nil then D.FileName := Ctx.SourceFile;
+    PlayMacro(Macro, D, Ctx);
+    D.Composite(R);
+  finally
+    D.Free;
   end;
 end;
 
@@ -1150,14 +1196,44 @@ begin
   FUsedNames.CaseSensitive := False;
   FUsedNames.Sorted := True;
   FUsedNames.Duplicates := dupIgnore;
+  FMacros := TStringList.Create;
   DefaultQuality := 90;
 end;
 
 destructor TBatchRunner.Destroy;
+var
+  I: Integer;
 begin
   FResults.Free;
   FUsedNames.Free;
+  for I := 0 to FMacros.Count - 1 do FMacros.Objects[I].Free;
+  FMacros.Free;
   inherited;
+end;
+
+function TBatchRunner.GetMacro(const FileName: string): TMacro;
+var
+  I: Integer;
+begin
+  if FileName = '' then raise Exception.Create('No macro file chosen');
+  I := FMacros.IndexOf(FileName);
+  if I >= 0 then
+  begin
+    Result := TMacro(FMacros.Objects[I]);
+    Exit;
+  end;
+  if not FileExists(FileName) then raise Exception.Create('Macro not found: ' + FileName);
+  Result := TMacro.Create;
+  try
+    Result.LoadFromFile(FileName);
+  except
+    on E: Exception do
+    begin
+      Result.Free;
+      raise Exception.Create('Macro ' + ExtractFileName(FileName) + ': ' + E.Message);
+    end;
+  end;
+  FMacros.AddObject(FileName, Result);
 end;
 
 function TBatchRunner.GetResult(I: Integer): TBatchFileResult;
@@ -1206,6 +1282,8 @@ var
   Quality, Start, I, K: Integer;
   St: TBatchStep;
   Rename, Taken: Boolean;
+  Ctx: TMacroContext;
+  Mac, Dry: TMacro;
 begin
   Res.Source := Src;
   if not FileExists(Src) then raise Exception.Create('File not found');
@@ -1238,6 +1316,34 @@ begin
             Rename := True;
             Pattern := St.Pattern;
             Start := St.StartNumber;
+          end;
+        bsMacro:
+          begin
+            Ctx := TMacroContext.Create;
+            try
+              Ctx.SourceFile := Src;
+              Ctx.OutputDir := FJob.OutputDir;
+              Ctx.FileIndex := Index + 1;
+              Ctx.SaveRaster := SaveFunc;
+              Mac := GetMacro(St.MacroFile);
+              if not DryRun then
+                ApplyMacroToRaster(Mac, R, Ctx)
+              else
+              begin
+                (* a dry run must not write: play a copy without its export steps *)
+                Dry := TMacro.Create;
+                try
+                  Dry.Assign(Mac);
+                  for K := Dry.Count - 1 downto 0 do
+                    if SameText(Dry[K].CommandId, 'file.export') then Dry.Delete(K);
+                  ApplyMacroToRaster(Dry, R, Ctx);
+                finally
+                  Dry.Free;
+                end;
+              end;
+            finally
+              Ctx.Free;
+            end;
           end;
       else
         ApplyBatchStep(St, R);
@@ -1307,6 +1413,8 @@ var
 begin
   FResults.Clear;
   FUsedNames.Clear;
+  for I := 0 to FMacros.Count - 1 do FMacros.Objects[I].Free;
+  FMacros.Clear;
   FCancelled := False;
   FCancelRequest := False;
   Src := TStringList.Create;
