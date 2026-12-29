@@ -1,0 +1,102 @@
+{
+ "url": "https://replicate.com/philz1337x/crystal-upscaler",
+ "owner": "philz1337x",
+ "name": "crystal-upscaler",
+ "description": "Upscale without changing the original. Fastest, highest resolution and best quality on the market. Built for fashion, products and architecture.",
+ "visibility": "public",
+ "latest_version": {
+  "id": "5d917b1444c89ed91055f3052d27e1ad433a1218599a36544510e1dfa9ac26c8",
+  "created_at": "2025-11-21T16:03:38.113400Z",
+  "openapi_schema": {
+   "openapi": "3.0.2",
+   "info": {
+    "title": "Cog",
+    "version": "0.1.0"
+   },
+   "components": {
+    "schemas": {
+     "Input": {
+      "type": "object",
+      "title": "Input",
+      "required": [
+       "image"
+      ],
+      "properties": {
+       "image": {
+        "type": "string",
+        "title": "Image",
+        "format": "uri",
+        "x-order": 0,
+        "description": "An input image for upscaling"
+       },
+       "creativity": {
+        "type": "number",
+        "title": "Creativity",
+        "default": 0,
+        "maximum": 10,
+        "minimum": 0,
+        "x-order": 2,
+        "description": "Creativity level for upscaling"
+       },
+       "scale_factor": {
+        "type": "number",
+        "title": "Scale Factor",
+        "default": 2,
+        "x-order": 1,
+        "description": "Scale factor for upscaling"
+       },
+       "output_format": {
+        "enum": [
+         "png",
+         "jpg"
+        ],
+        "type": "string",
+        "title": "output_format",
+        "description": "Format of the output image (JPG uses 95% quality)",
+        "default": "png",
+        "x-order": 3
+       }
+      }
+     },
+     "Output": {
+      "type": "string",
+      "title": "Output",
+      "format": "uri"
+     },
+     "Status": {
+      "enum": [
+       "starting",
+       "processing",
+       "succeeded",
+       "canceled",
+       "failed"
+      ],
+      "type": "string",
+      "title": "Status",
+      "description": "An enumeration."
+     },
+     "WebhookEvent": {
+      "enum": [
+       "start",
+       "output",
+       "logs",
+       "completed"
+      ],
+      "type": "string",
+      "title": "WebhookEvent",
+      "description": "An enumeration."
+     },
+     "output_format": {
+      "enum": [
+       "png",
+       "jpg"
+      ],
+      "type": "string",
+      "title": "output_format",
+      "description": "An enumeration."
+     }
+    }
+   }
+  }
+ }
+}
