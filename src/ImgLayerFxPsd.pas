@@ -598,8 +598,7 @@ begin
   if P + 12 > Lim then Exit;
   if BI32(D, P) <> 1 then Exit;
   Mode := BI32(D, P + 4);
-  H := Smallint(BU16(D, P + 8));
-  W := Smallint(BU16(D, P + 10));
+  (* the point (height, width) at P + 8 is repeated by the image's own rect *)
   P := P + 12;
   N := BI32(D, P);
   Inc(P, 4);

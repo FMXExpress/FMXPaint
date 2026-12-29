@@ -775,7 +775,7 @@ function ParseFloatDot(const S: string; out V: Double): Boolean;
 var
   FS: TFormatSettings;
 begin
-  FS := DefaultFormatSettings;
+  FS := FormatSettings;
   FS.DecimalSeparator := '.';
   Result := TryStrToFloat(Trim(S), V, FS);
 end;
@@ -1089,7 +1089,6 @@ var
 begin
   T := LowerCase(J.GetStr('type', ''));
   Found := False;
-  K := fxDropShadow;
   for K := Low(TFxKind) to High(TFxKind) do
     if FxKindIds[K] = T then
     begin

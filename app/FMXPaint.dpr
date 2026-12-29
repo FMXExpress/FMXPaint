@@ -114,6 +114,13 @@ uses
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
   FPAgent in 'FPAgent.pas',
+  (* ---- fxpsd: layer effects ---- *)
+  ImgPsdDesc in '..\src\ImgPsdDesc.pas',
+  ImgLayerFx in '..\src\ImgLayerFx.pas',
+  ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
+  ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
+  FPLayerFx in 'FPLayerFx.pas',
+  (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

@@ -164,6 +164,13 @@
         <DCCReference Include="FPColour.pas"/>
         <DCCReference Include="FPHeal.pas"/>
         <DCCReference Include="FPPdfSvg.pas"/>
+        <!-- fxpsd: layer effects -->
+        <DCCReference Include="..\src\ImgPsdDesc.pas"/>
+        <DCCReference Include="..\src\ImgLayerFx.pas"/>
+        <DCCReference Include="..\src\ImgLayerFxPsd.pas"/>
+        <DCCReference Include="..\src\ImgLayerFxCmd.pas"/>
+        <DCCReference Include="FPLayerFx.pas"/>
+        <!-- end fxpsd -->
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>
