@@ -95,6 +95,14 @@
         <DCCReference Include="..\src\ImgWarp.pas"/>
         <DCCReference Include="..\src\ImgPrintLayout.pas"/>
         <DCCReference Include="..\src\ImgHeifOrient.pas"/>
+        <DCCReference Include="..\src\ImgAv1Image.pas"/>
+        <DCCReference Include="..\src\ImgAv1Tables.pas"/>
+        <DCCReference Include="..\src\ImgAv1Recon.pas"/>
+        <DCCReference Include="..\src\ImgAv1Post.pas"/>
+        <DCCReference Include="..\src\ImgAv1Dec.pas"/>
+        <DCCReference Include="..\src\ImgAv1Enc.pas"/>
+        <DCCReference Include="..\src\ImgHeif.pas"/>
+        <DCCReference Include="..\src\ImgAvif.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>
@@ -105,6 +113,7 @@
         <DCCReference Include="FPFrames.pas"/>
         <DCCReference Include="FPChannels.pas"/>
         <DCCReference Include="FPAnimation.pas"/>
+        <DCCReference Include="FPGifOpen.pas"/>
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
         <DCCReference Include="FPWarp.pas"/>

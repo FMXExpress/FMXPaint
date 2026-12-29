@@ -18,7 +18,7 @@ uses
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
-  ImgBrushPresets, ImgChannels, ImgWebP, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins;
+  ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins;
 
 type
   TDocTab = class
@@ -152,6 +152,7 @@ type
     FBgKind, FNewW, FNewH: Integer;
     FCmds: array of TCmdState;
     FWebPQuality: Integer;
+    FAvifQuality: Integer;
     FNeedCmds: Boolean;
     FXformQuality: TResampleQuality;
     (* construction *)
@@ -373,6 +374,7 @@ type
   end;
 
 procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
+procedure SaveAvifFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
 
 const
   AppTitle = 'FMXPaint';
@@ -484,6 +486,7 @@ begin
   FShowBrushes := True;
   FPanelOn := TStringList.Create;
   FWebPQuality := 100;
+  FAvifQuality := 85;
   FHost := TMainHost.Create(Self);
   LoadRecent;
   LoadSettings;
@@ -1587,6 +1590,13 @@ begin
       SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
       if not SD.Execute then Exit;
       FN := SD.FileName;
+      (* the system dialog appends the selected filter's extension when it
+         does not know the typed one ("photo.avif" -> "photo.avif.fxp");
+         keep the image extension the user typed *)
+      if (LowerCase(ExtractFileExt(FN)) = '.fxp') and
+        (CanSaveExt(ExtractFileExt(ChangeFileExt(FN, ''))) or
+         IsFmxImageExt(ExtractFileExt(ChangeFileExt(FN, '')))) then
+        FN := ChangeFileExt(FN, '');
       if ExtractFileExt(FN) = '' then
       begin
         Ext := ExtFromFilter(SD.Filter, SD.FilterIndex);
@@ -1621,10 +1631,18 @@ begin
     if SaveAs and not DlgNumber('WebP Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
     FWebPQuality := Q;
   end;
+  if Ext = '.avif' then
+  begin
+    Q := FAvifQuality;
+    if SaveAs and not DlgNumber('AVIF Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
+    FAvifQuality := Q;
+  end;
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   try
     if Ext = '.webp' then
       SaveWebPFile(T.Doc, FN, Q)
+    else if Ext = '.avif' then
+      SaveAvifFile(T.Doc, FN, Q)
     else
       SaveDocument(T.Doc, FN, Q);
   finally
@@ -3862,6 +3880,29 @@ begin
   FS := TFileStream.Create(FileName, fmCreate);
   try
     SaveWebP(Doc, FS, Quality >= 100, Quality);
+  finally
+    FS.Free;
+  end;
+  Doc.FileName := FileName;
+  Doc.Modified := False;
+end;
+
+(* AVIF: Quality 100 is lossless 4:4:4. The native encoder is single-threaded,
+   so the speed preset drops as the picture grows to keep a save to seconds:
+   up to 2 MP speed 6, up to 6 MP speed 8, larger speed 10. *)
+procedure SaveAvifFile(Doc: TImgDocument; const FileName: string; Quality: Integer);
+var
+  FS: TFileStream;
+  MP: Double;
+  Speed: Integer;
+begin
+  MP := Doc.Width * Doc.Height / 1e6;
+  if MP <= 2 then Speed := 6
+  else if MP <= 6 then Speed := 8
+  else Speed := 10;
+  FS := TFileStream.Create(FileName, fmCreate);
+  try
+    SaveAvif(Doc, FS, Quality, Speed, False);
   finally
     FS.Free;
   end;
