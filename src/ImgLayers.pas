@@ -60,6 +60,8 @@ uses
 
 type
   TMaskInit = (miRevealAll, miHideAll, miFromSelection, miHideSelection);
+  (* object indices (several selected rows of the objects panel) *)
+  TObjIndexArray = array of Integer;
 
 (* ---- structure queries ---- *)
 (* lowest index of the unit whose top object is Top (a group's first child) *)
@@ -107,6 +109,30 @@ function MergeGroup(Doc: TImgDocument; Index: Integer): Boolean;
    page TIFF): every top-level group is merged, layer masks are applied and
    each clipping group becomes one object *)
 procedure BakeLayerStructure(Doc: TImgDocument);
+
+(* ---- several units at once (a multiple selection; no undo push) ----
+   Sel holds object indices in any order; an index inside a group that is
+   itself selected counts with that group. *)
+(* the selected units' top indices, topmost first, nested ones dropped *)
+function SelectedUnits(Doc: TImgDocument; const Sel: TObjIndexArray): TObjIndexArray;
+(* puts the selected units into one new group, in their stacking order, at
+   the place (and level) of the topmost one *)
+function GroupUnits(Doc: TImgDocument; const Sel: TObjIndexArray; const AName: string = ''): Boolean;
+(* deletes the selected units (False, and nothing deleted, when that would
+   leave the document without an object) *)
+function DeleteUnits(Doc: TImgDocument; const Sel: TObjIndexArray): Boolean;
+(* duplicates each selected unit above itself; returns the new tops *)
+function DuplicateUnits(Doc: TImgDocument; const Sel: TObjIndexArray): TObjIndexArray;
+(* merges the selected units into one pixel object at the topmost's place *)
+function MergeUnits(Doc: TImgDocument; const Sel: TObjIndexArray): Boolean;
+(* moves the selected units into group G (at its top), order kept *)
+function MoveUnitsIntoGroup(Doc: TImgDocument; const Sel: TObjIndexArray; G: Integer): Boolean;
+(* moves the selected units, order kept, to sit directly below index
+   Before at depth NewDepth (as MoveUnit) *)
+function MoveUnits(Doc: TImgDocument; const Sel: TObjIndexArray; Before, NewDepth: Integer): Boolean;
+(* parses a list of objects: indices (0 = bottom) or names, separated by
+   commas; raises an exception on an unknown entry *)
+function ParseObjectList(Doc: TImgDocument; const S: string): TObjIndexArray;
 
 (* ---- clipping ---- *)
 function SetClipped(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
@@ -263,7 +289,12 @@ begin
   for I := Lo to Hi do
     if Doc[I].Depth < D then Exit;
   if Doc[Lo].Depth <> D then
-    if UnitStart(Doc, Hi) > Lo then Exit;
+  begin
+    (* Lo must start the unit of the first object at depth D above it *)
+    I := Lo;
+    while (I < Hi) and (Doc[I].Depth <> D) do Inc(I);
+    if UnitStart(Doc, I) <> Lo then Exit;
+  end;
   if AName <> '' then G := TImgGroup.CreateGroup(AName)
   else G := TImgGroup.CreateGroup(NextGroupName(Doc));
   G.Depth := D;
@@ -509,6 +540,283 @@ begin
   Result := Top + N;
   Doc.ActiveIndex := Result;
   Doc.Changed;
+end;
+
+(* ====================================================================== *)
+(* several units at once (a multiple selection)                            *)
+(* ====================================================================== *)
+
+function IndexOfObj(Doc: TImgDocument; O: TImgObject): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I] = O then
+    begin
+      Result := I;
+      Exit;
+    end;
+  Result := -1;
+end;
+
+function SelectedUnits(Doc: TImgDocument; const Sel: TObjIndexArray): TObjIndexArray;
+var
+  Mark: array of Boolean;
+  I, N, P: Integer;
+  Inside: Boolean;
+begin
+  SetLength(Mark, Doc.Count);
+  for I := 0 to Length(Sel) - 1 do
+    if (Sel[I] >= 0) and (Sel[I] < Doc.Count) then Mark[Sel[I]] := True;
+  SetLength(Result, Doc.Count);
+  N := 0;
+  for I := Doc.Count - 1 downto 0 do
+    if Mark[I] then
+    begin
+      (* covered by a selected group above it? *)
+      Inside := False;
+      P := ParentGroup(Doc, I);
+      while P >= 0 do
+      begin
+        if Mark[P] then Inside := True;
+        P := ParentGroup(Doc, P);
+      end;
+      if Inside then Continue;
+      Result[N] := I;
+      Inc(N);
+    end;
+  SetLength(Result, N);
+end;
+
+function UnitRefs(Doc: TImgDocument; const Tops: TObjIndexArray): TList;
+var
+  I: Integer;
+begin
+  Result := TList.Create;
+  for I := 0 to Length(Tops) - 1 do Result.Add(Doc[Tops[I]]);
+end;
+
+function ActiveObject(Doc: TImgDocument): TImgObject;
+begin
+  Result := nil;
+  if (Doc.ActiveIndex >= 0) and (Doc.ActiveIndex < Doc.Count) then Result := Doc[Doc.ActiveIndex];
+end;
+
+procedure RestoreActive(Doc: TImgDocument; O: TImgObject);
+var
+  I: Integer;
+begin
+  if O = nil then Exit;
+  I := IndexOfObj(Doc, O);
+  if I >= 0 then Doc.ActiveIndex := I;
+end;
+
+(* moves the units Refs[1..] directly below Refs[0], at Refs[0]'s depth *)
+procedure GatherUnits(Doc: TImgDocument; Refs: TList);
+var
+  I, Prev, Cur, D: Integer;
+begin
+  D := TImgObject(Refs[0]).Depth;
+  for I := 1 to Refs.Count - 1 do
+  begin
+    Prev := IndexOfObj(Doc, TImgObject(Refs[I - 1]));
+    Cur := IndexOfObj(Doc, TImgObject(Refs[I]));
+    MoveUnit(Doc, Cur, UnitStart(Doc, Prev), D);
+  end;
+end;
+
+function GroupUnits(Doc: TImgDocument; const Sel: TObjIndexArray; const AName: string): Boolean;
+var
+  Tops: TObjIndexArray;
+  Refs: TList;
+  Hi, Lo: Integer;
+  ActiveObj: TImgObject;
+begin
+  Result := False;
+  Tops := SelectedUnits(Doc, Sel);
+  if Length(Tops) = 0 then Exit;
+  Refs := UnitRefs(Doc, Tops);
+  try
+    ActiveObj := ActiveObject(Doc);
+    GatherUnits(Doc, Refs);
+    Hi := IndexOfObj(Doc, TImgObject(Refs[0]));
+    Lo := UnitStart(Doc, IndexOfObj(Doc, TImgObject(Refs[Refs.Count - 1])));
+    Result := GroupRange(Doc, Lo, Hi, AName);
+    if not Result then RestoreActive(Doc, ActiveObj);
+  finally
+    Refs.Free;
+  end;
+end;
+
+function DeleteUnits(Doc: TImgDocument; const Sel: TObjIndexArray): Boolean;
+var
+  Tops: TObjIndexArray;
+  I, N, T, Lowest: Integer;
+begin
+  Result := False;
+  Tops := SelectedUnits(Doc, Sel);
+  if Length(Tops) = 0 then Exit;
+  N := 0;
+  for I := 0 to Length(Tops) - 1 do Inc(N, Tops[I] - UnitStart(Doc, Tops[I]) + 1);
+  if N >= Doc.Count then Exit;
+  Lowest := Doc.Count;
+  (* topmost first: deleting a unit does not move the ones below it *)
+  for I := 0 to Length(Tops) - 1 do
+  begin
+    T := Tops[I];
+    Lowest := UnitStart(Doc, T);
+    if Doc[T].IsGroup then DeleteGroup(Doc, T, True)
+    else Doc.DeleteObject(T);
+  end;
+  Doc.ActiveIndex := EnsureRange(Lowest - 1, 0, Doc.Count - 1);
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function DuplicateUnits(Doc: TImgDocument; const Sel: TObjIndexArray): TObjIndexArray;
+var
+  Tops: TObjIndexArray;
+  Refs, Copies: TList;
+  I, T: Integer;
+begin
+  Tops := SelectedUnits(Doc, Sel);
+  SetLength(Result, 0);
+  if Length(Tops) = 0 then Exit;
+  Refs := UnitRefs(Doc, Tops);
+  Copies := TList.Create;
+  try
+    for I := 0 to Refs.Count - 1 do
+    begin
+      T := DuplicateUnit(Doc, IndexOfObj(Doc, TImgObject(Refs[I])));
+      if T >= 0 then Copies.Add(Doc[T]);
+    end;
+    SetLength(Result, Copies.Count);
+    for I := 0 to Copies.Count - 1 do Result[I] := IndexOfObj(Doc, TImgObject(Copies[I]));
+    if Length(Result) > 0 then Doc.ActiveIndex := Result[0];
+  finally
+    Refs.Free;
+    Copies.Free;
+  end;
+end;
+
+function MergeUnits(Doc: TImgDocument; const Sel: TObjIndexArray): Boolean;
+var
+  Tops: TObjIndexArray;
+  Name: string;
+  G: Integer;
+begin
+  Result := False;
+  Tops := SelectedUnits(Doc, Sel);
+  if Length(Tops) < 2 then Exit;
+  Name := Doc[Tops[0]].Name;
+  if not GroupUnits(Doc, Tops, Name) then Exit;
+  G := Doc.ActiveIndex;
+  (* the units composited onto what is below them, as they look: the
+     new group passes through and the merged object is Normal *)
+  Doc[G].BlendMode := bmPassThrough;
+  Result := MergeGroup(Doc, G);
+end;
+
+function MoveUnitsIntoGroup(Doc: TImgDocument; const Sel: TObjIndexArray; G: Integer): Boolean;
+var
+  Tops: TObjIndexArray;
+  Refs: TList;
+  I: Integer;
+  GO, ActiveObj: TImgObject;
+begin
+  Result := False;
+  if (G < 0) or (G >= Doc.Count) or not Doc[G].IsGroup then Exit;
+  Tops := SelectedUnits(Doc, Sel);
+  Refs := UnitRefs(Doc, Tops);
+  try
+    GO := Doc[G];
+    ActiveObj := ActiveObject(Doc);
+    (* bottom first, each to the top of the group: the order is kept *)
+    for I := Refs.Count - 1 downto 0 do
+      if MoveIntoGroup(Doc, IndexOfObj(Doc, TImgObject(Refs[I])), IndexOfObj(Doc, GO)) then
+        Result := True;
+    RestoreActive(Doc, ActiveObj);
+  finally
+    Refs.Free;
+  end;
+end;
+
+function MoveUnits(Doc: TImgDocument; const Sel: TObjIndexArray; Before, NewDepth: Integer): Boolean;
+var
+  Tops: TObjIndexArray;
+  Refs: TList;
+  I, A: Integer;
+  Anchor, ActiveObj: TImgObject;
+begin
+  Result := False;
+  Tops := SelectedUnits(Doc, Sel);
+  if Length(Tops) = 0 then Exit;
+  (* not into one of the moving units *)
+  for I := 0 to Length(Tops) - 1 do
+    if (Before > UnitStart(Doc, Tops[I])) and (Before <= Tops[I]) then Exit;
+  Refs := UnitRefs(Doc, Tops);
+  try
+    ActiveObj := ActiveObject(Doc);
+    (* the object that ends up directly above the moved block *)
+    Anchor := nil;
+    if (Before >= 0) and (Before < Doc.Count) then Anchor := Doc[Before];
+    for I := 0 to Refs.Count - 1 do
+    begin
+      if I = 0 then
+      begin
+        if Anchor = nil then A := Doc.Count
+        else A := IndexOfObj(Doc, Anchor);
+      end
+      else
+        A := UnitStart(Doc, IndexOfObj(Doc, TImgObject(Refs[I - 1])));
+      if MoveUnit(Doc, IndexOfObj(Doc, TImgObject(Refs[I])), A, NewDepth) then Result := True;
+    end;
+    RestoreActive(Doc, ActiveObj);
+  finally
+    Refs.Free;
+  end;
+end;
+
+function ParseObjectList(Doc: TImgDocument; const S: string): TObjIndexArray;
+var
+  I, J, K, N, P: Integer;
+  Rest, T: string;
+begin
+  SetLength(Result, 0);
+  N := 0;
+  Rest := S;
+  while Rest <> '' do
+  begin
+    P := Pos(',', Rest);
+    if P = 0 then
+    begin
+      T := Trim(Rest);
+      Rest := '';
+    end
+    else
+    begin
+      T := Trim(Copy(Rest, 1, P - 1));
+      Rest := Copy(Rest, P + 1, MaxInt);
+    end;
+    if T = '' then Continue;
+    K := -1;
+    if TryStrToInt(T, J) then
+    begin
+      if (J >= 0) and (J < Doc.Count) then K := J;
+    end
+    else
+      for I := Doc.Count - 1 downto 0 do
+        if SameText(Doc[I].Name, T) then
+        begin
+          K := I;
+          Break;
+        end;
+    if K < 0 then raise Exception.CreateFmt('There is no object "%s"', [T]);
+    SetLength(Result, N + 1);
+    Result[N] := K;
+    Inc(N);
+  end;
 end;
 
 (* ====================================================================== *)

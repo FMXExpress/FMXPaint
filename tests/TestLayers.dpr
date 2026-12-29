@@ -777,6 +777,106 @@ begin
   end;
 end;
 
+function Names(D: TImgDocument): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to D.Count - 1 do
+  begin
+    if I > 0 then Result := Result + ' ';
+    Result := Result + D[I].Name + ':' + IntToStr(D[I].Depth);
+  end;
+end;
+
+function Sel3(A, B, C: Integer): TObjIndexArray;
+begin
+  if C < 0 then SetLength(Result, 2) else SetLength(Result, 3);
+  Result[0] := A;
+  Result[1] := B;
+  if C >= 0 then Result[2] := C;
+end;
+
+(* several selected units: group, delete, duplicate, merge, move *)
+procedure TestMultiSelection;
+var
+  D: TImgDocument;
+  T: TObjIndexArray;
+  R1, R2: TRaster;
+  E: Integer;
+  Ok: Boolean;
+  U: TUndoStack;
+begin
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    (* 0 Background, 1 A, 2 B, 3 G, 4 C *)
+    T := SelectedUnits(D, Sel3(4, 2, 3));
+    Check((Length(T) = 2) and (T[0] = 4) and (T[1] = 3), 'selected units: a child of a selected group counts with it');
+    D.ActiveIndex := 4;
+    Check(GroupUnits(D, Sel3(4, 0, -1), 'S'), 'group two non-adjacent units');
+    Check(Names(D) = 'A:1 B:1 G:0 Background:1 C:1 S:0',
+      'the group sits at the topmost unit, the units keep their order: ' + Names(D));
+  finally
+    D.Free;
+  end;
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    (* a unit inside a group and one outside: the group goes where the topmost is *)
+    Check(GroupUnits(D, Sel3(2, 4, -1), 'S'), 'group a unit in a group with one outside');
+    Check(Names(D) = 'Background:0 A:1 G:0 B:1 C:1 S:0', 'the child leaves its group, below the topmost: ' + Names(D));
+  finally
+    D.Free;
+  end;
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    Check(GroupUnits(D, Sel3(1, 4, -1), 'S'), 'group a child and a top-level unit (topmost outside)');
+    Check(Names(D) = 'Background:0 B:1 G:0 A:1 C:1 S:0', 'the child leaves its group for the new one: ' + Names(D));
+  finally
+    D.Free;
+  end;
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    T := DuplicateUnits(D, Sel3(4, 3, -1));
+    Check((Length(T) = 2) and (Names(D) = 'Background:0 A:1 B:1 G:0 A:1 B:1 G copy:0 C:0 C copy:0'),
+      'duplicate two units, each above itself: ' + Names(D));
+    Check(DeleteUnits(D, Sel3(T[0], T[1], -1)) and (Names(D) = 'Background:0 A:1 B:1 G:0 C:0'),
+      'delete the two copies: ' + Names(D));
+    Check(not DeleteUnits(D, Sel3(0, 3, 4)) and (D.Count = 5), 'deleting everything is refused');
+    Ok := MoveUnits(D, Sel3(4, 0, -1), 3, 1);
+    Check(Ok and (Names(D) = 'A:1 B:1 Background:1 C:1 G:0'), 'move two units into the group, order kept: ' + Names(D));
+  finally
+    D.Free;
+  end;
+  D := MakeGroupDoc(bmNormal, 255);
+  try
+    R1 := Comp(D);
+    Ok := MergeUnits(D, Sel3(3, 4, -1));
+    Check(Ok and (D.Count = 2) and (D[1].Name = 'C'), 'merge a group and a layer: ' + Names(D));
+    R2 := Comp(D);
+    E := MaxDiff(R1, R2);
+    Check(E <= 2, Format('merging keeps the look (max %d)', [E]));
+    R1.Free;
+    R2.Free;
+  finally
+    D.Free;
+  end;
+  (* the macro command, with names, as one undo step *)
+  D := MakeGroupDoc(bmNormal, 255);
+  U := TUndoStack.Create(D);
+  try
+    U.Push('Group');
+    Run(D, 'object.group', 'objects', 'C, Background');
+    Check(Names(D) = 'A:1 B:1 G:0 Background:1 C:1 Group 2:0', 'macro: object.group with a list of objects: ' + Names(D));
+    U.Undo;
+    Check(Names(D) = 'Background:0 A:1 B:1 G:0 C:0', 'one undo step restores the order: ' + Names(D));
+    Run(D, 'object.merge', 'objects', '4,3');
+    Check((D.Count = 2) and (D[1].Name = 'C'), 'macro: object.merge');
+  finally
+    U.Free;
+    D.Free;
+  end;
+end;
+
 procedure TestBake;
 var
   D: TImgDocument;
@@ -809,6 +909,7 @@ begin
   TestClipAndMask;
   TestAdjustInGroup;
   TestClipBases;
+  TestMultiSelection;
   TestCommands;
   TestGeometryAndOldReader;
   TestNormalize;
