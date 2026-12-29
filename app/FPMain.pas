@@ -97,6 +97,20 @@ type
     FMaskTxt: TLayout;
     FMaskHash: Cardinal;
     FMaskShown: Boolean;
+    (* drag to reorder Objects-palette rows (list index, top object first) *)
+    FRowPress: Integer;        (* row pressed with the left button, -1 = none *)
+    FRowPressAt: TPointF;      (* where, in absolute coordinates *)
+    FRowGrabY: Single;         (* pointer offset inside the pressed row *)
+    FRowDragging: Boolean;
+    FRowGap: Integer;          (* insertion gap 0..rows, -1 = outside the list *)
+    FRowLastAbs: TPointF;
+    FRowCapture: TControl;
+    FRowLine: TRectangle;
+    FRowGhost: TImage;
+    FRowScroll: TTimer;
+    FRowSettle: Boolean;       (* dropped: the list's own reselection is ignored until the next press *)
+    (* a shortcut was handled from a bare key code: skip its character twin *)
+    FKeyTwin: Boolean;
     FShowBrushes: Boolean;
     FTabs: TTabControl;
     FStatus: TStatusBar;
@@ -195,6 +209,16 @@ type
     procedure ObjEyeChange(Sender: TObject);
     procedure ObjLockChange(Sender: TObject);
     procedure ObjListDblClick(Sender: TObject);
+    procedure ObjRowMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure ObjRowMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Single);
+    procedure ObjRowMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure ObjRowScrollTick(Sender: TObject);
+    function ObjRowAt(const AbsPt: TPointF): Integer;
+    function ObjRowGapAt(const AbsPt: TPointF): Integer;
+    procedure ObjRowDragStart;
+    procedure ObjRowDragTrack(const AbsPt: TPointF);
+    procedure ObjRowDragEnd(Drop: Boolean);
+    procedure ReassignObjRows(D: TImgDocument);
     procedure ObjOpacityChange(Sender: TObject);
     procedure ObjBlendChange(Sender: TObject);
     procedure HistListChange(Sender: TObject);
@@ -293,6 +317,7 @@ type
     procedure CmdThumbSize(Sender: TObject);
     procedure CmdAbout(Sender: TObject);
   public
+    function TextInputFocused: Boolean;
     procedure KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
     procedure KeyUp(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
     constructor Create(AOwner: TComponent); override;
@@ -411,6 +436,8 @@ begin
   FXformQuality := rqBicubic;
   FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues]);
   FThumbSize := 48;
+  FRowPress := -1;
+  FRowGap := -1;
   FShowBrushes := True;
   LoadRecent;
   LoadSettings;
@@ -1021,6 +1048,29 @@ begin
   FObjList.ItemHeight := FThumbSize + 8;
   FObjList.OnChange := ObjListChange;
   FObjList.OnDblClick := ObjListDblClick;
+  (* rows are reordered by dragging; a press on the list outside the row
+     children arrives here, a press on a row at the row *)
+  FObjList.OnMouseDown := ObjRowMouseDown;
+  FObjList.OnMouseMove := ObjRowMouseMove;
+  FObjList.OnMouseUp := ObjRowMouseUp;
+  (* drag feedback lives on the form so it is drawn above every panel *)
+  FRowLine := TRectangle.Create(Self);
+  FRowLine.Parent := Self;
+  FRowLine.HitTest := False;
+  FRowLine.Visible := False;
+  FRowLine.Height := 3;
+  FRowLine.Fill.Color := $FF1E6FD9;
+  FRowLine.Stroke.Kind := TBrushKind.None;
+  FRowGhost := TImage.Create(Self);
+  FRowGhost.Parent := Self;
+  FRowGhost.HitTest := False;
+  FRowGhost.Visible := False;
+  FRowGhost.Opacity := 0.6;
+  FRowGhost.WrapMode := TImageWrapMode.Stretch;
+  FRowScroll := TTimer.Create(Self);
+  FRowScroll.Enabled := False;
+  FRowScroll.Interval := 40;
+  FRowScroll.OnTimer := ObjRowScrollTick;
   LayoutRightPanel;
 end;
 
@@ -1786,7 +1836,20 @@ procedure TMainForm.ObjListChange(Sender: TObject);
 var
   D: TImgDocument;
 begin
-  if FFillingObj then Exit;
+  (* while a row is dragged the list may move its highlight; the active
+     object stays, and the drop re-syncs the list *)
+  if FFillingObj or FRowDragging then Exit;
+  if FRowSettle then
+  begin
+    FRowSettle := False;
+    (* the list selects the row under the drop point after the button is
+       up: keep the moved object active instead *)
+    if (FObjList.Selected <> nil) and FObjList.Selected.AbsoluteRect.Contains(FRowLastAbs) then
+    begin
+      FNeedObj := True;
+      Exit;
+    end;
+  end;
   D := CurDoc;
   if (D = nil) or (FObjList.Selected = nil) then Exit;
   if D.ActiveIndex <> FObjList.Selected.Tag then
@@ -1836,6 +1899,261 @@ end;
 procedure TMainForm.ObjListDblClick(Sender: TObject);
 begin
   CmdObjProps(Sender);
+end;
+
+(* ---------- Objects palette: drag rows to reorder ---------- *)
+
+function TMainForm.ObjRowAt(const AbsPt: TPointF): Integer;
+var
+  I: Integer;
+begin
+  if not FObjList.AbsoluteRect.Contains(AbsPt) then Exit(-1);
+  for I := 0 to High(FObjRows) do
+    if FObjRows[I].Item.AbsoluteRect.Contains(AbsPt) then Exit(I);
+  Result := -1;
+end;
+
+function TMainForm.ObjRowGapAt(const AbsPt: TPointF): Integer;
+var
+  I: Integer;
+  R: TRectF;
+begin
+  (* gap I is the line above row I; Length(FObjRows) is below the last row *)
+  if not FObjList.AbsoluteRect.Contains(AbsPt) then Exit(-1);
+  for I := 0 to High(FObjRows) do
+  begin
+    R := FObjRows[I].Item.AbsoluteRect;
+    if AbsPt.Y < (R.Top + R.Bottom) / 2 then Exit(I);
+  end;
+  Result := Length(FObjRows);
+end;
+
+procedure TMainForm.ObjRowMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+var
+  P: TPointF;
+  Row: Integer;
+begin
+  if FRowDragging then Exit;
+  FRowSettle := False;
+  FRowPress := -1;
+  if (Button <> TMouseButton.mbLeft) or (ssDouble in Shift) or FBusy then Exit;
+  if (CurDoc = nil) or not (Sender is TControl) then Exit;
+  P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
+  Row := ObjRowAt(P);
+  if Row < 0 then Exit;
+  FRowPress := Row;
+  FRowPressAt := P;
+  FRowLastAbs := P;
+  FRowGrabY := P.Y - FObjRows[Row].Item.AbsoluteRect.Top;
+  FRowCapture := TControl(Sender);
+  (* moves and the release keep coming here while the pointer is elsewhere *)
+  if FRowCapture.Root <> nil then FRowCapture.Root.Captured := FRowCapture;
+end;
+
+procedure TMainForm.ObjRowMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Single);
+var
+  P: TPointF;
+begin
+  if (FRowPress < 0) or not (Sender is TControl) then Exit;
+  P := TControl(Sender).LocalToAbsolute(PointF(X, Y));
+  if not FRowDragging then
+  begin
+    if not (ssLeft in Shift) then
+    begin
+      FRowPress := -1;
+      Exit;
+    end;
+    if Abs(P.Y - FRowPressAt.Y) <= 4 then Exit;
+    ObjRowDragStart;
+  end;
+  ObjRowDragTrack(P);
+end;
+
+procedure TMainForm.ObjRowMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  (* released after Esc: the list's reselection is judged at this point *)
+  if FRowSettle and (FRowPress < 0) and (Sender is TControl) then
+    FRowLastAbs := TControl(Sender).LocalToAbsolute(PointF(X, Y));
+  if FRowPress < 0 then Exit;
+  if not FRowDragging then
+  begin
+    (* a plain click: the list has already selected the row *)
+    FRowPress := -1;
+    if (FRowCapture <> nil) and (FRowCapture.Root <> nil) and
+      (FRowCapture.Root.Captured <> nil) and
+      (FRowCapture.Root.Captured.GetObject = FRowCapture) then
+      FRowCapture.Root.Captured := nil;
+    FRowCapture := nil;
+    Exit;
+  end;
+  if Sender is TControl then
+    ObjRowDragTrack(TControl(Sender).LocalToAbsolute(PointF(X, Y)));
+  ObjRowDragEnd(True);
+end;
+
+procedure TMainForm.ObjRowDragStart;
+var
+  Item: TListBoxItem;
+  Bmp: TBitmap;
+  R: TRectF;
+begin
+  if (FRowPress < 0) or (FRowPress > High(FObjRows)) then Exit;
+  Item := FObjRows[FRowPress].Item;
+  FRowDragging := True;
+  R := Item.AbsoluteRect;
+  Bmp := Item.MakeScreenshot;
+  try
+    FRowGhost.Bitmap.Assign(Bmp);
+  finally
+    Bmp.Free;
+  end;
+  FRowGhost.SetBounds(R.Left, R.Top, R.Width, R.Height);
+  FRowGhost.Visible := True;
+  FRowGhost.BringToFront;
+  FRowLine.Visible := False;
+  FRowLine.BringToFront;
+  FRowScroll.Enabled := True;
+  Msg('Drag to the new place in the stack and release; Esc cancels');
+end;
+
+procedure TMainForm.ObjRowDragTrack(const AbsPt: TPointF);
+var
+  L, R: TRectF;
+  Y: Single;
+  N: Integer;
+begin
+  if not FRowDragging then Exit;
+  FRowLastAbs := AbsPt;
+  L := FObjList.AbsoluteRect;
+  FRowGhost.Position.Point := PointF(L.Left, AbsPt.Y - FRowGrabY);
+  FRowGap := ObjRowGapAt(AbsPt);
+  N := Length(FObjRows);
+  if (FRowGap < 0) or (N = 0) then
+  begin
+    FRowLine.Visible := False;
+    Exit;
+  end;
+  if FRowGap < N then Y := FObjRows[FRowGap].Item.AbsoluteRect.Top
+  else
+  begin
+    R := FObjRows[N - 1].Item.AbsoluteRect;
+    Y := R.Bottom;
+  end;
+  Y := EnsureRange(Y, L.Top + 1, L.Bottom - 2);
+  FRowLine.SetBounds(L.Left + 2, Y - 1.5, L.Width - 4, 3);
+  FRowLine.Visible := True;
+end;
+
+procedure TMainForm.ReassignObjRows(D: TImgDocument);
+var
+  I, Di: Integer;
+  C: TThumbCache;
+begin
+  if (D = nil) or (Length(FObjRows) <> D.Count) then Exit;
+  FFillingObj := True;
+  try
+    for I := 0 to High(FObjRows) do
+    begin
+      Di := D.Count - 1 - I;
+      FObjRows[I].Obj := D[Di];
+      FObjRows[I].Item.Tag := Di;
+      FObjRows[I].Eye.Tag := Di;
+      FObjRows[I].Lock.Tag := Di;
+      (* the cached thumbnail travels with its object *)
+      FObjRows[I].HasShown := False;
+      if FThumbs.TryGetValue(D[Di], C) and not C.Bmp.IsEmpty then
+      begin
+        FObjRows[I].Img.Bitmap.Assign(C.Bmp);
+        FObjRows[I].Shown := C.Hash;
+        FObjRows[I].HasShown := True;
+      end;
+    end;
+  finally
+    FFillingObj := False;
+  end;
+  FObjKey := ObjStructureKey(D);
+end;
+
+procedure TMainForm.ObjRowScrollTick(Sender: TObject);
+const
+  Edge = 20;
+var
+  L: TRectF;
+  DY, MaxY, ContentH: Single;
+  VP: TPointF;
+begin
+  if not FRowDragging or (Length(FObjRows) = 0) then Exit;
+  L := FObjList.AbsoluteRect;
+  if (FRowLastAbs.X < L.Left) or (FRowLastAbs.X > L.Right) then Exit;
+  DY := 0;
+  if FRowLastAbs.Y < L.Top + Edge then
+    DY := -Min(24, 4 + (L.Top + Edge - FRowLastAbs.Y) / 2)
+  else if FRowLastAbs.Y > L.Bottom - Edge then
+    DY := Min(24, 4 + (FRowLastAbs.Y - (L.Bottom - Edge)) / 2);
+  if DY = 0 then Exit;
+  ContentH := FObjRows[High(FObjRows)].Item.AbsoluteRect.Bottom -
+    FObjRows[0].Item.AbsoluteRect.Top;
+  MaxY := Max(0, ContentH - L.Height);
+  VP := FObjList.ViewportPosition;
+  VP.Y := EnsureRange(VP.Y + DY, 0, MaxY);
+  if SameValue(VP.Y, FObjList.ViewportPosition.Y) then Exit;
+  FObjList.ViewportPosition := VP;
+  ObjRowDragTrack(FRowLastAbs);
+end;
+
+procedure TMainForm.ObjRowDragEnd(Drop: Boolean);
+var
+  D: TImgDocument;
+  N, FromRow, ToRow, Gap: Integer;
+  WasDragging: Boolean;
+begin
+  WasDragging := FRowDragging;
+  FromRow := FRowPress;
+  Gap := FRowGap;
+  FRowDragging := False;
+  FRowPress := -1;
+  FRowGap := -1;
+  FRowScroll.Enabled := False;
+  FRowGhost.Visible := False;
+  FRowLine.Visible := False;
+  FRowGhost.Bitmap.SetSize(0, 0);
+  if (FRowCapture <> nil) and (FRowCapture.Root <> nil) and
+      (FRowCapture.Root.Captured <> nil) and
+      (FRowCapture.Root.Captured.GetObject = FRowCapture) then
+      FRowCapture.Root.Captured := nil;
+  FRowCapture := nil;
+  if not WasDragging then Exit;
+  (* the list may still select the row under the pointer once the button
+     is up (later than this handler); that is ignored until the next press
+     or key in the palette *)
+  FRowSettle := True;
+  D := CurDoc;
+  N := Length(FObjRows);
+  if Drop and (D <> nil) and (Gap >= 0) and (FromRow >= 0) and (FromRow < N) and (N = D.Count) then
+  begin
+    (* gaps count rows top first; the row leaves its old place first *)
+    if Gap > FromRow then ToRow := Gap - 1 else ToRow := Gap;
+    if ToRow <> FromRow then
+    begin
+      Current.Undo.Push('Move Object');
+      (* list row I shows document object Count - 1 - I *)
+      D.MoveObject(N - 1 - FromRow, N - 1 - ToRow);
+      D.ActiveIndex := N - 1 - ToRow;
+      (* this runs inside a row's mouse handler: the rows must not be freed
+         here, so they are pointed at their new objects instead *)
+      ReassignObjRows(D);
+      FOpacitySession := nil;
+      Current.View.InvalidateAll;
+      Msg('Moved ' + D.Active.Name);
+    end
+    else Msg('');
+  end
+  else if Drop then Msg('Move cancelled');
+  FNeedCmds := True;
+  FNeedHist := True;
+  (* the Wine GDI+ canvas keeps traces of the ghost without a full repaint *)
+  FRightPanel.Repaint;
+  RefreshObjects;
 end;
 
 procedure TMainForm.ObjOpacityChange(Sender: TObject);
@@ -1912,22 +2230,81 @@ end;
 
 (* ---------- keyboard ---------- *)
 
+function TMainForm.TextInputFocused: Boolean;
+var
+  O: TFmxObject;
+begin
+  (* keys belong to a text input (also a spin / number / combo edit, which
+     are TCustomEdit descendants) or to a part of one *)
+  Result := False;
+  if Focused = nil then Exit;
+  O := Focused.GetObject;
+  while O <> nil do
+  begin
+    if (O is TCustomEdit) or (O is TCustomMemo) then Exit(True);
+    if O is TCommonCustomForm then Break;
+    O := O.Parent;
+  end;
+end;
+
+(* virtual key of a shortcut character, for key events that carry only
+   KeyChar (FMX reports most printable keys that way on some platforms) *)
+function ShortcutKeyOf(C: Char): Word;
+begin
+  case C of
+    'a'..'z': Result := Ord(C) - 32;
+    'A'..'Z': Result := Ord(C);
+    '[': Result := $DB;
+    ']': Result := $DD;
+    '+', '=': Result := $BB;
+    '-': Result := $BD;
+  else
+    Result := 0;
+  end;
+end;
+
 procedure TMainForm.KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState);
 var
-  InEdit: Boolean;
   T: TDocTab;
   NewTool: Integer;
-begin
-  InEdit := (Focused <> nil) and ((Focused.GetObject is TCustomEdit) or (Focused.GetObject is TCustomMemo));
-  T := Current;
-  if not InEdit and not FBusy and (T <> nil) then
+  SK: Word;
+  Handled: Boolean;
+
+  procedure Done;
   begin
+    (* a bare key code may be followed by its character as a second event *)
+    FKeyTwin := KeyChar = #0;
+    Key := 0;
+    KeyChar := #0;
+    Handled := True;
+  end;
+
+begin
+  FRowSettle := False;
+  if FRowDragging and (Key = vkEscape) then
+  begin
+    ObjRowDragEnd(False);
+    Msg('Move cancelled');
+    Key := 0; KeyChar := #0;
+    Exit;
+  end;
+  T := Current;
+  if not TextInputFocused and not FBusy and (T <> nil) then
+  begin
+    if (Key = 0) and (KeyChar <> #0) and FKeyTwin then
+    begin
+      (* the character of a shortcut already handled through its key code *)
+      FKeyTwin := False;
+      KeyChar := #0;
+      Exit;
+    end;
+    FKeyTwin := False;
     if FTools.KeyDown(Key, KeyChar, Shift) then
     begin
       Key := 0; KeyChar := #0;
       Exit;
     end;
-    if (Key = vkSpace) and (Shift * [ssCtrl, ssAlt] = []) then
+    if ((Key = vkSpace) or ((Key = 0) and (KeyChar = ' '))) and (Shift * [ssCtrl, ssAlt] = []) then
     begin
       T.View.SpaceDown := True;
       Key := 0; KeyChar := #0;
@@ -1935,8 +2312,10 @@ begin
     end;
     if (Shift * [ssCtrl, ssAlt, ssCommand] = []) then
     begin
+      if Key <> 0 then SK := Key else SK := ShortcutKeyOf(KeyChar);
       NewTool := -1;
-      case Key of
+      Handled := False;
+      case SK of
         vkB: NewTool := Ord(ltPaint);
         vkE: NewTool := Ord(ltEraser);
         vkM: if FTools.Tool = ltMaskRect then NewTool := Ord(ltMaskEllipse) else NewTool := Ord(ltMaskRect);
@@ -1959,25 +2338,22 @@ begin
         vkX:
           begin
             SwapClick(nil);
-            Key := 0; KeyChar := #0;
-            Exit;
+            Done;
           end;
         vkAdd, $BB:
           begin
             T.View.ZoomIn;
-            Key := 0; KeyChar := #0;
-            Exit;
+            Done;
           end;
         vkSubtract, $BD:
           begin
             T.View.ZoomOut;
-            Key := 0; KeyChar := #0;
-            Exit;
+            Done;
           end;
         $DB, $DD:
           if FTools.IsBrushTool then
           begin
-            if Key = $DB then FTools.SetBrushSize(Max(1, FTools.CurrentBrush.Size / 1.25))
+            if SK = $DB then FTools.SetBrushSize(Max(1, FTools.CurrentBrush.Size / 1.25))
             else FTools.SetBrushSize(Max(FTools.CurrentBrush.Size + 1, FTools.CurrentBrush.Size * 1.25));
             if FSizeTrack <> nil then
             begin
@@ -1989,22 +2365,15 @@ begin
               end;
               SetPropVal(PT_SIZE, IntToStr(Round(FTools.CurrentBrush.Size)));
             end;
-            Key := 0; KeyChar := #0;
-            Exit;
+            Done;
           end;
       end;
       if NewTool >= 0 then
       begin
         SelectTool(TFPTool(NewTool));
-        Key := 0; KeyChar := #0;
-        Exit;
+        Done;
       end;
-      if (Key = 0) and CharInSet(KeyChar, ['+', '=', '-', '[', ']']) then
-      begin
-        (* already handled through the virtual key *)
-        KeyChar := #0;
-        Exit;
-      end;
+      if Handled then Exit;
     end;
   end;
   inherited KeyDown(Key, KeyChar, Shift);
@@ -2014,7 +2383,8 @@ procedure TMainForm.KeyUp(var Key: Word; var KeyChar: System.WideChar; Shift: TS
 var
   T: TDocTab;
 begin
-  if Key = vkSpace then
+  FKeyTwin := False;
+  if (Key = vkSpace) or (KeyChar = ' ') then
   begin
     T := Current;
     if T <> nil then T.View.SpaceDown := False;
@@ -2107,6 +2477,9 @@ begin
       Item.Tag := I;
       Item.Text := '';
       Item.OnDblClick := ObjListDblClick;
+      Item.OnMouseDown := ObjRowMouseDown;
+      Item.OnMouseMove := ObjRowMouseMove;
+      Item.OnMouseUp := ObjRowMouseUp;
       FObjList.AddObject(Item);
       R^.Item := Item;
       R^.Eye := TCheckBox.Create(Item);
@@ -2179,7 +2552,12 @@ begin
   D := CurDoc;
   FFillingObj := True;
   try
-    if ObjStructureKey(D) <> FObjKey then RebuildObjRows(D);
+    if ObjStructureKey(D) <> FObjKey then
+    begin
+      (* the rows (and the captured one) are about to be freed *)
+      if FRowPress >= 0 then ObjRowDragEnd(False);
+      RebuildObjRows(D);
+    end;
     if D = nil then Exit;
     (* names, flags and the selection change in place; no rebuild *)
     for I := 0 to High(FObjRows) do

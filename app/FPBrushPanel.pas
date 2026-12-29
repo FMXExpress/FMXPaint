@@ -51,6 +51,7 @@ type
        rebuilt rows have been laid out *)
     FViewport: TPointF;
     FRestoreView, FScrollToSel: Boolean;
+    FRestoreTries: Integer;
     FOnApply: TPresetApplyEvent;
     FOnCurrentBrush: TCurrentBrushEvent;
     FOnMessage: TPanelMessageEvent;
@@ -68,6 +69,11 @@ type
     procedure Say(const S: string);
     function CurrentBrush(out K: TToolKind; out S: TBrushSettings): Boolean;
     procedure ItemClick(const Sender: TCustomListBox; const Item: TListBoxItem);
+    procedure ItemMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure ListChange(Sender: TObject);
+    (* the highlighted row: what Update / Rename / Delete act on. It is the
+       applied preset, or a row picked with the right button (not applied) *)
+    function Target: TBrushPreset;
     procedure CmdNew(Sender: TObject);
     procedure CmdUpdate(Sender: TObject);
     procedure CmdRename(Sender: TObject);
@@ -184,6 +190,8 @@ begin
   FList.Margins.Rect := RectF(4, 0, 4, 2);
   FList.ItemHeight := RowH;
   FList.OnItemClick := ItemClick;
+  FList.OnChange := ListChange;
+  FList.OnMouseDown := ItemMouseDown;
   FList.PopupMenu := FMenu;
   Rebuild;
 end;
@@ -292,6 +300,7 @@ begin
   end;
   FViewport := FList.ViewportPosition;
   FRestoreView := True;
+  FRestoreTries := 0;
   FList.BeginUpdate;
   try
     FList.Clear;
@@ -307,6 +316,8 @@ begin
       Item.Tag := I;
       Item.TagObject := P;
       Item.Hint := P.Name;
+      Item.PopupMenu := FMenu;
+      Item.OnMouseDown := ItemMouseDown;
       FList.AddObject(Item);
       Img := TImage.Create(Item);
       Img.Parent := Item;
@@ -389,7 +400,7 @@ var
   User: Boolean;
 begin
   if FBtnUpdate = nil then Exit;
-  User := (FSelected <> nil) and not FSelected.BuiltIn;
+  User := (Target <> nil) and not Target.BuiltIn;
   FBtnUpdate.Enabled := User;
   FBtnRename.Enabled := User;
   FBtnDelete.Enabled := User;
@@ -426,10 +437,31 @@ var
 begin
   if FRestoreView or FScrollToSel then
   begin
-    if FScrollToSel and (FList.Selected <> nil) then FList.ScrollToItem(FList.Selected)
-    else FList.ViewportPosition := FViewport;
-    FRestoreView := False;
-    FScrollToSel := False;
+    if FScrollToSel and (FList.Selected <> nil) then
+    begin
+      FList.ScrollToItem(FList.Selected);
+      Inc(FRestoreTries);
+      (* as below: retry until the laid-out row is really in view *)
+      if ((FList.Selected.AbsoluteRect.Top >= FList.AbsoluteRect.Top - 1) and
+        (FList.Selected.AbsoluteRect.Bottom <= FList.AbsoluteRect.Bottom + 1)) or
+        (FRestoreTries > 8) then
+      begin
+        FRestoreView := False;
+        FScrollToSel := False;
+      end;
+    end
+    else
+    begin
+      (* the rebuilt list may not be laid out yet (e.g. right after a
+         context-menu command), which clamps the position: retry a few ticks *)
+      FList.ViewportPosition := FViewport;
+      Inc(FRestoreTries);
+      if (Abs(FList.ViewportPosition.Y - FViewport.Y) < 1) or (FRestoreTries > 8) then
+      begin
+        FRestoreView := False;
+        FScrollToSel := False;
+      end;
+    end;
   end;
   if (FSelected = nil) or not FHasBase then Exit;
   (* while a non-brush tool (mask, picker ...) is in use the state stays *)
@@ -439,6 +471,36 @@ begin
   FModified := M;
   UpdateRowName(SelectedIndex);
   UpdateInfo;
+end;
+
+function TBrushPanel.Target: TBrushPreset;
+begin
+  Result := nil;
+  if (FList <> nil) and (FList.Selected <> nil) and (FList.Selected.TagObject is TBrushPreset) then
+    Result := TBrushPreset(FList.Selected.TagObject);
+  if IndexOfPreset(Result) < 0 then Result := nil;
+end;
+
+procedure TBrushPanel.ListChange(Sender: TObject);
+begin
+  UpdateButtons;
+end;
+
+procedure TBrushPanel.ItemMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+var
+  Item: TListBoxItem;
+  P: TPointF;
+begin
+  (* the right button picks the row for the context menu without applying
+     it, so "Update" can still store the brush in use now. The press lands
+     on the list (rows are not hit-tested on every platform) or on a row. *)
+  if Button <> TMouseButton.mbRight then Exit;
+  if not (Sender is TControl) then Exit;
+  P := FList.AbsoluteToLocal(TControl(Sender).LocalToAbsolute(PointF(X, Y)));
+  Item := FList.ItemByPoint(P.X, P.Y);
+  if Item = nil then Exit;
+  if FList.ItemIndex <> Item.Index then FList.ItemIndex := Item.Index;
+  UpdateButtons;
 end;
 
 procedure TBrushPanel.ItemClick(const Sender: TCustomListBox; const Item: TListBoxItem);
@@ -485,55 +547,75 @@ procedure TBrushPanel.CmdUpdate(Sender: TObject);
 var
   K: TToolKind;
   S: TBrushSettings;
+  P: TBrushPreset;
 begin
-  if (FSelected = nil) or FSelected.BuiltIn then Exit;
+  P := Target;
+  if (P = nil) or P.BuiltIn then Exit;
   if not CurrentBrush(K, S) then
   begin
     Say('Select a brush tool first');
     Exit;
   end;
-  FPresets.Update(SelectedIndex, K, S);
-  FPreviews.Remove(FSelected);
+  FPresets.Update(IndexOfPreset(P), K, S);
+  FPreviews.Remove(P);
+  (* the preset now holds the brush in use: it is the applied one *)
+  FSelected := P;
   TakeBaseline;
   SavePresets;
   Rebuild;
+  FScrollToSel := True;
   Say('Updated brush preset ' + FSelected.Name);
 end;
 
 procedure TBrushPanel.CmdRename(Sender: TObject);
 var
   N: string;
+  P: TBrushPreset;
 begin
-  if (FSelected = nil) or FSelected.BuiltIn then Exit;
-  N := FSelected.Name;
+  P := Target;
+  if (P = nil) or P.BuiltIn then Exit;
+  N := P.Name;
   if not DlgString('Rename Brush Preset', 'Name', N) then Exit;
-  FPresets.Rename(SelectedIndex, N);
+  FPresets.Rename(IndexOfPreset(P), N);
   SavePresets;
   Rebuild;
+  FList.ItemIndex := IndexOfPreset(P);
+  FScrollToSel := True;
+  UpdateButtons;
+  Say('Renamed brush preset to ' + P.Name);
 end;
 
 procedure TBrushPanel.CmdDelete(Sender: TObject);
 var
   I: Integer;
   R: TModalResult;
+  P: TBrushPreset;
+  N: string;
 begin
-  if (FSelected = nil) or FSelected.BuiltIn then Exit;
+  P := Target;
+  if (P = nil) or P.BuiltIn then Exit;
+  N := P.Name;
   R := mrNo;
-  TDialogService.MessageDialog('Delete the brush preset "' + FSelected.Name + '"?',
+  TDialogService.MessageDialog('Delete the brush preset "' + N + '"?',
     TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbNo, 0,
     procedure(const AResult: TModalResult)
     begin
       R := AResult;
     end);
   if R <> mrYes then Exit;
-  I := SelectedIndex;
-  FPreviews.Remove(FSelected);
-  FSelected := nil;
-  FHasBase := False;
-  FModified := False;
+  I := IndexOfPreset(P);
+  if I < 0 then Exit;
+  FPreviews.Remove(P);
+  if P = FSelected then
+  begin
+    FSelected := nil;
+    FHasBase := False;
+    FModified := False;
+  end;
   FPresets.Delete(I);
   SavePresets;
   Rebuild;
+  Say('Deleted brush preset ' + N);
 end;
 
 procedure TBrushPanel.CmdReset(Sender: TObject);
