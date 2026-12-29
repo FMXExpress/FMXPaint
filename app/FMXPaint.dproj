@@ -113,6 +113,10 @@
         <DCCReference Include="..\src\ImgWia.pas"/>
         <DCCReference Include="..\src\ImgIcc.pas"/>
         <DCCReference Include="..\src\ImgIccIO.pas"/>
+        <DCCReference Include="..\src\ImgJpegDec.pas"/>
+        <DCCReference Include="..\src\ImgCmyk.pas"/>
+        <DCCReference Include="..\src\ImgJpegCmyk.pas"/>
+        <DCCReference Include="..\src\ImgDisplayProfile.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>

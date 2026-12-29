@@ -16,6 +16,11 @@ unit FPColour;
     the document profile to the monitor profile (or sRGB) for the screen
     only; document pixels are never touched. The transform is cached
     (ImgIcc: a matrix/shaper fast path, else a 3D LUT).
+  - Monitor profile (Windows): the profile of the monitor the main window
+    is on (MonitorFromWindow; GetICMProfile on a DC for that display, else
+    the WCS default profile of the monitor's device key, else the screen
+    DC). ImgDisplayProfile's tracker follows window moves and settings
+    changes through ColourPollMonitor. macOS / Linux: the screen is sRGB.
 *)
 
 interface
@@ -71,17 +76,204 @@ function DlgColourSettings(var S: TColourSettings): Boolean;
 
 function ColourMonitorProfileAvailable: Boolean;
 function ColourMonitorProfileName: string;
+function ColourMonitorDevice: string;             (* e.g. '\\.\DISPLAY2'; '' when unknown *)
 procedure ColourDisplayChanged;                   (* re-read the monitor profile, drop caches *)
+(* Call from a UI timer (cheap): follows the monitor the form is on and the
+   profile assigned to it (rechecked every 2 s, so settings and display
+   changes are seen). True when the display profile changed: the caller
+   redraws the views. Does nothing unless UseMonitorProfile is on. *)
+function ColourPollMonitor(Form: TCommonCustomForm): Boolean;
 
 implementation
 
+uses
+  {$IFDEF MSWINDOWS}
+  Winapi.Windows, FMX.Platform.Win,
+  {$ENDIF}
+  ImgDisplayProfile;
+
 {$IFDEF MSWINDOWS}
 {$WARN SYMBOL_PLATFORM OFF}
-uses
-  Winapi.Windows;
+type
+  TFPMonitorInfoEx = record
+    cbSize: DWORD;
+    rcMonitor, rcWork: TRect;
+    dwFlags: DWORD;
+    szDevice: array[0..31] of WideChar;
+  end;
+
+  TFPDisplayDevice = record
+    cb: DWORD;
+    DeviceName: array[0..31] of WideChar;
+    DeviceString: array[0..127] of WideChar;
+    StateFlags: DWORD;
+    DeviceID: array[0..127] of WideChar;
+    DeviceKey: array[0..127] of WideChar;
+  end;
+
+  TWcsGetUsePerUserProfiles = function(DeviceName: PWideChar; DeviceClass: DWORD;
+    var UsePerUser: BOOL): BOOL; stdcall;
+  TWcsGetDefaultColorProfileSize = function(Scope: DWORD; DeviceName: PWideChar; ProfileType,
+    ProfileSubType, ProfileID: DWORD; var Size: DWORD): BOOL; stdcall;
+  TWcsGetDefaultColorProfile = function(Scope: DWORD; DeviceName: PWideChar; ProfileType,
+    ProfileSubType, ProfileID, Size: DWORD; Name: PWideChar): BOOL; stdcall;
+  TGetColorDirectoryW = function(Machine: PWideChar; Buffer: PWideChar; var Size: DWORD): BOOL; stdcall;
+
+  (* the monitor source for ImgDisplayProfile *)
+  TWinMonitorSource = class(TDisplayMonitorSource)
+  private
+    FMscms: HMODULE;
+    FMscmsTried: Boolean;
+    FUsePerUser: TWcsGetUsePerUserProfiles;
+    FGetSize: TWcsGetDefaultColorProfileSize;
+    FGetDefault: TWcsGetDefaultColorProfile;
+    FGetDir: TGetColorDirectoryW;
+    function LoadWcs: Boolean;
+    function WcsProfile(const Device: string; out FileName: string): Boolean;
+  public
+    Wnd: HWND;
+    destructor Destroy; override;
+    function CurrentMonitor(out Id: string): Boolean; override;
+    function MonitorProfile(const Id: string; out FileName: string): Boolean; override;
+  end;
+
+const
+  FP_MONITOR_DEFAULTTONEAREST = 2;
+  FP_MONITOR_DEFAULTTOPRIMARY = 1;
+  FP_CLASS_MONITOR = $6D6E7472;   (* 'mntr' *)
+  FP_WCS_SCOPE_SYSTEM_WIDE = 0;
+  FP_WCS_SCOPE_CURRENT_USER = 1;
+  FP_CPT_ICC = 0;
+  FP_CPST_NONE = 4;
 
 function FPGetICMProfileW(DC: HDC; var Size: DWORD; Name: PWideChar): BOOL; stdcall;
   external 'gdi32.dll' name 'GetICMProfileW';
+function FPMonitorFromWindow(Wnd: HWND; Flags: DWORD): THandle; stdcall;
+  external 'user32.dll' name 'MonitorFromWindow';
+function FPMonitorFromPoint(Pt: TPoint; Flags: DWORD): THandle; stdcall;
+  external 'user32.dll' name 'MonitorFromPoint';
+function FPGetMonitorInfoW(Mon: THandle; var Info: TFPMonitorInfoEx): BOOL; stdcall;
+  external 'user32.dll' name 'GetMonitorInfoW';
+function FPEnumDisplayDevicesW(Device: PWideChar; DevNum: DWORD; var Dev: TFPDisplayDevice;
+  Flags: DWORD): BOOL; stdcall; external 'user32.dll' name 'EnumDisplayDevicesW';
+
+destructor TWinMonitorSource.Destroy;
+begin
+  if FMscms <> 0 then FreeLibrary(FMscms);
+  inherited;
+end;
+
+function TWinMonitorSource.CurrentMonitor(out Id: string): Boolean;
+var
+  M: THandle;
+  MI: TFPMonitorInfoEx;
+begin
+  Id := '';
+  if Wnd <> 0 then M := FPMonitorFromWindow(Wnd, FP_MONITOR_DEFAULTTONEAREST)
+  else M := FPMonitorFromPoint(Point(0, 0), FP_MONITOR_DEFAULTTOPRIMARY);
+  FillChar(MI, SizeOf(MI), 0);
+  MI.cbSize := SizeOf(MI);
+  Result := (M <> 0) and FPGetMonitorInfoW(M, MI);
+  if Result then Id := PWideChar(@MI.szDevice[0]);
+end;
+
+function TWinMonitorSource.LoadWcs: Boolean;
+begin
+  if not FMscmsTried then
+  begin
+    FMscmsTried := True;
+    FMscms := LoadLibrary('mscms.dll');
+    if FMscms <> 0 then
+    begin
+      @FUsePerUser := GetProcAddress(FMscms, 'WcsGetUsePerUserProfiles');
+      @FGetSize := GetProcAddress(FMscms, 'WcsGetDefaultColorProfileSize');
+      @FGetDefault := GetProcAddress(FMscms, 'WcsGetDefaultColorProfile');
+      @FGetDir := GetProcAddress(FMscms, 'GetColorDirectoryW');
+    end;
+  end;
+  Result := Assigned(FGetSize) and Assigned(FGetDefault) and Assigned(FGetDir);
+end;
+
+(* Windows Color System: the default profile of the monitor's device key *)
+function TWinMonitorSource.WcsProfile(const Device: string; out FileName: string): Boolean;
+var
+  DD: TFPDisplayDevice;
+  PerUser: BOOL;
+  Scope, Size: DWORD;
+  Name: array of WideChar;
+  Dir: array[0..MAX_PATH] of WideChar;
+begin
+  FileName := '';
+  Result := False;
+  if (Device = '') or not LoadWcs then Exit;
+  FillChar(DD, SizeOf(DD), 0);
+  DD.cb := SizeOf(DD);
+  if not FPEnumDisplayDevicesW(PWideChar(Device), 0, DD, 0) or (DD.DeviceKey[0] = #0) then Exit;
+  PerUser := False;
+  if Assigned(FUsePerUser) and not FUsePerUser(@DD.DeviceKey[0], FP_CLASS_MONITOR, PerUser) then PerUser := False;
+  if PerUser then Scope := FP_WCS_SCOPE_CURRENT_USER else Scope := FP_WCS_SCOPE_SYSTEM_WIDE;
+  Size := 0;
+  if not FGetSize(Scope, @DD.DeviceKey[0], FP_CPT_ICC, FP_CPST_NONE, 0, Size) or (Size < 4) or (Size > 65536) then Exit;
+  SetLength(Name, Size div 2 + 2);
+  FillChar(Name[0], Length(Name) * SizeOf(WideChar), 0);
+  if not FGetDefault(Scope, @DD.DeviceKey[0], FP_CPT_ICC, FP_CPST_NONE, 0, Size, @Name[0]) then Exit;
+  FileName := PWideChar(@Name[0]);
+  if (FileName <> '') and (ExtractFileDrive(FileName) = '') then
+  begin
+    Size := SizeOf(Dir);
+    FillChar(Dir, SizeOf(Dir), 0);
+    if FGetDir(nil, @Dir[0], Size) then
+      FileName := IncludeTrailingPathDelimiter(PWideChar(@Dir[0])) + FileName;
+  end;
+  Result := (FileName <> '') and FileExists(FileName);
+  if not Result then FileName := '';
+end;
+
+function TWinMonitorSource.MonitorProfile(const Id: string; out FileName: string): Boolean;
+var
+  DC: HDC;
+  Size: DWORD;
+  Buf: array[0..MAX_PATH] of WideChar;
+
+  function FromDC(ADC: HDC): string;
+  begin
+    FromDC := '';
+    if ADC = 0 then Exit;
+    Size := MAX_PATH;
+    FillChar(Buf, SizeOf(Buf), 0);
+    if FPGetICMProfileW(ADC, Size, @Buf[0]) then FromDC := PWideChar(@Buf[0]);
+  end;
+
+begin
+  FileName := '';
+  (* 1. a DC for that display (what GDI colour-manages it with) *)
+  if Id <> '' then
+  begin
+    DC := CreateDCW(PWideChar(Id), nil, nil, nil);
+    if DC <> 0 then
+    try
+      FileName := FromDC(DC);
+    finally
+      DeleteDC(DC);
+    end;
+  end;
+  (* 2. WCS, per user or system-wide, for the monitor's device key *)
+  if (FileName = '') or not FileExists(FileName) then
+    if not WcsProfile(Id, FileName) then FileName := '';
+  (* 3. the screen DC (the primary monitor) *)
+  if (FileName = '') or not FileExists(FileName) then
+  begin
+    DC := GetDC(0);
+    if DC <> 0 then
+    try
+      FileName := FromDC(DC);
+    finally
+      ReleaseDC(0, DC);
+    end;
+  end;
+  if (FileName <> '') and not FileExists(FileName) then FileName := '';
+  Result := FileName <> '';
+end;
 {$WARN SYMBOL_PLATFORM ON}
 {$ENDIF}
 
@@ -89,6 +281,10 @@ var
   GMonitorRead: Boolean = False;
   GMonitorIcc: TBytes;
   GMonitorName: string;
+  GTracker: TDisplayProfileTracker;
+  {$IFDEF MSWINDOWS}
+  GWinSource: TWinMonitorSource;
+  {$ENDIF}
 
 const
   PolicyNames: array[TColourOpenPolicy] of string = ('convert', 'keep', 'ask');
@@ -174,6 +370,8 @@ var
 begin
   Result := '';
   if Doc = nil then Exit;
+  (* CMYK files (JPEG, TIFF) were converted to sRGB while loading *)
+  if Pos('CMYK', IccLastSource) > 0 then Result := IccLastSource;
   Work := ColourWorkingProfile;
   if IccSameProfile(Doc.IccProfile, Work) then Exit;
   case ColourSettings.OpenPolicy of
@@ -238,49 +436,66 @@ end;
 (* monitor profile and display                                            *)
 (* ---------------------------------------------------------------------- *)
 
-procedure ReadMonitorProfile;
-{$IFDEF MSWINDOWS}
-var
-  DC: HDC;
-  Size: DWORD;
-  Buf: array[0..MAX_PATH] of WideChar;
-  FN: string;
-  FS: TFileStream;
-  B: TBytes;
-{$ENDIF}
+procedure EnsureTracker;
 begin
-  GMonitorRead := True;
+  {$IFDEF MSWINDOWS}
+  if GTracker = nil then
+  begin
+    GWinSource := TWinMonitorSource.Create;
+    GTracker := TDisplayProfileTracker.Create(GWinSource, True);
+  end;
+  {$ENDIF}
+end;
+
+procedure TakeTrackerProfile;
+begin
   GMonitorIcc := nil;
   GMonitorName := '';
-  {$IFDEF MSWINDOWS}
-  DC := GetDC(0);
-  if DC = 0 then Exit;
-  try
-    Size := MAX_PATH;
-    FillChar(Buf, SizeOf(Buf), 0);
-    if not FPGetICMProfileW(DC, Size, @Buf[0]) then Exit;
-    FN := Buf;
-  finally
-    ReleaseDC(0, DC);
-  end;
-  if (FN = '') or not FileExists(FN) then Exit;
-  try
-    FS := TFileStream.Create(FN, fmOpenRead or fmShareDenyWrite);
-    try
-      if (FS.Size < 132) or (FS.Size > 64 * 1024 * 1024) then Exit;
-      SetLength(B, FS.Size);
-      FS.ReadBuffer(B[0], FS.Size);
-    finally
-      FS.Free;
-    end;
-  except
+  if GTracker = nil then Exit;
+  GMonitorIcc := Copy(GTracker.Profile, 0, Length(GTracker.Profile));
+  GMonitorName := GTracker.ProfileName;
+end;
+
+procedure ReadMonitorProfile;
+begin
+  GMonitorRead := True;
+  EnsureTracker;
+  if GTracker = nil then
+  begin
+    GMonitorIcc := nil;
+    GMonitorName := '';
     Exit;
   end;
-  if not IccIsValid(B) or (IccColorSpaceOf(B) <> IccSigRGB) then Exit;
-  GMonitorName := ColourProfileName(B) + ' (' + ExtractFileName(FN) + ')';
-  if IccIsSRGB(B) then B := nil;
-  GMonitorIcc := B;
+  GTracker.Invalidate;
+  GTracker.Poll(TThread.GetTickCount64);
+  TakeTrackerProfile;
+end;
+
+function ColourPollMonitor(Form: TCommonCustomForm): Boolean;
+begin
+  Result := False;
+  {$IFDEF MSWINDOWS}
+  if not ColourSettings.UseMonitorProfile or (Form = nil) or (Form.Handle = nil) then Exit;
+  EnsureTracker;
+  GWinSource.Wnd := FormToHWND(Form);
+  if not GMonitorRead then
+  begin
+    ReadMonitorProfile;
+    Exit(True);
+  end;
+  if GTracker.Poll(TThread.GetTickCount64) then
+  begin
+    TakeTrackerProfile;
+    Result := True;
+  end
+  else
+    GMonitorName := GTracker.ProfileName;
   {$ENDIF}
+end;
+
+function ColourMonitorDevice: string;
+begin
+  if GTracker = nil then Result := '' else Result := GTracker.MonitorId;
 end;
 
 function ColourMonitorProfileAvailable: Boolean;
@@ -298,6 +513,7 @@ end;
 procedure ColourDisplayChanged;
 begin
   GMonitorRead := False;
+  if GTracker <> nil then GTracker.Invalidate;
   IccClearCache;
 end;
 
@@ -463,9 +679,10 @@ var
   B: TIccBuiltin;
   CWork, COpen: TComboBox;
   CEmbed, CMon: TCheckBox;
-  MonText: string;
+  MonText, MonDev: string;
 begin
-  D := TColourDlg.CreateDlg('Colour Settings', 470, 280);
+  MonDev := '';
+  D := TColourDlg.CreateDlg('Colour Settings', 470, 300);
   try
     SetLength(Names, Ord(High(TIccBuiltin)) + 1);
     for B := Low(TIccBuiltin) to High(TIccBuiltin) do Names[Ord(B)] := IccBuiltinName(B);
@@ -478,12 +695,21 @@ begin
     {$IFDEF MSWINDOWS}
     MonText := ColourMonitorProfileName;
     if MonText = '' then MonText := 'none found, the screen is treated as sRGB';
+    if ColourMonitorDevice <> '' then
+      MonDev := 'Monitor ' + ColourMonitorDevice + ' (the one the window is on)'
+    else
+      MonDev := '';
     {$ELSE}
     MonText := 'not available on this system, the screen is treated as sRGB';
     {$ENDIF}
     CMon := D.AddCheck('Use the monitor profile for the display', 150, 124, S.UseMonitorProfile, 300);
-    D.AddLabel('Monitor profile: ' + MonText, 150, 150, 310);
-    D.AddLabel('New images use the working space.', 150, 184, 310);
+    with D.AddLabel('Monitor profile: ' + MonText, 150, 146, 310) do
+    begin
+      WordWrap := True;
+      Height := 36;     (* long profile names take two lines *)
+    end;
+    if MonDev <> '' then D.AddLabel(MonDev, 150, 184, 310);
+    D.AddLabel('New images use the working space.', 150, 210, 310);
     D.AddOkCancel;
     Result := D.Execute;
     if Result then
@@ -500,9 +726,13 @@ begin
 end;
 
 initialization
+  GTracker := nil;
   ColourSettings.WorkingSpace := ibSRGB;
   ColourSettings.OpenPolicy := copConvert;
   ColourSettings.EmbedSRGB := False;
   ColourSettings.UseMonitorProfile := False;
   ViewDisplayHook := DisplayHook;
+
+finalization
+  FreeAndNil(GTracker);
 end.

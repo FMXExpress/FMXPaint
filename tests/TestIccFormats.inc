@@ -296,8 +296,11 @@ begin
       Check((Abs(R - 0) <= 3) and (Abs(G - 159) <= 3) and (Abs(B - 227) <= 3),
         Format('TIFF CMYK: cyan through FOGRA39 = %d,%d,%d (lcms 0,159,227)', [R, G, B]));
     Check(Length(F.IccProfile) = 0, 'TIFF CMYK: converted document is sRGB');
+    (* untagged: the built-in generic CMYK profile (FOGRA39-like), so not
+       the naive 0,255,255 but close to the FOGRA39 result *)
     with D[0].Raster.Pixels[0, 0] do
-      Check((R = 0) and (G = 255) and (B = 255), 'TIFF CMYK without profile keeps the naive conversion');
+      Check((Abs(R - 0) <= 10) and (Abs(G - 159) <= 10) and (Abs(B - 227) <= 10),
+        Format('TIFF CMYK without profile: generic CMYK profile gives %d,%d,%d (FOGRA39 0,159,227)', [R, G, B]));
   finally
     P.Free;
     F.Free;

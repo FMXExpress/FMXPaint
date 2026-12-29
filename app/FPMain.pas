@@ -347,6 +347,7 @@ type
     procedure CmdColourSettings(Sender: TObject);
     procedure CmdMonitorProfile(Sender: TObject);
     procedure ColourRefreshViews;
+    procedure ColourMonitorMoved;   (* colour management: monitor profile changed *)
     (* --- end colour management --- *)
     procedure CmdSelectAll(Sender: TObject);
     procedure CmdSelectNone(Sender: TObject);
@@ -1977,6 +1978,9 @@ begin
   end;
   if FNeedCmds then UpdateCommandStates;
   if FNeedPanels and not FTools.Dragging then NotifyPanels;
+  (* --- colour management: the profile of the monitor the window is on --- *)
+  if ColourPollMonitor(Self) then ColourMonitorMoved;
+  (* --- end colour management --- *)
 end;
 
 procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
@@ -3592,6 +3596,18 @@ begin
   for I := 0 to FDocs.Count - 1 do
     FDocs[I].View.InvalidateAll;
   if FMonitorItem <> nil then FMonitorItem.IsChecked := ColourSettings.UseMonitorProfile;
+end;
+
+procedure TMainForm.ColourMonitorMoved;
+var
+  I: Integer;
+begin
+  for I := 0 to FDocs.Count - 1 do
+    FDocs[I].View.InvalidateAll;
+  if ColourMonitorProfileAvailable then
+    Msg('Display uses ' + ColourMonitorProfileName + ' (' + ColourMonitorDevice + ')')
+  else
+    Msg('No profile for monitor ' + ColourMonitorDevice + '; the display is treated as sRGB');
 end;
 
 procedure TMainForm.CmdColourSettings(Sender: TObject);

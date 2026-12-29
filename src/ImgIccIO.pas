@@ -27,9 +27,11 @@ unit ImgIccIO;
   ImgFile hooks: after any load the document gets the file's profile
   (Doc.IccProfile; an sRGB-equivalent profile is dropped). On save the
   document profile is embedded when the format can carry one; sRGB is not
-  embedded unless IccEmbedSRGB is set. A TIFF CMYK page with a CMYK profile
-  is re-converted from its raw CMYK samples with that profile (perceptual)
-  into sRGB.
+  embedded unless IccEmbedSRGB is set. A TIFF CMYK page is re-converted
+  from its raw CMYK samples with its CMYK profile, or ImgCmyk's built-in
+  generic CMYK profile when it has none (perceptual, BPC), into sRGB.
+  CMYK JPEGs are handled by ImgJpegCmyk (the app calls it before the OS
+  decoder).
 
   Thread safety: the hooks use no shared state except ImgAvif's
   AvifSaveIccProfile around an AVIF save.
@@ -93,7 +95,7 @@ function IccSaveHook(Doc: TImgDocument; S: TStream; const Ext: string): Boolean;
 implementation
 
 uses
-  ImgTiff, ImgAvif;
+  ImgTiff, ImgAvif, ImgCmyk;
 
 (* ---------------------------------------------------------------------- *)
 
@@ -1060,29 +1062,10 @@ end;
 procedure ConvertCmykRows(Doc: TImgDocument; const Icc: TBytes; const Cmyk: TBytes);
 var
   R: TRaster;
-  X: TIccTransform;
-  P, S: TIccProfile;
-  Alpha: TBytes;
-  I, N: Integer;
 begin
+  (* ImgCmyk: Icc empty or unusable = the built-in generic CMYK profile *)
   R := Doc[0].Raster;
-  N := R.Width * R.Height;
-  P := TIccProfile.FromBytes(Icc);
-  S := TIccProfile.FromBuiltin(ibSRGB);
-  try
-    X := TIccTransform.Create(P, S, iiPerceptual, True);
-    try
-      SetLength(Alpha, N);
-      for I := 0 to N - 1 do Alpha[I] := R.Data[I].A;
-      X.TransformCMYK8(@Cmyk[0], @R.Data[0], N);
-      for I := 0 to N - 1 do R.Data[I].A := Alpha[I];
-    finally
-      X.Free;
-    end;
-  finally
-    P.Free;
-    S.Free;
-  end;
+  CmykToBGRA(@Cmyk[0], @R.Data[0], R.Width * R.Height, Icc, False, True);
 end;
 
 procedure IccAttachFromFile(Doc: TImgDocument; const Data: TBytes; const Ext: string);
@@ -1097,7 +1080,15 @@ begin
   if not IccExtract(Data, Ext, Icc, Src) then
   begin
     IccLastSource := Src;
+    (* untagged CMYK TIFF: the built-in generic CMYK profile (ImgCmyk) *)
+    Cmyk := TiffLastCmyk;
     TiffLastCmyk := nil;
+    if (Doc.Count > 0) and (Length(Cmyk) = Doc[0].Raster.Width * Doc[0].Raster.Height * 4) and
+      (TiffPhotometric(Data) = 5) then
+    begin
+      ConvertCmykRows(Doc, nil, Cmyk);
+      IccLastSource := 'CMYK converted to sRGB through ' + CmykDefaultProfileName;
+    end;
     Exit;
   end;
   IccLastSource := Src;

@@ -67,6 +67,10 @@ function EncodeRasterToStream(R: TRaster; Stream: TStream; const Ext: string;
   Quality: Integer): Boolean;
 function SaveRasterFmx(R: TRaster; const FileName: string; Quality: Integer): Boolean;
 function DecodeRasterFromStream(Stream: TStream): TRaster;
+(* nil unless FileName is a CMYK / YCCK JPEG; then the image converted to
+   sRGB through its CMYK profile (ImgJpegCmyk); raises if it cannot be decoded *)
+function LoadCmykJpegRaster(const FileName: string): TRaster; overload;
+function LoadCmykJpegRaster(const FileName: string; out Note: string): TRaster; overload;
 (* Flattens Src over a solid colour (for formats without alpha). *)
 function FlattenOver(Src: TRaster; const Bg: TPixel): TRaster;
 
@@ -76,7 +80,8 @@ implementation
 
 uses
   ImgAdjust, (* adjustment layers: palette badge *)
-  ImgIccIO; (* colour management *)
+  ImgIccIO, (* colour management *)
+  ImgJpegCmyk; (* CMYK / YCCK JPEG *)
 
 function PixelToAlphaColor(const P: TPixel): TAlphaColor;
 begin
@@ -539,14 +544,47 @@ begin
   end;
 end;
 
+(* --- CMYK / YCCK JPEG --- *)
+function LoadCmykJpegRaster(const FileName: string): TRaster;
+var
+  Note: string;
+begin
+  Result := LoadCmykJpegRaster(FileName, Note);
+end;
+
+function LoadCmykJpegRaster(const FileName: string; out Note: string): TRaster;
+begin
+  Note := '';
+  Result := nil;
+  if not IsJpegExt(ExtractFileExt(FileName)) then Exit;
+  Result := JpegCmykLoadFile(FileName, Note);
+end;
+(* --- end CMYK JPEG --- *)
+
 function LoadDocument(const FileName: string): TImgDocument;
 var
+  Note: string;
   Ext: string;
   Bmp: TBitmap;
   R: TRaster;
 begin
   Ext := LowerCase(ExtractFileExt(FileName));
-  if CanLoadExt(Ext) then
+  IccLastSource := ''; (* colour management: what this load found *)
+  (* --- CMYK / YCCK JPEG: decoded here and converted through the file's
+     CMYK profile; the OS decoder would convert it naively --- *)
+  R := LoadCmykJpegRaster(FileName, Note);
+  if R <> nil then
+  begin
+    IccLastSource := Note;
+    try
+      Result := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+      Result[0].Raster.Assign(R);
+    finally
+      R.Free;
+    end;
+  end
+  (* --- end CMYK JPEG --- *)
+  else if CanLoadExt(Ext) then
     Result := LoadImageFile(FileName)
   else
   begin
