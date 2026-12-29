@@ -8,6 +8,11 @@ program FMXPaint;
 
 uses
   System.StartUpCopy,
+  {$IFDEF MSWINDOWS}
+  Winapi.Windows,
+  {$ENDIF}
+  System.SysUtils,
+  FMX.Types,
   FMX.Forms,
   ImgCore in '..\src\ImgCore.pas',
   ImgMask in '..\src\ImgMask.pas',
@@ -23,8 +28,30 @@ uses
   FPDialogs in 'FPDialogs.pas',
   FPMain in 'FPMain.pas';
 
+(* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and
+   styled controls. Detect Wine via ntdll's wine_get_version export and fall
+   back to the GDI+ canvas there, unless FMXPAINT_D2D=1 forces Direct2D. *)
+function RunningUnderWine: Boolean;
+{$IFDEF MSWINDOWS}
+var
+  H: HMODULE;
+begin
+  H := GetModuleHandle('ntdll.dll');
+  Result := (H <> 0) and (GetProcAddress(H, 'wine_get_version') <> nil);
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
 begin
   ReportMemoryLeaksOnShutdown := False;
+  if RunningUnderWine and (GetEnvironmentVariable('FMXPAINT_D2D') <> '1') then
+  begin
+    GlobalUseDirect2D := False;
+    GlobalUseGPUCanvas := False;
+  end;
   Application.Initialize;
   Application.Title := 'FMXPaint';
   Application.CreateForm(TMainForm, MainForm);
