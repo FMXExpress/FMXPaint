@@ -37,6 +37,9 @@ function AiLoadToken(out FromEnv: Boolean): string;
 (* stores (or, for '', removes) the encrypted token; raises on failure *)
 procedure AiSaveToken(const Token: string);
 function AiTokenFile: string;
+(* the same for any secret: EnvVar (may be '') wins over the DPAPI file *)
+function AiLoadSecret(const FileName, EnvVar: string; out FromEnv: Boolean): string;
+procedure AiSaveSecret(const FileName, Secret, Description: string);
 
 (* ImgOnnx loader: explicit path, <settings>\AI, the program folder, then
    the normal DLL search *)
@@ -197,20 +200,21 @@ begin
   Result := AiDir + 'replicate.token';
 end;
 
-function AiLoadToken(out FromEnv: Boolean): string;
+function AiLoadSecret(const FileName, EnvVar: string; out FromEnv: Boolean): string;
 {$IFDEF MSWINDOWS}
 var
   Enc: TBytes;
   InB, OutB, Ent: TDataBlob;
 {$ENDIF}
 begin
-  Result := Trim(GetEnvironmentVariable('REPLICATE_API_TOKEN'));
+  Result := '';
+  if EnvVar <> '' then Result := Trim(GetEnvironmentVariable(EnvVar));
   FromEnv := Result <> '';
   if FromEnv then Exit;
 {$IFDEF MSWINDOWS}
-  if not FileExists(AiTokenFile) then Exit;
+  if not FileExists(FileName) then Exit;
   try
-    Enc := TFile.ReadAllBytes(AiTokenFile);
+    Enc := TFile.ReadAllBytes(FileName);
   except
     Exit;
   end;
@@ -230,27 +234,27 @@ begin
 {$ENDIF}
 end;
 
-procedure AiSaveToken(const Token: string);
+procedure AiSaveSecret(const FileName, Secret, Description: string);
 {$IFDEF MSWINDOWS}
 var
   Plain, Enc: TBytes;
   InB, OutB, Ent: TDataBlob;
 {$ENDIF}
 begin
-  if Token = '' then
+  if Secret = '' then
   begin
-    if FileExists(AiTokenFile) then System.SysUtils.DeleteFile(AiTokenFile);
+    if FileExists(FileName) then System.SysUtils.DeleteFile(FileName);
     Exit;
   end;
 {$IFDEF MSWINDOWS}
-  Plain := TEncoding.UTF8.GetBytes(Token);
+  Plain := TEncoding.UTF8.GetBytes(Secret);
   InB.cbData := Length(Plain);
   InB.pbData := @Plain[0];
   Ent.cbData := Length(EntropyText);
   Ent.pbData := PByte(PAnsiChar(EntropyText));
   FillChar(OutB, SizeOf(OutB), 0);
   try
-    if not DpapiProtect(@InB, 'FMXPaint Replicate token', @Ent, nil, nil,
+    if not DpapiProtect(@InB, PWideChar(Description), @Ent, nil, nil,
       CRYPTPROTECT_UI_FORBIDDEN, @OutB) then
       RaiseLastOSError;
     try
@@ -258,13 +262,23 @@ begin
     finally
       LocalFree(HLOCAL(OutB.pbData));
     end;
-    TFile.WriteAllBytes(AiTokenFile, Enc);
+    TFile.WriteAllBytes(FileName, Enc);
   finally
     FillChar(Plain[0], Length(Plain), 0);
   end;
 {$ELSE}
-  raise Exception.Create('Storing the token needs Windows (DPAPI); set REPLICATE_API_TOKEN instead');
+  raise Exception.Create('Storing a secret needs Windows (DPAPI)');
 {$ENDIF}
+end;
+
+function AiLoadToken(out FromEnv: Boolean): string;
+begin
+  Result := AiLoadSecret(AiTokenFile, 'REPLICATE_API_TOKEN', FromEnv);
+end;
+
+procedure AiSaveToken(const Token: string);
+begin
+  AiSaveSecret(AiTokenFile, Token, 'FMXPaint Replicate token');
 end;
 
 { ONNX Runtime }

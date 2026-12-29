@@ -80,6 +80,7 @@ uses
   ImgJson in '..\src\ImgJson.pas',
   ImgAi in '..\src\ImgAi.pas',
   ImgAiReplicate in '..\src\ImgAiReplicate.pas',
+  ImgAgent in '..\src\ImgAgent.pas',
   ImgOnnx in '..\src\ImgOnnx.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
@@ -110,6 +111,7 @@ uses
   FPPdfSvg in 'FPPdfSvg.pas',
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
+  FPAgent in 'FPAgent.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

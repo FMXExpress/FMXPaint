@@ -95,6 +95,25 @@ The engine (`src/`) has no UI dependencies and builds with both
   and the edge can be refined with a brush. Every run is one undo step and
   is recordable (`ai.run`), so batch can process a folder.
 
+### Agent panel (View > Agent)
+- Type what you want ("brighten the midtones and add a soft vignette") and
+  a language model does it with FMXPaint's own commands. Every macro
+  command, plug-in commands included, is offered to the model as a tool,
+  next to read-only tools that describe the image, its objects and the
+  selection. Each command the agent runs is one undo step and records into
+  a macro; **Undo agent changes** reverts the whole last request.
+- Deleting, merging, flattening, resizing or cropping the image, mode and
+  bit-depth changes, file export and paid AI models (with the price
+  estimate) ask you first; a refusal is passed back to the model.
+- The model is reached through your **PasClaw gateway** (`pasclaw gateway`,
+  OpenAI-compatible `POST /v1/responses` with client tools), never a model
+  vendor directly. Agent Settings: gateway URL (default
+  `http://127.0.0.1:8088`), gateway token (sent as `Authorization: Bearer`,
+  stored encrypted with DPAPI; `PASCLAW_GATEWAY_TOKEN` wins), model (blank =
+  the gateway's default) and the step limit (default 20 requests per message).
+- The gateway's route passes text only, so the agent works from the
+  document's structure (sizes, names, bounds), not from the pixels.
+
 ## File formats
 
 All codecs marked *native* are implemented in Object Pascal in `src/`.
@@ -134,7 +153,7 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
     `ImgSvg*`, `ImgIco`, `ImgFormatsExtra`
   - `ImgAcquire`, `ImgTwain`, `ImgWia`, `ImgDib` scanner and camera import
   - `ImgAi`, `ImgAiReplicate`, `ImgOnnx`, `ImgJson` AI models (presets in
-    `ImgAiPresets.json`)
+    `ImgAiPresets.json`); `ImgAgent` the agent (commands as model tools)
 - `app/` – the FMX application (Delphi). Forms are built in code (no `.fmx`
   files). Feature units register their menu commands and panels through
   `FPPlugins` and talk to the application only through `TFPHost`.

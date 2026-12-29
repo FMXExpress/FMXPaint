@@ -456,6 +456,9 @@ type
     function SettingsDir: string; override;
     procedure RefreshView; override; (* adjustment layers *)
     function RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean; override;
+    (* ---- agent ---- *)
+    procedure ShowPanel(const Caption: string); override;
+    (* ---- end agent ---- *)
   end;
 
 procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
@@ -4565,6 +4568,26 @@ begin
   if Result then DocChanged;
 end;
 
+(* ---- agent ---- *)
+procedure TMainHost.ShowPanel(const Caption: string);
+var
+  I: Integer;
+begin
+  for I := 0 to High(F.FPanelItems) do
+    if SameText(GetPanel(I).Caption, Caption) then
+    begin
+      if not F.FPanelItems[I].IsChecked then
+        F.CmdTogglePanel(F.FPanelItems[I])
+      else
+      begin
+        F.FBottomTabs.ActiveTab := F.FPanelTabs[I];
+        F.BottomTabsChange(F.FBottomTabs);
+      end;
+      Exit;
+    end;
+end;
+(* ---- end agent ---- *)
+
 (* ---------- macro-recordable commands: the central runner ---------- *)
 
 function TMainForm.RunCmd(const Id: string; P: TMacroParams; const UndoName: string;
@@ -4596,6 +4619,9 @@ begin
         begin
           (* a problem the command reports (nothing to copy, locked ...) *)
           T.Undo.Undo;
+          (* ---- agent ---- *)
+          if HostCommandErrorsRaise then raise;
+          (* ---- end agent ---- *)
           EndBusy;
           Msg(E.Message);
           Exit;
