@@ -36,6 +36,9 @@ procedure CmdRedEye(Host: TFPHost);
 
 implementation
 
+uses
+  ImgHiBit, ImgHiFx; (* hifx: 16-bit objects are warped at 16 bits *)
+
 const
   BoxW = 580;
   BoxH = 460;
@@ -264,6 +267,34 @@ begin
   Host.Doc.Changed;
   Host.DocChanged;
   Host.SetStatus(Format('%s: %d x %d', [UndoName, R.Width, R.Height]));
+end;
+
+(* ---------- hifx: warping at 16 bits ---------- *)
+
+(* True when Obj keeps 16-bit data (Host.Doc is synchronised first) *)
+function HiWarpReady(Host: TFPHost; Obj: TImgObject): Boolean;
+begin
+  Result := HiDocIs16(Host.Doc);
+  if not Result then Exit;
+  Host.Doc.SyncHi;
+  Result := ObjHi(Obj) <> nil;
+end;
+
+(* ReplaceObjectRaster for a 16-bit result: the proxy is its rounding *)
+procedure ReplaceObjectHi(Host: TFPHost; Obj: TImgObject; R: TRaster16; NewLeft, NewTop: Integer;
+  const UndoName: string);
+begin
+  if (R = nil) or (R.Width = 0) or (R.Height = 0) then
+  begin
+    R.Free;
+    Host.SetStatus(UndoName + ': the shape is degenerate, nothing changed');
+    Exit;
+  end;
+  Host.Undo.Push(UndoName);
+  HiFxReplaceObject(Obj, R, NewLeft, NewTop);
+  Host.Doc.Changed;
+  Host.DocChanged;
+  Host.SetStatus(Format('%s: %d x %d', [UndoName, Obj.Raster.Width, Obj.Raster.Height]));
 end;
 
 (* ---------- TWarpDlg ---------- *)
@@ -1335,6 +1366,8 @@ var
   Obj: TImgObject;
   R: TRaster;
   NL, NT: Integer;
+  UndoName: string;
+  R16: TRaster16;
 begin
   Obj := ActiveEditable(Host);
   if Obj = nil then Exit;
@@ -1342,9 +1375,17 @@ begin
   try
     if Dlg.ShowModal = mrOk then
     begin
-      R := PerspectiveWarp(Obj.Raster, Obj.Left, Obj.Top, Dlg.Corners, Dlg.Quality, NL, NT);
-      if Free then ReplaceObjectRaster(Host, Obj, R, NL, NT, 'Free Distort')
-      else ReplaceObjectRaster(Host, Obj, R, NL, NT, 'Perspective');
+      if Free then UndoName := 'Free Distort' else UndoName := 'Perspective';
+      if HiWarpReady(Host, Obj) then (* hifx *)
+      begin
+        R16 := PerspectiveWarp16(ObjHi(Obj), Obj.Left, Obj.Top, Dlg.Corners, Dlg.Quality, NL, NT);
+        ReplaceObjectHi(Host, Obj, R16, NL, NT, UndoName);
+      end
+      else
+      begin
+        R := PerspectiveWarp(Obj.Raster, Obj.Left, Obj.Top, Dlg.Corners, Dlg.Quality, NL, NT);
+        ReplaceObjectRaster(Host, Obj, R, NL, NT, UndoName);
+      end;
     end;
   finally
     Dlg.Free;
@@ -1367,6 +1408,7 @@ var
   Obj: TImgObject;
   R: TRaster;
   NL, NT: Integer;
+  R16: TRaster16;
 begin
   Obj := ActiveEditable(Host);
   if Obj = nil then Exit;
@@ -1374,8 +1416,18 @@ begin
   try
     if Dlg.ShowModal = mrOk then
     begin
-      R := SkewRaster(Obj.Raster, Obj.Left, Obj.Top, Dlg.FH.Value, Dlg.FV.Value, Dlg.Quality, NL, NT);
-      ReplaceObjectRaster(Host, Obj, R, NL, NT, 'Skew');
+      if HiWarpReady(Host, Obj) then (* hifx *)
+      begin
+        R16 := PerspectiveWarp16(ObjHi(Obj), Obj.Left, Obj.Top,
+          SkewQuad(Obj.Left, Obj.Top, Obj.Left + Obj.Raster.Width, Obj.Top + Obj.Raster.Height,
+          Dlg.FH.Value, Dlg.FV.Value), Dlg.Quality, NL, NT);
+        ReplaceObjectHi(Host, Obj, R16, NL, NT, 'Skew');
+      end
+      else
+      begin
+        R := SkewRaster(Obj.Raster, Obj.Left, Obj.Top, Dlg.FH.Value, Dlg.FV.Value, Dlg.Quality, NL, NT);
+        ReplaceObjectRaster(Host, Obj, R, NL, NT, 'Skew');
+      end;
     end;
   finally
     Dlg.Free;
@@ -1388,6 +1440,7 @@ var
   Obj: TImgObject;
   R: TRaster;
   OX, OY: Integer;
+  R16: TRaster16;
 begin
   Obj := ActiveEditable(Host);
   if Obj = nil then Exit;
@@ -1395,8 +1448,16 @@ begin
   try
     if Dlg.ShowModal = mrOk then
     begin
-      R := MeshWarp(Obj.Raster, Dlg.Mesh, Dlg.Quality, OX, OY);
-      ReplaceObjectRaster(Host, Obj, R, Obj.Left + OX, Obj.Top + OY, 'Mesh Warp');
+      if HiWarpReady(Host, Obj) then (* hifx *)
+      begin
+        R16 := MeshWarp16(ObjHi(Obj), Dlg.Mesh, Dlg.Quality, OX, OY);
+        ReplaceObjectHi(Host, Obj, R16, Obj.Left + OX, Obj.Top + OY, 'Mesh Warp');
+      end
+      else
+      begin
+        R := MeshWarp(Obj.Raster, Dlg.Mesh, Dlg.Quality, OX, OY);
+        ReplaceObjectRaster(Host, Obj, R, Obj.Left + OX, Obj.Top + OY, 'Mesh Warp');
+      end;
     end;
   finally
     Dlg.Free;
@@ -1416,8 +1477,12 @@ begin
     if Dlg.ShowModal = mrOk then
     begin
       Dlg.Values(K1, K2, S);
-      ReplaceObjectRaster(Host, Obj, LensCorrect(Obj.Raster, K1, K2, S, Dlg.Quality),
-        Obj.Left, Obj.Top, 'Lens Correction');
+      if HiWarpReady(Host, Obj) then (* hifx *)
+        ReplaceObjectHi(Host, Obj, LensCorrect16(ObjHi(Obj), K1, K2, S, Dlg.Quality),
+          Obj.Left, Obj.Top, 'Lens Correction')
+      else
+        ReplaceObjectRaster(Host, Obj, LensCorrect(Obj.Raster, K1, K2, S, Dlg.Quality),
+          Obj.Left, Obj.Top, 'Lens Correction');
     end;
   finally
     Dlg.Free;

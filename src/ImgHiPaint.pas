@@ -45,10 +45,10 @@ unit ImgHiPaint;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgPaint, ImgHiBit;
+  SysUtils, Classes, Math, ImgCore, ImgPaint, ImgHiBit, ImgHiHeal;
 
 type
-  TWordDynArray = array of Word;
+  TWordDynArray = THiWordArray;
   TPixel16Tiles = array of TPixel16DynArray;
   TWordTiles = array of TWordDynArray;
 
@@ -96,6 +96,7 @@ type
   public
     constructor Create(AEngine: TBrushEngine); override;
     procedure Dab(RX, RY: Single; X0, Y0, X1, Y1: Integer); override;
+    procedure StrokeFinished; override;
     property Hi: TRaster16 read FHi;
   end;
 
@@ -266,7 +267,7 @@ end;
 function HiPaintSupportsTool(K: TToolKind): Boolean;
 begin
   Result := K in [tkPaint, tkAirbrush, tkEraser, tkClone, tkSmudge, tkBlurBrush, tkSharpenBrush,
-    tkLighten, tkDarken, tkTint, tkColorReplace];
+    tkLighten, tkDarken, tkTint, tkColorReplace, tkHeal, tkSpotHeal];
 end;
 
 function HiPaintTargetRaster(Doc: TImgDocument; Obj: TImgObject): TRaster16;
@@ -333,7 +334,7 @@ begin
   FIsBackground := IsBackground;
   CloneOffset(FCloneDX, FCloneDY);
   FReplaceTol := ReplaceTolerance * 257;
-  if FTool in [tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace] then
+  if FTool in [tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace, tkHeal, tkSpotHeal] then
   begin
     FNTX := (FW + TileMask) shr TileShift;
     FNTY := (FH + TileMask) shr TileShift;
@@ -450,7 +451,7 @@ var
   R, G, B: Word;
 begin
   case FTool of
-    tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace:
+    tkPaint, tkEraser, tkAirbrush, tkClone, tkColorReplace, tkHeal, tkSpotHeal:
       begin
         T := (Y shr TileShift) * FNTX + (X shr TileShift);
         EnsureTile(T);
@@ -480,7 +481,7 @@ begin
               BlendOpaque16(P, FErase16, NC)
             else
               P.A := (Int64(P.A) * (65535 - NC) + 32767) div 65535;
-          tkClone:
+          tkClone, tkHeal:
             begin
               TX := X + FCloneDX; TY := Y + FCloneDY;
               if (TX < 0) or (TY < 0) or (TX >= FW) or (TY >= FH) then
@@ -490,6 +491,8 @@ begin
               end;
               P := MixPixelPremul16(P, OrigAt(TX, TY), NC);
             end;
+          tkSpotHeal:   (* grey tint while dragging; healed at StrokeFinished *)
+            P := MixPixelPremul16(P, MakePixel16(96 * 257, 96 * 257, 96 * 257), NC div 2);
           tkColorReplace:
             begin
               Dist := PixelDistance16(P, FReplaceTarget);
@@ -645,6 +648,69 @@ begin
       FRasP^[I] := To8Px(FHiP^[I]); (* the proxy of the touched pixel *)
     end;
   end;
+end;
+
+(* healing brushes: the stroke is solved as a whole (ImgHiHeal) over a crop
+   holding the coverage and everything the solver may sample *)
+procedure TPaintTarget16.StrokeFinished;
+var
+  T, TX, TY, X, Y, LI, CW, CH, M: Integer;
+  B, C, R: TIntRect;
+  Orig: TPixel16DynArray;
+  Cov: TWordDynArray;
+begin
+  if not (FTool in [tkHeal, tkSpotHeal]) then Exit;
+  (* bounds of the coverage *)
+  B := IntRect(FW, FH, -1, -1);
+  for T := 0 to High(FTileCov) do
+  begin
+    if FTileCov[T] = nil then Continue;
+    TY := T div FNTX; TX := T - TY * FNTX;
+    for Y := 0 to TileSize - 1 do
+      for X := 0 to TileSize - 1 do
+        if FTileCov[T][(Y shl TileShift) + X] <> 0 then
+        begin
+          B.Left := Min(B.Left, (TX shl TileShift) + X);
+          B.Top := Min(B.Top, (TY shl TileShift) + Y);
+          B.Right := Max(B.Right, (TX shl TileShift) + X + 1);
+          B.Bottom := Max(B.Bottom, (TY shl TileShift) + Y + 1);
+        end;
+  end;
+  if B.Right < 0 then Exit;
+  if FTool = tkHeal then
+  begin
+    C := UnionIntRect(B, IntRect(B.Left + FCloneDX, B.Top + FCloneDY, B.Right + FCloneDX, B.Bottom + FCloneDY));
+    C := IntRect(C.Left - 1, C.Top - 1, C.Right + 1, C.Bottom + 1);
+  end
+  else
+  begin
+    M := 4 * Max(10, Round(FS.Size)) + 2 * 3 + 8;   (* PatchMatch rings / tile offsets *)
+    C := IntRect(B.Left - M, B.Top - M, B.Right + M, B.Bottom + M);
+  end;
+  C := IntersectIntRect(C, IntRect(0, 0, FW, FH));
+  CW := RectWidth(C); CH := RectHeight(C);
+  SetLength(Orig, CW * CH);
+  SetLength(Cov, CW * CH);
+  for Y := 0 to CH - 1 do
+    for X := 0 to CW - 1 do
+    begin
+      Orig[Y * CW + X] := OrigAt(X + C.Left, Y + C.Top);
+      T := ((Y + C.Top) shr TileShift) * FNTX + ((X + C.Left) shr TileShift);
+      if FTileCov[T] <> nil then
+      begin
+        LI := (((Y + C.Top) and TileMask) shl TileShift) + ((X + C.Left) and TileMask);
+        (* coverage under half an 8-bit level is not part of the healed
+           area (as in 8 bits, so the area to solve has the same shape) *)
+        if FTileCov[T][LI] >= 129 then Cov[Y * CW + X] := FTileCov[T][LI];
+      end;
+    end;
+  if FTool = tkHeal then
+    R := HiHealCrop(FHi, C.Left, C.Top, CW, CH, Orig, Cov, FCloneDX, FCloneDY)
+  else
+    R := HiSpotHealCrop(FHi, C.Left, C.Top, CW, CH, Orig, Cov, FS.Size, 1);
+  if RectIsEmpty(R) then Exit;
+  HiPaintUpdateProxy(Obj, R);
+  AddDirtyRaster(R.Left, R.Top, R.Right - 1, R.Bottom - 1);
 end;
 
 (* ---------- factory and hooks ---------- *)

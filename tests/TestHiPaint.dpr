@@ -22,7 +22,7 @@ program TestHiPaint;
 {$IFNDEF FPC}{$APPTYPE CONSOLE}{$ENDIF}
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgPaint, ImgUndo, ImgHiBit, ImgHiPaint;
+  SysUtils, Classes, Math, ImgCore, ImgPaint, ImgUndo, ImgHiBit, ImgHiPaint, ImgHeal, ImgHiHeal;
 
 var
   Passed: Integer = 0;
@@ -198,9 +198,9 @@ end;
 
 procedure Strokes(E: TBrushEngine);
 begin
-  if E.Tool = tkClone then E.SetCloneSource(30, 40);
+  if E.Tool in [tkClone, tkHeal] then E.SetCloneSource(30, 40);
   E.StrokeBegin(20, 30); E.StrokeTo(120, 80); E.StrokeTo(220, 40); E.StrokeEnd;
-  if E.Tool = tkClone then E.SetCloneSource(200, 20);
+  if E.Tool in [tkClone, tkHeal] then E.SetCloneSource(200, 20);
   E.StrokeBegin(60, 140); E.StrokeTo(140, 10); E.StrokeHold; E.StrokeHold; E.StrokeEnd;
   E.StrokeBegin(30, 100); E.StrokeTo(200, 120); E.StrokeEnd;
 end;
@@ -319,6 +319,21 @@ begin
   end;
 end;
 
+(* one healing stroke *)
+procedure EditHealOnce(D: TImgDocument);
+var
+  E: TBrushEngine;
+begin
+  E := TBrushEngine.Create(D);
+  try
+    SetBrush(E, GTool, 23, GHard, 255, 255, MakePixel(220, 120, 40));
+    if GTool = tkHeal then E.SetCloneSource(60, 40);
+    E.StrokeBegin(150, 90); E.StrokeTo(190, 110); E.StrokeEnd;
+  finally
+    E.Free;
+  end;
+end;
+
 procedure EditShapes(D: TImgDocument);
 var
   Pts: TFPointArray;
@@ -385,8 +400,24 @@ begin
       (* colour replace: pixels whose distance is near the tolerance edge
          fall on different sides of it *)
       if K = tkColorReplace then Tol := 5;
+      (* healing brushes over three strokes: each later stroke heals from a
+         slightly different start (the 16-bit result of the earlier ones),
+         which moves the solver's border decisions / the patch search *)
+      if (K = tkHeal) and L then Tol := 6;
+      if K = tkSpotHeal then Tol := 6;
       CompareEdit(ToolKindName(K) + BoolToStr(L, ' (layer)', ''), EditBrush, Tol, L);
     end;
+  (* one healing stroke: within a level on an opaque object; on the
+     half-transparent layer (alpha down to 80) the 8-bit solver's
+     premultiply / unpremultiply rounding is magnified up to 3x *)
+  for L := False to True do
+  begin
+    if L then Tol := 6 else Tol := 1;
+    GTool := tkHeal; GHard := 0.5;
+    CompareEdit('Healing, one stroke' + BoolToStr(L, ' (layer)', ''), EditHealOnce, Tol, L);
+    GTool := tkSpotHeal;
+    CompareEdit('Spot Healing, one stroke' + BoolToStr(L, ' (layer)', ''), EditHealOnce, Tol, L);
+  end;
   GTool := tkPaint; GHard := 0.8;
   for GShape := Low(TBrushShape) to High(TBrushShape) do
     CompareEdit('Paint shape ' + BrushShapeName(GShape), EditBrush, 2, False);
@@ -457,7 +488,8 @@ begin
   (* smudge, dodge, burn, blur on the dark gradient (with some texture) keep many levels *)
   for K := Low(TToolKind) to High(TToolKind) do
   begin
-    if not (K in [tkSmudge, tkLighten, tkDarken, tkBlurBrush, tkSharpenBrush, tkClone, tkTint]) then Continue;
+    if not (K in [tkSmudge, tkLighten, tkDarken, tkBlurBrush, tkSharpenBrush, tkClone, tkTint,
+      tkHeal, tkSpotHeal]) then Continue;
     D := MakeDoc16(False);
     Hi := ObjHi(D[0]);
     for Y := 0 to H - 1 do
@@ -498,6 +530,96 @@ begin
   D.SyncHi;
   Check(D.HiPrecisionLost = 0, 'dodge build-up: SyncHi rebuilds nothing');
   E.Free; D.Free;
+end;
+
+(* large spot-heal strokes take the tiled path *)
+procedure TestSpotTiles;
+var
+  Hi, Before: TRaster16;
+  D: TImgDocument;
+  E: TBrushEngine;
+  X, Y, N, L: Integer;
+begin
+  Hi := TRaster16.Create(520, 400);
+  for Y := 0 to 399 do
+    for X := 0 to 519 do
+      Hi[X, Y] := MakePixel16(X * 17, 2000 + Y * 9, 1000 + ((X * 7 + Y * 13) mod 5) * 400);
+  D := HiNewDocument(Hi);
+  Before := Hi.Clone;
+  E := TBrushEngine.Create(D);
+  try
+    SetBrush(E, tkSpotHeal, 150, 0.5, 255, 255, clBlackPx);
+    E.StrokeBegin(120, 200); E.StrokeTo(400, 200); E.StrokeEnd;
+    L := ChangedLevels(ObjHi(D[0]), Before, N);
+    WriteLn(Format('  Spot Healing, tiled path: %d distinct R levels in %d changed pixels', [L, N]));
+    Check(N > 40000, Format('large spot heal changed %d pixels (tiled path)', [N]));
+    Check(L > 256, Format('large spot heal keeps %d levels', [L]));
+    Check(ProxyMatches(D), 'large spot heal: proxy = Hi rounded');
+    D.SyncHi;
+    Check(D.HiPrecisionLost = 0, 'large spot heal: SyncHi rebuilds nothing');
+  finally
+    E.Free; D.Free; Before.Free;
+  end;
+end;
+
+(* ---------- content-aware fill ---------- *)
+
+procedure TestContentFill;
+var
+  D16, D8: TImgDocument;
+  Hi, Before: TRaster16;
+  Opt: TContentFillOptions;
+  X, Y, M, Diff, N, L, NonMul: Integer;
+  A, B: TPixel;
+begin
+  D16 := MakeDoc16(False);
+  D8 := MakeDoc8;
+  try
+    Hi := ObjHi(D16[0]);
+    (* some texture so the patch search has something to match *)
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        Hi.PixelPtr(X, Y)^.G := Hi[X, Y].G + ((X * 7 + Y * 13) mod 5) * 600;
+    HiUpdateProxy(D16[0]);
+    D8[0].Raster.Assign(D16[0].Raster);
+    Before := Hi.Clone;
+    for Y := 60 to 99 do
+      for X := 90 to 139 do
+      begin
+        D16.Mask[X, Y] := 255;
+        D8.Mask[X, Y] := 255;
+      end;
+    Opt := DefaultContentFillOptions;
+    Check(ContentAwareFill(D8[0].Raster, D8.Mask, 0, 0, Opt, nil), 'content-aware fill (8 bits) runs');
+    Check(HiContentAwareFill(D16[0].Raster, Hi, D16.Mask, 0, 0, Opt, nil), 'content-aware fill (16 bits) runs');
+    Check(ProxyMatches(D16), 'content-aware fill: proxy = Hi rounded');
+    D16.SyncHi;
+    Check(D16.HiPrecisionLost = 0, 'content-aware fill: SyncHi rebuilds nothing');
+    M := 0; N := 0; NonMul := 0;
+    for Y := 60 to 99 do
+      for X := 90 to 139 do
+      begin
+        A := D16[0].Raster[X, Y]; B := D8[0].Raster[X, Y];
+        Diff := Max(Max(Abs(A.R - B.R), Abs(A.G - B.G)), Abs(A.B - B.B));
+        if Diff > M then M := Diff;
+        if Hi[X, Y].R mod 257 <> 0 then Inc(NonMul);
+      end;
+    L := ChangedLevels(Hi, Before, N);
+    WriteLn(Format('  content-aware fill: max diff vs 8-bit %d level(s); %d distinct R levels in %d changed pixels',
+      [M, L, N]));
+    Check(M <= 1, Format('content-aware fill rounds to the 8-bit fill (max diff %d)', [M]));
+    Check(NonMul > 1000, Format('content-aware fill keeps 16-bit values (%d not x257)', [NonMul]));
+    Check(L > 256, Format('content-aware fill: %d levels (> 256)', [L]));
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        if ((X < 90) or (X >= 140) or (Y < 60) or (Y >= 100)) and
+          ((Hi[X, Y].R <> Before[X, Y].R) or (Hi[X, Y].G <> Before[X, Y].G)) then Inc(M, 1000);
+    Check(M <= 1, 'content-aware fill: nothing outside the selection changes');
+    Before.Free;
+  finally
+    D16.Free;
+    D8.Free;
+  end;
 end;
 
 (* ---------- 4. undo ---------- *)
@@ -697,6 +819,8 @@ begin
   TestLevels;
   TestCompare;
   TestTools16;
+  TestContentFill;
+  TestSpotTiles;
   TestUndo;
   TestMisc;
   if ParamStr(1) <> 'quick' then TestSpeed;
