@@ -845,7 +845,8 @@ begin
     if not (((S[1] >= '0') and (S[1] <= '9')) or (S[1] = '-') or (S[1] = '.')) then Continue;
     K := SplitNumbers(S, V);
     if K < 0 then Exit;
-    if (K > 3) and (Shaper = nil) and (Cnt = 0) then
+    (* an optional first line lists the input shaper points *)
+    if (K <> 3) and (K >= 2) and (Shaper = nil) and (Cnt = 0) then
     begin
       Shaper := V;
       Continue;

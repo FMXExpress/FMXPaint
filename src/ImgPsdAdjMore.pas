@@ -12,7 +12,7 @@ unit ImgPsdAdjMore;
                            yellow, black, percent): the first is unused,
                            then reds .. magentas, whites, neutrals, blacks
     'vibA' Vibrance        u32 16 + descriptor: 'vibrance', 'Strt' (long;
-                           missing = 0)
+                           missing = 0); this program adds 'FMXv' (bool)
     'clrL' Color Lookup    u16 1, u32 16, descriptor: 'lookupType',
                            'Nm  ', 'Dthr', 'profile' (an ICC device link,
                            what Photoshop renders from), 'LUTFormat',
@@ -104,10 +104,12 @@ begin
       P.More.Vibrance := EnsureRange(Integer(Desc.GetInt('vibrance', 0)), -100, 100);
       P.More.VibSaturation := EnsureRange(Integer(Desc.GetInt('Strt', 0)), -100, 100);
       (* Photoshop's vibrance formula is not published and this program's
-         differs visibly: a Vibrance layer that changes something stays
-         Photoshop's (kept for the round trip, not shown). FMXPaint's own
-         Vibrance layers are written as 'vibA' all the same. *)
-      Result := MoreIsIdentity(mkVibrance, P.More);
+         differs visibly: a Vibrance layer from Photoshop that changes
+         something stays Photoshop's (kept for the round trip, its look is
+         in the merged image). Layers this program wrote carry the extra
+         key 'FMXv' (Photoshop ignores keys it does not use) and are read
+         as live layers again. *)
+      Result := MoreIsIdentity(mkVibrance, P.More) or Desc.GetBool('FMXv', False);
     finally
       Desc.Free;
     end;
@@ -210,6 +212,7 @@ begin
         try
           if P.More.Vibrance <> 0 then Desc.SetInt('vibrance', P.More.Vibrance);
           if P.More.VibSaturation <> 0 then Desc.SetInt('Strt', P.More.VibSaturation);
+          Desc.SetBool('FMXv', True);
           D := DescBlock(Desc, False);
         finally
           Desc.Free;
