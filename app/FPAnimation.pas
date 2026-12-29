@@ -975,10 +975,14 @@ type
     FColors, FDither: TComboBox;
     FOptimize: TCheckBox;
     FLoop: TSpinBox;
+    FLossy: TTrackBar;
+    FLossyVal: TLabel;
+    FPalMode: TComboBox;
     FSize, FDetail: TLabel;
     FTimer: TTimer;
     procedure Build(Doc: TImgDocument; const Opts: TAnimExportOptions);
     procedure Changed(Sender: TObject);
+    procedure LossyChanged(Sender: TObject);
     procedure Estimate(Sender: TObject);
     function Options: TAnimExportOptions;
   end;
@@ -1004,19 +1008,32 @@ begin
   FColors := AddCombo(170, 42, 120, Items, CI);
   AddLabel('Dithering:', 16, 76, 140);
   FDither := AddCombo(170, 74, 200, ['None', 'Ordered (pattern)', 'Diffusion'], Ord(Opts.Dither));
-  FOptimize := AddCheck('Optimise (shared palette, only changed areas)', 16, 108, Opts.Optimize, 360);
-  AddLabel('Repeat (0 = forever):', 16, 140, 150);
+  FOptimize := AddCheck('Optimise (only changed areas, unchanged pixels transparent)', 16, 108,
+    Opts.Optimize, 400);
+  AddLabel('Palettes:', 16, 140, 140);
+  FPalMode := AddCombo(170, 138, 230, ['Auto (per frame where it helps)', 'One global palette',
+    'A palette per frame'], Ord(Opts.PaletteMode));
+  AddLabel('Lossy compression:', 16, 174, 150);
+  FLossy := AddTrack(170, 172, 190, 0, 200, Opts.Lossy);
+  FLossy.Frequency := 10;
+  FLossyVal := AddLabel('', 368, 174, 50);
+  AddLabel('LZW-guided colour errors (Supergif-style): 0 = exact, 40 = light, 80 = medium, 160+ = strong.',
+    16, 204, 410).Height := 20;
+  AddLabel('Repeat (0 = forever):', 16, 236, 150);
   if Opts.LoopCount < 0 then Loop := AnimLoopCount(Doc) else Loop := Opts.LoopCount;
-  FLoop := AddSpin(170, 138, 100, 0, 65535, Loop);
-  AddLabel('Estimated size:', 16, 176, 140);
-  FSize := AddLabel('...', 170, 176, 220);
-  FDetail := AddLabel('', 16, 200, 380);
-  FDetail.Height := 36;
+  FLoop := AddSpin(170, 234, 100, 0, 65535, Loop);
+  AddLabel('Estimated size:', 16, 270, 140);
+  FSize := AddLabel('...', 170, 270, 240);
+  FDetail := AddLabel('', 16, 294, 410);
+  FDetail.Height := 52;
   FDetail.WordWrap := True;
   FColors.OnChange := Changed;
   FDither.OnChange := Changed;
   FOptimize.OnChange := Changed;
+  FPalMode.OnChange := Changed;
+  FLossy.OnChange := LossyChanged;
   FLoop.OnChange := Changed;
+  LossyChanged(nil);
   AddOkCancel('Export...');
   FTimer := TTimer.Create(Self);
   FTimer.Interval := 250;
@@ -1030,7 +1047,18 @@ begin
   if FColors.ItemIndex >= 0 then Result.MaxColors := ColorChoices[FColors.ItemIndex];
   if FDither.ItemIndex >= 0 then Result.Dither := TGifDither(FDither.ItemIndex);
   Result.Optimize := FOptimize.IsChecked;
+  if FPalMode.ItemIndex >= 0 then Result.PaletteMode := TGifPaletteMode(FPalMode.ItemIndex);
+  Result.Lossy := Round(FLossy.Value);
   Result.LoopCount := Round(FLoop.Value);
+end;
+
+procedure TExportDlg.LossyChanged(Sender: TObject);
+var
+  V: Integer;
+begin
+  V := Round(FLossy.Value);
+  if V = 0 then FLossyVal.Text := 'off' else FLossyVal.Text := IntToStr(V);
+  if Sender <> nil then Changed(Sender);
 end;
 
 procedure TExportDlg.Changed(Sender: TObject);
@@ -1053,10 +1081,16 @@ begin
       AnimEncodeGif(FDoc, Options, M, St);
       FSize.Text := SizeText(St.Bytes);
       if St.ExactColors then S := 'All colours kept exactly'
+      else if St.LocalPalettes > 0 then
+        S := Format('Global palette, %d frame(s) with their own', [St.LocalPalettes])
       else if St.SharedPalette then S := 'One shared palette'
       else S := 'A palette per frame';
       if St.PixelsFull > 0 then
         S := S + Format('; %.0f%% of the frame pixels stored', [St.PixelsWritten * 100 / St.PixelsFull]);
+      if (St.HoldPixels > 0) and (St.PixelsWritten > 0) then
+        S := S + Format(', %.0f%% of them as unchanged', [St.HoldPixels * 100 / St.PixelsWritten]);
+      if St.LossyFrames > 0 then
+        S := S + Format('; lossy in %d of %d frames', [St.LossyFrames, St.FrameCount]);
       if St.Transparent then S := S + '; transparent';
       FDetail.Text := S + '.';
     except
@@ -1075,7 +1109,7 @@ function DlgAnimExport(Doc: TImgDocument; var Opts: TAnimExportOptions): Boolean
 var
   D: TExportDlg;
 begin
-  D := TExportDlg.CreateDlg('Export Animated GIF', 410, 290);
+  D := TExportDlg.CreateDlg('Export Animated GIF', 440, 390);
   try
     D.Build(Doc, Opts);
     Result := D.Execute;

@@ -61,6 +61,9 @@ type
     Dither: TGifDither;
     Optimize: Boolean;     (* shared palette + cropped delta frames *)
     LoopCount: Integer;    (* 0 = forever; -1 = use the document's setting *)
+    (* extras (AnimDefaultExportOptions sets them) *)
+    Lossy: Integer;        (* 0 = exact, 1..200 = LZW-guided colour errors *)
+    PaletteMode: TGifPaletteMode; (* with Optimize: auto / one shared / per frame *)
   end;
 
   TAnimExportStats = record
@@ -71,6 +74,10 @@ type
     PixelsFull: Int64;       (* frames * width * height *)
     PixelsWritten: Int64;    (* pixels in the (cropped) frames written *)
     Bytes: Int64;            (* encoded size, set by AnimEncodeGif / AnimEstimateGifSize *)
+    (* extras, set by AnimEncodeGif *)
+    LocalPalettes: Integer;  (* frames written with their own palette *)
+    HoldPixels: Int64;       (* written pixels coded as "unchanged" *)
+    LossyFrames: Integer;    (* frames where LZW-guided colour errors were kept *)
   end;
 
 (* ---- name tags ---- *)
@@ -132,6 +139,10 @@ procedure AnimExportGifFile(Doc: TImgDocument; const FileName: string;
 function AnimDocumentFromGif(Anim: TGifAnimation): TImgDocument;
 function AnimImportGifFile(const FileName: string): TImgDocument;
 function AnimImportGifStream(S: TStream): TImgDocument;
+(* extra: imports only the frames Opts selects; the frames' rasters are
+   moved, not copied, so peak memory is one set of frames *)
+function AnimImportGifStreamEx(S: TStream; const Opts: TGifLoadOptions): TImgDocument;
+function AnimImportGifFileEx(const FileName: string; const Opts: TGifLoadOptions): TImgDocument;
 
 implementation
 
@@ -611,6 +622,8 @@ begin
   Result.Dither := gdFloydSteinberg;
   Result.Optimize := True;
   Result.LoopCount := -1;
+  Result.Lossy := 0;
+  Result.PaletteMode := gpAuto;
 end;
 
 type
@@ -911,6 +924,9 @@ begin
     else Result.LoopCount := Opts.LoopCount;
     Result.MaxColors := MaxC;
     Result.Dither := Opts.Dither;
+    Result.Optimize := Opts.Optimize;
+    Result.Lossy := EnsureRange(Opts.Lossy, 0, 200);
+    Result.PaletteMode := Opts.PaletteMode;
     for I := 0 to N - 1 do
     begin
       Frames[I] := TRaster.Create(0, 0);
@@ -958,8 +974,18 @@ begin
           SetLength(Pal, First + 1);
           Pal[First] := clBlackPx;
         end;
-        New(Cache);
-        for I := 0 to 32767 do Cache^.Keys[I] := -1;
+        if Opts.Optimize or (Result.Lossy > 0) then
+        begin
+          (* the GIF encoder maps the true colours itself (delta-aware,
+             lossy, optional local palettes) *)
+          Result.GlobalPalette := Pal;
+          NeedMap := False;
+        end
+        else
+        begin
+          New(Cache);
+          for I := 0 to 32767 do Cache^.Keys[I] := -1;
+        end;
       end;
     end
     else
@@ -1009,6 +1035,14 @@ begin
     P0 := S.Position;
     A.SaveToStream(S);
     Stats.Bytes := S.Position - P0;
+    Stats.LocalPalettes := A.LastStats.LocalPalettes;
+    Stats.HoldPixels := A.LastStats.HoldPixels;
+    Stats.LossyFrames := A.LastStats.LossyFrames;
+    if A.Optimize then
+    begin
+      Stats.PixelsWritten := A.LastStats.PixelsWritten;
+      if A.LastStats.LocalPalettes > 0 then Stats.SharedPalette := False;
+    end;
   finally
     A.Free;
   end;
@@ -1100,16 +1134,83 @@ begin
   end;
 end;
 
-function AnimImportGifStream(S: TStream): TImgDocument;
+(* AnimDocumentFromGif, but moving the frame rasters out of Anim *)
+function DocumentFromGifTake(Anim: TGifAnimation): TImgDocument;
+var
+  I: Integer;
+  Obj: TImgObject;
+  Fr: TGifFrame;
+  T: TAnimTags;
+begin
+  if Anim.FrameCount = 0 then raise EImgFormat.Create('Animation: GIF has no frames');
+  Result := TImgDocument.Create(Max(1, Anim.Width), Max(1, Anim.Height), clTransparentPx);
+  try
+    Result.BeginUpdate;
+    try
+      for I := 0 to Anim.FrameCount - 1 do
+      begin
+        Fr := Anim.Frame(I);
+        ClearTags(T);
+        T.HasDelay := True;
+        if Fr.DelayMs <= 0 then T.DelayMs := AnimDefaultDelayMs
+        else T.DelayMs := EnsureRange(Fr.DelayMs, AnimMinDelayMs, AnimMaxDelayMs);
+        if I = 0 then
+        begin
+          Obj := Result[0];
+          T.HasLoop := True;
+          T.LoopCount := Anim.LoopCount;
+        end
+        else
+        begin
+          Obj := TImgObject.Create('', 1, 1);
+          Result.ActiveIndex := Result.Count - 1;
+          Result.AddObject(Obj);
+        end;
+        Obj.Raster.Free;
+        Obj.Raster := Anim.ExtractRaster(I);
+        Obj.Left := Fr.Left;
+        Obj.Top := Fr.Top;
+        Obj.Name := AnimBuildName('Frame ' + IntToStr(I + 1), T);
+      end;
+    finally
+      Result.EndUpdate;
+    end;
+    Result.ActiveIndex := 0;
+    Result.Modified := False;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function AnimImportGifStreamEx(S: TStream; const Opts: TGifLoadOptions): TImgDocument;
 var
   A: TGifAnimation;
 begin
   A := TGifAnimation.Create;
   try
-    A.LoadFromStream(S);
-    Result := AnimDocumentFromGif(A);
+    A.LoadFromStreamEx(S, Opts);
+    Result := DocumentFromGifTake(A);
   finally
     A.Free;
+  end;
+end;
+
+function AnimImportGifStream(S: TStream): TImgDocument;
+begin
+  Result := AnimImportGifStreamEx(S, GifDefaultLoadOptions);
+end;
+
+function AnimImportGifFileEx(const FileName: string; const Opts: TGifLoadOptions): TImgDocument;
+var
+  FS: TFileStream;
+begin
+  FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Result := AnimImportGifStreamEx(FS, Opts);
+    Result.FileName := '';
+  finally
+    FS.Free;
   end;
 end;
 
