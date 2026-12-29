@@ -60,6 +60,16 @@ type
     BitPos: Integer;
   end;
 
+var
+  (* Worker threads for Av1EncodeStill: 0 = one per CPU, 1 = no threads.
+     The tile layout depends only on the picture size, so the output is
+     the same for every thread count. FPC programs on Unix must use the
+     cthreads unit before setting this above 1, so the default there is 1. *)
+  Av1EncodeThreads: Integer = {$IF Defined(FPC) and Defined(UNIX)}1{$ELSE}0{$IFEND};
+  (* superblocks per tile the encoder aims for in big pictures (96 = about
+     0.4 MP); smaller tiles parallelise better but cost a little size *)
+  Av1EncodeTileSb: Integer = 96;
+
 function Av1EncodeStill(const Img: TAv1Image; const Opts: TAv1EncodeOptions;
   out Info: TAv1StreamInfo): TBytes;
 

@@ -15,6 +15,7 @@ program TestAv1Enc;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgGif, ImgAv1Image, ImgAv1Tables, ImgAv1Recon, ImgAv1Enc, ImgAv1Dec;
 
 var
@@ -851,6 +852,83 @@ begin
   Check(Raised, Name + ': no EImgFormat');
 end;
 
+(* Threaded tile coding must give exactly the bytes of the one-thread
+   encoder. Tiny tiles (Av1EncodeTileSb = 1) make many tiles on small
+   pictures; the results are also decoded (strict padding, lossless exact)
+   and, when dav1d is present, checked against it by EncodeCase. *)
+procedure TestThreads;
+type
+  TCase = record
+    W, H, Bd: Integer; Mono: Boolean; SX, SY, Kind, Q, Sp: Integer;
+  end;
+const
+  Cases: array[0..7] of TCase = (
+    (W: 520; H: 300; Bd: 8; Mono: False; SX: 1; SY: 1; Kind: 0; Q: 50; Sp: 6),
+    (W: 520; H: 300; Bd: 8; Mono: False; SX: 1; SY: 1; Kind: 0; Q: 100; Sp: 6),
+    (W: 400; H: 260; Bd: 10; Mono: False; SX: 0; SY: 0; Kind: 1; Q: 60; Sp: 4),
+    (W: 333; H: 199; Bd: 12; Mono: False; SX: 1; SY: 0; Kind: 0; Q: 40; Sp: 8),
+    (W: 300; H: 300; Bd: 8; Mono: True; SX: 1; SY: 1; Kind: 2; Q: 70; Sp: 6),
+    (W: 640; H: 130; Bd: 8; Mono: False; SX: 1; SY: 1; Kind: 1; Q: 100; Sp: 6),
+    (W: 700; H: 520; Bd: 8; Mono: False; SX: 1; SY: 1; Kind: 0; Q: 85; Sp: 10),
+    (W: 257; H: 513; Bd: 8; Mono: False; SX: 1; SY: 1; Kind: 1; Q: 30; Sp: 2));
+  ThreadCounts: array[0..2] of Integer = (2, 4, 7);
+var
+  I, K, SaveThreads, SaveTileSb: Integer;
+  Img, Nat: TAv1Image;
+  Opts: TAv1EncodeOptions;
+  Info: TAv1StreamInfo;
+  Ref, B: TBytes;
+  DOpts: TAv1DecodeOptions;
+  Stats: TAv1DecodeStats;
+  Sse: Double;
+  Cnt: Int64;
+  Name: string;
+begin
+  SaveThreads := Av1EncodeThreads;
+  SaveTileSb := Av1EncodeTileSb;
+  try
+    Av1EncodeTileSb := 1;
+    for I := 0 to High(Cases) do
+    begin
+      Name := Format('threads %dx%d bd%d q%d s%d', [Cases[I].W, Cases[I].H, Cases[I].Bd, Cases[I].Q, Cases[I].Sp]);
+      MakeImage(Img, Cases[I].W, Cases[I].H, Cases[I].Bd, Cases[I].Mono, Cases[I].SX, Cases[I].SY,
+        Cases[I].Kind, I * 7 + 3);
+      Opts.Quality := Cases[I].Q;
+      Opts.Speed := Cases[I].Sp;
+      Av1EncodeThreads := 1;
+      Ref := Av1EncodeStill(Img, Opts, Info);
+      for K := 0 to High(ThreadCounts) do
+      begin
+        Av1EncodeThreads := ThreadCounts[K];
+        B := Av1EncodeStill(Img, Opts, Info);
+        Check((Length(B) = Length(Ref)) and CompareMem(@B[0], @Ref[0], Length(B)),
+          Format('%s: %d threads give other bytes (%d vs %d)', [Name, ThreadCounts[K], Length(B), Length(Ref)]));
+      end;
+      FillChar(DOpts, SizeOf(DOpts), 0);
+      DOpts.StrictPadding := True;
+      try
+        Av1DecodeStillEx(Ref, 0, Length(Ref), DOpts, Nat, Stats);
+        Check(Stats.PaddingErrors = 0, Name + ': padding errors');
+        Check(Stats.Tiles > 1, Name + ': expected several tiles, got ' + IntToStr(Stats.Tiles));
+        if Cases[I].Q >= 100 then
+          Check(ImgDiff(Img, Nat, Sse, Cnt) = 0, Name + ': lossless mismatch');
+      except
+        on E: Exception do
+          Check(False, Name + ': decode raised ' + E.Message);
+      end;
+      WriteLn(Format('  %-40s %7d bytes, %d tiles', [Name, Length(Ref), Stats.Tiles]));
+    end;
+    (* dav1d on many-tile streams *)
+    Av1EncodeThreads := 4;
+    EncodeCase('mt_photo_420_8', 520, 300, 8, False, 1, 1, 0, 50, 6);
+    EncodeCase('mt_gfx_444_10', 400, 260, 10, False, 0, 0, 1, 60, 4);
+    EncodeCase('mt_ll_420_8', 520, 300, 8, False, 1, 1, 0, 100, 6);
+  finally
+    Av1EncodeThreads := SaveThreads;
+    Av1EncodeTileSb := SaveTileSb;
+  end;
+end;
+
 procedure TestBadInput;
 var
   Img: TAv1Image;
@@ -891,6 +969,11 @@ begin
 end;
 
 begin
+  (* AV1_THREADS / AV1_TILE_SB: encoder threads and tile size for the bench *)
+  if GetEnvironmentVariable('AV1_THREADS') <> '' then
+    Av1EncodeThreads := StrToIntDef(GetEnvironmentVariable('AV1_THREADS'), 1);
+  if GetEnvironmentVariable('AV1_TILE_SB') <> '' then
+    Av1EncodeTileSb := StrToIntDef(GetEnvironmentVariable('AV1_TILE_SB'), 96);
   if ParamStr(1) = '--y4m' then
   begin
     BenchY4m;
@@ -901,6 +984,7 @@ begin
   TestSymbolCoder;
   TestTransforms;
   TestEndToEnd;
+  TestThreads;
   TestBadInput;
   WriteLn(Format('TestAv1Enc: %d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then

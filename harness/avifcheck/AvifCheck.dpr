@@ -10,6 +10,7 @@ program AvifCheck;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes,
   ImgCore in '..\..\src\ImgCore.pas',
   ImgGif in '..\..\src\ImgGif.pas',
@@ -100,7 +101,42 @@ var
   Fails, Files: Integer;
   T0: TDateTime;
   Yuv: TAv1Image;
+(* AvifCheck --big file.avif: decode, encode at quality 85 speed 10 with
+   the default thread count, print hash, size and time *)
+procedure BigFile(const FN: string);
+var
+  FS: TFileStream;
+  MS: TMemoryStream;
+  R: TRaster;
+  T0: Int64;
 begin
+  FS := TFileStream.Create(FN, fmOpenRead or fmShareDenyNone);
+  try
+    R := LoadAvifRaster(FS);
+  finally
+    FS.Free;
+  end;
+  MS := TMemoryStream.Create;
+  try
+    T0 := TThread.GetTickCount64;
+    SaveAvifRaster(R, MS, 85, 10, False);
+    T0 := Int64(TThread.GetTickCount64) - T0;
+    Writeln(ExtractFileName(FN), ' ', R.Width, 'x', R.Height, ' threads=', Av1EncodeThreads,
+      ' q85 s10: ', MS.Size, ' bytes hash=', IntToHex(Fnv(2166136261, MS.Memory, MS.Size), 8), ' ', T0, ' ms');
+  finally
+    MS.Free;
+    R.Free;
+  end;
+end;
+
+begin
+  if ParamStr(1) = '--big' then
+  begin
+    if ParamStr(3) <> '' then
+      Av1EncodeThreads := StrToIntDef(ParamStr(3), 0);
+    BigFile(ParamStr(2));
+    Exit;
+  end;
   EncoderOnly;
   Dir := IncludeTrailingPathDelimiter(ParamStr(1));
   Fails := 0;

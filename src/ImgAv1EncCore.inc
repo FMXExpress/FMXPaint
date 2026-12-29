@@ -147,10 +147,14 @@ type
     SplitSkipFactor, HorzVertWindow: Double;
     VarPruneLow, VarPruneHigh: Double;
     LeafDist: Double;                  (* distortion of the last EvalLeaf *)
+    NumWorkers: Integer;               (* threads for the frame-level searches *)
 
     constructor Create;
     destructor Destroy; override;
     procedure Setup(const Img: TAv1Image; const Opts: TAv1EncodeOptions);
+    procedure InitWorker(M: TAv1Enc);
+    procedure CopyPostParams(M: TAv1Enc);
+    procedure ChooseTiles;
     function Encode: TBytes;
 
     (* headers *)
@@ -229,9 +233,89 @@ type
     procedure ClearLeftContext;
   end;
 
+  PAv1TileData = ^TBytes;
+  TAv1BoolArr = array of Boolean;
+
+  (* parallel tile coding: every worker takes the next free tile *)
+  TAv1TileJob = record
+    Next: Integer;             (* next tile to take, atomically incremented *)
+    Count: Integer;
+    Second: Boolean;           (* re-emission pass: only the worker's own tiles *)
+    Owner: array of Integer;   (* tile -> worker index of the first pass *)
+    Tiles: PAv1TileData;       (* = @Tiles[0] of the caller *)
+    ErrCount: Integer;         (* the first failing worker sets Error *)
+    Error: string;
+  end;
+  PAv1TileJob = ^TAv1TileJob;
+
+  (* runs Proc(Data) on a thread; several threads share one Data and take
+     work items from it with AtomicNext *)
+  TAv1WorkProc = procedure(Data: Pointer);
+  TAv1WorkThread = class(TThread)
+  public
+    Proc: TAv1WorkProc;
+    Data: Pointer;
+  protected
+    procedure Execute; override;
+  end;
+
+  TAv1TileThread = class(TThread)
+  public
+    Enc: TAv1Enc;
+    Job: PAv1TileJob;
+    Index: Integer;
+  protected
+    procedure Execute; override;
+  end;
+
 var
   GCostTab: array[0..32768] of Integer;
   GCostReady: Boolean = False;
+
+function AtomicNext(var V: Integer): Integer;
+begin
+  {$IFDEF FPC}
+  Result := InterLockedIncrement(V);
+  {$ELSE}
+  Result := AtomicIncrement(V);
+  {$ENDIF}
+end;
+
+procedure TAv1WorkThread.Execute;
+begin
+  Proc(Data);
+end;
+
+(* Proc(Data) on N threads at once (the caller's thread is one of them).
+   A thread that cannot be started just leaves its share to the others,
+   so Proc must take its work items from a shared counter. *)
+procedure RunWorkers(Proc: TAv1WorkProc; Data: Pointer; N: Integer);
+var
+  Th: array of TAv1WorkThread;
+  I: Integer;
+begin
+  SetLength(Th, Max(N, 1));
+  for I := 1 to N - 1 do
+  begin
+    Th[I] := nil;
+    try
+      Th[I] := TAv1WorkThread.Create(True);
+      Th[I].Proc := Proc;
+      Th[I].Data := Data;
+      Th[I].FreeOnTerminate := False;
+      Th[I].Start;
+    except
+      FreeAndNil(Th[I]);
+    end;
+  end;
+  Proc(Data);
+  for I := 1 to N - 1 do
+    if Th[I] <> nil then
+    begin
+      Th[I].WaitFor;
+      Th[I].Free;
+    end;
+end;
 
 procedure InitCostTab;
 var
@@ -2250,21 +2334,134 @@ begin
   (* global motion: intra; film grain: not present *)
 end;
 
-function TAv1Enc.Encode: TBytes;
+(* A worker shares the picture, the source, the reconstruction and every
+   per-4x4 / per-superblock decision map with the master (tiles write
+   disjoint parts of them) and has its own entropy coder, contexts, scratch
+   buffers and palette store. *)
+procedure TAv1Enc.InitWorker(M: TAv1Enc);
 var
-  B: TAv1BitWriter;
-  SbCols, SbRows, MinLog2TileCols, MinLog2Tiles, TileWidthSb, TileHeightSb, I, StartSb: Integer;
-  TR, TC, NTiles, T: Integer;
-  Tiles: array of TBytes;
-  Payload, Sz: TBytes;
+  P: Integer;
 begin
-  (* tiles: the minimum the spec allows *)
+  W := M.W; H := M.H; BitDepth := M.BitDepth; SubX := M.SubX; SubY := M.SubY;
+  NumPlanes := M.NumPlanes; Mono := M.Mono;
+  MiCols := M.MiCols; MiRows := M.MiRows; MiStride := M.MiStride; MiRowsAlloc := M.MiRowsAlloc;
+  for P := 0 to 2 do
+  begin
+    PlaneW[P] := M.PlaneW[P];
+    PlaneH[P] := M.PlaneH[P];
+    Src[P] := M.Src[P];
+    Rec[P] := M.Rec[P];
+    LfTxSizes[P] := M.LfTxSizes[P];
+    SetLength(AboveLevel[P], MiStride);
+    SetLength(AboveDc[P], MiStride);
+    SetLength(LeftLevel[P], MiRowsAlloc);
+    SetLength(LeftDc[P], MiRowsAlloc);
+    DcQ[P] := M.DcQ[P];
+    AcQ[P] := M.AcQ[P];
+  end;
+  ColorPrimaries := M.ColorPrimaries;
+  TransferCharacteristics := M.TransferCharacteristics;
+  MatrixCoefficients := M.MatrixCoefficients;
+  FullRange := M.FullRange;
+  ChromaSamplePosition := M.ChromaSamplePosition;
+  SeqProfile := M.SeqProfile;
+  SeqLevelIdx := M.SeqLevelIdx;
+  Speed := M.Speed; BaseQ := M.BaseQ; Lossless := M.Lossless; TxMode := M.TxMode;
+  ReducedTxSet := M.ReducedTxSet;
+  EnableFilterIntra := M.EnableFilterIntra;
+  EnableEdgeFilter := M.EnableEdgeFilter;
+  Lambda := M.Lambda;
+  TileColsLog2 := M.TileColsLog2; TileRowsLog2 := M.TileRowsLog2;
+  TileCols := M.TileCols; TileRows := M.TileRows;
+  MiColStarts := M.MiColStarts;
+  MiRowStarts := M.MiRowStarts;
+  MiSizes := M.MiSizes; YModes := M.YModes; UVModes := M.UVModes;
+  Skips := M.Skips; TxSizes := M.TxSizes; TxTypeMap := M.TxTypeMap;
+  CdefCols := M.CdefCols;
+  CdefIdxMap := M.CdefIdxMap;
+  SbDecStore := M.SbDecStore;
+  SbPartStore := M.SbPartStore;
+  AllowSct := M.AllowSct;
+  PalSizes[0] := M.PalSizes[0];
+  PalSizes[1] := M.PalSizes[1];
+  PalColors[0] := M.PalColors[0];
+  PalColors[1] := M.PalColors[1];
+  FramePalCount := 0;
+  Scans := M.Scans;
+  TxTypeToSym1 := M.TxTypeToSym1;
+  TxTypeToSym2 := M.TxTypeToSym2;
+  MinPartLog := M.MinPartLog; MaxPartLog := M.MaxPartLog;
+  NumLumaRd := M.NumLumaRd; NumUvRd := M.NumUvRd;
+  UseAngleDelta := M.UseAngleDelta; UseFilterIntraSearch := M.UseFilterIntraSearch;
+  UseHorzVert := M.UseHorzVert; UseTxDepth := M.UseTxDepth;
+  TxTypeLevel := M.TxTypeLevel; UseCfl := M.UseCfl;
+  SplitSkipFactor := M.SplitSkipFactor; HorzVertWindow := M.HorzVertWindow;
+  VarPruneLow := M.VarPruneLow; VarPruneHigh := M.VarPruneHigh;
+  CopyPostParams(M);
+end;
+
+(* the frame-level filter choices, which the re-emission pass codes *)
+procedure TAv1Enc.CopyPostParams(M: TAv1Enc);
+var
+  I: Integer;
+begin
+  EnableCdef := M.EnableCdef;
+  for I := 0 to 3 do
+    LfLevel[I] := M.LfLevel[I];
+  LfSharpness := M.LfSharpness;
+  CdefDamping := M.CdefDamping;
+  CdefBits := M.CdefBits;
+  for I := 0 to 7 do
+  begin
+    CdefYPri[I] := M.CdefYPri[I];
+    CdefYSec[I] := M.CdefYSec[I];
+    CdefUvPri[I] := M.CdefUvPri[I];
+    CdefUvSec[I] := M.CdefUvSec[I];
+  end;
+  CdefChoice := M.CdefChoice;
+  RePass := M.RePass;
+end;
+
+(* Uniform tiles. At least the spec minimum; big pictures get about one
+   tile per Av1EncodeTileSb superblocks so the tiles can be coded in
+   parallel. Depends only on the picture size, never on the CPU count. *)
+procedure TAv1Enc.ChooseTiles;
+var
+  SbCols, SbRows, MinLog2TileCols, MinLog2Tiles, MaxLog2TileCols, MaxLog2TileRows: Integer;
+  TileWidthSb, TileHeightSb, I, StartSb, Target: Integer;
+
+  function CountFor(Sb, L: Integer): Integer;
+  var
+    Sz: Integer;
+  begin
+    Sz := (Sb + (1 shl L) - 1) shr L;
+    CountFor := (Sb + Sz - 1) div Sz;
+  end;
+
+begin
   SbCols := (MiCols + 15) shr 4;
   SbRows := (MiRows + 15) shr 4;
   MinLog2TileCols := TileLog2(MAX_TILE_WIDTH shr 6, SbCols);
+  MaxLog2TileCols := TileLog2(1, Min(SbCols, MAX_TILE_COLS));
+  MaxLog2TileRows := TileLog2(1, Min(SbRows, MAX_TILE_ROWS));
   MinLog2Tiles := Max(MinLog2TileCols, TileLog2(MAX_TILE_AREA shr 12, SbRows * SbCols));
   TileColsLog2 := MinLog2TileCols;
   TileRowsLog2 := Max(MinLog2Tiles - TileColsLog2, 0);
+  Target := (SbCols * SbRows) div Max(1, Av1EncodeTileSb);
+  (* split the longer tile side until there are enough tiles *)
+  while CountFor(SbCols, TileColsLog2) * CountFor(SbRows, TileRowsLog2) < Target do
+  begin
+    TileWidthSb := (SbCols + (1 shl TileColsLog2) - 1) shr TileColsLog2;
+    TileHeightSb := (SbRows + (1 shl TileRowsLog2) - 1) shr TileRowsLog2;
+    if (TileWidthSb >= TileHeightSb) and (TileColsLog2 < MaxLog2TileCols) and (TileWidthSb > 1) then
+      Inc(TileColsLog2)
+    else if (TileRowsLog2 < MaxLog2TileRows) and (TileHeightSb > 1) then
+      Inc(TileRowsLog2)
+    else if (TileColsLog2 < MaxLog2TileCols) and (TileWidthSb > 1) then
+      Inc(TileColsLog2)
+    else
+      Break;
+  end;
   TileWidthSb := (SbCols + (1 shl TileColsLog2) - 1) shr TileColsLog2;
   I := 0;
   StartSb := 0;
@@ -2287,24 +2484,144 @@ begin
   end;
   MiRowStarts[I] := MiRows;
   TileRows := I;
+end;
 
+(* First pass: take free tiles until none is left. Second pass: re-emit the
+   tiles this worker coded first (its palette store holds their palettes). *)
+procedure TileWorkerLoop(E: TAv1Enc; Job: PAv1TileJob; Index: Integer);
+var
+  T: Integer;
+  P: PAv1TileData;
+begin
+  try
+    if not Job^.Second then
+      repeat
+        T := AtomicNext(Job^.Next) - 1;
+        if T >= Job^.Count then
+          Break;
+        P := Job^.Tiles;
+        Inc(P, T);
+        E.EncodeTile(T div E.TileCols, T mod E.TileCols, P^);
+        Job^.Owner[T] := Index;
+      until False
+    else
+      for T := 0 to Job^.Count - 1 do
+        if Job^.Owner[T] = Index then
+        begin
+          P := Job^.Tiles;
+          Inc(P, T);
+          E.EncodeTile(T div E.TileCols, T mod E.TileCols, P^);
+        end;
+  except
+    on X: Exception do
+    begin
+      Job^.Next := Job^.Count + 1000;   (* the others take no new tile *)
+      if AtomicNext(Job^.ErrCount) = 1 then
+        Job^.Error := X.Message;
+    end;
+  end;
+end;
+
+procedure TAv1TileThread.Execute;
+begin
+  TileWorkerLoop(Enc, Job, Index);
+end;
+
+procedure RunTilePass(var Job: TAv1TileJob; const Workers: array of TAv1Enc; N: Integer;
+  Second: Boolean);
+var
+  Th: array of TAv1TileThread;
+  Started: array of Boolean;
+  I: Integer;
+begin
+  Job.Second := Second;
+  Job.Next := 0;
+  Job.ErrCount := 0;
+  Job.Error := '';
+  SetLength(Th, N);
+  SetLength(Started, N);
+  for I := 1 to N - 1 do
+  begin
+    Th[I] := nil;
+    Started[I] := False;
+    try
+      Th[I] := TAv1TileThread.Create(True);
+      Th[I].Enc := Workers[I];
+      Th[I].Job := @Job;
+      Th[I].Index := I;
+      Th[I].FreeOnTerminate := False;
+      Th[I].Start;
+      Started[I] := True;
+    except
+      (* no thread: the master does this worker's share below *)
+    end;
+  end;
+  TileWorkerLoop(Workers[0], @Job, 0);
+  for I := 1 to N - 1 do
+    if Started[I] then
+      Th[I].WaitFor;
+  for I := 1 to N - 1 do
+  begin
+    if (not Started[I]) and Second then
+      TileWorkerLoop(Workers[I], @Job, I);
+    Th[I].Free;
+  end;
+  if Job.Error <> '' then
+    raise EImgFormat.Create(Job.Error);
+end;
+
+function TAv1Enc.Encode: TBytes;
+var
+  B: TAv1BitWriter;
+  I, NTiles, T, N: Integer;
+  Tiles: array of TBytes;
+  Payload, Sz: TBytes;
+  Job: TAv1TileJob;
+  Workers: array of TAv1Enc;
+begin
+  ChooseTiles;
   NTiles := TileCols * TileRows;
   SetLength(Tiles, NTiles);
   RePass := False;
-  for TR := 0 to TileRows - 1 do
-    for TC := 0 to TileCols - 1 do
-      EncodeTile(TR, TC, Tiles[TR * TileCols + TC]);
-  if not Lossless then
-  begin
-    PostFilterSearch;
-    if EnableCdef and (CdefBits > 0) then
+
+  N := Av1EncodeThreads;
+  if N <= 0 then
+    N := TThread.ProcessorCount;
+  if N > NTiles then N := NTiles;
+  if N > 64 then N := 64;
+  if N < 1 then N := 1;
+  NumWorkers := N;
+  SetLength(Workers, N);
+  Workers[0] := Self;
+  for I := 1 to N - 1 do
+    Workers[I] := nil;
+  try
+    for I := 1 to N - 1 do
     begin
-      (* the cdef_idx literals change: emit the tiles again from the stored decisions *)
-      RePass := True;
-      for TR := 0 to TileRows - 1 do
-        for TC := 0 to TileCols - 1 do
-          EncodeTile(TR, TC, Tiles[TR * TileCols + TC]);
+      Workers[I] := TAv1Enc.Create;
+      Workers[I].InitWorker(Self);
     end;
+    Job.Count := NTiles;
+    SetLength(Job.Owner, NTiles);
+    for T := 0 to NTiles - 1 do
+      Job.Owner[T] := 0;
+    Job.Tiles := @Tiles[0];
+    RunTilePass(Job, Workers, N, False);
+    if not Lossless then
+    begin
+      PostFilterSearch;
+      if EnableCdef and (CdefBits > 0) then
+      begin
+        (* the cdef_idx literals change: emit the tiles again from the stored decisions *)
+        RePass := True;
+        for I := 1 to N - 1 do
+          Workers[I].CopyPostParams(Self);
+        RunTilePass(Job, Workers, N, True);
+      end;
+    end;
+  finally
+    for I := 1 to N - 1 do
+      Workers[I].Free;
   end;
 
   BwInit(B);

@@ -50,25 +50,86 @@ begin
   Result := S;
 end;
 
+(* CDEF candidates are independent: workers take them one at a time *)
+type
+  TCdefJob = record
+    Enc: TAv1Enc;
+    P: TAv1PostParams;
+    Img: TAv1Image;
+    NCand, SbRows: Integer;
+    CandPri, CandSec: array[0..63] of Integer;
+    Active: TAv1BoolArr;
+    SseY, SseUV: TDoubleArr;
+    Next, ErrCount: Integer;
+    Error: string;
+  end;
+  PCdefJob = ^TCdefJob;
+
+procedure CdefCandWork(Data: Pointer);
+var
+  Job: PCdefJob;
+  K, R, C, Sb: Integer;
+  P2: TAv1PostParams;
+  Cd: TAv1Image;
+  E: TAv1Enc;
+begin
+  Job := PCdefJob(Data);
+  E := Job^.Enc;
+  try
+    repeat
+      K := AtomicNext(Job^.Next) - 1;
+      if K >= Job^.NCand then
+        Break;
+      P2 := Job^.P;
+      P2.CdefYPriStrength[0] := Job^.CandPri[K];
+      P2.CdefYSecStrength[0] := Job^.CandSec[K];
+      P2.CdefUvPriStrength[0] := Job^.CandPri[K];
+      P2.CdefUvSecStrength[0] := Job^.CandSec[K];
+      if (Job^.CandPri[K] = 0) and (Job^.CandSec[K] = 0) then
+        Cd := Job^.Img
+      else
+        Av1CdefFrame(P2, Job^.Img, Cd);
+      for R := 0 to Job^.SbRows - 1 do
+        for C := 0 to E.CdefCols - 1 do
+        begin
+          Sb := R * E.CdefCols + C;
+          if not Job^.Active[Sb] then
+            Continue;
+          Job^.SseY[Sb * Job^.NCand + K] := SbPlaneSse(E, Cd, 0, R, C);
+          if E.NumPlanes > 1 then
+            Job^.SseUV[Sb * Job^.NCand + K] := SbPlaneSse(E, Cd, 1, R, C) + SbPlaneSse(E, Cd, 2, R, C);
+        end;
+    until False;
+  except
+    on X: Exception do
+    begin
+      Job^.Next := Job^.NCand + 1000;
+      if AtomicNext(Job^.ErrCount) = 1 then
+        Job^.Error := X.Message;
+    end;
+  end;
+end;
+
 procedure TAv1Enc.PostFilterSearch;
 const
   MAXK = 64;
 var
   P: TAv1PostParams;
-  Base, Img, Cd: TAv1Image;
+  Base, Img: TAv1Image;
   R, C, Pl, I, K, NSb, Lvl, BestLvl, Est, Step, Bits, NPre, Iter, Y, U: Integer;
   SbRows, Sb, NCand: Integer;
   Sse, BestSse: array[0..2] of Double;
   LvlBest: array[0..2] of Integer;
   CandPri, CandSec: array[0..MAXK - 1] of Integer;
   SseY, SseUV: TDoubleArr;
-  Active: array of Boolean;
+  Active: TAv1BoolArr;
   PreY, PreUV, BestPreY, BestPreUV: array[0..7] of Integer;
   Cost, BestCost, Total, V, VMin, BitCost: Double;
   Tried: array[0..63] of Boolean;
   LvlSse: array[0..63, 0..2] of Double;
   Changed: Boolean;
   BestBits: Integer;
+  Job: TCdefJob;
 
   procedure EvalLevel(L: Integer);
   var
@@ -280,27 +341,25 @@ begin
   P.CdefBits := 0;
   for Sb := 0 to NSb - 1 do
     if Active[Sb] then P.CdefIdx[Sb] := 0 else P.CdefIdx[Sb] := -1;
+  Job.Enc := Self;
+  Job.P := P;
+  Job.Img := Img;
+  Job.NCand := NCand;
+  Job.SbRows := SbRows;
   for K := 0 to NCand - 1 do
   begin
-    P.CdefYPriStrength[0] := CandPri[K];
-    P.CdefYSecStrength[0] := CandSec[K];
-    P.CdefUvPriStrength[0] := CandPri[K];
-    P.CdefUvSecStrength[0] := CandSec[K];
-    if (CandPri[K] = 0) and (CandSec[K] = 0) then
-      Cd := Img
-    else
-      Av1CdefFrame(P, Img, Cd);
-    for R := 0 to SbRows - 1 do
-      for C := 0 to CdefCols - 1 do
-      begin
-        Sb := R * CdefCols + C;
-        if not Active[Sb] then
-          Continue;
-        SseY[Sb * NCand + K] := SbPlaneSse(Self, Cd, 0, R, C);
-        if NumPlanes > 1 then
-          SseUV[Sb * NCand + K] := SbPlaneSse(Self, Cd, 1, R, C) + SbPlaneSse(Self, Cd, 2, R, C);
-      end;
+    Job.CandPri[K] := CandPri[K];
+    Job.CandSec[K] := CandSec[K];
   end;
+  Job.Active := Active;
+  Job.SseY := SseY;
+  Job.SseUV := SseUV;
+  Job.Next := 0;
+  Job.ErrCount := 0;
+  Job.Error := '';
+  RunWorkers(CdefCandWork, @Job, Min(Max(NumWorkers, 1), NCand));
+  if Job.Error <> '' then
+    raise EImgFormat.Create(Job.Error);
   (* greedy preset selection for 1, 2, 4, 8 presets, then refinement *)
   BestCost := 1E300;
   BestBits := 0;
