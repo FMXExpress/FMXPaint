@@ -612,7 +612,7 @@ begin
           AddSlider('Opacity (%)', fdOpacity, 0, 100);
           AddSlider('Angle', fdAngle, -180, 180);
           AddToggle('Use global light', fdGlobal);
-          AddSlider('Distance (px)', fdDistance, 0, 30000);
+          AddSlider('Distance (px)', fdDistance, 0, 1000);
           if E.Kind = fxDropShadow then AddSlider('Spread (%)', fdSpread, 0, 100)
           else AddSlider('Choke (%)', fdSpread, 0, 100);
           AddSlider('Size (px)', fdSize, 0, 250);

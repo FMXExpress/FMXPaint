@@ -5747,7 +5747,9 @@ begin
     #13#10#13#10 + StringReplace(Trim(Reasons), #10, #13#10, [rfReplaceAll]) + #13#10#13#10 +
     'Yes: use Photoshop''s flattened preview for the appearance (the editable layers come too, ' +
     'in a hidden group).'#13#10 +
-    'No: editable layers (the effects are not shown).',
+    (* ---- fxpsd ---- layer effects are drawn now; what is listed differs *)
+    'No: editable layers (what is listed above is left out or drawn differently).',
+    (* ---- end fxpsd ---- *)
     TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0,
     procedure(const AResult: TModalResult)
     begin
