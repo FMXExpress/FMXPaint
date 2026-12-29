@@ -454,7 +454,8 @@ implementation
 uses
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
-  ImgBlend, ImgLayers, ImgPsdLayers; (* layers: groups, masks, clipping, PSD *)
+  ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
+  FPTextEdit; (* ---- livetext: editing text objects ---- *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -604,6 +605,13 @@ begin
   FHost := TMainHost.Create(Self);
   HiBitAttach(FHost); (* hibit: keeps 16-bit images in step, tool warning *)
   MixingAttach(FHost); (* layers: text gamma preference for PSD files *)
+  (* ---- livetext ---- *)
+  TextEditAttach(FHost);
+  TextEditSelectTextTool := procedure
+    begin
+      SelectTool(ltText);
+    end;
+  (* ---- end livetext ---- *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
@@ -701,6 +709,11 @@ begin
   if FBusy then Exit;
   I := TMenuItem(Sender).Tag;
   if (I < 0) or (I > High(FHandlers)) then Exit;
+  (* ---- livetext: an editing shortcut the text being edited took; any
+     other command commits the text first ---- *)
+  if TextEditSwallowMenu(TMenuItem(Sender).ShortCut) then Exit;
+  TextEditCommit;
+  (* ---- end livetext ---- *)
   (* a shortcut typed into a text field edits the text, not the image: the
      menu command arrives just after KeyDown recorded the key *)
   if (FEditKeySC <> 0) and (TMenuItem(Sender).ShortCut = FEditKeySC) and
@@ -1612,7 +1625,9 @@ begin
       ltHand: PBLabel('Drag to scroll. Space-drag or middle button works with any tool');
       ltZoom: PBLabel('Click zooms in, Alt-click or right-click zooms out, drag a box to zoom to it');
       ltEyedropper: PBLabel('Left click: primary colour, right click: secondary colour');
-      ltText: PBLabel('Click where the text object should be placed');
+      (* ---- livetext ---- *)
+      ltText: FPropX := AddTextOptions(FPropBar, FPropX);
+      (* ---- end livetext ---- *)
     end;
   finally
     FFillingProp := False;
@@ -2679,6 +2694,7 @@ procedure TMainForm.HistListChange(Sender: TObject);
 begin
   if FFillingHist or (Current = nil) or (FHistList.Selected = nil) then Exit;
   if FTools.Busy then Exit;
+  TextEditCommit; (* ---- livetext ---- *)
   FTools.Cancel;
   Current.Undo.RevertTo(FHistList.Selected.Tag);
   FNeedHist := True;
@@ -3185,7 +3201,7 @@ begin
       (* layers: what the row is *)
       if Obj.Clipped then S := S + '  clipped';
       case Obj.PsdKind of
-        PsdKindText: S := S + '  text, as drawn';
+        PsdKindText: S := S + '  ' + TextObjectInfo(Obj); (* ---- livetext ---- *)
         PsdKindSmart: S := S + '  smart object, as drawn';
         PsdKindFill: S := S + '  fill';
         PsdKindPreview: S := S + '  appearance';
@@ -4667,6 +4683,7 @@ var
   Ctx: TMacroContext;
 begin
   Result := False;
+  TextEditCommit; (* ---- livetext: the text being edited first ---- *)
   T := Current;
   if T = nil then Exit;
   Cmd := FindMacroCommand(Id);
@@ -4848,6 +4865,7 @@ begin
   I := TMenuItem(Sender).Tag;
   if (I < 0) or (I >= CommandCount) then Exit;
   C := GetCommand(I);
+  TextEditCommit; (* ---- livetext ---- *)
   if not NeedSatisfied(FHost, C.Needs) then Exit;
   try
     C.Proc(FHost);

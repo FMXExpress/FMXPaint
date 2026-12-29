@@ -159,7 +159,8 @@ implementation
 
 uses
   ImgHiBit, (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
-  ImgLayers; (* layers: the move tool moves a whole group *)
+  ImgLayers, (* layers: the move tool moves a whole group *)
+  FPTextEdit; (* livetext: editing text objects in place *)
 
 function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
 begin
@@ -301,6 +302,7 @@ end;
 
 procedure TToolController.Attach(ADoc: TImgDocument; AView: TFPView; AUndo: TUndoStack);
 begin
+  TextEditCommit; (* ---- livetext ---- *)
   Cancel;
   FDoc := ADoc;
   FView := AView;
@@ -317,6 +319,7 @@ end;
 
 procedure TToolController.Detach;
 begin
+  TextEditCommit; (* ---- livetext ---- *)
   Cancel;
   FDoc := nil;
   FView := nil;
@@ -332,6 +335,9 @@ end;
 procedure TToolController.SetTool(const Value: TFPTool);
 begin
   if FTool = Value then Exit;
+  (* ---- livetext: leaving the Text tool commits the text being edited ---- *)
+  if (FTool = ltText) or not (Value in [ltText, ltPicker]) then TextEditCommit;
+  (* ---- end livetext ---- *)
   Cancel;
   FTool := Value;
   UpdateBrushCursor;
@@ -594,6 +600,15 @@ var
   B: TBrushSettings;
 begin
   if (FDoc = nil) or (FView = nil) or FBusy then Exit;
+  (* ---- livetext: clicks for text editing (Text tool, double-click with
+     the Object Picker, the text being edited) ---- *)
+  if TextEditMouseDown(FTool = ltText, FTool = ltPicker, FDoc, FView, FUndo, Primary,
+    Button, Shift, S) then
+  begin
+    FDown := False;
+    Exit;
+  end;
+  (* ---- end livetext ---- *)
   P := DocPt(S);
   FDown := True;
   FButton := Button;
@@ -801,6 +816,7 @@ var
   SL, SW, SD: Double;
 begin
   if (FDoc = nil) or (FView = nil) then Exit;
+  if TextEditMouseMove(Shift, S) then Exit; (* ---- livetext ---- *)
   P := DocPt(S);
   if FPolyActive then
   begin
@@ -912,6 +928,7 @@ var
   C1, C2: TPixel;
 begin
   if (FDoc = nil) or (FView = nil) then Exit;
+  if TextEditMouseUp(Button, Shift, S) then Exit; (* ---- livetext ---- *)
   if not FDown then Exit;
   FDown := False;
   P := DocPt(S);
@@ -1068,6 +1085,7 @@ var
 begin
   Result := False;
   if FDoc = nil then Exit;
+  if TextEditKeyDown(Key, KeyChar, Shift) then Exit(True); (* ---- livetext ---- *)
   if Key = vkEscape then
   begin
     if FPolyActive or FHasCrop or FDown then
@@ -1551,6 +1569,7 @@ begin
   end;
 
   DrawCloneSource(ACanvas);
+  TextEditDrawOverlay(ACanvas, FView); (* ---- livetext ---- *)
   if not FDown then Exit;
   case FTool of
     ltPicker:

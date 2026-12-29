@@ -83,6 +83,17 @@ function PsdKeyToBlend(const Key: string): TBlendMode;
 function BlendToPsdKey(M: TBlendMode): string;
 function PsdKnownBlendKey(const Key: string): Boolean;
 
+(* ---- livetext ----
+   ImgPsdText installs these: after a file was read (type layers become
+   live text objects) and before one is written (their TySh blocks are
+   brought up to date) *)
+type
+  TPsdDocHook = procedure(Doc: TImgDocument);
+var
+  PsdTextAfterReadHook: TPsdDocHook = nil;
+  PsdTextBeforeWriteHook: TPsdDocHook = nil;
+(* ---- end livetext ---- *)
+
 implementation
 
 uses
@@ -1843,6 +1854,9 @@ begin
       Doc.BitDepth := 16;
       Doc.SyncHi;
     end;
+    (* ---- livetext ---- *)
+    if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
+    (* ---- end livetext ---- *)
     Doc.ActiveIndex := Doc.Count - 1;
     Doc.Modified := False;
     FreeAndNil(Merged);
@@ -2178,6 +2192,9 @@ begin
     SavePsdBaked(Doc, S, Big); (* Filter-type adjustment layers *)
     Exit;
   end;
+  (* ---- livetext ---- *)
+  if Assigned(PsdTextBeforeWriteHook) then PsdTextBeforeWriteHook(Doc);
+  (* ---- end livetext ---- *)
   Use16 := HiDocIs16(Doc) and not PsdSave8;
   if Use16 then Doc.SyncHi;
   Doc.SyncLayerMasks;
@@ -2435,7 +2452,11 @@ begin
       WKey(Body, AdjKey);
       WLen(Body, N, Big and PsdIsBigKey(AdjKey));
       if N > 0 then Body.WriteBuffer(Doc.PsdGlobalKeep[X], N);
-      while Body.Size mod 4 <> 0 do W8(Body, 0);
+      (* ---- livetext: readers round the block's length up to 4, so pad by
+         the length, not by the position (which shifts when a layer's
+         size changes, e.g. an edited text layer) ---- *)
+      for C := 1 to (4 - N mod 4) mod 4 do W8(Body, 0);
+      (* ---- end livetext ---- *)
     end;
     (* ---- smartadj: embedded files of edited or new smart objects ---- *)
     if SmartPsdGlobalBlock(Doc, AdjKey, AdjData) then
