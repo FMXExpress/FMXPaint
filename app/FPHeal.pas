@@ -21,7 +21,8 @@ uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Objects,
   FMX.ListBox, FMX.SpinBox,
-  ImgCore, ImgHeal, FPBridge, FPDialogs, FPPlugins;
+  ImgCore, ImgHeal, FPBridge, FPDialogs, FPPlugins,
+  ImgHiBit, ImgHiPaint, ImgHiHeal; (* hipaint: 16-bit fill *)
 
 var
   (* last used options, the dialog's starting point *)
@@ -42,6 +43,7 @@ type
   TFillThread = class(TThread)
   public
     R: TRaster;
+    Hi: TRaster16;   (* hipaint: 16-bit copy of the object in a 16-bit document, else nil *)
     Mask: TMask;
     OffX, OffY: Integer;
     Opt: TContentFillOptions;
@@ -91,11 +93,23 @@ type
     function Options: TContentFillOptions;
   end;
 
+(* ---- hipaint: a 16-bit copy of Obj for a 16-bit document (made to match
+   its proxy first), nil otherwise ---- *)
+function HiFillCopy(Doc: TImgDocument; Obj: TImgObject): TRaster16;
+var
+  T: TRaster16;
+begin
+  Result := nil;
+  T := HiPaintTargetRaster(Doc, Obj);
+  if T <> nil then Result := T.Clone;
+end;
+
 (* the filled copy R becomes the active object's pixels: one undo step *)
-procedure ApplyFill(Host: TFPHost; Obj: TImgObject; R: TRaster);
+procedure ApplyFill(Host: TFPHost; Obj: TImgObject; R: TRaster; Hi: TRaster16 = nil);
 begin
   Host.Undo.Push('Content-Aware Fill');
   Obj.Raster.Assign(R);
+  if (Hi <> nil) and (Obj.Hi is TRaster16) then TRaster16(Obj.Hi).Assign(Hi); (* hipaint *)
   Host.Doc.Changed;
   Host.DocChanged;
 end;
@@ -106,6 +120,7 @@ var
   D: TImgDocument;
   Obj: TImgObject;
   R: TRaster;
+  Hi: TRaster16;
 begin
   Result := False;
   D := Host.Doc;
@@ -113,11 +128,17 @@ begin
   Obj := D.Active;
   if (Obj = nil) or Obj.Locked or not Obj.Visible then Exit;
   R := Obj.Raster.Clone;
+  Hi := HiFillCopy(D, Obj); (* hipaint *)
   try
-    if not ContentAwareFill(R, D.Mask, Obj.Left, Obj.Top, Opt, Progress) then Exit;
-    ApplyFill(Host, Obj, R);
+    if Hi <> nil then
+    begin
+      if not HiContentAwareFill(R, Hi, D.Mask, Obj.Left, Obj.Top, Opt, Progress) then Exit;
+    end
+    else if not ContentAwareFill(R, D.Mask, Obj.Left, Obj.Top, Opt, Progress) then Exit;
+    ApplyFill(Host, Obj, R, Hi);
   finally
     R.Free;
+    Hi.Free;
   end;
   Result := True;
 end;
@@ -133,7 +154,10 @@ end;
 procedure TFillThread.Execute;
 begin
   try
-    OK := ContentAwareFill(R, Mask, OffX, OffY, Opt, Prog);
+    if Hi <> nil then (* hipaint *)
+      OK := HiContentAwareFill(R, Hi, Mask, OffX, OffY, Opt, Prog)
+    else
+      OK := ContentAwareFill(R, Mask, OffX, OffY, Opt, Prog);
   except
     OK := False;
   end;
@@ -334,6 +358,7 @@ begin
   FThread := TFillThread.Create(True);
   FThread.FreeOnTerminate := False;
   FThread.R := FObj.Raster.Clone;
+  FThread.Hi := HiFillCopy(FHost.Doc, FObj); (* hipaint *)
   FThread.Mask := FHost.Doc.Mask;
   FThread.OffX := FObj.Left;
   FThread.OffY := FObj.Top;
@@ -358,9 +383,10 @@ begin
   FThread.WaitFor;
   OK := FThread.OK and not FCancel;
   try
-    if OK then ApplyFill(FHost, FObj, FThread.R);
+    if OK then ApplyFill(FHost, FObj, FThread.R, FThread.Hi);
   finally
     FThread.R.Free;
+    FThread.Hi.Free; (* hipaint *)
     FreeAndNil(FThread);
     FRunning := False;
   end;

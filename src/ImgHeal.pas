@@ -85,6 +85,10 @@ var
 
 function DefaultContentFillOptions: TContentFillOptions;
 
+(* ---- hipaint (ImgHiHeal): chamfer (3-4) distance of every pixel to the
+   nearest Src <> 0 pixel ---- *)
+procedure ChamferDistance(W, H: Integer; const Src: THealByteArray; var D: THealIntArray);
+
 (* Returns the relative residual |r| / |c|. U holds the known values and
    the initial guess of the unknowns on entry, the solution on return. *)
 function SolvePoisson(W, H: Integer; const Kind: THealByteArray; var U: THealDoubleArray;

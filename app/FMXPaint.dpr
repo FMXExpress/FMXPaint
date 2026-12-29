@@ -40,6 +40,8 @@ uses
   ImgTone in '..\src\ImgTone.pas',
   ImgAdjust in '..\src\ImgAdjust.pas',
   ImgHiBit in '..\src\ImgHiBit.pas',
+  ImgHiPaint in '..\src\ImgHiPaint.pas',
+  ImgHiHeal in '..\src\ImgHiHeal.pas',
   ImgHiFx in '..\src\ImgHiFx.pas',  (* hifx: effects and resampling at 16 bits *)
   ImgBatch in '..\src\ImgBatch.pas',
   ImgMacro in '..\src\ImgMacro.pas',
