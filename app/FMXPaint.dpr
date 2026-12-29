@@ -18,6 +18,7 @@ uses
   ImgMask in '..\src\ImgMask.pas',
   ImgFilters in '..\src\ImgFilters.pas',
   ImgPaint in '..\src\ImgPaint.pas',
+  ImgHeal in '..\src\ImgHeal.pas',
   ImgUndo in '..\src\ImgUndo.pas',
   ImgGif in '..\src\ImgGif.pas',
   ImgFile in '..\src\ImgFile.pas',
@@ -84,6 +85,7 @@ uses
   FPWiaCom in 'FPWiaCom.pas',
   FPAcquire in 'FPAcquire.pas',
   FPColour in 'FPColour.pas',
+  FPHeal in 'FPHeal.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

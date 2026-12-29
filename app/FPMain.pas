@@ -450,6 +450,9 @@ const
     'M4,14 L12,6 L16,10 L8,18 Z M14,4 L18,8 M19,2 L20,2 M21,5 L22,5 M19,8 L20,8 M22,1 L23,1',
     'M3,15 L12,6 L19,13 L13,19 L7,19 Z M8,10 L15,17',
     'M3,3 L13,3 L13,13 L3,13 Z M10,10 L21,10 L21,21 L10,21 Z',
+    (* healing brush: a plaster; spot healing: a small plaster and a sparkle *)
+    'M3.5,14.5 L14.5,3.5 C16.5,1.5 20.5,1.5 21.5,3.5 C22.5,5.5 22.5,7.5 20.5,9.5 L9.5,20.5 C7.5,22.5 3.5,22.5 2.5,20.5 C1.5,18.5 1.5,16.5 3.5,14.5 Z M8.5,9.5 L14.5,15.5 M9.5,8.5 L15.5,14.5 M11,12 L13,12',
+    'M3,15 L10,8 C11.5,6.5 14.5,6.5 15.5,8 C16.5,9.5 16.5,11 15,12.5 L8,19.5 C6.5,21 3.5,21 2.5,19.5 C1.5,18 1.5,16.5 3,15 Z M6.5,11.5 L11.5,16.5 M19,1 L19,7 M16,4 L22,4 M20,14 L20,18 M18,16 L22,16',
     'M12,22 L12,12 M9,12 L9,3 L15,3 L15,12 Z M5,22 C8,17 16,17 19,22',
     'M12,3 C16,9 19,12 19,15 C19,19 16,21 12,21 C8,21 5,19 5,15 C5,12 8,9 12,3 Z',
     'M12,2 L20,22 L4,22 Z M12,9 L12,18',
@@ -1428,7 +1431,7 @@ begin
     L.TextSettings.Font.Style := [TFontStyle.fsBold];
     B := FTools.Brushes[T];
     case T of
-      ltPaint, ltAirbrush, ltEraser, ltClone, ltSmudge, ltBlur, ltSharpen,
+      ltPaint, ltAirbrush, ltEraser, ltClone, ltHeal, ltSpotHeal, ltSmudge, ltBlur, ltSharpen,
       ltLighten, ltDarken, ltTint, ltColorReplace:
         begin
           FSizeTrack := PBTrack('Size', 1, 300, B.Size, PT_SIZE);
@@ -1444,7 +1447,8 @@ begin
           end;
           PBCombo('Shape', Shapes, Ord(B.Shape), PT_SHAPE, 100);
           PBTrack('Spacing', 1, 100, Round(B.Spacing * 100), PT_SPACING, 60);
-          if T = ltClone then PBLabel('Alt-click sets the source');
+          if T in [ltClone, ltHeal] then PBLabel('Alt-click or Ctrl-click sets the source');
+          if T = ltSpotHeal then PBLabel('Paint over a blemish; it is healed on release');
         end;
       ltMaskPaint:
         begin
@@ -2682,6 +2686,7 @@ begin
         vkK: NewTool := Ord(ltFill);
         vkA: NewTool := Ord(ltAirbrush);
         vkS: NewTool := Ord(ltClone);
+        vkJ: if FTools.Tool = ltSpotHeal then NewTool := Ord(ltHeal) else NewTool := Ord(ltSpotHeal);
         vkN: NewTool := Ord(ltLine);
         vkR: NewTool := Ord(ltRectShape);
         vkO: NewTool := Ord(ltEllipseShape);
