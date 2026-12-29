@@ -24,8 +24,19 @@ unit ImgSvg;
   - CSS colours (#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(),
     hsla(), the named colours, transparent, currentColor);
   - clip-path (shapes, use and text in clipPath, clipPathUnits) and
-    luminance masks.
-  Not supported: filters, patterns, markers, textPath, CSS animations.
+    luminance masks;
+  - patterns (patternUnits, patternContentUnits, patternTransform, viewBox,
+    href inheritance) as fill and stroke paint;
+  - markers (marker-start / -mid / -end and the marker shorthand, orient
+    auto / auto-start-reverse / angle, markerUnits, refX / refY, viewBox,
+    overflow clipping) on path, line, polyline and polygon;
+  - textPath (href or path, startOffset, side, text-anchor along the path),
+    glyphs drawn one by one along the tangent;
+  - filters (filterUnits, primitiveUnits, regions and subregions, in / in2 /
+    result, SourceGraphic / SourceAlpha, linearRGB and sRGB) with every
+    SVG 1.1 primitive plus feDropShadow; pixel work in ImgSvgFilter.
+  Patterns, markers, textPath and the filter driver are in ImgSvgPlus.inc.
+  Not supported: CSS animations, BackgroundImage (transparent).
 
   Output is straight-alpha BGRA (ImgCore.TPixel); drawing happens in 8-bit
   premultiplied RGBA with 16x vertical / exact horizontal anti-aliasing.
@@ -86,7 +97,7 @@ function Base64Decode(const S: string): TBytes;
 implementation
 
 uses
-  ImgFile;
+  ImgFile, ImgSvgFilter;
 
 const
   MaxSvgPixels = 16000;
@@ -1051,13 +1062,16 @@ begin
 end;
 
 const
-  PresentationAttrs: array[0..33] of string = ('fill', 'fill-opacity', 'fill-rule', 'stroke',
+  PresentationAttrs: array[0..41] of string = ('fill', 'fill-opacity', 'fill-rule', 'stroke',
     'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
     'stroke-dashoffset', 'stroke-opacity', 'opacity', 'color', 'display', 'visibility',
     'clip-path', 'clip-rule', 'mask', 'stop-color', 'stop-opacity', 'font-family', 'font-size',
     'font-weight', 'font-style', 'text-anchor', 'mix-blend-mode', 'overflow', 'font',
     'dominant-baseline', 'alignment-baseline', 'letter-spacing', 'transform', 'paint-order',
-    'vector-effect');
+    'vector-effect',
+    (* ---- svgplus ---- *)
+    'marker-start', 'marker-mid', 'marker-end', 'filter', 'flood-color', 'flood-opacity',
+    'lighting-color', 'color-interpolation-filters');
 
 procedure ResolveProps(Root: TSvgNode; Rules: TObjectList);
   procedure Walk(N: TSvgNode);
@@ -1335,7 +1349,18 @@ begin
 end;
 
 type
-  TPaintKind = (ptNone, ptSolid, ptLinear, ptRadial);
+  TPaintKind = (ptNone, ptSolid, ptLinear, ptRadial, ptPattern);
+
+  (* ---- svgplus ---- *)
+  (* one rendered pattern tile; the paint repeats it *)
+  TPatternTile = class
+  public
+    W, H: Integer;
+    Px: TPremulArray;
+    Inv: TAffine;                  (* device -> tile pixels *)
+    Op: Integer;                   (* opacity 0..255 *)
+  end;
+  (* ---- end svgplus ---- *)
 
   TPaint = record
     Kind: TPaintKind;
@@ -1345,7 +1370,46 @@ type
     X1, Y1, X2, Y2: Double;        (* linear *)
     CX, CY, R, FX, FY: Double;     (* radial *)
     Spread: Integer;               (* 0 pad, 1 reflect, 2 repeat *)
+    Tile: TPatternTile;            (* pattern (owned; see FreePaint) *)
   end;
+
+procedure FreePaint(var P: TPaint);
+begin
+  if P.Kind = ptPattern then FreeAndNil(P.Tile);
+  P.Tile := nil;
+end;
+
+(* bilinear, wrapping sample of a pattern tile at device pixel X, Y *)
+function PatternAt(T: TPatternTile; X, Y: Integer): TPremul;
+var
+  U, V, FX, FY, W00, W10, W01, W11: Double;
+  X0, Y0, X1, Y1: Integer;
+  P00, P10, P01, P11: TPremul;
+begin
+  AffApply(T.Inv, X + 0.5, Y + 0.5, U, V);
+  U := U - 0.5;
+  V := V - 0.5;
+  X0 := Floor(U);
+  Y0 := Floor(V);
+  FX := U - X0;
+  FY := V - Y0;
+  X0 := X0 mod T.W; if X0 < 0 then Inc(X0, T.W);
+  Y0 := Y0 mod T.H; if Y0 < 0 then Inc(Y0, T.H);
+  X1 := X0 + 1; if X1 >= T.W then X1 := 0;
+  Y1 := Y0 + 1; if Y1 >= T.H then Y1 := 0;
+  P00 := T.Px[Y0 * T.W + X0];
+  P10 := T.Px[Y0 * T.W + X1];
+  P01 := T.Px[Y1 * T.W + X0];
+  P11 := T.Px[Y1 * T.W + X1];
+  W00 := (1 - FX) * (1 - FY) * T.Op / 255;
+  W10 := FX * (1 - FY) * T.Op / 255;
+  W01 := (1 - FX) * FY * T.Op / 255;
+  W11 := FX * FY * T.Op / 255;
+  Result.R := Min(255, Round(P00.R * W00 + P10.R * W10 + P01.R * W01 + P11.R * W11));
+  Result.G := Min(255, Round(P00.G * W00 + P10.G * W10 + P01.G * W01 + P11.G * W11));
+  Result.B := Min(255, Round(P00.B * W00 + P10.B * W10 + P01.B * W01 + P11.B * W11));
+  Result.A := Min(255, Round(P00.A * W00 + P10.A * W10 + P01.A * W01 + P11.A * W11));
+end;
 
 function PremulOf(const C: TSvgColor; Opacity: Double): TPremul;
 var
@@ -1423,6 +1487,8 @@ var
 begin
   if P.Kind = ptSolid then
     Result := P.Color
+  else if P.Kind = ptPattern then
+    Result := PatternAt(P.Tile, X, Y)
   else
   begin
     T := GradientT(P, X + 0.5, Y + 0.5);
@@ -1539,6 +1605,10 @@ type
     FontSize: Double;
     Bold, Italic: Boolean;
     Anchor: Integer;          (* 0 start, 1 middle, 2 end *)
+    (* ---- svgplus ---- *)
+    MarkerStart, MarkerMid, MarkerEnd: string;   (* references, '' = none *)
+    LinearFilters: Boolean;   (* color-interpolation-filters *)
+    (* ---- end svgplus ---- *)
   end;
 
   TSvgRenderer = class
@@ -1575,6 +1645,20 @@ type
     function ClipPlane(const Ref: string; const CTM: TAffine; N: TSvgNode; const St: TSvgStyle): TByteArr;
     function MaskPlane(const Ref: string; const CTM: TAffine; N: TSvgNode; const St: TSvgStyle): TByteArr;
     procedure SetupRoot(out CTM: TAffine);
+    (* ---- svgplus (ImgSvgPlus.inc) ---- *)
+    function InheritedStyle(N: TSvgNode): TSvgStyle;
+    function LoadHrefImage(const Href: string): TRaster;
+    function BuildPattern(G: TSvgNode; Opacity: Double; const CTM: TAffine; HaveBox: Boolean;
+      BX0, BY0, BX1, BY1: Double; out P: TPaint): Boolean;
+    procedure DrawOneMarker(MN: TSvgNode; C: TCanvas8; const CTM: TAffine; X, Y, Angle, SW: Double;
+      IsStart: Boolean; const Clip: TByteArr; var Plane: TByteArr);
+    procedure DrawMarkers(N: TSvgNode; C: TCanvas8; const CTM: TAffine; const St: TSvgStyle;
+      const Clip: TByteArr; Path: TCurvePath);
+    procedure DrawTextPath(TP: TSvgNode; C: TCanvas8; const CTM: TAffine; const TextSt: TSvgStyle;
+      const Clip: TByteArr; AsMask: Boolean; var Plane: TByteArr);
+    function ApplyFilter(const Ref: string; Layer: TCanvas8; const M: TAffine; N: TSvgNode;
+      const St: TSvgStyle): Boolean;
+    (* ---- end svgplus ---- *)
   public
     constructor Create(ARoot: TSvgNode; W, H: Integer; const BaseDir: string);
     destructor Destroy; override;
@@ -1607,6 +1691,10 @@ begin
   Result.Visible := True;
   Result.FontFamily := 'sans-serif';
   Result.FontSize := 16;
+  Result.MarkerStart := '';
+  Result.MarkerMid := '';
+  Result.MarkerEnd := '';
+  Result.LinearFilters := True;
 end;
 
 function ParsePaint(const V: string; var P: TSvgPaintSpec): Boolean;
@@ -1746,6 +1834,22 @@ begin
   else Result := V;
 end;
 
+(* ---- svgplus ---- *)
+(* url(#id) of a marker property; '' for none *)
+function MarkerUrl(const V: string): string;
+var
+  P, Q: Integer;
+begin
+  Result := '';
+  P := Pos('url(', LowerCase(V));
+  if P = 0 then Exit;
+  Q := Pos(')', V);
+  if Q = 0 then Q := Length(V) + 1;
+  Result := Trim(Copy(V, P + 4, Q - P - 4));
+  Result := StringReplace(StringReplace(Result, '"', '', [rfReplaceAll]), '''', '', [rfReplaceAll]);
+end;
+(* ---- end svgplus ---- *)
+
 procedure TSvgRenderer.ApplyStyle(N: TSvgNode; var St: TSvgStyle);
 var
   I: Integer;
@@ -1817,7 +1921,19 @@ begin
     else if K = 'text-anchor' then
     begin
       if LV = 'middle' then St.Anchor := 1 else if LV = 'end' then St.Anchor := 2 else St.Anchor := 0;
-    end;
+    end
+    (* ---- svgplus ---- *)
+    else if K = 'marker-start' then St.MarkerStart := MarkerUrl(V)
+    else if K = 'marker-mid' then St.MarkerMid := MarkerUrl(V)
+    else if K = 'marker-end' then St.MarkerEnd := MarkerUrl(V)
+    else if K = 'marker' then
+    begin
+      St.MarkerStart := MarkerUrl(V);
+      St.MarkerMid := St.MarkerStart;
+      St.MarkerEnd := St.MarkerStart;
+    end
+    else if K = 'color-interpolation-filters' then St.LinearFilters := LV <> 'srgb';
+    (* ---- end svgplus ---- *)
   end;
 end;
 
@@ -2173,6 +2289,26 @@ begin
   Result := not Path.IsEmpty;
 end;
 
+(* ---- svgplus ---- *)
+function AffBoundsBox(const M: TAffine; X0, Y0, X1, Y1: Double; out MinX, MinY, MaxX, MaxY: Double): Boolean;
+var
+  Pt: array[0..3] of TDPoint;
+  K: Integer;
+begin
+  AffApply(M, X0, Y0, Pt[0].X, Pt[0].Y);
+  AffApply(M, X1, Y0, Pt[1].X, Pt[1].Y);
+  AffApply(M, X0, Y1, Pt[2].X, Pt[2].Y);
+  AffApply(M, X1, Y1, Pt[3].X, Pt[3].Y);
+  MinX := Pt[0].X; MaxX := MinX; MinY := Pt[0].Y; MaxY := MinY;
+  for K := 1 to 3 do
+  begin
+    MinX := Min(MinX, Pt[K].X); MaxX := Max(MaxX, Pt[K].X);
+    MinY := Min(MinY, Pt[K].Y); MaxY := Max(MaxY, Pt[K].Y);
+  end;
+  Result := (MaxX >= MinX) and (MaxY >= MinY);
+end;
+(* ---- end svgplus ---- *)
+
 function TSvgRenderer.ElementBBox(N: TSvgNode; const St: TSvgStyle; out X0, Y0, X1, Y1: Double): Boolean;
 var
   Path: TCurvePath;
@@ -2217,6 +2353,24 @@ begin
     Result := Have;
     Exit;
   end;
+  (* ---- svgplus ---- *)
+  if N.Name = 'use' then
+  begin
+    Sub := Lookup(HrefOf(N));
+    if (Sub = nil) or (FUseStack.IndexOf(Sub) >= 0) or (Sub.Name = 'symbol') or (Sub.Name = 'svg') then Exit;
+    FUseStack.Add(Sub);
+    try
+      SubSt := St;
+      if not ElementBBox(Sub, SubSt, CX0, CY0, CX1, CY1) then Exit;
+    finally
+      FUseStack.Delete(FUseStack.IndexOf(Sub));
+    end;
+    M := AffMul(ParseTransform(Sub.Attr('transform')),
+      Affine(1, 0, 0, 1, Len(N.Attr('x'), 0, St.FontSize, 0), Len(N.Attr('y'), 1, St.FontSize, 0)));
+    Result := AffBoundsBox(M, CX0, CY0, CX1, CY1, X0, Y0, X1, Y1);
+    Exit;
+  end;
+  (* ---- end svgplus ---- *)
   if N.Name = 'image' then
   begin
     X0 := Len(N.Attr('x'), 0, St.FontSize, 0);
@@ -2450,7 +2604,19 @@ begin
       Result := BuildGradient(Ref, Opacity, CTM, HaveBox, BX0, BY0, BX1, BY1, P);
       Exit;
     end;
-    (* missing reference or unsupported server (pattern): fallback colour *)
+    (* ---- svgplus ---- *)
+    if (Ref <> nil) and (Ref.Name = 'pattern') then
+    begin
+      Result := BuildPattern(Ref, Opacity, CTM, HaveBox, BX0, BY0, BX1, BY1, P);
+      if Result or (P.Kind = ptPattern) then
+      begin
+        if not Result then FreePaint(P);
+        Exit;
+      end;
+      (* a pattern that cannot draw (no size, no content): the fallback colour *)
+    end;
+    (* ---- end svgplus ---- *)
+    (* missing reference: fallback colour *)
     if Spec.HasFallback and not Spec.FallbackNone then
     begin
       P.Kind := ptSolid;
@@ -2511,6 +2677,7 @@ begin
         FillMask(C, Mask, P, Clip);
       finally
         Poly.Free;
+        FreePaint(P);   (* svgplus *)
       end;
     end;
     (* stroke, built in user space so non-uniform transforms are right *)
@@ -2562,8 +2729,12 @@ begin
         end;
       finally
         UserPoly.Free;
+        FreePaint(P);   (* svgplus *)
       end;
     end;
+    (* ---- svgplus ---- *)
+    DrawMarkers(N, C, CTM, St, Clip, Path);
+    (* ---- end svgplus ---- *)
   finally
     Path.Free;
   end;
@@ -2748,6 +2919,10 @@ begin
   end;
 end;
 
+(* ---- svgplus ---- *)
+{$I ImgSvgPlus.inc}
+(* ---- end svgplus ---- *)
+
 procedure TSvgRenderer.DrawText(N: TSvgNode; C: TCanvas8; const CTM: TAffine; const St: TSvgStyle;
   const Clip: TByteArr; AsMask: Boolean; var Plane: TByteArr);
 var
@@ -2765,6 +2940,15 @@ var
 begin
   if not Assigned(SvgTextRenderer) then Exit;
   Txt := N.AllText;
+  (* ---- svgplus ---- *)
+  if HasTextPath(N) then
+  begin
+    for I := 0 to N.Count - 1 do
+      if N.Child(I).Name = 'textPath' then
+        DrawTextPath(N.Child(I), C, CTM, St, Clip, AsMask, Plane);
+    Txt := TextOutsidePaths(N);
+  end;
+  (* ---- end svgplus ---- *)
   Txt := StringReplace(Txt, #13, ' ', [rfReplaceAll]);
   Txt := StringReplace(Txt, #10, ' ', [rfReplaceAll]);
   Txt := StringReplace(Txt, #9, ' ', [rfReplaceAll]);
@@ -2842,6 +3026,7 @@ begin
     end;
     if MakePaint(St.Fill, St, St.FillOpacity, CTM, True, X, Y - St.FontSize, X + Adv, Y, P) then
       FillMask(C, Mask, P, Clip);
+    FreePaint(P);   (* svgplus *)
   finally
     Ras.Free;
   end;
@@ -3028,7 +3213,7 @@ var
   Opacity: Double;
   Layer: TCanvas8;
   ClipP, MaskP, Dummy, RectClip: TByteArr;
-  Nm, ClipRef, MaskRef: string;
+  Nm, ClipRef, MaskRef, FilterRef: string;
   NeedLayer, IsShape: Boolean;
   Target: TSvgNode;
   X, Y, W, H, SavedW, SavedH: Double;
@@ -3062,11 +3247,13 @@ begin
   if Opacity <= 0 then Exit;
   ClipRef := UrlRef(N.Props.Values['clip-path']);
   MaskRef := UrlRef(N.Props.Values['mask']);
+  FilterRef := UrlRef(N.Props.Values['filter']);   (* svgplus *)
   IsShape := (Nm = 'path') or (Nm = 'rect') or (Nm = 'circle') or (Nm = 'ellipse') or (Nm = 'line') or
     (Nm = 'polyline') or (Nm = 'polygon');
   (* a shape with only a fill or only a stroke can take the opacity directly *)
-  NeedLayer := (ClipRef <> '') or (MaskRef <> '') or
-    ((Opacity < 1) and not (IsShape and (St.Fill.None or St.Stroke.None)) and (Nm <> 'image'));
+  NeedLayer := (ClipRef <> '') or (MaskRef <> '') or (FilterRef <> '') or
+    ((Opacity < 1) and not (IsShape and (St.Fill.None or St.Stroke.None) and
+    (St.MarkerStart + St.MarkerMid + St.MarkerEnd = '')) and (Nm <> 'image'));
   Inc(FDepth);
   try
     if NeedLayer then
@@ -3101,14 +3288,19 @@ begin
           N.Props.Values['opacity'] := '';
           N.Props.Values['clip-path'] := '';
           N.Props.Values['mask'] := '';
+          N.Props.Values['filter'] := '';   (* svgplus *)
           try
             RenderNode(Target, Layer, CTM, Parent, nil);
           finally
             N.Props.Values['opacity'] := FloatToStr(Opacity);
             if ClipRef <> '' then N.Props.Values['clip-path'] := 'url(' + ClipRef + ')';
             if MaskRef <> '' then N.Props.Values['mask'] := 'url(' + MaskRef + ')';
+            if FilterRef <> '' then N.Props.Values['filter'] := 'url(' + FilterRef + ')';   (* svgplus *)
           end;
         end;
+        (* ---- svgplus ---- *)
+        if (FilterRef <> '') and not ApplyFilter(FilterRef, Layer, M, N, St) then Exit;
+        (* ---- end svgplus ---- *)
         (* combine with the clip of the caller *)
         if Clip <> nil then
         begin
@@ -3377,7 +3569,7 @@ begin
     (* the root element: its children (its own transform is ignored in SVG 1.1) *)
     FRoot.Props.Values['transform'] := '';
     if (FRoot.Props.Values['opacity'] <> '') or (FRoot.Props.Values['clip-path'] <> '') or
-      (FRoot.Props.Values['mask'] <> '') then
+      (FRoot.Props.Values['mask'] <> '') or (FRoot.Props.Values['filter'] <> '') then
     begin
       FRoot.Name := 'g';
       try

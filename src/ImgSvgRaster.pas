@@ -73,6 +73,11 @@ type
     NOps, NCoords: Integer;
     CurX, CurY, StartX, StartY: Double;
     HasCurrent: Boolean;
+    (* ---- svgplus ---- *)
+    (* ArcPiece[i]: op i is a later cubic of one elliptical arc command, so
+       its start is not a path vertex (markers); shorter than NOps = False *)
+    ArcPiece: TBoolArray;
+    (* ---- end svgplus ---- *)
     procedure Clear;
     procedure MoveTo(X, Y: Double);
     procedure LineTo(X, Y: Double);
@@ -293,6 +298,7 @@ begin
   NOps := 0;
   NCoords := 0;
   HasCurrent := False;
+  ArcPiece := nil;
 end;
 
 procedure AddOp(P: TCurvePath; Op: Byte);
@@ -435,6 +441,13 @@ begin
     else
       Pt(CA1, SA1, EX, EY);
     CubicTo(P1X, P1Y, P2X, P2Y, EX, EY);
+    (* ---- svgplus ---- *)
+    if I > 0 then
+    begin
+      if Length(ArcPiece) < NOps then SetLength(ArcPiece, Length(Ops));
+      ArcPiece[NOps - 1] := True;
+    end;
+    (* ---- end svgplus ---- *)
   end;
   T := 0;
   if T <> 0 then ;

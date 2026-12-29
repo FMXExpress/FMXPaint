@@ -130,6 +130,9 @@
         <DCCReference Include="..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\src\ImgPdf.pas"/>
         <DCCReference Include="..\src\ImgSvgRaster.pas"/>
+        <!-- svgplus -->
+        <DCCReference Include="..\src\ImgSvgFilter.pas"/>
+        <!-- end svgplus -->
         <DCCReference Include="..\src\ImgSvg.pas"/>
         <DCCReference Include="..\src\ImgJson.pas"/>
         <DCCReference Include="..\src\ImgAi.pas"/>
