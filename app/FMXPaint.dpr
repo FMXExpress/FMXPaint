@@ -27,6 +27,9 @@ uses
   ImgZlib in '..\src\ImgZlib.pas',
   ImgPng in '..\src\ImgPng.pas',
   ImgPsd in '..\src\ImgPsd.pas',
+  ImgBlend in '..\src\ImgBlend.pas',  (* layers: blend modes *)
+  ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
+  ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',

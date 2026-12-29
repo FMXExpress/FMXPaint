@@ -715,10 +715,34 @@ begin
   end;
 end;
 
+procedure TestBake;
+var
+  D: TImgDocument;
+  A, B: TRaster;
+begin
+  D := MakeGroupDoc(bmNormal, 200);
+  try
+    AddLayerMask(D, 4, miHideAll);
+    D[4].LayerMask.Raster.Clear(MakePixel(255, 255, 255));
+    D[4].LayerMask.Raster[1, 1] := MakePixel(0, 0, 0);
+    SetClipped(D, 4, True);
+    A := Comp(D);
+    BakeLayerStructure(D);
+    B := Comp(D);
+    Check(not D.HasLayerStructure and (GroupCount(D) = 0), 'bake: no structure left');
+    Check(MaxDiff(A, B) <= 2, Format('bake: looks the same (%d)', [MaxDiff(A, B)]));
+    A.Free;
+    B.Free;
+  finally
+    D.Free;
+  end;
+end;
+
 begin
   Passed := 0;
   Failed := 0;
   TestMacroCommands;
+  TestBake;
   TestComposite;
   TestClipAndMask;
   TestAdjustInGroup;

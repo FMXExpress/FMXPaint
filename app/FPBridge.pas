@@ -72,6 +72,16 @@ function FlattenOver(Src: TRaster; const Bg: TPixel): TRaster;
 
 function RenderTextToRaster(const P: TTextParams): TRaster;
 
+(* ---- layers: Objects-palette thumbnails for groups and layer masks ---- *)
+(* a folder picture for a group row *)
+function MakeGroupThumb(DocW, DocH, MaxSide: Integer; Active, Visible: Boolean): TRaster;
+(* the layer mask's values (white shows, black hides) over the document *)
+function MakeLayerMaskThumb(M: TLayerMask; DocW, DocH, MaxSide: Integer; Target: Boolean): TRaster;
+(* a corner badge: 'T' for text, a nested square for smart objects
+   (layers that show Photoshop's last rendering) *)
+procedure DrawPsdKindBadge(Thumb: TRaster; Kind: Byte);
+(* ---- end layers ---- *)
+
 implementation
 
 uses
@@ -720,5 +730,116 @@ begin
       for X0 := 0 to Result.Width - 1 do
         Result.PixelPtr(X0, Y0)^.A := (Result.PixelPtr(X0, Y0)^.A * P.Color.A) div 255;
 end;
+
+(* ---- layers: Objects-palette thumbnails for groups and layer masks ---- *)
+
+procedure ActiveFrame(R: TRaster);
+var
+  X, Y: Integer;
+begin
+  FrameThumb(R, ThumbActiveBorder, 1);
+  if (R.Width <= 6) or (R.Height <= 6) then Exit;
+  for X := 1 to R.Width - 2 do
+  begin
+    R.PixelPtr(X, 1)^ := LerpPixel(R.PixelPtr(X, 1)^, ThumbActiveBorder, 150);
+    R.PixelPtr(X, R.Height - 2)^ := LerpPixel(R.PixelPtr(X, R.Height - 2)^, ThumbActiveBorder, 150);
+  end;
+  for Y := 2 to R.Height - 3 do
+  begin
+    R.PixelPtr(1, Y)^ := LerpPixel(R.PixelPtr(1, Y)^, ThumbActiveBorder, 150);
+    R.PixelPtr(R.Width - 2, Y)^ := LerpPixel(R.PixelPtr(R.Width - 2, Y)^, ThumbActiveBorder, 150);
+  end;
+end;
+
+function MakeGroupThumb(DocW, DocH, MaxSide: Integer; Active, Visible: Boolean): TRaster;
+var
+  IW, IH, X, Y, L, T, W, H, TabW: Integer;
+  Scale: Single;
+  P: TPixel;
+  Body, Tab, Edge: TPixel;
+begin
+  ThumbBox(DocW, DocH, MaxSide, IW, IH, Scale);
+  Result := TRaster.Create(IW + 2, IH + 2);
+  Result.Clear(MakePixel(246, 246, 246));
+  W := Max(6, IW * 3 div 4);
+  H := Max(5, IH * 3 div 5);
+  L := 1 + (IW - W) div 2;
+  T := 1 + (IH - H) div 2 + 1;
+  TabW := Max(3, W * 2 div 5);
+  Body := MakePixel(232, 190, 92);
+  Tab := MakePixel(214, 168, 70);
+  Edge := MakePixel(150, 110, 40);
+  for Y := T - 2 to T + H - 1 do
+    for X := L to L + W - 1 do
+    begin
+      if not Result.InBounds(X, Y) then Continue;
+      if Y < T then
+      begin
+        if X >= L + TabW then Continue;
+        P := Tab;
+      end
+      else P := Body;
+      if (X = L) or (X = L + W - 1) or (Y = T + H - 1) or (Y = T - 2) or
+        ((Y = T) and (X >= L + TabW)) then P := Edge;
+      if not Visible then P := LerpPixel(P, ThumbDimTo, 160);
+      Result.PixelPtr(X, Y)^ := P;
+    end;
+  if Active then ActiveFrame(Result) else FrameThumb(Result, ThumbBorder, 1);
+end;
+
+function MakeLayerMaskThumb(M: TLayerMask; DocW, DocH, MaxSide: Integer; Target: Boolean): TRaster;
+var
+  IW, IH, X, Y: Integer;
+  Scale: Single;
+  V: Byte;
+begin
+  ThumbBox(DocW, DocH, MaxSide, IW, IH, Scale);
+  Result := TRaster.Create(IW + 2, IH + 2);
+  if Scale <= 0 then Scale := 1;
+  for Y := 0 to IH - 1 do
+    for X := 0 to IW - 1 do
+    begin
+      V := M.ValueAt(Trunc((X + 0.5) / Scale), Trunc((Y + 0.5) / Scale));
+      if not M.Enabled then V := 128 + V div 4; (* a disabled mask reads as faded *)
+      Result.PixelPtr(X + 1, Y + 1)^ := MakePixel(V, V, V);
+    end;
+  if not M.Enabled then
+    for X := 0 to Min(IW, IH) - 1 do
+    begin
+      (* a red cross marks a disabled mask *)
+      Result.PixelPtr(1 + X * IW div Max(1, Min(IW, IH)), 1 + X * IH div Max(1, Min(IW, IH)))^ := MakePixel(220, 30, 30);
+      Result.PixelPtr(IW - X * IW div Max(1, Min(IW, IH)), 1 + X * IH div Max(1, Min(IW, IH)))^ := MakePixel(220, 30, 30);
+    end;
+  if Target then ActiveFrame(Result) else FrameThumb(Result, ThumbBorder, 1);
+end;
+
+procedure DrawPsdKindBadge(Thumb: TRaster; Kind: Byte);
+const
+  (* 5 x 5 glyphs, one row per byte, bit 4 = left *)
+  GlyphT: array[0..4] of Byte = ($1F, $04, $04, $04, $04);
+  GlyphS: array[0..4] of Byte = ($1F, $11, $15, $11, $1F);
+var
+  X, Y, S, L, T, Px, Py: Integer;
+  Bits: Byte;
+begin
+  if (Kind <> 1) and (Kind <> 2) then Exit;
+  S := Max(1, Min(Thumb.Width, Thumb.Height) div 12);
+  L := Thumb.Width - 5 * S - 4;
+  T := Thumb.Height - 5 * S - 4;
+  for Y := T - 1 to T + 5 * S do
+    for X := L - 1 to L + 5 * S do
+      if Thumb.InBounds(X, Y) then Thumb.PixelPtr(X, Y)^ := MakePixel(250, 250, 250);
+  for Y := 0 to 4 do
+  begin
+    if Kind = 1 then Bits := GlyphT[Y] else Bits := GlyphS[Y];
+    for X := 0 to 4 do
+      if (Bits and ($10 shr X)) <> 0 then
+        for Py := 0 to S - 1 do
+          for Px := 0 to S - 1 do
+            if Thumb.InBounds(L + X * S + Px, T + Y * S + Py) then
+              Thumb.PixelPtr(L + X * S + Px, T + Y * S + Py)^ := MakePixel(30, 30, 30);
+  end;
+end;
+(* ---- end layers ---- *)
 
 end.

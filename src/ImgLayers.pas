@@ -103,6 +103,10 @@ procedure OffsetUnit(Doc: TImgDocument; Top, DX, DY: Integer);
 function DuplicateUnit(Doc: TImgDocument; Top: Integer): Integer;
 (* renders a group to one pixel object (Merge Group) *)
 function MergeGroup(Doc: TImgDocument; Index: Integer): Boolean;
+(* for writers that keep objects but not groups, masks or clipping (multi-
+   page TIFF): every top-level group is merged, layer masks are applied and
+   each clipping group becomes one object *)
+procedure BakeLayerStructure(Doc: TImgDocument);
 
 (* ---- clipping ---- *)
 function SetClipped(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
@@ -629,7 +633,7 @@ begin
         if H <> nil then
         begin
           W := PWord(PAnsiChar(H) + (Int64(Y) * O.Raster.Width + X) * 8 + 6);
-          W^ := (Cardinal(W^) * V + 127) div 255;
+          W^ := (Cardinal(W^) * Cardinal(V) + 127) div 255;
           P^.A := (Cardinal(W^) * 255 + 32767) div 65535;
         end
         else
@@ -1073,6 +1077,57 @@ begin
   Doc.NormalizeDepths;
   Doc.Changed;
   Result := True;
+end;
+
+procedure BakeLayerStructure(Doc: TImgDocument);
+var
+  I, J, S: Integer;
+  R: TIntRect;
+  Ras: TRaster;
+  O, B: TImgObject;
+begin
+  I := Doc.Count - 1;
+  while I >= 0 do
+  begin
+    if Doc[I].IsGroup and (Doc[I].Depth = 0) then
+    begin
+      S := UnitStart(Doc, I);
+      MergeGroup(Doc, I);
+      I := S - 1;
+    end
+    else
+      Dec(I);
+  end;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].LayerMask <> nil then ApplyLayerMask(Doc, I);
+  I := 0;
+  while I < Doc.Count do
+  begin
+    J := I + 1;
+    while (J < Doc.Count) and Doc[J].Clipped do Inc(J);
+    if (J > I + 1) and not Doc[I].Clipped then
+    begin
+      B := Doc[I];
+      R := IntRect(0, 0, Doc.Width, Doc.Height);
+      Ras := RenderRange(Doc, I, J - 1, 0, R);
+      O := TImgObject.Create(B.Name, 0, 0);
+      O.Raster.Free;
+      O.Raster := Ras;
+      O.Left := R.Left;
+      O.Top := R.Top;
+      O.Visible := B.Visible;
+      O.BlendMode := B.BlendMode;
+      if O.BlendMode = bmPassThrough then O.BlendMode := bmNormal;
+      ReplaceRange(Doc, I, J - 1, O);
+    end;
+    Inc(I);
+  end;
+  for I := 0 to Doc.Count - 1 do
+  begin
+    Doc[I].Clipped := False;
+    Doc[I].Depth := 0;
+  end;
+  Doc.Changed;
 end;
 
 function LayerMergeDown(Doc: TImgDocument; Index: Integer): Boolean;

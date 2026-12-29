@@ -83,7 +83,8 @@ function TiffLZWDecode(const Src: TBytes; SrcPos, SrcLen, ExpectedSize: Integer)
 implementation
 
 uses
-  ImgZlib, ImgAdjust; (* ImgAdjust: adjustment layers *)
+  ImgZlib, ImgAdjust, (* ImgAdjust: adjustment layers *)
+  ImgLayers; (* layers: groups, masks, clipping on multi-page TIFF *)
 
 type
   TInt64Array = array of Int64;
@@ -1527,6 +1528,7 @@ var
 begin
   Tmp := Doc.Clone;
   try
+    BakeLayerStructure(Tmp); (* layers: groups, masks and clipping become plain pages *)
     BakeAdjustments(Tmp);
     SaveTiff(Tmp, S, True, Compression, FlattenedFirstPage);
   finally
@@ -1548,7 +1550,7 @@ begin
   if (Compression <> TiffCompNone) and (Compression <> TiffCompLZW) and
     (Compression <> TiffCompPackBits) and (Compression <> TiffCompDeflate) then
     Fail(Format('cannot write compression %d', [Compression]));
-  if MultiPage and DocHasAdjustmentObjects(Doc) then
+  if MultiPage and (DocHasAdjustmentObjects(Doc) or Doc.HasLayerStructure or (GroupCount(Doc) > 0)) then
   begin
     SaveTiffBaked(Doc, S, Compression, FlattenedFirstPage); (* adjustment layers *)
     Exit;
