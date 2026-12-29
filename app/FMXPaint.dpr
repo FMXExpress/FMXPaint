@@ -40,6 +40,7 @@ uses
   ImgBatch in '..\src\ImgBatch.pas',
   ImgWarp in '..\src\ImgWarp.pas',
   ImgPrintLayout in '..\src\ImgPrintLayout.pas',
+  ImgHeifOrient in '..\src\ImgHeifOrient.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
   FPTools in 'FPTools.pas',

@@ -94,6 +94,7 @@
         <DCCReference Include="..\src\ImgBatch.pas"/>
         <DCCReference Include="..\src\ImgWarp.pas"/>
         <DCCReference Include="..\src\ImgPrintLayout.pas"/>
+        <DCCReference Include="..\src\ImgHeifOrient.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>

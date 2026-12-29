@@ -13,11 +13,23 @@ unit FPOsCodecs;
   The same WIC path also opens camera RAW and JPEG XL files when the
   matching Windows codec extensions are installed.
 
+  On macOS the same formats are decoded by Apple's ImageIO framework
+  (HEIC since macOS 10.13, part of the system), asked for an upright
+  picture so rotation and mirroring are already applied.
+
+  Orientation of HEIF on Windows: the file's own irot/imir properties are
+  authoritative (ImgHeifOrient reads them); EXIF orientation inside HEIF is
+  ignored. Whether WIC has already applied them is decided from the picture
+  size whenever the file turns it by 90/270 degrees (portrait/landscape
+  swap); the answer is remembered for the 180-degree and mirror-only cases,
+  which cannot be told from the size. Until then FMXPaint assumes WIC
+  reports orientation without applying it, as it does for JPEG.
+
   A .heif/.heic file whose pictures are AV1-coded (AVIF in a HEIF
   container) is passed to the native AVIF loader when one is registered.
 
-  Registered through ImgFile.RegisterImageFormat (open only). On platforms
-  other than Windows nothing is registered.
+  Registered through ImgFile.RegisterImageFormat (open only). On other
+  platforms nothing is registered.
 *)
 
 interface
@@ -35,10 +47,18 @@ const
 function IsHevcHeifHeader(const Header: TBytes): Boolean;
 
 {$IFDEF MSWINDOWS}
-(* Decodes the first frame of S with WIC into straight-alpha BGRA, with the
-   EXIF/HEIF orientation applied. Raises EImgFormat. *)
-function WicDecodeRaster(S: TStream; const What: string): TRaster;
+(* Decodes the first frame of S with WIC into straight-alpha BGRA. With
+   UseExifOrientation the orientation WIC reports (EXIF) is applied.
+   Raises EImgFormat. *)
+function WicDecodeRaster(S: TStream; const What: string; UseExifOrientation: Boolean = True): TRaster;
+
+(* HEIF through WIC with the file's irot/imir applied exactly once *)
+function WicDecodeHeif(const Data: TBytes): TRaster;
 {$ENDIF}
+{$IF Defined(MACOS) and not Defined(IOS)}
+(* Decodes the first image of Data with ImageIO, upright. Raises EImgFormat. *)
+function MacDecodeRaster(const Data: TBytes; const What: string): TRaster;
+{$IFEND}
 
 implementation
 
@@ -46,7 +66,10 @@ uses
   {$IFDEF MSWINDOWS}
   Winapi.Windows, Winapi.ActiveX, Winapi.Wincodec,
   {$ENDIF}
-  ImgGif, ImgFile;
+  {$IF Defined(MACOS) and not Defined(IOS)}
+  Macapi.CoreFoundation,
+  {$IFEND}
+  ImgGif, ImgFile, ImgHeifOrient;
 
 (* ---------- ftyp sniffing ---------- *)
 
@@ -179,7 +202,7 @@ begin
   if Failed(HR) then raise EImgFormat.Create(CodecHelp(What, HR));
 end;
 
-function WicDecodeRaster(S: TStream; const What: string): TRaster;
+function WicDecodeRaster(S: TStream; const What: string; UseExifOrientation: Boolean): TRaster;
 var
   Mem: TMemoryStream;
   Factory: IWICImagingFactory;
@@ -218,7 +241,7 @@ begin
       (* TRaster rows are W contiguous BGRA pixels, straight alpha: the
          same layout as GUID_WICPixelFormat32bppBGRA *)
       Check(Conv.CopyPixels(nil, W * 4, W * H * 4, PByte(R.PixelPtr(0, 0))), What);
-      ApplyOrientation(R, ReadOrientation(Frame));
+      if UseExifOrientation then ApplyOrientation(R, ReadOrientation(Frame));
     except
       R.Free;
       raise;
@@ -233,6 +256,186 @@ begin
     Mem.Free;
     if NeedUninit then CoUninitialize;
   end;
+end;
+
+var
+  (* learned this session: does WIC apply irot/imir itself? *)
+  GWicAppliesHeif: THeifApplied = haUnknown;
+
+function WicDecodeHeif(const Data: TBytes): TRaster;
+var
+  T: THeifTransform;
+  BS: TBytesStream;
+  Applied: THeifApplied;
+begin
+  BS := TBytesStream.Create(Data);
+  try
+    Result := WicDecodeRaster(BS, 'HEIC', False);
+  finally
+    BS.Free;
+  end;
+  if not ReadHeifTransform(Data, T) or (Length(T.Ops) = 0) then Exit;
+  Applied := HeifTransformApplied(T, Result.Width, Result.Height);
+  if Applied <> haUnknown then
+    GWicAppliesHeif := Applied
+  else
+    Applied := GWicAppliesHeif;
+  if Applied <> haApplied then ApplyHeifTransform(Result, T);
+end;
+
+{$ENDIF}
+
+{$IF Defined(MACOS) and not Defined(IOS)}
+
+(* ---------- macOS: ImageIO ---------- *)
+
+const
+  libImageIO = '/System/Library/Frameworks/ImageIO.framework/ImageIO';
+  libCG = '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics';
+  kAlphaPremulFirst = 2;      (* kCGImageAlphaPremultipliedFirst *)
+  kByteOrder32Little = 2 shl 12; (* kCGBitmapByteOrder32Little *)
+
+type
+  CGImageSourceRef = Pointer;
+  CGImageRef = Pointer;
+  CGColorSpaceRef = Pointer;
+  CGContextRef = Pointer;
+  TCGRect = record
+    X, Y, W, H: Double;  (* CGFloat is Double on 64-bit macOS *)
+  end;
+
+function CGImageGetWidth(image: CGImageRef): NativeUInt; cdecl; external libCG;
+function CGImageGetHeight(image: CGImageRef): NativeUInt; cdecl; external libCG;
+procedure CGImageRelease(image: CGImageRef); cdecl; external libCG;
+function CGColorSpaceCreateDeviceRGB: CGColorSpaceRef; cdecl; external libCG;
+procedure CGColorSpaceRelease(space: CGColorSpaceRef); cdecl; external libCG;
+function CGBitmapContextCreate(data: Pointer; width, height, bitsPerComponent, bytesPerRow: NativeUInt;
+  space: CGColorSpaceRef; bitmapInfo: Cardinal): CGContextRef; cdecl; external libCG;
+procedure CGContextRelease(c: CGContextRef); cdecl; external libCG;
+procedure CGContextDrawImage(c: CGContextRef; rect: TCGRect; image: CGImageRef); cdecl; external libCG;
+
+function CGImageSourceCreateWithData(data: CFDataRef; options: CFDictionaryRef): CGImageSourceRef;
+  cdecl; external libImageIO;
+function CGImageSourceGetCount(isrc: CGImageSourceRef): NativeUInt;
+  cdecl; external libImageIO;
+function CGImageSourceCreateImageAtIndex(isrc: CGImageSourceRef; index: NativeUInt;
+  options: CFDictionaryRef): CGImageRef; cdecl; external libImageIO;
+function CGImageSourceCreateThumbnailAtIndex(isrc: CGImageSourceRef; index: NativeUInt;
+  options: CFDictionaryRef): CGImageRef; cdecl; external libImageIO;
+
+(* ImageIO's option keys are exported CFStringRef variables; their string
+   values equal their names, which is the fallback *)
+function IIOKey(const Name: string): CFStringRef;
+var
+  Lib: HMODULE;
+  P: Pointer;
+begin
+  Result := nil;
+  Lib := LoadLibrary(PChar(libImageIO));
+  if Lib <> 0 then
+  begin
+    P := GetProcAddress(Lib, PChar(Name));
+    if P <> nil then Result := CFStringRef(P^);
+  end;
+  if Result = nil then Result := CFSTR(Name);
+end;
+
+function MacDecodeRaster(const Data: TBytes; const What: string): TRaster;
+var
+  CFD: CFDataRef;
+  Src: CGImageSourceRef;
+  Probe, Img: CGImageRef;
+  Opts: CFMutableDictionaryRef;
+  MaxSide: Integer;
+  Num: CFNumberRef;
+  W, H, X, Y: Integer;
+  CS: CGColorSpaceRef;
+  Ctx: CGContextRef;
+  Buf: TBytes;
+  P: PByte;
+  A: Integer;
+  Px: PPixel;
+  Rc: TCGRect;
+begin
+  if Length(Data) = 0 then raise EImgFormat.Create('Empty file');
+  CFD := CFDataCreate(nil, @Data[0], Length(Data));
+  Src := nil;
+  Img := nil;
+  Opts := nil;
+  try
+    Src := CGImageSourceCreateWithData(CFD, nil);
+    if (Src = nil) or (CGImageSourceGetCount(Src) = 0) then
+      raise EImgFormat.Create('macOS could not read this ' + What + ' file.');
+    (* coded size, to ask for a full-size upright "thumbnail" *)
+    Probe := CGImageSourceCreateImageAtIndex(Src, 0, nil);
+    if Probe = nil then raise EImgFormat.Create('macOS could not decode this ' + What + ' file.');
+    MaxSide := Integer(CGImageGetWidth(Probe));
+    if Integer(CGImageGetHeight(Probe)) > MaxSide then MaxSide := Integer(CGImageGetHeight(Probe));
+    CGImageRelease(Probe);
+    Opts := CFDictionaryCreateMutable(nil, 0, @kCFTypeDictionaryKeyCallBacks, @kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(Opts, IIOKey('kCGImageSourceCreateThumbnailWithTransform'), kCFBooleanTrue);
+    CFDictionarySetValue(Opts, IIOKey('kCGImageSourceCreateThumbnailFromImageAlways'), kCFBooleanTrue);
+    Num := CFNumberCreate(nil, kCFNumberIntType, @MaxSide);
+    CFDictionarySetValue(Opts, IIOKey('kCGImageSourceThumbnailMaxPixelSize'), Num);
+    CFRelease(Num);
+    Img := CGImageSourceCreateThumbnailAtIndex(Src, 0, CFDictionaryRef(Opts));
+    if Img = nil then raise EImgFormat.Create('macOS could not decode this ' + What + ' file.');
+    W := Integer(CGImageGetWidth(Img));
+    H := Integer(CGImageGetHeight(Img));
+    if (W <= 0) or (H <= 0) or (W > 65535) or (H > 65535) then
+      raise EImgFormat.Create('Unsupported image size');
+    SetLength(Buf, W * H * 4);
+    CS := CGColorSpaceCreateDeviceRGB;
+    try
+      (* premultiplied BGRA in memory, top row first *)
+      Ctx := CGBitmapContextCreate(@Buf[0], W, H, 8, W * 4, CS,
+        kAlphaPremulFirst or kByteOrder32Little);
+      if Ctx = nil then raise EImgFormat.Create('Could not create a drawing context');
+      try
+        Rc.X := 0; Rc.Y := 0; Rc.W := W; Rc.H := H;
+        CGContextDrawImage(Ctx, Rc, Img);
+      finally
+        CGContextRelease(Ctx);
+      end;
+    finally
+      CGColorSpaceRelease(CS);
+    end;
+    Result := TRaster.Create(W, H);
+    P := @Buf[0];
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+      begin
+        Px := Result.PixelPtr(X, Y);
+        A := P[3];
+        if (A = 0) or (A = 255) then
+        begin
+          Px.B := P[0]; Px.G := P[1]; Px.R := P[2];
+        end
+        else
+        begin
+          Px.B := (P[0] * 255 + A div 2) div A;
+          Px.G := (P[1] * 255 + A div 2) div A;
+          Px.R := (P[2] * 255 + A div 2) div A;
+        end;
+        Px.A := A;
+        Inc(P, 4);
+      end;
+  finally
+    if Img <> nil then CGImageRelease(Img);
+    if Opts <> nil then CFRelease(Opts);
+    if Src <> nil then CFRelease(Src);
+    CFRelease(CFD);
+  end;
+end;
+
+{$IFEND}
+
+{$IF Defined(MSWINDOWS) or (Defined(MACOS) and not Defined(IOS))}
+
+function StreamBytes(S: TStream): TBytes;
+begin
+  SetLength(Result, S.Size - S.Position);
+  if Length(Result) > 0 then S.ReadBuffer(Result[0], Length(Result));
 end;
 
 function RasterToDoc(R: TRaster): TImgDocument;
@@ -253,18 +456,26 @@ begin
   (* AVIF stored as .heif / .heic: the native AV1 decoder handles it *)
   if IsAv1Brands(B) and CanLoadExt('.avif') then
     Exit(LoadImageFromStream(S, '.avif'));
-  Result := RasterToDoc(WicDecodeRaster(S, 'HEIC'));
+  {$IFDEF MSWINDOWS}
+  Result := RasterToDoc(WicDecodeHeif(StreamBytes(S)));
+  {$ELSE}
+  Result := RasterToDoc(MacDecodeRaster(StreamBytes(S), 'HEIC'));
+  {$ENDIF}
 end;
 
 function LoadOsRawDoc(S: TStream): TImgDocument;
 begin
+  {$IFDEF MSWINDOWS}
   Result := RasterToDoc(WicDecodeRaster(S, 'camera RAW / JPEG XL'));
+  {$ELSE}
+  Result := RasterToDoc(MacDecodeRaster(StreamBytes(S), 'camera RAW / JPEG XL'));
+  {$ENDIF}
 end;
 
 initialization
-  RegisterImageFormat(HeifExts, 'HEIC / HEIF (Windows codec)', LoadHeifDoc, nil, IsHevcHeifHeader);
-  RegisterImageFormat(OsRawExts, 'Camera RAW / JPEG XL (Windows codecs)', LoadOsRawDoc, nil, nil);
+  RegisterImageFormat(HeifExts, 'HEIC / HEIF (system codec)', LoadHeifDoc, nil, IsHevcHeifHeader);
+  RegisterImageFormat(OsRawExts, 'Camera RAW / JPEG XL (system codecs)', LoadOsRawDoc, nil, nil);
 
-{$ENDIF}
+{$IFEND}
 
 end.

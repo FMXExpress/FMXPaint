@@ -12,6 +12,7 @@ uses
   ImgCore in '..\..\src\ImgCore.pas',
   ImgGif in '..\..\src\ImgGif.pas',
   ImgFile in '..\..\src\ImgFile.pas',
+  ImgHeifOrient in '..\..\src\ImgHeifOrient.pas',
   FPOsCodecs in '..\..\app\FPOsCodecs.pas';
 
 var
@@ -44,6 +45,7 @@ begin
       on E: Exception do Write('registry FAILED ', E.ClassName, ': ', E.Message);
     end;
     Writeln;
+    {$IFDEF MSWINDOWS}
     Write('   direct WIC: ');
     try
       FS := TFileStream.Create(ParamStr(I), fmOpenRead or fmShareDenyNone);
@@ -63,5 +65,6 @@ begin
       on E: Exception do Write('FAILED ', E.ClassName, ': ', E.Message);
     end;
     Writeln;
+    {$ENDIF}
   end;
 end.
