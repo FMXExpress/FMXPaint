@@ -94,7 +94,7 @@ type
   TMask = class
   private
     FWidth, FHeight: Integer;
-    FData: array of Byte;
+    FData: TBytes;
     function GetValue(X, Y: Integer): Byte;
     procedure SetValue(X, Y: Integer; Value: Byte);
   public
@@ -802,7 +802,7 @@ end;
 procedure TMask.FlipVertical;
 var
   Y: Integer;
-  Tmp: array of Byte;
+  Tmp: TBytes;
 begin
   if FWidth = 0 then Exit;
   SetLength(Tmp, FWidth);
@@ -816,7 +816,7 @@ end;
 
 procedure TMask.Rotate90CW;
 var
-  NewData: array of Byte;
+  NewData: TBytes;
   X, Y, NW, NH: Integer;
 begin
   NW := FHeight; NH := FWidth;
@@ -830,7 +830,7 @@ end;
 
 procedure TMask.Rotate90CCW;
 var
-  NewData: array of Byte;
+  NewData: TBytes;
   X, Y, NW, NH: Integer;
 begin
   NW := FHeight; NH := FWidth;
