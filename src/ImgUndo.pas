@@ -55,8 +55,18 @@ type
     Buffer: TUndoBuffer;
   end;
 
+  (* ---- undo extensions ----
+     A feature unit that keeps extra per-document state outside
+     TImgDocument (guides, ...) registers a Capture / Restore pair. Capture
+     returns an object the snapshot owns (nil = nothing to keep); Restore
+     gets it back (possibly nil) after the document itself was restored. *)
+  TUndoExtCapture = function(Doc: TImgDocument): TObject;
+  TUndoExtRestore = procedure(Doc: TImgDocument; Data: TObject);
+  TUndoExtraArray = array of TObject;
+
   TUndoSnapshot = class
   public
+    Extras: TUndoExtraArray;  (* one per registered undo extension *)
     Description: string;
     Width, Height: Integer;
     ActiveIndex: Integer;
@@ -111,10 +121,32 @@ type
     property OnChange: TNotifyEvent read FOnChange write FOnChange; (* history list changed *)
   end;
 
+procedure RegisterUndoExtension(Capture: TUndoExtCapture; Restore: TUndoExtRestore);
+
 (* 64-bit FNV-style hash over a block of memory, word at a time *)
 function HashMemory(P: Pointer; Size: Integer): UInt64;
 
 implementation
+
+type
+  TUndoExtension = record
+    Capture: TUndoExtCapture;
+    Restore: TUndoExtRestore;
+  end;
+  TUndoExtensionArray = array of TUndoExtension;
+
+var
+  GUndoExt: TUndoExtensionArray;
+
+procedure RegisterUndoExtension(Capture: TUndoExtCapture; Restore: TUndoExtRestore);
+var
+  N: Integer;
+begin
+  N := Length(GUndoExt);
+  SetLength(GUndoExt, N + 1);
+  GUndoExt[N].Capture := Capture;
+  GUndoExt[N].Restore := Restore;
+end;
 
 type
   TCardArr = array[0..(MaxInt div 4) - 1] of Cardinal;
@@ -281,6 +313,7 @@ begin
     ReleaseBuffer(Snap.Objects[I].Buffer);
   ReleaseBuffer(Snap.MaskBuffer);
   Dec(FMemory, 256 + Length(Snap.Objects) * 64);
+  for I := 0 to High(Snap.Extras) do Snap.Extras[I].Free;
   Snap.Free;
 end;
 
@@ -312,6 +345,9 @@ begin
   end;
   Result.MaskBuffer := AcquireMask(FDoc.Mask);
   Inc(FMemory, 256 + Length(Result.Objects) * 64);
+  SetLength(Result.Extras, Length(GUndoExt));
+  for I := 0 to High(GUndoExt) do
+    Result.Extras[I] := GUndoExt[I].Capture(FDoc);
 end;
 
 procedure TUndoStack.Restore(Snap: TUndoSnapshot);
@@ -359,6 +395,9 @@ begin
       if Borrowed[I] <> nil then Borrowed[I].Raster := nil;
     Tmp.Free;
   end;
+  for I := 0 to High(GUndoExt) do
+    if I <= High(Snap.Extras) then GUndoExt[I].Restore(FDoc, Snap.Extras[I])
+    else GUndoExt[I].Restore(FDoc, nil);
   FDoc.Changed;
 end;
 

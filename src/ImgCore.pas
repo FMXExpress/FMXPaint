@@ -200,6 +200,15 @@ type
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
 
+(* ---- document lifetime hook ----
+   Units that keep per-document data in a registry keyed by the document
+   (ImgGuides, ...) register a hook that runs at the start of
+   TImgDocument.Destroy, so a later document at the same address never
+   inherits stale data. *)
+type
+  TDocDestroyHook = procedure(Doc: TImgDocument);
+procedure AddDocDestroyHook(Hook: TDocDestroyHook);
+
 (* Helpers *)
 function MakePixel(R, G, B: Byte; A: Byte = 255): TPixel; inline;
 function FPoint(X, Y: Single): TFPoint; inline;
@@ -923,6 +932,30 @@ begin
   Result := IntRect(Left, Top, Left + Raster.Width, Top + Raster.Height);
 end;
 
+(* ---------- document lifetime hook ---------- *)
+
+type
+  TDocDestroyHookArray = array of TDocDestroyHook;
+
+var
+  GDocDestroyHooks: TDocDestroyHookArray;
+
+procedure AddDocDestroyHook(Hook: TDocDestroyHook);
+var
+  N: Integer;
+begin
+  N := Length(GDocDestroyHooks);
+  SetLength(GDocDestroyHooks, N + 1);
+  GDocDestroyHooks[N] := Hook;
+end;
+
+procedure RunDocDestroyHooks(Doc: TImgDocument);
+var
+  I: Integer;
+begin
+  for I := 0 to High(GDocDestroyHooks) do GDocDestroyHooks[I](Doc);
+end;
+
 (* ---------- TImgDocument ---------- *)
 
 constructor TImgDocument.Create(AWidth, AHeight: Integer; const Background: TPixel);
@@ -943,6 +976,7 @@ end;
 
 destructor TImgDocument.Destroy;
 begin
+  RunDocDestroyHooks(Self);
   FObjects.Free;
   FMask.Free;
   inherited;
