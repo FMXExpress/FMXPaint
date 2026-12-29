@@ -55,6 +55,9 @@ type
        failing command raise (Exception), after the document is restored.
        FPMain overrides this with its central command runner. *)
     function RunCommand(const Id: string; P: TMacroParams; const UndoName: string): Boolean; virtual;
+    (* ---- agent: shows (and builds) the registered panel Caption;
+       the default does nothing ---- *)
+    procedure ShowPanel(const Caption: string); virtual;
   end;
 
   (* what must be true for a command to be enabled *)
@@ -95,6 +98,12 @@ function GetPanel(Index: Integer): TFPPanel;
 (* True when the host state satisfies Need *)
 function NeedSatisfied(Host: TFPHost; Need: TFPNeed): Boolean;
 
+var
+  (* agent: while True, a command that fails in the host's command runner
+     raises (after the document is restored) instead of showing a message,
+     so the agent can tell the model *)
+  HostCommandErrorsRaise: Boolean = False;
+
 implementation
 
 procedure TFPHost.RefreshView;
@@ -126,6 +135,10 @@ begin
   finally
     R.Free;
   end;
+end;
+
+procedure TFPHost.ShowPanel(const Caption: string);
+begin
 end;
 
 var
