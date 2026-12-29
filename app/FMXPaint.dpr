@@ -55,6 +55,7 @@ uses
   FPWarp in 'FPWarp.pas',
   FPPrint in 'FPPrint.pas',
   FP8bf in 'FP8bf.pas',
+  FPOsCodecs in 'FPOsCodecs.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

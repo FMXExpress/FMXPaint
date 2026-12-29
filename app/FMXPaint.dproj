@@ -109,6 +109,7 @@
         <DCCReference Include="FPWarp.pas"/>
         <DCCReference Include="FPPrint.pas"/>
         <DCCReference Include="FP8bf.pas"/>
+        <DCCReference Include="FPOsCodecs.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
