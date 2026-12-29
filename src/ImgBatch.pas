@@ -160,6 +160,8 @@ type
     ExtraSaveExts: string;    (* ';' list handled by SaveFunc *)
     DefaultQuality: Integer;
     DryRun: Boolean;          (* load + process + name, but write nothing *)
+    (* ---- hiperf: 16-bit sources stay at 16 bits (ImgBatchHi); default True ---- *)
+    Keep16Bit: Boolean;
     OnProgress: TBatchProgressEvent;
     OnFileDone: TBatchFileEvent;
     constructor Create(AJob: TBatchJob);
@@ -198,6 +200,9 @@ const
   BatchJobExt = '.fxbatch';
 
 implementation
+
+uses
+  ImgHiBit, ImgBatchHi; (* hiperf: 16-bit batch *)
 
 const
   KindNames: array[TBatchStepKind] of string = ('resize', 'canvas', 'rotate', 'flip',
@@ -1198,6 +1203,7 @@ begin
   FUsedNames.Duplicates := dupIgnore;
   FMacros := TStringList.Create;
   DefaultQuality := 90;
+  Keep16Bit := True; (* hiperf *)
 end;
 
 destructor TBatchRunner.Destroy;
@@ -1278,6 +1284,9 @@ end;
 procedure TBatchRunner.ProcessFile(const Src: string; Index: Integer; Res: TBatchFileResult);
 var
   R: TRaster;
+  R16: TRaster16;   (* hiperf: a 16-bit source, kept at 16 bits *)
+  OutW, OutH: Integer;
+  Note: string;
   SrcExt, OutExt, Pattern, Dir, Base, Dest, Stem: string;
   Quality, Start, I, K: Integer;
   St: TBatchStep;
@@ -1288,13 +1297,19 @@ begin
   Res.Source := Src;
   if not FileExists(Src) then raise Exception.Create('File not found');
   SrcExt := LowerCase(ExtractFileExt(Src));
+  R16 := nil;
+  Note := '';
+  (* ---- hiperf: 16-bit sources ---- *)
+  if Keep16Bit and BatchLoadKeep16(Src, R, R16) then
+  else
+  (* ---- end hiperf ---- *)
   if CanLoadExt(SrcExt) then
     R := LoadRasterFromFile(Src)
   else if Assigned(LoadFunc) then
     R := LoadFunc(Src)
   else
     raise Exception.Create('No decoder for ' + SrcExt + ' files');
-  if R = nil then raise Exception.Create('Could not decode the image');
+  if (R = nil) and (R16 = nil) then raise Exception.Create('Could not decode the image');
   try
     OutExt := SrcExt;
     Quality := DefaultQuality;
@@ -1327,7 +1342,10 @@ begin
               Ctx.SaveRaster := SaveFunc;
               Mac := GetMacro(St.MacroFile);
               if not DryRun then
-                ApplyMacroToRaster(Mac, R, Ctx)
+              begin
+                if R16 <> nil then ApplyMacroToRasterHi(Mac, R16, Ctx) (* hiperf *)
+                else ApplyMacroToRaster(Mac, R, Ctx);
+              end
               else
               begin
                 (* a dry run must not write: play a copy without its export steps *)
@@ -1336,7 +1354,8 @@ begin
                   Dry.Assign(Mac);
                   for K := Dry.Count - 1 downto 0 do
                     if SameText(Dry[K].CommandId, 'file.export') then Dry.Delete(K);
-                  ApplyMacroToRaster(Dry, R, Ctx);
+                  if R16 <> nil then ApplyMacroToRasterHi(Dry, R16, Ctx) (* hiperf *)
+                  else ApplyMacroToRaster(Dry, R, Ctx);
                 finally
                   Dry.Free;
                 end;
@@ -1346,18 +1365,29 @@ begin
             end;
           end;
       else
-        ApplyBatchStep(St, R);
+        if R16 <> nil then ApplyBatchStepHi(St, R16) (* hiperf *)
+        else ApplyBatchStep(St, R);
       end;
     end;
-    Res.Width := R.Width;
-    Res.Height := R.Height;
+    if R16 <> nil then
+    begin
+      OutW := R16.Width;
+      OutH := R16.Height;
+    end
+    else
+    begin
+      OutW := R.Width;
+      OutH := R.Height;
+    end;
+    Res.Width := OutW;
+    Res.Height := OutH;
 
     if not CanSaveExt(OutExt) then
       if not Assigned(SaveFunc) or ((ExtraSaveExts <> '') and not ExtInList(OutExt, ExtraSaveExts)) then
         raise Exception.Create('No encoder for ' + OutExt + ' files');
 
     Base := ChangeFileExt(ExtractFileName(Src), '');
-    if Rename then Base := ExpandRenamePattern(Pattern, Base, Start + Index, R.Width, R.Height, SrcExt);
+    if Rename then Base := ExpandRenamePattern(Pattern, Base, Start + Index, OutW, OutH, SrcExt);
     if FJob.OutputDir <> '' then
       Dir := IncludeTrailingPathDelimiter(FJob.OutputDir)
     else
@@ -1387,6 +1417,23 @@ begin
     Res.Dest := Dest;
     FUsedNames.Add(Dest);
 
+    (* ---- hiperf: 16 bits where the format has them, else rounded with a note ---- *)
+    if (R16 <> nil) and not BatchExtKeeps16(OutExt) then
+    begin
+      R := TRaster.Create(0, 0);
+      Raster16ToRaster(R16, R);
+      FreeAndNil(R16);
+      Note := ' (saved at 8 bits per channel: ' + OutExt + ' has no 16-bit form)';
+    end;
+    if (R16 <> nil) and not DryRun then
+    begin
+      if (Dir <> '') and not DirectoryExists(Dir) then
+        if not ForceDirectories(Dir) then
+          raise Exception.Create('Cannot create folder ' + Dir);
+      BatchSaveHi(R16, Dest);
+    end
+    else
+    (* ---- end hiperf ---- *)
     if not DryRun then
     begin
       if (Dir <> '') and not DirectoryExists(Dir) then
@@ -1398,9 +1445,12 @@ begin
         raise Exception.Create('Could not encode ' + OutExt + ' file');
     end;
     Res.Status := bfOK;
-    Res.Message := Format('%d x %d', [R.Width, R.Height]);
+    Res.Message := Format('%d x %d', [OutW, OutH]);
+    if R16 <> nil then Res.Message := Res.Message + ', 16 bits per channel'; (* hiperf *)
+    Res.Message := Res.Message + Note;
   finally
     R.Free;
+    R16.Free;
   end;
 end;
 
