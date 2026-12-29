@@ -64,6 +64,7 @@ type
     Clipped: Boolean;
     PsdKind: Byte;
     PsdKeep: TBytes;
+    TextGammaBlend: Boolean;
     LMask: TLayerMask;
     LMBuffer: TUndoBuffer;
   end;
@@ -88,6 +89,8 @@ type
     DPI: Integer;
     IccProfile: TBytes;          (* colour management: document profile *)
     BitDepth: Integer;       (* hibit *)
+    TextGamma: Single;       (* layers: how the document mixes *)
+    LabBlend: Boolean;
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -390,6 +393,8 @@ begin
   Result.DPI := FDoc.DPI;
   Result.IccProfile := Copy(FDoc.IccProfile, 0, Length(FDoc.IccProfile)); (* colour management *)
   Result.BitDepth := FDoc.BitDepth;
+  Result.TextGamma := FDoc.TextGamma; (* layers *)
+  Result.LabBlend := FDoc.LabBlend;
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -427,6 +432,7 @@ begin
     Result.Objects[I].Clipped := Obj.Clipped;
     Result.Objects[I].PsdKind := Obj.PsdKind;
     Result.Objects[I].PsdKeep := Obj.PsdKeep;
+    Result.Objects[I].TextGammaBlend := Obj.TextGammaBlend;
     Result.Objects[I].LMask := nil;
     Result.Objects[I].LMBuffer := nil;
     if Obj.LayerMask <> nil then
@@ -503,6 +509,7 @@ begin
       Obj.Clipped := Snap.Objects[I].Clipped;
       Obj.PsdKind := Snap.Objects[I].PsdKind;
       Obj.PsdKeep := Snap.Objects[I].PsdKeep;
+      Obj.TextGammaBlend := Snap.Objects[I].TextGammaBlend;
       FreeAndNil(Obj.LayerMask);
       if Snap.Objects[I].LMask <> nil then
       begin
@@ -519,6 +526,8 @@ begin
     Tmp.DPI := Snap.DPI;
     Tmp.IccProfile := Snap.IccProfile; (* colour management *)
     Tmp.BitDepth := Snap.BitDepth;
+    Tmp.TextGamma := Snap.TextGamma; (* layers *)
+    Tmp.LabBlend := Snap.LabBlend;
     Tmp.HiWarned := FDoc.HiWarned;
     Tmp.HiPrecisionLost := FDoc.HiPrecisionLost;
     FDoc.AssignFrom(Tmp);

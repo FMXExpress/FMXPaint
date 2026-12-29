@@ -100,6 +100,10 @@ type
 
   { TAdjustmentObject }
 
+  (* layers: paints the clipping layers onto the adjusted colours T (same
+     size as the destination area, at TLeft, TTop in document coordinates) *)
+  TAdjustClipProc = procedure(T: TRaster; Ctx: Pointer);
+
   TAdjustmentObject = class(TImgObject)
   private
     FParams: TAdjustParams;
@@ -135,6 +139,12 @@ type
     procedure ApplyAdjustment(Dest: TRaster; DestLeft, DestTop: Integer;
       const R: TIntRect); override;
     procedure InvalidateAdjustCache(const R: TIntRect); override;
+    (* layers: as ApplyAdjustment over the whole of Dest, with layers
+       clipped to the adjustment painted onto the adjusted colours (opaque)
+       before they are blended back, as Photoshop does; the alpha of Dest
+       is kept *)
+    procedure ApplyAdjustmentClipped(Dest: TRaster; DestLeft, DestTop: Integer;
+      Clip: TAdjustClipProc; Ctx: Pointer);
     (* mask value 0..255 at a document position *)
     function MaskAt(DocX, DocY: Integer): Byte;
     (* True when the adjustment only looks at each pixel (not the Filter type) *)
@@ -741,6 +751,45 @@ begin
     finally
       T.Free;
     end;
+  end;
+end;
+
+procedure TAdjustmentObject.ApplyAdjustmentClipped(Dest: TRaster; DestLeft, DestTop: Integer;
+  Clip: TAdjustClipProc; Ctx: Pointer);
+var
+  T: TRaster;
+  I, N: Integer;
+  P, Q: PPixel;
+begin
+  if Opacity = 0 then Exit;
+  T := Dest.Clone;
+  try
+    ApplyKernel(T);
+    N := T.Width * T.Height;
+    if N > 0 then
+    begin
+      P := T.PixelPtr(0, 0);
+      for I := 0 to N - 1 do
+      begin
+        P^.A := 255;
+        Inc(P);
+      end;
+    end;
+    Clip(T, Ctx);
+    if N > 0 then
+    begin
+      P := T.PixelPtr(0, 0);
+      Q := Dest.PixelPtr(0, 0);
+      for I := 0 to N - 1 do
+      begin
+        P^.A := Q^.A;
+        Inc(P);
+        Inc(Q);
+      end;
+    end;
+    BlendBack(Dest, T, 0, 0, DestLeft, DestTop, Dest.BoundsRect);
+  finally
+    T.Free;
   end;
 end;
 

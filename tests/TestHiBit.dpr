@@ -35,7 +35,8 @@ program TestHiBit;
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgTone, ImgFilters, ImgTransform,
-  ImgHiBit, ImgPng, ImgTiff, ImgPsd, ImgAvif, ImgAv1Image;
+  ImgHiBit, ImgPng, ImgTiff, ImgPsd, ImgAvif, ImgAv1Image,
+  ImgLayers, ImgLayersHi; (* layers at 16 bits *)
 
 var
   Passed, Failed, Skipped: Integer;
@@ -590,6 +591,75 @@ end;
 function DefLevels: TLevelsParams;
 begin
   LevelsReset(Result);
+end;
+
+(* layers at 16 bits: a Pass Through group with opacity holding a layer
+   with a layer mask, composited by the 16-bit compositor, against the
+   same mixing done by hand; the result keeps its 16-bit values; Flatten
+   gives the same *)
+procedure TestStructured16;
+var
+  D: TImgDocument;
+  Bg, L, Ref, H: TRaster16;
+  O: TImgObject;
+  X, Y, E, Fine, Cov, M: Integer;
+  P: TPixel16;
+begin
+  Bg := Gradient16(32, 24, False, 11);
+  L := Gradient16(20, 16, True, 12);
+  D := Doc16Of(Bg);
+  Ref := nil;
+  H := nil;
+  try
+    O := TImgObject.Create('L', 20, 16);
+    O.Left := 6;
+    O.Top := 4;
+    D.AddObject(O);
+    HiSetDocumentDepth(D, 16);
+    (ObjHi(O) as TRaster16).Assign(L);
+    Raster16ToRaster(L, O.Raster);
+    AddLayerMask(D, 1, miRevealAll);
+    for Y := 0 to O.LayerMask.Raster.Height - 1 do
+      for X := 0 to O.LayerMask.Raster.Width - 1 do
+        O.LayerMask.Raster[X, Y] := MakePixel((X * 37 + Y * 11) and 255, (X * 37 + Y * 11) and 255, (X * 37 + Y * 11) and 255);
+    Check(GroupRange(D, 1, 1, 'G'), '16-bit: group a masked layer');
+    D[2].BlendMode := bmPassThrough;
+    D[2].Opacity := 200;
+    H := TRaster16.Create(0, 0);
+    HiComposite(D, H);
+    Ref := Bg.Clone;
+    for Y := 0 to 15 do
+      for X := 0 to 19 do
+      begin
+        M := O.LayerMask.ValueAt(X + 6, Y + 4);
+        Cov := (200 * M * 65535 + 32512) div 65025;
+        P := L.PixelPtr(X, Y)^;
+        BlendPixel16(Ref.PixelPtr(X + 6, Y + 4)^, P, bmNormal, Cov);
+      end;
+    E := 0;
+    Fine := 0;
+    for Y := 0 to 23 do
+      for X := 0 to 31 do
+      begin
+        P := H.PixelPtr(X, Y)^;
+        E := Max(E, Abs(P.R - Ref.PixelPtr(X, Y)^.R));
+        E := Max(E, Abs(P.G - Ref.PixelPtr(X, Y)^.G));
+        E := Max(E, Abs(P.B - Ref.PixelPtr(X, Y)^.B));
+        if To16(To8(P.R)) <> P.R then Inc(Fine);
+      end;
+    Check(E <= 4, Format('16-bit: Pass Through group, opacity and layer mask mixed at 16 bits (max %d of 65535)', [E]));
+    Check(Fine > 32 * 24 div 2, Format('16-bit: the layered composite keeps 16-bit values (%d of %d pixels)', [Fine, 32 * 24]));
+    D.Flatten;
+    D.SyncHi;
+    Check((D.Count = 1) and (ObjHi(D[0]) <> nil) and (MaxDiff16(ObjHi(D[0]) as TRaster16, H) = 0),
+      Format('16-bit: Flatten keeps the 16-bit layered composite (max %d)', [MaxDiff16(ObjHi(D[0]) as TRaster16, H)]));
+  finally
+    D.Free;
+    Bg.Free;
+    L.Free;
+    Ref.Free;
+    H.Free;
+  end;
 end;
 
 procedure TestTone;
@@ -1306,6 +1376,7 @@ begin
     TestValues;
     TestGeometry;
     TestDocuments;
+    TestStructured16;
     TestTone;
     TestUndo;
     TestNative;

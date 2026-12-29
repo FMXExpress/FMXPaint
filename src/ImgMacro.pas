@@ -2006,9 +2006,25 @@ begin
   Doc.AddObject(N);
 end;
 
+(* the optional 'objects' parameter: indices (0 = bottom) or names *)
+function MacroObjectList(Doc: TImgDocument; P: TMacroParams): TObjIndexArray;
+begin
+  try
+    Result := ParseObjectList(Doc, P.Str('objects'));
+  except
+    on E: Exception do raise EMacroError.Create(E.Message);
+  end;
+end;
+
 procedure ExecObjDuplicate(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   NeedActive(Doc, False);
+  (* layers: several units (a multiple selection) *)
+  if P.Str('objects') <> '' then
+  begin
+    DuplicateUnits(Doc, MacroObjectList(Doc, P));
+    Exit;
+  end;
   (* layers: a group is duplicated with its contents, a mask with its object *)
   if Doc.ActiveLayer.IsGroup or (Doc.ActiveLayer.LayerMask <> nil) or (Doc.ActiveLayer.Depth > 0) then
     DuplicateUnit(Doc, Doc.ActiveIndex)
@@ -2019,6 +2035,13 @@ end;
 procedure ExecObjDelete(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   if Doc.Count <= 1 then raise EMacroError.Create('The last object cannot be deleted');
+  (* layers: several units (a multiple selection) *)
+  if P.Str('objects') <> '' then
+  begin
+    if not DeleteUnits(Doc, MacroObjectList(Doc, P)) then
+      raise EMacroError.Create('The last object cannot be deleted');
+    Exit;
+  end;
   (* layers: a group goes with its contents *)
   if Doc.ActiveLayer.IsGroup then
   begin
@@ -2124,6 +2147,13 @@ end;
 
 (* ---------- layers: groups, layer masks, clipping masks ---------- *)
 
+(* object.merge: the listed units merged into one object *)
+procedure ExecObjMergeList(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+begin
+  (* fewer than two objects: nothing to merge, nothing happens *)
+  MergeUnits(Doc, MacroObjectList(Doc, P));
+end;
+
 procedure ExecObjGroup(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 var
   I: Integer;
@@ -2131,7 +2161,14 @@ begin
   NeedActive(Doc, False);
   I := Doc.ActiveIndex;
   case Cmd.Tag of
-    0: if not GroupActive(Doc, P.Str('name')) then raise EMacroError.Create('Group: nothing to group');
+    0:
+      if P.Str('objects') <> '' then
+      begin
+        (* several units (a multiple selection), by index or name *)
+        if not GroupUnits(Doc, MacroObjectList(Doc, P), P.Str('name')) then
+          raise EMacroError.Create('Group: nothing to group');
+      end
+      else if not GroupActive(Doc, P.Str('name')) then raise EMacroError.Create('Group: nothing to group');
     1:
       begin
         UngroupAt(Doc, I); (* nothing happens when the active object is not a group *)
@@ -2151,6 +2188,8 @@ begin
     5:
       (* nothing happens when there is no group to leave or enter *)
       if P.Str('to') = 'out' then MoveOutOfGroup(Doc, I)
+      else if P.Str('objects') <> '' then
+        MoveUnitsIntoGroup(Doc, MacroObjectList(Doc, P), AdjacentGroup(Doc, I))
       else MoveIntoGroup(Doc, I, AdjacentGroup(Doc, I));
   end;
 end;
@@ -2210,7 +2249,9 @@ var
   C: TMacroCommand;
 begin
   C := RegisterMacroCommand('object.group', 'Group Objects', 'Object',
-    [MPOptional(MPStr('name', 'Name', ''))], ExecObjGroup);
+    [MPOptional(MPStr('name', 'Name', '')),
+     MPOptional(MPStr('objects', 'Objects (indices or names, comma separated; empty = the active one)', ''))],
+    ExecObjGroup);
   C.Tag := 0;
   C := RegisterMacroCommand('object.ungroup', 'Ungroup', 'Object', [], ExecObjGroup);
   C.Tag := 1;
@@ -2223,8 +2264,11 @@ begin
   C := RegisterMacroCommand('object.merge-group', 'Merge Group', 'Object', [], ExecObjGroup);
   C.Tag := 4;
   C := RegisterMacroCommand('object.move-group', 'Move Into / Out of Group', 'Object',
-    [MPStr('to', 'To', 'out', 'in|out')], ExecObjGroup);
+    [MPStr('to', 'To', 'out', 'in|out'),
+     MPOptional(MPStr('objects', 'Objects (indices or names; empty = the active one)', ''))], ExecObjGroup);
   C.Tag := 5;
+  RegisterMacroCommand('object.merge', 'Merge Objects', 'Object',
+    [MPStr('objects', 'Objects (indices or names, comma separated)', '')], ExecObjMergeList);
   RegisterMacroCommand('object.clipping-mask', 'Clipping Mask', 'Object',
     [MPStr('mode', 'Mode', 'create', 'create|release|toggle')], ExecObjClip);
   C := RegisterMacroCommand('object.mask-add', 'Add Layer Mask', 'Object',
@@ -2579,8 +2623,10 @@ begin
   (* objects *)
   RegisterMacroCommand('object.new', 'New Object', 'Object',
     [MPOptional(MPStr('name', 'Name', ''))], ExecObjNew);
-  RegisterMacroCommand('object.duplicate', 'Duplicate Object', 'Object', [], ExecObjDuplicate);
-  RegisterMacroCommand('object.delete', 'Delete Object', 'Object', [], ExecObjDelete);
+  RegisterMacroCommand('object.duplicate', 'Duplicate Object', 'Object',
+    [MPOptional(MPStr('objects', 'Objects (indices or names; empty = the active one)', ''))], ExecObjDuplicate);
+  RegisterMacroCommand('object.delete', 'Delete Object', 'Object',
+    [MPOptional(MPStr('objects', 'Objects (indices or names; empty = the active one)', ''))], ExecObjDelete);
   RegisterMacroCommand('object.merge-down', 'Merge Down', 'Object', [], ExecObjMergeDown);
   RegisterLayerCommands; (* layers *)
   RegisterMacroCommand('object.select', 'Select Object', 'Object',

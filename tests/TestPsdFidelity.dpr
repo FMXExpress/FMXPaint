@@ -29,7 +29,7 @@ uses
 
 var
   Files: TStringList;
-  NOk, NExplained, NBad, NFail, NSkip: Integer;
+  NOk, NExplained, NBad, NFail, NSkip, NNoRef: Integer;
   Detail: Boolean;
 
 procedure FindFiles(const Dir: string);
@@ -148,13 +148,23 @@ begin
   end;
 end;
 
+function IsFlat(R: TRaster): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 1 to R.Width * R.Height - 1 do
+    if (R.Data[I].R <> R.Data[0].R) or (R.Data[I].G <> R.Data[0].G) or (R.Data[I].B <> R.Data[0].B) then
+      Exit(False);
+end;
+
 procedure TestFile(const FileName, Root: string);
 var
   Ed, Pv, Back: TImgDocument;
   A, B, C: TRaster;
   MaxD, MaxR: Integer;
   Pct, PctR, MeanD, MeanR: Double;
-  Reasons, Verdict: string;
+  Reasons, Verdict, Writer: string;
   S: TMemoryStream;
   HasLayers: Boolean;
 begin
@@ -183,6 +193,7 @@ begin
       end;
       B := OverWhite(Pv);
       Compare(A, B, MaxD, Pct, MeanD);
+      Writer := PsdLastWriter;
       (* round trip of the editable objects *)
       S := TMemoryStream.Create;
       try
@@ -204,6 +215,15 @@ begin
       begin
         Verdict := 'MATCH';
         Inc(NOk);
+      end
+      (* a merged image that is one flat colour, written by a program other
+         than Photoshop, is a placeholder, not a rendering *)
+      else if (Pos('Photoshop', Writer) = 0) and IsFlat(B) then
+      begin
+        Verdict := 'no-ref';
+        Inc(NNoRef);
+        Reasons := Format('no usable reference: the merged image is one flat colour (%d,%d,%d) written by "%s"',
+          [B[0, 0].R, B[0, 0].G, B[0, 0].B, Writer]);
       end
       else if Reasons <> '' then
       begin
@@ -260,7 +280,8 @@ begin
   finally
     Files.Free;
   end;
-  WriteLn(Format('TestPsdFidelity: %d match, %d explained by reasons, %d differ, %d failed to load, %d without layers or merged image',
-    [NOk, NExplained, NBad, NFail, NSkip]));
+  WriteLn(Format('TestPsdFidelity: %d match, %d explained by reasons, %d differ, %d failed to load, ' +
+    '%d without layers or merged image, %d without a usable reference',
+    [NOk, NExplained, NBad, NFail, NSkip, NNoRef]));
   if (NBad > 0) or (NFail > 0) then Halt(1);
 end.

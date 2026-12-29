@@ -83,6 +83,7 @@
         <DCCReference Include="..\src\ImgPsd.pas"/>
         <DCCReference Include="..\src\ImgBlend.pas"/>
         <DCCReference Include="..\src\ImgLayers.pas"/>
+        <DCCReference Include="..\src\ImgLayersHi.pas"/>
         <DCCReference Include="..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
@@ -148,6 +149,7 @@
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPAdjust.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
+        <DCCReference Include="FPMixing.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
         <DCCReference Include="FPMacro.pas"/>
         <DCCReference Include="FPWarp.pas"/>

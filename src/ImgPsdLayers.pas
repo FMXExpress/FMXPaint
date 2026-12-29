@@ -72,6 +72,8 @@ var
   PsdLastUsedPreview: Boolean = False;
   (* False: the file's merged image is blank ("maximize compatibility" off) *)
   PsdLastMergedValid: Boolean = True;
+  (* the writing program named in the file's version information ('' = none) *)
+  PsdLastWriter: string = '';
   (* a note about the colour mode of the last file read ('' = RGB / grey) *)
   PsdLastModeNote: string = '';
 
@@ -83,6 +85,14 @@ var
 function PsdConvertColour(Mode, Depth: Integer; var P8, P16: TPsdPlanes; NColor, N: Integer;
   const Icc: TBytes): Integer;
 procedure PsdLabToRgb(L, A, B: Double; out R, G, Bl: Double);
+(* the inverse of PsdLabToRgb (R, G, B 0..1, sRGB) *)
+procedure PsdRgbToLab(R, G, Bl: Double; out L, A, B: Double);
+(* Lab documents (Doc.LabBlend): "normal" mixing of Src over Dst with
+   coverage Cov (0..255, times Src's alpha), done on the Lab values as
+   Photoshop does in a Lab file; straight alpha *)
+procedure PsdLabMixPixel(var Dst: TPixel; const Src: TPixel; Cov: Integer);
+(* the same at 16 bits (values and Cov 0..65535) *)
+procedure PsdLabMix16(var DR, DG, DB, DA: Word; SR, SG, SB, SA: Word; Cov: Integer);
 procedure PsdLinearPlaneToSrgb(var P16: TBytes; N: Integer);
 
 (* ---- adjustment layers ---- *)
@@ -236,6 +246,8 @@ end;
 
 var
   LabMat: array[0..2, 0..2] of Double;
+  LabInv: array[0..2, 0..2] of Double;  (* linear sRGB -> XYZ (D50) *)
+  SrgbDecLut: array[0..255] of Double;  (* 8-bit sRGB -> linear *)
   SrgbLut: array of Word; (* linear 0..65535 -> sRGB 0..65535 *)
 
 function SrgbEncode(V: Double): Double;
@@ -244,6 +256,36 @@ begin
   else if V >= 1 then Result := 1
   else if V <= 0.0031308 then Result := V * 12.92
   else Result := 1.055 * Power(V, 1 / 2.4) - 0.055;
+end;
+
+function SrgbDecode(V: Double): Double;
+begin
+  if V <= 0 then Result := 0
+  else if V >= 1 then Result := 1
+  else if V <= 0.04045 then Result := V / 12.92
+  else Result := Power((V + 0.055) / 1.055, 2.4);
+end;
+
+procedure InvertLabMat;
+var
+  Det: Double;
+  M: array[0..2, 0..2] of Double;
+  I, J: Integer;
+begin
+  for I := 0 to 2 do
+    for J := 0 to 2 do M[I, J] := LabMat[I, J];
+  Det := M[0, 0] * (M[1, 1] * M[2, 2] - M[1, 2] * M[2, 1]) -
+    M[0, 1] * (M[1, 0] * M[2, 2] - M[1, 2] * M[2, 0]) +
+    M[0, 2] * (M[1, 0] * M[2, 1] - M[1, 1] * M[2, 0]);
+  LabInv[0, 0] := (M[1, 1] * M[2, 2] - M[1, 2] * M[2, 1]) / Det;
+  LabInv[0, 1] := (M[0, 2] * M[2, 1] - M[0, 1] * M[2, 2]) / Det;
+  LabInv[0, 2] := (M[0, 1] * M[1, 2] - M[0, 2] * M[1, 1]) / Det;
+  LabInv[1, 0] := (M[1, 2] * M[2, 0] - M[1, 0] * M[2, 2]) / Det;
+  LabInv[1, 1] := (M[0, 0] * M[2, 2] - M[0, 2] * M[2, 0]) / Det;
+  LabInv[1, 2] := (M[0, 2] * M[1, 0] - M[0, 0] * M[1, 2]) / Det;
+  LabInv[2, 0] := (M[1, 0] * M[2, 1] - M[1, 1] * M[2, 0]) / Det;
+  LabInv[2, 1] := (M[0, 1] * M[2, 0] - M[0, 0] * M[2, 1]) / Det;
+  LabInv[2, 2] := (M[0, 0] * M[1, 1] - M[0, 1] * M[1, 0]) / Det;
 end;
 
 procedure InitColour;
@@ -271,6 +313,8 @@ begin
     end;
   SetLength(SrgbLut, 65536);
   for I := 0 to 65535 do SrgbLut[I] := Round(SrgbEncode(I / 65535) * 65535);
+  InvertLabMat;
+  for I := 0 to 255 do SrgbDecLut[I] := SrgbDecode(I / 255);
 end;
 
 function LabFInv(T: Double): Double;
@@ -292,6 +336,104 @@ begin
   R := SrgbEncode(LabMat[0, 0] * X + LabMat[0, 1] * Y + LabMat[0, 2] * Z);
   G := SrgbEncode(LabMat[1, 0] * X + LabMat[1, 1] * Y + LabMat[1, 2] * Z);
   Bl := SrgbEncode(LabMat[2, 0] * X + LabMat[2, 1] * Y + LabMat[2, 2] * Z);
+end;
+
+function LabF(T: Double): Double;
+const
+  D = 6 / 29;
+begin
+  if T > D * D * D then Result := Power(T, 1 / 3)
+  else Result := T / (3 * D * D) + 4 / 29;
+end;
+
+procedure LinToLab(RL, GL, BL: Double; out L, A, B: Double);
+var
+  X, Y, Z, FX, FY, FZ: Double;
+begin
+  X := LabInv[0, 0] * RL + LabInv[0, 1] * GL + LabInv[0, 2] * BL;
+  Y := LabInv[1, 0] * RL + LabInv[1, 1] * GL + LabInv[1, 2] * BL;
+  Z := LabInv[2, 0] * RL + LabInv[2, 1] * GL + LabInv[2, 2] * BL;
+  FX := LabF(X / 0.9642);
+  FY := LabF(Y);
+  FZ := LabF(Z / 0.8249);
+  L := 116 * FY - 16;
+  A := 500 * (FX - FY);
+  B := 200 * (FY - FZ);
+end;
+
+procedure PsdRgbToLab(R, G, Bl: Double; out L, A, B: Double);
+begin
+  LinToLab(SrgbDecode(R), SrgbDecode(G), SrgbDecode(Bl), L, A, B);
+end;
+
+(* mixes linear-light colours S over D in Lab; W = weights; out sRGB 0..1 *)
+procedure MixLab(SRl, SGl, SBl, DRl, DGl, DBl, WS, WD: Double; out R, G, Bl: Double);
+var
+  L1, A1, B1, L2, A2, B2, WO: Double;
+begin
+  WO := WS + WD;
+  LinToLab(SRl, SGl, SBl, L1, A1, B1);
+  LinToLab(DRl, DGl, DBl, L2, A2, B2);
+  PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
+end;
+
+procedure PsdLabMixPixel(var Dst: TPixel; const Src: TPixel; Cov: Integer);
+var
+  WS, WD: Double;
+  R, G, Bl: Double;
+begin
+  WS := Src.A * Cov / (255.0 * 255.0);
+  if WS <= 0 then Exit;
+  if WS >= 1 then
+  begin
+    (* nothing of the backdrop shows: no mixing *)
+    Dst := Src;
+    Dst.A := 255;
+    Exit;
+  end;
+  if Dst.A = 0 then
+  begin
+    Dst := Src;
+    Dst.A := Clamp255(Round(WS * 255));
+    Exit;
+  end;
+  WD := Dst.A / 255 * (1 - WS);
+  MixLab(SrgbDecLut[Src.R], SrgbDecLut[Src.G], SrgbDecLut[Src.B],
+    SrgbDecLut[Dst.R], SrgbDecLut[Dst.G], SrgbDecLut[Dst.B], WS, WD, R, G, Bl);
+  Dst.R := ClampF255(R * 255);
+  Dst.G := ClampF255(G * 255);
+  Dst.B := ClampF255(Bl * 255);
+  Dst.A := Clamp255(Round((WS + WD) * 255));
+end;
+
+procedure PsdLabMix16(var DR, DG, DB, DA: Word; SR, SG, SB, SA: Word; Cov: Integer);
+var
+  WS, WD: Double;
+  R, G, Bl: Double;
+
+  function W16(V: Double): Word;
+  begin
+    if V <= 0 then W16 := 0 else if V >= 1 then W16 := 65535 else W16 := Round(V * 65535);
+  end;
+
+begin
+  WS := SA / 65535 * (Cov / 65535);
+  if WS <= 0 then Exit;
+  if (WS >= 1) or (DA = 0) then
+  begin
+    DR := SR;
+    DG := SG;
+    DB := SB;
+    DA := W16(WS);
+    Exit;
+  end;
+  WD := DA / 65535 * (1 - WS);
+  MixLab(SrgbDecode(SR / 65535), SrgbDecode(SG / 65535), SrgbDecode(SB / 65535),
+    SrgbDecode(DR / 65535), SrgbDecode(DG / 65535), SrgbDecode(DB / 65535), WS, WD, R, G, Bl);
+  DR := W16(R);
+  DG := W16(G);
+  DB := W16(Bl);
+  DA := W16(WS + WD);
 end;
 
 procedure PsdLinearPlaneToSrgb(var P16: TBytes; N: Integer);

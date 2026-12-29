@@ -29,6 +29,7 @@ uses
   ImgPsd in '..\src\ImgPsd.pas',
   ImgBlend in '..\src\ImgBlend.pas',  (* layers: blend modes *)
   ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
+  ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
@@ -95,6 +96,7 @@ uses
   FPTone in 'FPTone.pas',
   FPAdjust in 'FPAdjust.pas',
   FPHiBit in 'FPHiBit.pas',
+  FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
   FPBrowser in 'FPBrowser.pas',
   FPMacro in 'FPMacro.pas',
   FPWarp in 'FPWarp.pas',

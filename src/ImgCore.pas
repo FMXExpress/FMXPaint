@@ -217,8 +217,12 @@ type
        trip (ImgPsdLayers; dropped once the pixels change) *)
     PsdKind: Byte;
     PsdKeep: TBytes;
+    (* anti-aliased text: the coverage is mixed in gamma space with the
+       document's TextGamma (Photoshop's "Blend Text Colors Using Gamma") *)
+    TextGammaBlend: Boolean;
     function IsGroup: Boolean; virtual;
-    (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep *)
+    (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
+       TextGammaBlend *)
     procedure CopyLayerProps(Source: TImgObject);
     (* ---- end layers ---- *)
   end;
@@ -307,6 +311,11 @@ type
     (* PSD: raw document-level blocks (linked smart-object data, patterns,
        text engine data) kept for the round trip (ImgPsdLayers) *)
     PsdGlobalKeep: TBytes;
+    (* the gamma text objects (TextGammaBlend) are mixed with; 1 = plain *)
+    TextGamma: Single;
+    (* the document's colour space for mixing: True = Lab (a Lab file);
+       the pixels are still RGB, semi-transparent ones mix in Lab *)
+    LabBlend: Boolean;
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -421,6 +430,9 @@ var
   (* merges Doc[Index] into the object below when groups, masks or
      clipping are involved; returns False to use the plain merge *)
   LayerMergeDownProc: function(Doc: TImgDocument; Index: Integer): Boolean = nil;
+  (* layers: the 16-bit general compositor (set by ImgLayersHi): the whole
+     document into Dest (an object of HiRasterClass, resized) *)
+  HiLayerCompositeProc: procedure(Doc: TImgDocument; Dest: TRasterHi) = nil;
   (* hibit: concrete high-depth raster class (set by ImgHiBit) *)
   HiRasterClass: TRasterHiClass = nil;
 
@@ -1204,6 +1216,7 @@ begin
   if Source.LayerMask <> nil then LayerMask := TLayerMask(Source.LayerMask.Clone);
   PsdKind := Source.PsdKind;
   PsdKeep := Copy(Source.PsdKeep, 0, Length(Source.PsdKeep));
+  TextGammaBlend := Source.TextGammaBlend;
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
@@ -1328,6 +1341,7 @@ begin
   FMask := TMask.Create(FWidth, FHeight);
   DPI := 96;
   BitDepth := 8;
+  TextGamma := 1; (* layers *)
   Base := TImgObject.Create('Background', FWidth, FHeight);
   Base.Raster.Clear(Background);
   FObjects.Add(Base);
@@ -1361,6 +1375,8 @@ begin
   BitDepth := Source.BitDepth;
   HiWarned := Source.HiWarned;
   PsdGlobalKeep := Copy(Source.PsdGlobalKeep, 0, Length(Source.PsdGlobalKeep)); (* layers *)
+  TextGamma := Source.TextGamma; (* layers *)
+  LabBlend := Source.LabBlend; (* layers *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1410,7 +1426,9 @@ begin
     O := GetObject(I);
     if O.IsGroup or (O.Depth > 0) or O.Clipped then Exit;
     if (O.LayerMask <> nil) and O.LayerMask.Enabled then Exit;
+    if O.TextGammaBlend and (Abs(TextGamma - 1) > 0.001) then Exit;
   end;
+  if LabBlend and (FObjects.Count > 1) then Exit;
   Result := False;
 end;
 
@@ -1726,10 +1744,13 @@ var
 begin
   (* hibit: composite in 16 bits *)
   SyncHi;
-  if IsHiBit and not NeedsGeneralCompositor then (* layers: or groups / masks / clipping *)
+  if IsHiBit and (not NeedsGeneralCompositor or Assigned(HiLayerCompositeProc)) then (* layers *)
   begin
     FlatHi := HiRasterClass.Create(FWidth, FHeight);
     try
+      (* layers: groups, masks, clipping and adjustments in 16 bits *)
+      if NeedsGeneralCompositor then HiLayerCompositeProc(Self, FlatHi)
+      else
       for I := 0 to FObjects.Count - 1 do
         if GetObject(I).Visible then
           FlatHi.HiDraw(GetObject(I).Hi, GetObject(I).Left, GetObject(I).Top,

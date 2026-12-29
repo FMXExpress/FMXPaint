@@ -732,7 +732,7 @@ begin
   B[5] := 2;
   Ok := False;
   try LoadDoc(B, '.psd').Free; except on E: EImgFormat do Ok := True; end;
-  Check(Ok, 'psd PSB -> EImgFormat');
+  Check(Ok, 'psd: a .psd body marked version 2 (PSB) is corrupt -> EImgFormat');
   B[5] := 1;
   (* huge size claimed *)
   B[14] := 0; B[15] := 0; B[16] := $75; B[17] := $30;
@@ -740,6 +740,167 @@ begin
   Ok := False;
   try LoadDoc(B, '.psd').Free; except on E: EImgFormat do Ok := True; end;
   Check(Ok, 'psd huge size -> EImgFormat');
+end;
+
+(* ------------------------------------------- PSD / PSB layer structure *)
+
+(* groups (normal and pass through, nested, one collapsed), layer masks
+   (default colours, disabled, unlinked, on a group) and clipping (onto a
+   layer and onto a pass-through group) *)
+function BuildStructuredDoc: TImgDocument;
+var
+  O: TImgObject;
+  G: TImgGroup;
+  V: TBytes;
+  I: Integer;
+begin
+  Result := TImgDocument.Create(48, 40, clWhitePx);
+  Result[0].Raster.Free;
+  Result[0].Raster := RandomRaster(48, 40, False);
+  O := TImgObject.Create('Base', 0, 0);
+  O.Raster.Free;
+  O.Raster := RandomRaster(30, 20, True);
+  O.Left := 4;
+  O.Top := 6;
+  Result.AddObject(O);
+  O := TImgObject.Create('Clipped', 0, 0);
+  O.Raster.Free;
+  O.Raster := RandomRaster(20, 30, True);
+  O.Left := 10;
+  O.Top := 2;
+  O.BlendMode := bmMultiply;
+  O.Clipped := True;
+  Result.AddObject(O);
+  O := TImgObject.Create('Inner', 0, 0);
+  O.Raster.Free;
+  O.Raster := RandomRaster(16, 16, True);
+  O.Left := 20;
+  O.Top := 18;
+  O.BlendMode := bmScreen;
+  O.Opacity := 180;
+  SetLength(V, 16 * 12);
+  for I := 0 to Length(V) - 1 do V[I] := (I * 7) and 255;
+  O.LayerMask := MakeLayerMask(V, IntRect(22, 20, 38, 32), 255);
+  Result.AddObject(O);
+  O := TImgObject.Create('Masked off', 0, 0);
+  O.Raster.Free;
+  O.Raster := RandomRaster(12, 12, True);
+  O.Left := 30;
+  O.Top := 4;
+  O.BlendMode := bmDifference;
+  O.LayerMask := MakeLayerMask(V, IntRect(28, 4, 44, 16), 0);
+  O.LayerMask.Enabled := False;
+  O.LayerMask.Linked := False;
+  Result.AddObject(O);
+  (* 0 Background, 1 Base, 2 Clipped, 3 Inner, 4 Masked off *)
+  GroupRange(Result, 3, 4, 'Inside');
+  G := TImgGroup(Result[5]);
+  G.BlendMode := bmNormal;
+  G.Opacity := 200;
+  G.Collapsed := True;
+  G.LayerMask := MakeLayerMask(V, IntRect(0, 0, 16, 12), 255);
+  GroupRange(Result, 3, 5, 'Outer');
+  TImgGroup(Result[6]).BlendMode := bmPassThrough;
+  O := TImgObject.Create('On the group', 0, 0);
+  O.Raster.Free;
+  O.Raster := RandomRaster(40, 30, True);
+  O.Left := 2;
+  O.Top := 2;
+  O.BlendMode := bmOverlay;
+  O.Clipped := True;
+  Result.AddObject(O);
+  (* 0 Background, 1 Base, 2 Clipped, 3 Inner, 4 Masked off, 5 Inside,
+     6 Outer, 7 On the group *)
+  Result.Modified := False;
+end;
+
+function StructureOf(D: TImgDocument): string;
+var
+  I: Integer;
+  O: TImgObject;
+  M: TLayerMask;
+begin
+  Result := '';
+  for I := 0 to D.Count - 1 do
+  begin
+    O := D[I];
+    Result := Result + Format('%s d%d g%d c%d %s %d', [O.Name, O.Depth, Ord(O.IsGroup), Ord(O.Clipped),
+      BlendModeName(O.BlendMode), O.Opacity]);
+    if O.IsGroup then Result := Result + Format(' col%d', [Ord(TImgGroup(O).Collapsed)]);
+    M := O.LayerMask;
+    if M <> nil then
+      Result := Result + Format(' mask def%d en%d ln%d', [M.DefaultColor, Ord(M.Enabled), Ord(M.Linked)]);
+    Result := Result + '; ';
+  end;
+end;
+
+function MaskSame(A, B: TLayerMask): Boolean;
+var
+  X, Y: Integer;
+begin
+  Result := False;
+  for Y := -2 to 41 do
+    for X := -2 to 49 do
+      if A.ValueAt(X, Y) <> B.ValueAt(X, Y) then Exit;
+  Result := True;
+end;
+
+procedure TestPsdStructure;
+var
+  Doc, Back: TImgDocument;
+  S: TMemoryStream;
+  RA, RB: TRaster;
+  I, Big: Integer;
+  Ok: Boolean;
+  Tag: string;
+begin
+  Doc := BuildStructuredDoc;
+  try
+    Check(Doc.HasLayerStructure, 'psd structure: test document has groups, masks and clipping');
+    RA := TRaster.Create(0, 0);
+    Doc.Composite(RA, False);
+    for Big := 0 to 1 do
+    begin
+      if Big = 1 then Tag := 'psb' else Tag := 'psd';
+      S := TMemoryStream.Create;
+      try
+        if Big = 1 then SavePsbToStream(Doc, S) else SavePsdToStream(Doc, S);
+        Check((PByte(S.Memory)[5] = Big + 1), Tag + ' structure: header version ' + IntToStr(Big + 1));
+        S.Position := 0;
+        Back := LoadPsdFromStream(S);
+        try
+          Check(StructureOf(Back) = StructureOf(Doc), Tag + ' structure: groups, clipping, blend, opacity, masks kept' +
+            #10'   want ' + StructureOf(Doc) + #10'   got  ' + StructureOf(Back));
+          Ok := Back.Count = Doc.Count;
+          if Ok then
+            for I := 0 to Doc.Count - 1 do
+            begin
+              if Doc[I].IsGroup then Continue;
+              if not SameRaster(Doc[I].Raster, Back[I].Raster) or (Doc[I].Left <> Back[I].Left) or
+                (Doc[I].Top <> Back[I].Top) then Ok := False;
+            end;
+          Check(Ok, Tag + ' structure: object pixels and positions exact');
+          Ok := Back.Count = Doc.Count;
+          if Ok then
+            for I := 0 to Doc.Count - 1 do
+              if (Doc[I].LayerMask <> nil) and ((Back[I].LayerMask = nil) or
+                not MaskSame(Doc[I].LayerMask, Back[I].LayerMask)) then Ok := False;
+          Check(Ok, Tag + ' structure: mask values exact, inside and outside the mask rectangle');
+          RB := TRaster.Create(0, 0);
+          Back.Composite(RB, False);
+          Check(SameRaster(RA, RB), Tag + ' structure: composite identical after the round trip');
+          RB.Free;
+        finally
+          Back.Free;
+        end;
+      finally
+        S.Free;
+      end;
+    end;
+    RA.Free;
+  finally
+    Doc.Free;
+  end;
 end;
 
 (* ---------------------------------------------------------------- ICO *)
@@ -1042,6 +1203,7 @@ begin
     TestZlib;
     TestPng;
     TestPsd;
+    TestPsdStructure;
     TestIco;
     CrossChecks;
   except
