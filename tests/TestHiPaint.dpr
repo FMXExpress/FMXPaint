@@ -39,6 +39,11 @@ begin
   end;
 end;
 
+function IfS(B: Boolean; const T, F: string): string;
+begin
+  if B then Result := T else Result := F;
+end;
+
 function NowMs: Double;
 begin
   Result := Now * 86400000.0;
@@ -380,7 +385,9 @@ procedure TestCompare;
 var
   K: TToolKind;
   Tol: Integer;
-  L: Boolean;
+  L, Sel: Boolean;
+  Sh: TBrushShape;
+  Gk: TGradientKind;
 begin
   (* three strokes (one with airbrush dwell) per tool *)
   for L := False to True do
@@ -405,7 +412,7 @@ begin
          which moves the solver's border decisions / the patch search *)
       if (K = tkHeal) and L then Tol := 6;
       if K = tkSpotHeal then Tol := 6;
-      CompareEdit(ToolKindName(K) + BoolToStr(L, ' (layer)', ''), EditBrush, Tol, L);
+      CompareEdit(ToolKindName(K) + IfS(L, ' (layer)', ''), EditBrush, Tol, L);
     end;
   (* one healing stroke: within a level on an opaque object; on the
      half-transparent layer (alpha down to 80) the 8-bit solver's
@@ -414,32 +421,37 @@ begin
   begin
     if L then Tol := 6 else Tol := 1;
     GTool := tkHeal; GHard := 0.5;
-    CompareEdit('Healing, one stroke' + BoolToStr(L, ' (layer)', ''), EditHealOnce, Tol, L);
+    CompareEdit('Healing, one stroke' + IfS(L, ' (layer)', ''), EditHealOnce, Tol, L);
     GTool := tkSpotHeal;
-    CompareEdit('Spot Healing, one stroke' + BoolToStr(L, ' (layer)', ''), EditHealOnce, Tol, L);
+    CompareEdit('Spot Healing, one stroke' + IfS(L, ' (layer)', ''), EditHealOnce, Tol, L);
   end;
   GTool := tkPaint; GHard := 0.8;
-  for GShape := Low(TBrushShape) to High(TBrushShape) do
+  for Sh := Low(TBrushShape) to High(TBrushShape) do
+  begin
+    GShape := Sh;
     CompareEdit('Paint shape ' + BrushShapeName(GShape), EditBrush, 2, False);
+  end;
   GShape := bsRound; GSel := True;
   GTool := tkPaint; CompareEdit('Paint, selection', EditBrush, 2, True);
   GTool := tkClone; CompareEdit('Clone, selection', EditBrush, 2, False);
   GTool := tkSmudge; CompareEdit('Smudge, selection', EditBrush, 2, False);
   GTool := tkEraser; CompareEdit('Eraser, selection', EditBrush, 2, True);
-  for GSel := False to True do
+  for Sel := False to True do
   begin
-    CompareEdit('Shapes' + BoolToStr(GSel, ', selection', ''), EditShapes, 2, False);
-    CompareEdit('Shapes on layer' + BoolToStr(GSel, ', selection', ''), EditShapes, 2, True);
-    CompareEdit('Flood fill' + BoolToStr(GSel, ', selection', ''), EditFlood, 1, False);
-    for GGrad := Low(TGradientKind) to High(TGradientKind) do
+    GSel := Sel;
+    CompareEdit('Shapes' + IfS(GSel, ', selection', ''), EditShapes, 2, False);
+    CompareEdit('Shapes on layer' + IfS(GSel, ', selection', ''), EditShapes, 2, True);
+    CompareEdit('Flood fill' + IfS(GSel, ', selection', ''), EditFlood, 1, False);
+    for Gk := Low(TGradientKind) to High(TGradientKind) do
     begin
-      CompareEdit('Gradient ' + GradientKindName(GGrad) + BoolToStr(GSel, ', selection', ''), EditGradient, 2, False);
-      CompareEdit('Gradient ' + GradientKindName(GGrad) + ' on layer' + BoolToStr(GSel, ', selection', ''),
+      GGrad := Gk;
+      CompareEdit('Gradient ' + GradientKindName(GGrad) + IfS(GSel, ', selection', ''), EditGradient, 2, False);
+      CompareEdit('Gradient ' + GradientKindName(GGrad) + ' on layer' + IfS(GSel, ', selection', ''),
         EditGradient, 2, True);
     end;
     (* six gradients over each other: the 8-bit result re-rounds the
        half-transparent colour's coverage at every pass *)
-    CompareEdit('Six gradients stacked' + BoolToStr(GSel, ', selection', ''), EditGradients, 6, False);
+    CompareEdit('Six gradients stacked' + IfS(GSel, ', selection', ''), EditGradients, 6, False);
   end;
   GSel := False;
 end;
