@@ -75,7 +75,8 @@ function RenderTextToRaster(const P: TTextParams): TRaster;
 implementation
 
 uses
-  ImgAdjust; (* adjustment layers: palette badge *)
+  ImgAdjust, (* adjustment layers: palette badge *)
+  ImgIccIO; (* colour management *)
 
 function PixelToAlphaColor(const P: TPixel): TAlphaColor;
 begin
@@ -562,6 +563,12 @@ begin
     finally
       Bmp.Free;
     end;
+    (* --- colour management: FMX ignores embedded profiles (except on macOS,
+       where ImageIO already matches the colours) --- *)
+    {$IFNDEF MACOS}
+    IccAttachFromFileName(Result, FileName);
+    {$ENDIF}
+    (* --- end colour management --- *)
   end;
   Result.FileName := FileName;
   Result.Modified := False;
@@ -642,6 +649,7 @@ begin
       Doc.Composite(Flat, False);
       if not SaveRasterFmx(Flat, FileName, Quality) then
         raise EImgFormat.Create('Could not encode ' + Ext + ' file');
+      IccEmbedInFile(Doc, FileName); (* colour management: JPEG APP2 etc. *)
     finally
       Flat.Free;
     end;

@@ -150,6 +150,9 @@ var
   AvifSaveSpeed: Integer = 6;
   AvifSave444: Boolean = False;
   LastAvifInfo: TAvifLoadInfo;
+  (* colour management: when set, saved files carry it as a colr 'prof'
+     property next to the nclx one (ImgIccIO sets it around a save) *)
+  AvifSaveIccProfile: TBytes;
 
 function IsAvifHeader(const Header: TBytes): Boolean;
 function IsHeifHeader(const Header: TBytes): Boolean;
@@ -1591,6 +1594,8 @@ begin
     W.Associate(CId, W.AddProperty(FCC_av1C, AvifBuildAv1C(Cfg)), True);
     W.Associate(CId, W.AddProperty(FCC_colr, HeifColrNclxPayload(Color.Cicp.Primaries,
       Color.Cicp.Transfer, Color.Cicp.Matrix, Color.Cicp.FullRange)), False);
+    if Length(AvifSaveIccProfile) > 0 then (* colour management *)
+      W.Associate(CId, W.AddProperty(FCC_colr, HeifColrIccPayload(AvifSaveIccProfile)), False);
     if HasAlpha then
     begin
       AId := W.AddItem(FCC_av01, 'Alpha', Alpha.Obus);

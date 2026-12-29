@@ -27,10 +27,18 @@ type
   (* rulers / guides: Desc is the undo step name of a guide edit about to happen *)
   TViewTextEvent = procedure(Sender: TObject; const Desc: string) of object;
 
+  (* --- colour management (FPColour) ---
+     Converts rectangle R of the composite Src (document pixels) into Dst
+     (same size) for the screen. False = show Src as it is. Never changes
+     the document. *)
+  TViewDisplayHook = function(Doc: TImgDocument; Src, Dst: TRaster; const R: TIntRect): Boolean;
+  (* --- end colour management --- *)
+
   TFPView = class(TControl)
   private
     FDoc: TImgDocument;
     FComp: TRaster;
+    FDisp: TRaster;  (* colour management: display-converted composite, or nil *)
     FBmp: TBitmap;
     FZoom: Single;
     FScrollX, FScrollY: Single;
@@ -216,6 +224,9 @@ const
   GuideGrabPx = 4;
   gdNone = 0; gdNew = 1; gdMove = 2; gdOrigin = 3;
 
+var
+  ViewDisplayHook: TViewDisplayHook = nil; (* colour management, set by FPColour *)
+
 implementation
 
 (* ---------- segment merging for marching ants ---------- *)
@@ -351,6 +362,7 @@ destructor TFPView.Destroy;
 begin
   FAntTimer.Enabled := False;
   FComp.Free;
+  FDisp.Free; (* colour management *)
   FBmp.Free;
   FRulerH.Free;
   FRulerV.Free;
@@ -805,6 +817,24 @@ begin
   if FNeedFull then
   begin
     FDoc.Composite(FComp, True);
+    (* --- colour management --- *)
+    if Assigned(ViewDisplayHook) then
+    begin
+      if (FDisp = nil) or (FDisp.Width <> FComp.Width) or (FDisp.Height <> FComp.Height) then
+      begin
+        FreeAndNil(FDisp);
+        FDisp := TRaster.Create(FComp.Width, FComp.Height);
+      end;
+      if ViewDisplayHook(FDoc, FComp, FDisp, FComp.BoundsRect) then
+        RasterToBitmap(FDisp, FBmp)
+      else
+      begin
+        FreeAndNil(FDisp);
+        RasterToBitmap(FComp, FBmp);
+      end;
+    end
+    else
+    (* --- end colour management --- *)
     RasterToBitmap(FComp, FBmp);
     FNeedFull := False;
     FDirty := IntRect(0, 0, 0, 0);
@@ -816,6 +846,12 @@ begin
     if not RectIsEmpty(R) then
     begin
       CompositeRect(R);
+      (* --- colour management --- *)
+      if Assigned(ViewDisplayHook) and (FDisp <> nil) and (FDisp.Width = FComp.Width) and
+        (FDisp.Height = FComp.Height) and ViewDisplayHook(FDoc, FComp, FDisp, R) then
+        RasterRectToBitmap(FDisp, FBmp, R)
+      else
+      (* --- end colour management --- *)
       RasterRectToBitmap(FComp, FBmp, R);
     end;
   end;

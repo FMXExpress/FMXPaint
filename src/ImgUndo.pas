@@ -76,6 +76,7 @@ type
     FileName: string;
     Modified: Boolean;
     DPI: Integer;
+    IccProfile: TBytes;          (* colour management: document profile *)
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -337,6 +338,7 @@ begin
   Result.FileName := FDoc.FileName;
   Result.Modified := FDoc.Modified;
   Result.DPI := FDoc.DPI;
+  Result.IccProfile := Copy(FDoc.IccProfile, 0, Length(FDoc.IccProfile)); (* colour management *)
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -422,6 +424,7 @@ begin
     Tmp.FileName := Snap.FileName;
     Tmp.Modified := Snap.Modified;
     Tmp.DPI := Snap.DPI;
+    Tmp.IccProfile := Snap.IccProfile; (* colour management *)
     FDoc.AssignFrom(Tmp);
   finally
     for I := 0 to High(Borrowed) do

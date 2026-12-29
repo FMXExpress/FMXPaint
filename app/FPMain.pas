@@ -20,7 +20,8 @@ uses
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
   ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
   ImgMacro, FPMacro,
-  ImgGuides, FPGuides;
+  ImgGuides, FPGuides,
+  ImgIcc, FPColour;
 
 type
   TDocTab = class
@@ -148,6 +149,10 @@ type
     FRecentMenu: TMenuItem;
     FUndoItem, FRedoItem: TMenuItem;
     FGridItem, FObjPalItem, FHistItem, FHistItem2: TMenuItem;
+    (* --- colour management --- *)
+    FMonitorItem: TMenuItem;
+    FColourParams: TColourProfileParams;   (* last Assign / Convert choice *)
+    (* --- end colour management --- *)
     FLastFilter: Integer;
     FLastParams: TSingleArray;
     FLastColor: TPixel;
@@ -335,6 +340,13 @@ type
     procedure CmdCropToMask(Sender: TObject);
     procedure CmdFlatten(Sender: TObject);
     procedure CmdImageInfo(Sender: TObject);
+    (* --- colour management --- *)
+    procedure CmdAssignProfile(Sender: TObject);
+    procedure CmdConvertProfile(Sender: TObject);
+    procedure CmdColourSettings(Sender: TObject);
+    procedure CmdMonitorProfile(Sender: TObject);
+    procedure ColourRefreshViews;
+    (* --- end colour management --- *)
     procedure CmdSelectAll(Sender: TObject);
     procedure CmdSelectNone(Sender: TObject);
     procedure CmdInvertMask(Sender: TObject);
@@ -530,6 +542,7 @@ begin
   FPanelOn := TStringList.Create;
   FWebPQuality := 100;
   FAvifQuality := 85;
+  FColourParams.Intent := iiRelative; (* colour management: Convert default *)
   FHost := TMainHost.Create(Self);
   LoadRecent;
   LoadSettings;
@@ -780,6 +793,13 @@ begin
   AddMenu(M, '&Flatten', CmdFlatten);
   AddMenu(M, '-', nil);
   AddMenu(M, 'Image &Info...', CmdImageInfo);
+  (* --- colour management --- *)
+  Sub := AddMenu(M, 'Colour &Profile', nil);
+  AddMenu(Sub, '&Assign Profile...', CmdAssignProfile);
+  AddMenu(Sub, '&Convert to Profile...', CmdConvertProfile);
+  AddMenu(Sub, '-', nil);
+  AddMenu(Sub, 'Colour &Settings...', CmdColourSettings);
+  (* --- end colour management --- *)
   AddPluginItems(M, 'Image');
 
   M := NeedItem(AddMenu(FMenu, '&Mask', nil), cnDoc);
@@ -876,6 +896,10 @@ begin
   FHistItem2.IsChecked := True;
   FBrushItem := AddMenu(M, '&Brush Presets', CmdShowBrushes);
   FBrushItem.IsChecked := FShowBrushes;
+  (* --- colour management --- *)
+  FMonitorItem := AddMenu(M, 'Use &Monitor Colour Profile', CmdMonitorProfile);
+  FMonitorItem.IsChecked := ColourSettings.UseMonitorProfile;
+  (* --- end colour management --- *)
   Sub := AddMenu(M, 'Object &Thumbnails', nil);
   for I := 0 to 2 do
   begin
@@ -1744,6 +1768,7 @@ begin
     FAvifQuality := Q;
   end;
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
+  ColourBeforeSave(T.Doc, Ext); (* colour management *)
   try
     if Ext = '.webp' then
       SaveWebPFile(T.Doc, FN, Q)
@@ -1751,7 +1776,9 @@ begin
       SaveAvifFile(T.Doc, FN, Q)
     else
       SaveDocument(T.Doc, FN, Q);
+    ColourAfterSave(T.Doc, FN, Ext); (* colour management *)
   finally
+    AvifSaveIccProfile := nil; (* colour management *)
     EndBusy;
   end;
   T.Title := ExtractFileName(FN);
@@ -1765,6 +1792,7 @@ end;
 procedure TMainForm.OpenFile(const FN: string);
 var
   D: TImgDocument;
+  Note: string;
 begin
   BeginBusy('Opening ' + ExtractFileName(FN) + '...');
   try
@@ -1772,9 +1800,20 @@ begin
   finally
     EndBusy;
   end;
+  (* --- colour management: open policy --- *)
+  try
+    Note := ColourOnOpen(D);
+  except
+    D.Free;
+    raise;
+  end;
+  (* --- end colour management --- *)
   AddDocument(D, ExtractFileName(FN));
   AddRecent(FN);
-  Msg(Format('Opened %s (%d x %d)', [FN, D.Width, D.Height]));
+  if Note <> '' then
+    Msg(Format('Opened %s (%d x %d), %s', [FN, D.Width, D.Height, Note]))
+  else
+    Msg(Format('Opened %s (%d x %d)', [FN, D.Width, D.Height]));
 end;
 
 function TMainForm.RecentFileName: string;
@@ -1800,6 +1839,7 @@ begin
       if (V = 32) or (V = 48) or (V = 72) then FThumbSize := V;
       FShowBrushes := Ini.ReadBool('Palette', 'ShowBrushPresets', FShowBrushes);
       Ini.ReadSectionValues('Panels', FPanelOn);
+      ColourLoadSettings(Ini); (* colour management *)
     finally
       Ini.Free;
     end;
@@ -1821,6 +1861,7 @@ begin
       Ini.WriteBool('Palette', 'ShowBrushPresets', FShowBrushes);
       for I := 0 to High(FPanelItems) do
         Ini.WriteBool('Panels', GetPanel(I).Caption, FPanelItems[I].IsChecked);
+      ColourSaveSettings(Ini); (* colour management *)
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -3089,6 +3130,7 @@ procedure TMainForm.CmdNew(Sender: TObject);
 var
   W, H, Bg: Integer;
   C: TPixel;
+  D: TImgDocument;
 begin
   W := FNewW; H := FNewH; Bg := FBgKind;
   if not DlgNewImage(W, H, Bg) then Exit;
@@ -3099,7 +3141,9 @@ begin
   else
     C := clWhitePx;
   end;
-  AddDocument(TImgDocument.Create(W, H, C), '');
+  D := TImgDocument.Create(W, H, C);
+  ColourTagNew(D); (* colour management: new images use the working space *)
+  AddDocument(D, '');
 end;
 
 procedure TMainForm.CmdOpen(Sender: TObject);
@@ -3173,6 +3217,7 @@ begin
   if R <> mrYes then Exit;
   D := LoadDocument(T.Doc.FileName);
   try
+    ColourOnOpen(D); (* colour management *)
     T.Undo.Push('Revert');
     T.Doc.AssignFrom(D);
     T.Doc.Changed;
@@ -3495,6 +3540,79 @@ end;
 procedure TMainForm.CmdImageInfo(Sender: TObject);
 begin
   if RequireDoc then DlgImageInfo(CurDoc, Current.Undo.MemoryUsed, Current.Undo.Count);
+end;
+
+(* ---------- colour management: Image > Colour Profile, View > monitor profile ---------- *)
+
+procedure TMainForm.CmdAssignProfile(Sender: TObject);
+var
+  P: TColourProfileParams;
+begin
+  if not RequireDoc then Exit;
+  P := FColourParams;
+  P.Profile := CurDoc.IccProfile;
+  if not DlgColourProfile(CurDoc, False, P) then Exit;
+  FColourParams.Intent := P.Intent;
+  FColourParams.BPC := P.BPC;
+  if IccSameProfile(P.Profile, CurDoc.IccProfile) then Exit;
+  Current.Undo.Push('Assign Profile');
+  ColourAssign(CurDoc, P);
+  Msg('Profile assigned: ' + P.Name);
+end;
+
+procedure TMainForm.CmdConvertProfile(Sender: TObject);
+var
+  P: TColourProfileParams;
+begin
+  if not RequireDoc then Exit;
+  P := FColourParams;
+  if Length(P.Profile) = 0 then P.Profile := ColourWorkingProfile;
+  if not DlgColourProfile(CurDoc, True, P) then Exit;
+  FColourParams := P;
+  if IccSameProfile(P.Profile, CurDoc.IccProfile) then Exit;
+  Current.Undo.Push('Convert to Profile');
+  BeginBusy('Converting colours...');
+  try
+    ColourConvert(CurDoc, P);
+  finally
+    EndBusy;
+  end;
+  Msg('Converted to ' + P.Name);
+end;
+
+procedure TMainForm.ColourRefreshViews;
+var
+  I: Integer;
+begin
+  ColourDisplayChanged;
+  for I := 0 to FDocs.Count - 1 do
+    FDocs[I].View.InvalidateAll;
+  if FMonitorItem <> nil then FMonitorItem.IsChecked := ColourSettings.UseMonitorProfile;
+end;
+
+procedure TMainForm.CmdColourSettings(Sender: TObject);
+var
+  S: TColourSettings;
+begin
+  S := ColourSettings;
+  if not DlgColourSettings(S) then Exit;
+  ColourSettings := S;
+  ColourRefreshViews;
+  SaveSettings;
+end;
+
+procedure TMainForm.CmdMonitorProfile(Sender: TObject);
+begin
+  ColourSettings.UseMonitorProfile := not ColourSettings.UseMonitorProfile;
+  ColourRefreshViews;
+  if ColourSettings.UseMonitorProfile then
+  begin
+    if ColourMonitorProfileAvailable then Msg('Display uses ' + ColourMonitorProfileName)
+    else Msg('No monitor profile found; the display is treated as sRGB');
+  end
+  else
+    Msg('Display treated as sRGB');
+  SaveSettings;
 end;
 
 (* ---------- Mask ---------- *)

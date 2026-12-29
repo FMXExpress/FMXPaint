@@ -110,6 +110,8 @@
         <DCCReference Include="..\src\ImgDib.pas"/>
         <DCCReference Include="..\src\ImgTwain.pas"/>
         <DCCReference Include="..\src\ImgWia.pas"/>
+        <DCCReference Include="..\src\ImgIcc.pas"/>
+        <DCCReference Include="..\src\ImgIccIO.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>
@@ -133,6 +135,7 @@
         <DCCReference Include="FPTwainWin.pas"/>
         <DCCReference Include="FPWiaCom.pas"/>
         <DCCReference Include="FPAcquire.pas"/>
+        <DCCReference Include="FPColour.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
