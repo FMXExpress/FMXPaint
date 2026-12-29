@@ -499,6 +499,7 @@ begin
   FPanelOn := TStringList.Create;
   FWebPQuality := 100;
   FAvifQuality := 85;
+  FColourParams.Intent := iiRelative; (* colour management: Convert default *)
   FHost := TMainHost.Create(Self);
   LoadRecent;
   LoadSettings;
