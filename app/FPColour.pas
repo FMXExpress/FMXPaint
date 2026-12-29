@@ -28,7 +28,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math, System.IniFiles,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.StdCtrls, FMX.ListBox, FMX.Dialogs, FMX.DialogService,
-  ImgCore, ImgIcc, ImgIccIO, ImgAvif, FPCanvas, FPDialogs;
+  ImgCore, ImgIcc, ImgIccIO, ImgAvif, ImgHiBit, FPCanvas, FPDialogs;
 
 type
   TColourOpenPolicy = (copConvert, copKeep, copAsk);
@@ -329,6 +329,26 @@ begin
   if IccIsSRGB(Icc) and (Pos('sRGB', Result) = 0) then Result := Result + ' (sRGB)';
 end;
 
+(* 16-bit documents: converts each object's 16-bit data at full precision
+   and rebuilds its 8-bit proxy (alpha is kept) *)
+procedure ConvertObjectHi(Obj: TImgObject; const SrcIcc, DstIcc: TBytes;
+  Intent: TIccIntent; BPC: Boolean);
+var
+  H: TRaster16;
+  X: TIccTransform;
+  N: Integer;
+begin
+  H := ObjHi(Obj);
+  if H = nil then Exit;
+  N := H.Width * H.Height;
+  if N = 0 then Exit;
+  X := IccCachedTransform(SrcIcc, DstIcc, Intent, BPC);
+  if X = nil then raise Exception.Create('Cannot build a transform between these profiles');
+  if X.Kind = tkIdentity then Exit;
+  X.TransformRGB16(@H.Data[0].B, @H.Data[0].B, N, 4, True);
+  HiUpdateProxy(Obj);
+end;
+
 function ColourConvert(Doc: TImgDocument; const P: TColourProfileParams): Boolean;
 var
   I: Integer;
@@ -342,8 +362,16 @@ begin
   begin
     Doc.BeginUpdate;
     try
+      if HiDocIs16(Doc) then Doc.SyncHi;
       for I := 0 to Doc.Count - 1 do
-        IccConvertRaster(Doc[I].Raster, Doc.IccProfile, Dst, P.Intent, P.BPC);
+      begin
+        (* an adjustment layer's pixels are its mask, not colours *)
+        if Doc[I].IsAdjustment then Continue;
+        if HiDocIs16(Doc) and (ObjHi(Doc[I]) <> nil) then
+          ConvertObjectHi(Doc[I], Doc.IccProfile, Dst, P.Intent, P.BPC)
+        else
+          IccConvertRaster(Doc[I].Raster, Doc.IccProfile, Dst, P.Intent, P.BPC);
+      end;
     finally
       Doc.EndUpdate;
     end;
