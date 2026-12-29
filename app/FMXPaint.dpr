@@ -114,6 +114,14 @@ uses
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
   FPAgent in 'FPAgent.pas',
+  (* ---- livetext ---- *)
+  ImgEngineData in '..\src\ImgEngineData.pas',
+  ImgTextLayer in '..\src\ImgTextLayer.pas',
+  ImgPsdText in '..\src\ImgPsdText.pas',
+  ImgTextCmds in '..\src\ImgTextCmds.pas',
+  FPTextRender in 'FPTextRender.pas',
+  FPTextEdit in 'FPTextEdit.pas',
+  (* ---- end livetext ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

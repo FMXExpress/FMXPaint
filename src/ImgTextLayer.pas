@@ -1578,7 +1578,6 @@ begin
     First := (I = 0) or (Flow.Lines[I - 1].Para <> Flow.Lines[I].Para);
     (* content width without hanging spaces / break *)
     W := 0;
-    X := 0;
     NSpaces := 0;
     K := Flow.Lines[I].FirstGlyph + Flow.Lines[I].GlyphCount - 1;
     while (K >= Flow.Lines[I].FirstGlyph) and (Glyphs[K].Space or Glyphs[K].Brk) do Dec(K);
@@ -1699,7 +1698,6 @@ var
 begin
   Result := 0;
   if (L < 0) or (L > High(Lines)) then Exit;
-  Result := Lines[L].Stop;
   J := Lines[L].FirstGlyph + Lines[L].GlyphCount - 1;
   if (J >= Lines[L].FirstGlyph) and Glyphs[J].Brk then Result := Glyphs[J].Index
   else if L < High(Lines) then
@@ -1725,7 +1723,6 @@ begin
     if (Y >= Lines[I].Baseline - Lines[I].Ascent) and (Y <= Lines[I].Baseline + Lines[I].Descent) then
     begin
       L := I;
-      Best := -1;
       Break;
     end;
     Mid := Lines[I].Baseline + (Lines[I].Descent - Lines[I].Ascent) / 2;
