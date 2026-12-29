@@ -12,7 +12,8 @@ program TestBatch;
 {$APPTYPE CONSOLE}
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgMacro, ImgBatch;
+  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgMacro, ImgBatch,
+  ImgHiBit, ImgTiff, ImgBatchHi; (* hiperf: batch at 16 bits *)
 
 type
   TEvents = class
@@ -682,6 +683,210 @@ begin
   end;
 end;
 
+(* ---- hiperf: 16-bit sources stay at 16 bits ---- *)
+
+function Grad16(W, H: Integer): TRaster16;
+var
+  X, Y: Integer;
+begin
+  Result := TRaster16.Create(W, H);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+      Result.Pixels[X, Y] := MakePixel16(X * 65535 div Max(1, W - 1), Y * 65535 div Max(1, H - 1),
+        (X * 977 + Y * 131) and $FFFF, 65535);
+end;
+
+procedure Save16(R: TRaster16; const FN: string);
+var
+  D: TImgDocument;
+begin
+  D := HiNewDocument(R.Clone);
+  try
+    SaveImageFile(D, FN);
+  finally
+    D.Free;
+  end;
+end;
+
+function Load16(const FN: string; out Is16: Boolean): TRaster16;
+var
+  D: TImgDocument;
+begin
+  D := LoadImageFile(FN);
+  try
+    Is16 := HiDocIs16(D);
+    if Is16 then Result := HiFlattenDocument(D)
+    else
+    begin
+      Result := TRaster16.Create(0, 0);
+      RasterToRaster16(D[0].Raster, Result);
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
+function Same16(A, B: TRaster16): Boolean;
+begin
+  Result := (A.Width = B.Width) and (A.Height = B.Height) and
+    ((A.Width * A.Height = 0) or CompareMem(@A.Data[0], @B.Data[0], A.Width * A.Height * SizeOf(TPixel16)));
+end;
+
+procedure TestHiBatch;
+var
+  Dir: string;
+  Src, Want, Got: TRaster16;
+  J: TBatchJob;
+  S: TBatchStep;
+  Run: TBatchRunner;
+  Is16: Boolean;
+  R8: TRaster;
+  I, Bad: Integer;
+  M: TMacro;
+  St: TMacroStep;
+  MacroFN: string;
+  P: TPixel;
+begin
+  Dir := Root + 'hi' + PathDelim;
+  ForceDirectories(Dir + 'in');
+  Src := Grad16(70, 40);
+  Want := nil;
+  Got := nil;
+  J := TBatchJob.Create;
+  try
+    Save16(Src, Dir + 'in' + PathDelim + 'a.tif');
+    Save16(Src, Dir + 'in' + PathDelim + 'b.fxp');
+    Got := Load16(Dir + 'in' + PathDelim + 'a.tif', Is16);
+    Check(Is16 and Same16(Got, Src), 'a 16-bit TIFF source round trip');
+    FreeAndNil(Got);
+    (* rotate, canvas, invert, frame, to TIFF: every step at 16 bits *)
+    J.UseFolder := True;
+    J.Folder := Dir + 'in';
+    J.OutputDir := Dir + 'out';
+    S := J.AddStep(bsRotate);
+    S.Angle := 90;
+    S := J.AddStep(bsCanvas);
+    S.Relative := True;
+    S.Width := 10;
+    S.Height := 6;
+    S.Anchor := 4;
+    S.Color := MakePixel(10, 20, 30, 255);
+    S := J.AddStep(bsEffect);
+    S.EffectName := 'Invert';
+    S := J.AddStep(bsFrame);
+    S.Size := 3;
+    S.Color := MakePixel(200, 100, 50, 255);
+    S := J.AddStep(bsConvert);
+    S.Ext := '.tif';
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check(Run.OKCount = 2, Format('16-bit batch: %d ok, %d failed %s', [Run.OKCount, Run.FailCount,
+        Run.Results[0].Message]));
+      Check(Pos('16 bits', Run.Results[0].Message) > 0, '16-bit result message: ' + Run.Results[0].Message);
+    finally
+      Run.Free;
+    end;
+    (* the same steps on the 16-bit raster directly *)
+    Want := Src.Clone;
+    for I := 0 to J.StepCount - 1 do ApplyBatchStepHi(J[I], Want);
+    Check((Want.Width = 40 + 10 + 6) and (Want.Height = 70 + 6 + 6), Format('16-bit steps size %d x %d',
+      [Want.Width, Want.Height]));
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Got := Load16(Dir + 'out' + PathDelim + 'a.tif', Is16)
+      else Got := Load16(Dir + 'out' + PathDelim + 'b.tif', Is16);
+      Check(Is16, 'the output TIFF is 16-bit');
+      Check(Same16(Got, Want), 'the output = the steps at 16 bits');
+      Check(CountValues16(Got, 0) > 256, Format('the output keeps more than 256 levels (%d)', [CountValues16(Got, 0)]));
+      FreeAndNil(Got);
+    end;
+    (* an 8-bit output format: rounded, and the message says so *)
+    J[J.StepCount - 1].Ext := '.bmp';
+    J.OutputDir := Dir + 'out8';
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check((Run.OKCount = 2) and (Pos('8 bits', Run.Results[0].Message) > 0),
+        '16-bit source to BMP: ' + Run.Results[0].Message);
+    finally
+      Run.Free;
+    end;
+    R8 := LoadRasterFromFile(Dir + 'out8' + PathDelim + 'a.bmp');
+    try
+      Bad := 0;
+      if (R8.Width <> Want.Width) or (R8.Height <> Want.Height) then Bad := 1
+      else
+        for I := 0 to R8.Width * R8.Height - 1 do
+        begin
+          P := Px16To8(Want.Data[I]);
+          if (P.R <> R8.Data[I].R) or (P.G <> R8.Data[I].G) or (P.B <> R8.Data[I].B) then Inc(Bad);
+        end;
+      Check(Bad = 0, 'the BMP is the 16-bit result rounded');
+    finally
+      R8.Free;
+    end;
+    (* Keep16Bit off: the old 8-bit way *)
+    J[J.StepCount - 1].Ext := '.tif';
+    J.OutputDir := Dir + 'off';
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Keep16Bit := False;
+      Run.Run;
+      Check(Run.OKCount = 2, 'Keep16Bit off runs');
+    finally
+      Run.Free;
+    end;
+    Got := Load16(Dir + 'off' + PathDelim + 'a.tif', Is16);
+    Check(not Is16, 'Keep16Bit off writes 8 bits');
+    FreeAndNil(Got);
+    (* resize and a macro (half size, invert, levels) at 16 bits *)
+    M := TMacro.Create;
+    try
+      St := M.Add('image.size', nil);
+      St.Params.SetInt('width', 50);
+      St.Params.SetInt('height', 50);
+      St.Params.SetStr('units', 'percent');
+      M.Add('effect.invert', nil);
+      MacroFN := Dir + 'half' + MacroFileExt;
+      M.SaveToFile(MacroFN);
+    finally
+      M.Free;
+    end;
+    J.Clear;
+    J.UseFolder := True;
+    J.Folder := Dir + 'in';
+    J.OutputDir := Dir + 'mac';
+    S := J.AddStep(bsResize);
+    S.ResizeMode := rmPercent;
+    S.Percent := 150;
+    S := J.AddStep(bsMacro);
+    S.MacroFile := MacroFN;
+    S := J.AddStep(bsConvert);
+    S.Ext := '.fxp';
+    Run := TBatchRunner.Create(J);
+    try
+      Run.Run;
+      Check(Run.OKCount = 2, Format('16-bit macro batch: %d ok %s', [Run.OKCount, Run.Results[0].Message]));
+    finally
+      Run.Free;
+    end;
+    Got := Load16(Dir + 'mac' + PathDelim + 'a.fxp', Is16);
+    Check(Is16 and ((Got.Width = 52) or (Got.Width = 53)) and (Got.Height = 30), Format('16-bit resize + macro: %d x %d, 16 bits %s',
+      [Got.Width, Got.Height, BoolToStr(Is16, True)]));
+    Check(CountValues16(Got, 0) > 256, Format('after resize + macro: more than 256 levels (%d)',
+      [CountValues16(Got, 0)]));
+    FreeAndNil(Got);
+  finally
+    J.Free;
+    Src.Free;
+    Want.Free;
+    Got.Free;
+  end;
+end;
+
+(* ---- end hiperf ---- *)
+
 begin
   Passed := 0;
   Failed := 0;
@@ -695,6 +900,7 @@ begin
     TestJobFile;
     TestRun;
     TestMacroStep;
+    TestHiBatch; (* hiperf *)
   except
     on E: Exception do
     begin
