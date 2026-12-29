@@ -763,6 +763,7 @@ var
   end;
 
 begin
+  Bpp := 0; PalEntry := 4; Stride := 0;
   DPI := 96;
   BinLoad(B, S);
   Need(B, 18);
@@ -1524,6 +1525,7 @@ var
   end;
 
 begin
+  RowBytes := 0;
   BinLoad(B, S);
   Need(B, 3);
   if (B.Data[0] <> Ord('P')) or not (B.Data[1] in [Ord('1')..Ord('6')]) then

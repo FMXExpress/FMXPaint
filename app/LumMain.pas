@@ -1,0 +1,2733 @@
+unit LumMain;
+
+(*
+  Lumina Image Studio - main window.
+  Menu, toolbox, property bar, colour swatches, image tabs, Objects
+  palette, Undo History and status bar. Built entirely in code.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+
+interface
+
+uses
+  System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
+  System.IOUtils, System.Generics.Collections,
+  FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Menus,
+  FMX.ListBox, FMX.Layouts, FMX.Edit, FMX.SpinBox, FMX.Colors, FMX.Objects,
+  FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
+  FMX.Memo, FMX.Clipboard,
+  ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif,
+  LumBridge, LumCanvas, LumTools, LumDialogs;
+
+type
+  TDocTab = class
+  public
+    Doc: TImgDocument;
+    Undo: TUndoStack;
+    View: TLumView;
+    Tab: TTabItem;
+    Title: string;
+    destructor Destroy; override;
+  end;
+
+  TMainForm = class(TForm)
+  private
+    FMenu: TMainMenu;
+    FHandlers: array of TNotifyEvent;
+    FPropBar: TRectangle;
+    FPropX: Single;
+    FPropVal: array[0..40] of TLabel;
+    FSizeTrack: TTrackBar;
+    FToolPanel: TRectangle;
+    FToolBtns: array[TLumTool] of TSpeedButton;
+    FPrimarySw, FSecondarySw: TRectangle;
+    FComboColor: TComboColorBox;
+    FRightPanel: TRectangle;
+    FSplitter: TSplitter;
+    FObjPanel: TLayout;
+    FObjList: TListBox;
+    FObjOpacity: TTrackBar;
+    FObjOpacityLbl: TLabel;
+    FObjBlend: TComboBox;
+    FHistPanel: TLayout;
+    FHistList: TListBox;
+    FTabs: TTabControl;
+    FStatus: TStatusBar;
+    FLblSize, FLblZoom, FLblPos, FLblColor, FLblMem, FLblMsg: TLabel;
+    FColorDot: TRectangle;
+    FProgress: TProgressBar;
+    FDocs: TObjectList<TDocTab>;
+    FTools: TToolController;
+    FUiTimer: TTimer;
+    FNeedObj, FNeedHist, FNeedStatus: Boolean;
+    FFillingObj, FFillingHist, FFillingProp: Boolean;
+    FOpacitySession: TImgObject;
+    FBusy: Boolean;
+    FLastProgress: Integer;
+    FUntitled: Integer;
+    FRecent: TStringList;
+    FRecentMenu: TMenuItem;
+    FUndoItem, FRedoItem: TMenuItem;
+    FGridItem, FObjPalItem, FHistItem, FHistItem2: TMenuItem;
+    FLastFilter: Integer;
+    FLastParams: TSingleArray;
+    FLastColor: TPixel;
+    FBgKind, FNewW, FNewH: Integer;
+    FGifDelay, FGifLoop, FGifColors: Integer;
+    FGifKeepBg: Boolean;
+    FGifDither: TGifDither;
+    (* construction *)
+    procedure BuildMenu;
+    procedure BuildToolbox;
+    procedure BuildPropBar;
+    procedure BuildRightPanel;
+    procedure BuildStatusBar;
+    function AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
+      AShortCut: TShortCut = 0): TMenuItem;
+    procedure MenuDispatch(Sender: TObject);
+    (* property bar helpers *)
+    function PBLabel(const S: string; W: Single = 0): TLabel;
+    function PBTrack(const ACaption: string; AMin, AMax, AValue: Single; ATag: Integer; W: Single = 90): TTrackBar;
+    function PBCombo(const ACaption: string; const Items: array of string; Index, ATag: Integer; W: Single = 110): TComboBox;
+    function PBCheck(const ACaption: string; Checked: Boolean; ATag: Integer): TCheckBox;
+    function PBButton(const ACaption: string; ATag: Integer): TButton;
+    procedure PropChange(Sender: TObject);
+    procedure SetPropVal(ATag: Integer; const S: string);
+    (* documents *)
+    function Current: TDocTab;
+    function CurDoc: TImgDocument;
+    function TabOfDoc(D: TImgDocument): TDocTab;
+    function AddDocument(D: TImgDocument; const ATitle: string): TDocTab;
+    procedure ActivateTab(T: TDocTab);
+    function CloseTab(T: TDocTab): Boolean;
+    function ConfirmSave(T: TDocTab): Boolean;
+    function SaveTab(T: TDocTab; SaveAs: Boolean): Boolean;
+    procedure OpenFile(const FN: string);
+    procedure AddRecent(const FN: string);
+    procedure LoadRecent;
+    procedure SaveRecent;
+    procedure RebuildRecentMenu;
+    function RecentFileName: string;
+    (* events *)
+    procedure TabsChange(Sender: TObject);
+    procedure DocChanged(Sender: TObject);
+    procedure UndoChanged(Sender: TObject);
+    procedure UiTick(Sender: TObject);
+    procedure ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+    procedure ViewMouseMove(Sender: TObject; Shift: TShiftState; const S: TPointF);
+    procedure ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+    procedure ViewZoomChanged(Sender: TObject);
+    procedure ToolStatus(Sender: TObject; const Msg: string);
+    procedure ToolColors(Sender: TObject);
+    procedure ToolActiveChanged(Sender: TObject);
+    function ToolTextRequest(Sender: TObject; var P: TTextParams): Boolean;
+    procedure ToolBtnClick(Sender: TObject);
+    procedure PrimaryClick(Sender: TObject);
+    procedure SecondaryClick(Sender: TObject);
+    procedure SwapClick(Sender: TObject);
+    procedure ResetColorsClick(Sender: TObject);
+    procedure ComboColorChange(Sender: TObject);
+    procedure ObjListChange(Sender: TObject);
+    procedure ObjEyeChange(Sender: TObject);
+    procedure ObjLockChange(Sender: TObject);
+    procedure ObjListDblClick(Sender: TObject);
+    procedure ObjOpacityChange(Sender: TObject);
+    procedure ObjBlendChange(Sender: TObject);
+    procedure HistListChange(Sender: TObject);
+    procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+    procedure FilterProgress(Percent: Integer);
+    (* refresh *)
+    procedure RefreshAll;
+    procedure RefreshObjects;
+    procedure RefreshHistory;
+    procedure RefreshStatus;
+    procedure RefreshSwatches;
+    procedure RefreshTitle;
+    procedure SelectTool(T: TLumTool);
+    procedure Msg(const S: string);
+    procedure BeginBusy(const S: string);
+    procedure EndBusy;
+    procedure ShowError(const S: string);
+    function RequireDoc: Boolean;
+    function RequirePaintable: Boolean;
+    procedure RunFilter(Index: Integer; const P: TSingleArray; const C: TPixel);
+    function ClipboardRaster: TRaster;
+    function SelectionRaster(out R: TIntRect): TRaster;
+    procedure ClearSelection(const Desc: string);
+    procedure MaskCommand(const Desc: string; Op: Integer);
+    procedure MoveActive(Delta: Integer; Absolute: Boolean);
+    (* menu commands *)
+    procedure CmdNew(Sender: TObject);
+    procedure CmdOpen(Sender: TObject);
+    procedure CmdSave(Sender: TObject);
+    procedure CmdSaveAs(Sender: TObject);
+    procedure CmdRevert(Sender: TObject);
+    procedure CmdExportGif(Sender: TObject);
+    procedure CmdExportWeb(Sender: TObject);
+    procedure CmdClose(Sender: TObject);
+    procedure CmdExit(Sender: TObject);
+    procedure CmdRecent(Sender: TObject);
+    procedure CmdUndo(Sender: TObject);
+    procedure CmdRedo(Sender: TObject);
+    procedure CmdHistoryPanel(Sender: TObject);
+    procedure CmdCut(Sender: TObject);
+    procedure CmdCopy(Sender: TObject);
+    procedure CmdPaste(Sender: TObject);
+    procedure CmdPasteNew(Sender: TObject);
+    procedure CmdClear(Sender: TObject);
+    procedure CmdFillPrimary(Sender: TObject);
+    procedure CmdImageSize(Sender: TObject);
+    procedure CmdCanvasSize(Sender: TObject);
+    procedure CmdRotCW(Sender: TObject);
+    procedure CmdRotCCW(Sender: TObject);
+    procedure CmdRot180(Sender: TObject);
+    procedure CmdFlipH(Sender: TObject);
+    procedure CmdFlipV(Sender: TObject);
+    procedure CmdCropToMask(Sender: TObject);
+    procedure CmdFlatten(Sender: TObject);
+    procedure CmdImageInfo(Sender: TObject);
+    procedure CmdSelectAll(Sender: TObject);
+    procedure CmdSelectNone(Sender: TObject);
+    procedure CmdInvertMask(Sender: TObject);
+    procedure CmdFeather(Sender: TObject);
+    procedure CmdGrow(Sender: TObject);
+    procedure CmdShrink(Sender: TObject);
+    procedure CmdBorder(Sender: TObject);
+    procedure CmdSmooth(Sender: TObject);
+    procedure CmdMaskFromAlpha(Sender: TObject);
+    procedure CmdObjFromMask(Sender: TObject);
+    procedure CmdCutObjFromMask(Sender: TObject);
+    procedure CmdObjNew(Sender: TObject);
+    procedure CmdObjDuplicate(Sender: TObject);
+    procedure CmdObjDelete(Sender: TObject);
+    procedure CmdObjMergeDown(Sender: TObject);
+    procedure CmdObjCombineAll(Sender: TObject);
+    procedure CmdObjForward(Sender: TObject);
+    procedure CmdObjBackward(Sender: TObject);
+    procedure CmdObjToFront(Sender: TObject);
+    procedure CmdObjToBack(Sender: TObject);
+    procedure CmdObjProps(Sender: TObject);
+    procedure CmdObjAlignCenter(Sender: TObject);
+    procedure CmdEffect(Sender: TObject);
+    procedure CmdEffectsGallery(Sender: TObject);
+    procedure CmdRepeatEffect(Sender: TObject);
+    procedure CmdZoomIn(Sender: TObject);
+    procedure CmdZoomOut(Sender: TObject);
+    procedure CmdZoomFit(Sender: TObject);
+    procedure CmdZoom100(Sender: TObject);
+    procedure CmdShowGrid(Sender: TObject);
+    procedure CmdShowObjects(Sender: TObject);
+    procedure CmdShowHistory(Sender: TObject);
+    procedure CmdAbout(Sender: TObject);
+  public
+    procedure KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
+    procedure KeyUp(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState); override;
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+  end;
+
+var
+  MainForm: TMainForm;
+
+implementation
+
+const
+  AppTitle = 'Lumina Image Studio';
+
+  ToolGlyphs: array[TLumTool] of string = (
+    'M5,2 L5,19 L9,15 L12,22 L15,21 L12,14 L18,14 Z',
+    'M3,5 L7,5 M10,5 L14,5 M17,5 L21,5 L21,8 M21,11 L21,13 M21,16 L21,19 L17,19 M14,19 L10,19 M7,19 L3,19 L3,16 M3,13 L3,11 M3,8 L3,5',
+    'M2,12 C2,7 7,5 12,5 C17,5 22,7 22,12 C22,17 17,19 12,19 C7,19 2,17 2,12 Z M10,12 L14,12',
+    'M12,4 C20,4 22,10 16,13 C11,16 4,15 4,10 C4,6 8,4 12,4 M8,14 L6,21',
+    'M3,18 L8,4 L20,8 L16,20 Z',
+    'M3,21 L15,9 M17,2 L17,7 M14.5,4.5 L19.5,4.5 M20,10 L22,10 M12,1 L12,3',
+    'M4,4 L10,4 L10,10 L4,10 Z M14,4 L20,4 L20,10 L14,10 Z M4,14 L10,14 L10,20 L4,20 Z M14,14 L20,14 L20,20 L14,20 Z',
+    'M3,21 C6,14 10,12 12,15 C14,18 18,10 21,3',
+    'M6,2 L6,18 L22,18 M2,6 L18,6 L18,22',
+    'M7,21 L4,12 L6,11 L9,15 L9,4 L11,4 L11,12 M11,3 L13,3 L13,12 M13,4 L15,4 L15,12 M15,6 L17,6 L17,16 L15,21 Z',
+    'M10,3 C14,3 17,6 17,10 C17,14 14,17 10,17 C6,17 3,14 3,10 C3,6 6,3 10,3 Z M15,15 L21,21 M7,10 L13,10 M10,7 L10,13',
+    'M3,21 L5,15 L14,6 L18,10 L9,19 Z M14,6 L17,3 L21,7 L18,10',
+    'M14,3 L21,10 L12,19 L5,12 Z M5,12 L2,22 L12,19',
+    'M4,14 L12,6 L16,10 L8,18 Z M14,4 L18,8 M19,2 L20,2 M21,5 L22,5 M19,8 L20,8 M22,1 L23,1',
+    'M3,15 L12,6 L19,13 L13,19 L7,19 Z M8,10 L15,17',
+    'M3,3 L13,3 L13,13 L3,13 Z M10,10 L21,10 L21,21 L10,21 Z',
+    'M12,22 L12,12 M9,12 L9,3 L15,3 L15,12 Z M5,22 C8,17 16,17 19,22',
+    'M12,3 C16,9 19,12 19,15 C19,19 16,21 12,21 C8,21 5,19 5,15 C5,12 8,9 12,3 Z',
+    'M12,2 L20,22 L4,22 Z M12,9 L12,18',
+    'M12,7 C15,7 17,9 17,12 C17,15 15,17 12,17 C9,17 7,15 7,12 C7,9 9,7 12,7 Z M12,1 L12,4 M12,20 L12,23 M1,12 L4,12 M20,12 L23,12 M4,4 L6,6 M18,18 L20,20 M4,20 L6,18 M18,6 L20,4',
+    'M15,3 C9,3 4,7 4,13 C4,18 8,21 13,21 C17,21 20,19 21,15 C14,17 10,12 15,3 Z',
+    'M5,19 L19,5 M8,21 L21,8 M3,16 L16,3',
+    'M4,8 L17,8 M13,4 L17,8 L13,12 M20,16 L7,16 M11,12 L7,16 L11,20',
+    'M4,11 L11,4 L18,11 L11,18 Z M18,11 C21,14 22,17 20,19 C18,17 18,14 18,11',
+    'M3,3 L21,3 L21,21 L3,21 Z M3,21 L21,3 M3,14 L14,3 M10,21 L21,10',
+    'M4,20 L20,4',
+    'M4,6 L20,6 L20,18 L4,18 Z',
+    'M2,12 C2,7 7,5 12,5 C17,5 22,7 22,12 C22,17 17,19 12,19 C7,19 2,17 2,12 Z',
+    'M12,3 L21,10 L17,21 L7,21 L3,10 Z',
+    'M5,4 L19,4 M12,4 L12,20 M8,20 L16,20');
+
+  FilledGlyphs: set of TLumTool = [ltRectShape, ltEllipseShape, ltPolygonShape, ltFill, ltBlur];
+
+  PT_SIZE = 1; PT_HARD = 2; PT_BOPAC = 3; PT_FLOW = 4; PT_SHAPE = 5; PT_SPACING = 6;
+  PT_TOL = 10; PT_CONTIG = 11; PT_MERGED = 12; PT_MASKOP = 13; PT_FEATHER = 14;
+  PT_GRADKIND = 20; PT_REPEATS = 21; PT_LINEW = 22; PT_FILLED = 23; PT_OPAC = 24;
+  PT_CROPOK = 30; PT_CROPCANCEL = 31; PT_RESETCLONE = 32;
+
+(* ---------- TDocTab ---------- *)
+
+destructor TDocTab.Destroy;
+begin
+  Undo.Free;
+  Doc.Free;
+  inherited;
+end;
+
+(* ---------- construction ---------- *)
+
+constructor TMainForm.Create(AOwner: TComponent);
+begin
+  inherited CreateNew(AOwner);
+  TDialogService.PreferredMode := TDialogService.TPreferredMode.Sync;
+  Caption := AppTitle;
+  Width := 1280;
+  Height := 820;
+  Position := TFormPosition.ScreenCenter;
+  OnCloseQuery := FormCloseQuery;
+  FDocs := TObjectList<TDocTab>.Create(True);
+  FTools := TToolController.Create;
+  FTools.OnStatus := ToolStatus;
+  FTools.OnColorsChanged := ToolColors;
+  FTools.OnActiveChanged := ToolActiveChanged;
+  FTools.OnTextRequest := ToolTextRequest;
+  FRecent := TStringList.Create;
+  FLastFilter := -1;
+  FLastColor := MakePixel(255, 200, 0);
+  FBgKind := 0; FNewW := 800; FNewH := 600;
+  FGifDelay := 200; FGifLoop := 0; FGifColors := 256; FGifKeepBg := True;
+  FGifDither := gdFloydSteinberg;
+  LoadRecent;
+  BuildMenu;
+  BuildStatusBar;
+  BuildPropBar;
+  BuildToolbox;
+  BuildRightPanel;
+  FTabs := TTabControl.Create(Self);
+  FTabs.Parent := Self;
+  FTabs.Align := TAlignLayout.Client;
+  FTabs.OnChange := TabsChange;
+  FUiTimer := TTimer.Create(Self);
+  FUiTimer.Interval := 90;
+  FUiTimer.OnTimer := UiTick;
+  FUiTimer.Enabled := True;
+  SelectTool(ltPaint);
+  RefreshSwatches;
+  AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+end;
+
+destructor TMainForm.Destroy;
+begin
+  FUiTimer.Enabled := False;
+  FTools.Detach;
+  FDocs.Free;
+  FTools.Free;
+  FRecent.Free;
+  inherited;
+end;
+
+function TMainForm.AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
+  AShortCut: TShortCut): TMenuItem;
+var
+  N: Integer;
+begin
+  Result := TMenuItem.Create(Self);
+  Result.Text := ACaption;
+  if Assigned(Handler) then
+  begin
+    N := Length(FHandlers);
+    SetLength(FHandlers, N + 1);
+    FHandlers[N] := Handler;
+    Result.Tag := N;
+    Result.OnClick := MenuDispatch;
+  end
+  else
+    Result.Tag := -1;
+  if AShortCut <> 0 then Result.ShortCut := AShortCut;
+  Result.Parent := Parent;
+end;
+
+procedure TMainForm.MenuDispatch(Sender: TObject);
+var
+  I: Integer;
+begin
+  if FBusy then Exit;
+  I := TMenuItem(Sender).Tag;
+  if (I < 0) or (I > High(FHandlers)) then Exit;
+  try
+    FHandlers[I](Sender);
+  except
+    on E: Exception do
+    begin
+      EndBusy;
+      ShowError(E.Message);
+    end;
+  end;
+end;
+
+procedure TMainForm.BuildMenu;
+var
+  M, Sub: TMenuItem;
+  Cats: TStringList;
+  I, CI: Integer;
+  Info: TFilterInfo;
+  CatItems: array of TMenuItem;
+  It: TMenuItem;
+begin
+  FMenu := TMainMenu.Create(Self);
+  FMenu.Parent := Self;
+
+  M := AddMenu(FMenu, '&File', nil);
+  AddMenu(M, '&New...', CmdNew, scCtrl or Ord('N'));
+  AddMenu(M, '&Open...', CmdOpen, scCtrl or Ord('O'));
+  FRecentMenu := AddMenu(M, 'Open &Recent', nil);
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Save', CmdSave, scCtrl or Ord('S'));
+  AddMenu(M, 'Save &As...', CmdSaveAs, scCtrl or scShift or Ord('S'));
+  AddMenu(M, 'Re&vert', CmdRevert);
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Export Animated &GIF...', CmdExportGif);
+  AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S'));
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W'));
+  AddMenu(M, 'E&xit', CmdExit);
+  RebuildRecentMenu;
+
+  M := AddMenu(FMenu, '&Edit', nil);
+  FUndoItem := AddMenu(M, '&Undo', CmdUndo, scCtrl or Ord('Z'));
+  FRedoItem := AddMenu(M, '&Redo', CmdRedo, scCtrl or Ord('Y'));
+  FHistItem := AddMenu(M, 'Undo &History Panel', CmdHistoryPanel);
+  FHistItem.IsChecked := True;
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Cu&t', CmdCut, scCtrl or Ord('X'));
+  AddMenu(M, '&Copy', CmdCopy, scCtrl or Ord('C'));
+  AddMenu(M, '&Paste as New Object', CmdPaste, scCtrl or Ord('V'));
+  AddMenu(M, 'Paste into New &Image', CmdPasteNew, scCtrl or scShift or Ord('V'));
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Cl&ear', CmdClear, vkDelete);
+  AddMenu(M, '&Fill with Primary Colour', CmdFillPrimary, scShift or vkBack);
+
+  M := AddMenu(FMenu, '&Image', nil);
+  AddMenu(M, 'Image &Size...', CmdImageSize, scCtrl or scAlt or Ord('I'));
+  AddMenu(M, '&Canvas Size...', CmdCanvasSize, scCtrl or scAlt or Ord('C'));
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Rotate 90'#$B0' Clockwise', CmdRotCW);
+  AddMenu(M, 'Rotate 90'#$B0' Counter-clockwise', CmdRotCCW);
+  AddMenu(M, 'Rotate 180'#$B0, CmdRot180);
+  AddMenu(M, 'Flip &Horizontal', CmdFlipH);
+  AddMenu(M, 'Flip &Vertical', CmdFlipV);
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Crop to &Mask', CmdCropToMask);
+  AddMenu(M, '&Flatten', CmdFlatten);
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Image &Info...', CmdImageInfo);
+
+  M := AddMenu(FMenu, '&Mask', nil);
+  AddMenu(M, 'Select &All', CmdSelectAll, scCtrl or Ord('A'));
+  AddMenu(M, 'Select &None', CmdSelectNone, scCtrl or Ord('D'));
+  AddMenu(M, '&Invert', CmdInvertMask, scCtrl or scShift or Ord('I'));
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Feather...', CmdFeather);
+  AddMenu(M, '&Grow...', CmdGrow);
+  AddMenu(M, 'S&hrink...', CmdShrink);
+  AddMenu(M, '&Border...', CmdBorder);
+  AddMenu(M, 'S&mooth...', CmdSmooth);
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Mask from Object &Alpha', CmdMaskFromAlpha);
+  AddMenu(M, '&Create Object from Mask', CmdObjFromMask, scCtrl or Ord('J'));
+  AddMenu(M, 'Cu&t Object from Mask', CmdCutObjFromMask, scCtrl or scShift or Ord('J'));
+
+  M := AddMenu(FMenu, '&Object', nil);
+  AddMenu(M, '&New Object', CmdObjNew, scCtrl or scShift or Ord('N'));
+  AddMenu(M, '&Duplicate', CmdObjDuplicate);
+  AddMenu(M, 'De&lete', CmdObjDelete);
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Merge Down', CmdObjMergeDown, scCtrl or Ord('E'));
+  AddMenu(M, '&Combine All', CmdObjCombineAll, scCtrl or scShift or Ord('E'));
+  AddMenu(M, '-', nil);
+  AddMenu(M, 'Bring &Forward', CmdObjForward, scCtrl or $DD);
+  AddMenu(M, 'Send &Backward', CmdObjBackward, scCtrl or $DB);
+  AddMenu(M, 'Bring to F&ront', CmdObjToFront, scCtrl or scShift or $DD);
+  AddMenu(M, 'Send to Bac&k', CmdObjToBack, scCtrl or scShift or $DB);
+  AddMenu(M, '-', nil);
+  AddMenu(M, '&Properties...', CmdObjProps);
+  AddMenu(M, '&Align Center', CmdObjAlignCenter);
+
+  M := AddMenu(FMenu, 'Effe&cts', nil);
+  AddMenu(M, '&Effects Gallery...', CmdEffectsGallery, scCtrl or Ord('G'));
+  AddMenu(M, '&Repeat Last Effect', CmdRepeatEffect, scCtrl or Ord('F'));
+  AddMenu(M, '-', nil);
+  Cats := TStringList.Create;
+  try
+    for I := 0 to FilterCount - 1 do
+    begin
+      Info := FilterInfo(I);
+      CI := Cats.IndexOf(Info.Category);
+      if CI < 0 then
+      begin
+        CI := Cats.Add(Info.Category);
+        SetLength(CatItems, Cats.Count);
+        CatItems[CI] := AddMenu(M, Info.Category, nil);
+      end;
+      Sub := CatItems[CI];
+      if (Info.ParamCount > 0) or Info.UsesColor then
+        It := AddMenu(Sub, Info.Name + '...', CmdEffect)
+      else
+        It := AddMenu(Sub, Info.Name, CmdEffect);
+      It.TagFloat := I;
+    end;
+  finally
+    Cats.Free;
+  end;
+
+  M := AddMenu(FMenu, '&View', nil);
+  AddMenu(M, 'Zoom &In', CmdZoomIn, scCtrl or $BB);
+  AddMenu(M, 'Zoom &Out', CmdZoomOut, scCtrl or $BD);
+  AddMenu(M, 'Zoom to &Fit', CmdZoomFit, scCtrl or Ord('0'));
+  AddMenu(M, '&Actual Pixels (100%)', CmdZoom100, scCtrl or Ord('1'));
+  AddMenu(M, '-', nil);
+  FGridItem := AddMenu(M, 'Show &Grid', CmdShowGrid, scCtrl or $DE);
+  FObjPalItem := AddMenu(M, 'Show &Objects Palette', CmdShowObjects);
+  FObjPalItem.IsChecked := True;
+  FHistItem2 := AddMenu(M, 'Show &History', CmdShowHistory);
+  FHistItem2.IsChecked := True;
+
+  M := AddMenu(FMenu, '&Help', nil);
+  AddMenu(M, '&About Lumina Image Studio...', CmdAbout);
+end;
+
+procedure TMainForm.BuildStatusBar;
+
+  function L(X, W: Single): TLabel;
+  begin
+    Result := TLabel.Create(Self);
+    Result.Parent := FStatus;
+    Result.SetBounds(X, 2, W, 20);
+    Result.Text := '';
+  end;
+
+begin
+  FStatus := TStatusBar.Create(Self);
+  FStatus.Parent := Self;
+  FStatus.Align := TAlignLayout.Bottom;
+  FStatus.Height := 24;
+  FLblSize := L(8, 120);
+  FLblZoom := L(130, 70);
+  FLblPos := L(205, 100);
+  FColorDot := TRectangle.Create(Self);
+  FColorDot.Parent := FStatus;
+  FColorDot.SetBounds(310, 5, 14, 14);
+  FLblColor := L(330, 170);
+  FLblMem := L(505, 140);
+  FProgress := TProgressBar.Create(Self);
+  FProgress.Parent := FStatus;
+  FProgress.SetBounds(650, 5, 140, 14);
+  FProgress.Min := 0;
+  FProgress.Max := 100;
+  FProgress.Visible := False;
+  FLblMsg := L(800, 460);
+end;
+
+procedure TMainForm.BuildToolbox;
+var
+  T: TLumTool;
+  I: Integer;
+  B: TSpeedButton;
+  P: TPath;
+  Y: Single;
+  SwapBtn, ResetBtn: TSpeedButton;
+begin
+  FToolPanel := TRectangle.Create(Self);
+  FToolPanel.Parent := Self;
+  FToolPanel.Align := TAlignLayout.Left;
+  FToolPanel.Width := 76;
+  FToolPanel.Fill.Color := $FFE4E6EA;
+  FToolPanel.Stroke.Kind := TBrushKind.None;
+  I := 0;
+  for T := Low(TLumTool) to High(TLumTool) do
+  begin
+    B := TSpeedButton.Create(Self);
+    B.Parent := FToolPanel;
+    B.SetBounds(4 + (I mod 2) * 35, 4 + (I div 2) * 33, 33, 31);
+    B.StaysPressed := True;
+    B.GroupName := 'lumtools';
+    B.Tag := Ord(T);
+    B.Hint := ToolHint(T);
+    B.ShowHint := True;
+    B.OnClick := ToolBtnClick;
+    P := TPath.Create(Self);
+    P.Parent := B;
+    P.HitTest := False;
+    P.SetBounds(6, 5, 21, 21);
+    P.WrapMode := TPathWrapMode.Fit;
+    P.Data.Data := ToolGlyphs[T];
+    P.Stroke.Kind := TBrushKind.Solid;
+    P.Stroke.Color := $FF263238;
+    P.Stroke.Thickness := 1.6;
+    if T in FilledGlyphs then
+    begin
+      P.Fill.Kind := TBrushKind.Solid;
+      P.Fill.Color := $FF5C8DD6;
+    end
+    else
+      P.Fill.Kind := TBrushKind.None;
+    FToolBtns[T] := B;
+    Inc(I);
+  end;
+  Y := 4 + ((I + 1) div 2) * 33 + 8;
+  FSecondarySw := TRectangle.Create(Self);
+  FSecondarySw.Parent := FToolPanel;
+  FSecondarySw.SetBounds(30, Y + 18, 34, 34);
+  FSecondarySw.Stroke.Color := TAlphaColors.Black;
+  FSecondarySw.Hint := 'Secondary colour - click to change';
+  FSecondarySw.ShowHint := True;
+  FSecondarySw.OnClick := SecondaryClick;
+  FPrimarySw := TRectangle.Create(Self);
+  FPrimarySw.Parent := FToolPanel;
+  FPrimarySw.SetBounds(8, Y, 34, 34);
+  FPrimarySw.Stroke.Color := TAlphaColors.Black;
+  FPrimarySw.Hint := 'Primary colour - click to change';
+  FPrimarySw.ShowHint := True;
+  FPrimarySw.OnClick := PrimaryClick;
+  SwapBtn := TSpeedButton.Create(Self);
+  SwapBtn.Parent := FToolPanel;
+  SwapBtn.SetBounds(46, Y - 2, 22, 20);
+  SwapBtn.Text := #$21C4;
+  SwapBtn.Hint := 'Swap colours (X)';
+  SwapBtn.ShowHint := True;
+  SwapBtn.OnClick := SwapClick;
+  ResetBtn := TSpeedButton.Create(Self);
+  ResetBtn.Parent := FToolPanel;
+  ResetBtn.SetBounds(4, Y + 38, 22, 20);
+  ResetBtn.Text := 'D';
+  ResetBtn.Hint := 'Default colours (black / white)';
+  ResetBtn.ShowHint := True;
+  ResetBtn.OnClick := ResetColorsClick;
+  FComboColor := TComboColorBox.Create(Self);
+  FComboColor.Parent := FToolPanel;
+  FComboColor.SetBounds(4, Y + 62, 68, 24);
+  FComboColor.Hint := 'Quick primary colour';
+  FComboColor.ShowHint := True;
+  FComboColor.OnChange := ComboColorChange;
+end;
+
+procedure TMainForm.BuildPropBar;
+begin
+  FPropBar := TRectangle.Create(Self);
+  FPropBar.Parent := Self;
+  FPropBar.Align := TAlignLayout.Top;
+  FPropBar.Height := 40;
+  FPropBar.Fill.Color := $FFF0F1F4;
+  FPropBar.Stroke.Kind := TBrushKind.None;
+end;
+
+procedure TMainForm.BuildRightPanel;
+var
+  Bar: TLayout;
+  L: TLabel;
+  M: TBlendMode;
+
+  function Btn(const ACaption, AHint: string; X: Single; Handler: TNotifyEvent): TSpeedButton;
+  begin
+    Result := TSpeedButton.Create(Self);
+    Result.Parent := Bar;
+    Result.SetBounds(X, 2, 34, 24);
+    Result.Text := ACaption;
+    Result.Hint := AHint;
+    Result.ShowHint := True;
+    Result.OnClick := Handler;
+  end;
+
+begin
+  FRightPanel := TRectangle.Create(Self);
+  FRightPanel.Parent := Self;
+  FRightPanel.Align := TAlignLayout.Right;
+  FRightPanel.Width := 260;
+  FRightPanel.Fill.Color := $FFE4E6EA;
+  FRightPanel.Stroke.Kind := TBrushKind.None;
+  FSplitter := TSplitter.Create(Self);
+  FSplitter.Parent := Self;
+  FSplitter.Align := TAlignLayout.Right;
+  FSplitter.Width := 4;
+
+  (* history at the bottom *)
+  FHistPanel := TLayout.Create(Self);
+  FHistPanel.Parent := FRightPanel;
+  FHistPanel.Align := TAlignLayout.Bottom;
+  FHistPanel.Height := 230;
+  L := TLabel.Create(Self);
+  L.Parent := FHistPanel;
+  L.Align := TAlignLayout.Top;
+  L.Height := 22;
+  L.Text := '  Undo History';
+  FHistList := TListBox.Create(Self);
+  FHistList.Parent := FHistPanel;
+  FHistList.Align := TAlignLayout.Client;
+  FHistList.Margins.Rect := RectF(4, 0, 4, 4);
+  FHistList.OnChange := HistListChange;
+
+  (* objects palette *)
+  FObjPanel := TLayout.Create(Self);
+  FObjPanel.Parent := FRightPanel;
+  FObjPanel.Align := TAlignLayout.Client;
+  L := TLabel.Create(Self);
+  L.Parent := FObjPanel;
+  L.Align := TAlignLayout.Top;
+  L.Height := 22;
+  L.Text := '  Objects';
+  Bar := TLayout.Create(Self);
+  Bar.Parent := FObjPanel;
+  Bar.Align := TAlignLayout.Bottom;
+  Bar.Height := 28;
+  Btn('+', 'New object', 4, CmdObjNew);
+  Btn('Dup', 'Duplicate object', 40, CmdObjDuplicate);
+  Btn(#$2715, 'Delete object', 76, CmdObjDelete);
+  Btn(#$25B2, 'Bring forward', 112, CmdObjForward);
+  Btn(#$25BC, 'Send backward', 148, CmdObjBackward);
+  Btn('...', 'Object properties', 184, CmdObjProps);
+  Btn(#$2193, 'Merge down', 220, CmdObjMergeDown);
+  Bar := TLayout.Create(Self);
+  Bar.Parent := FObjPanel;
+  Bar.Align := TAlignLayout.Bottom;
+  Bar.Height := 56;
+  L := TLabel.Create(Self);
+  L.Parent := Bar;
+  L.SetBounds(6, 2, 60, 22);
+  L.Text := 'Opacity';
+  FObjOpacity := TTrackBar.Create(Self);
+  FObjOpacity.Parent := Bar;
+  FObjOpacity.SetBounds(66, 4, 140, 20);
+  FObjOpacity.Min := 0;
+  FObjOpacity.Max := 100;
+  FObjOpacity.Frequency := 1;
+  FObjOpacity.Value := 100;
+  FObjOpacity.OnChange := ObjOpacityChange;
+  FObjOpacityLbl := TLabel.Create(Self);
+  FObjOpacityLbl.Parent := Bar;
+  FObjOpacityLbl.SetBounds(212, 2, 44, 22);
+  FObjOpacityLbl.Text := '100%';
+  L := TLabel.Create(Self);
+  L.Parent := Bar;
+  L.SetBounds(6, 30, 60, 22);
+  L.Text := 'Merge';
+  FObjBlend := TComboBox.Create(Self);
+  FObjBlend.Parent := Bar;
+  FObjBlend.SetBounds(66, 28, 140, 24);
+  for M := Low(TBlendMode) to High(TBlendMode) do FObjBlend.Items.Add(BlendModeName(M));
+  FObjBlend.ItemIndex := 0;
+  FObjBlend.OnChange := ObjBlendChange;
+  FObjList := TListBox.Create(Self);
+  FObjList.Parent := FObjPanel;
+  FObjList.Align := TAlignLayout.Client;
+  FObjList.Margins.Rect := RectF(4, 0, 4, 4);
+  FObjList.ItemHeight := 46;
+  FObjList.OnChange := ObjListChange;
+  FObjList.OnDblClick := ObjListDblClick;
+end;
+
+(* ---------- property bar ---------- *)
+
+function TMainForm.PBLabel(const S: string; W: Single): TLabel;
+begin
+  Result := TLabel.Create(FPropBar);
+  Result.Parent := FPropBar;
+  if W <= 0 then W := Max(20, Length(S) * 7 + 6);
+  Result.SetBounds(FPropX, 9, W, 22);
+  Result.Text := S;
+  FPropX := FPropX + W + 2;
+end;
+
+function TMainForm.PBTrack(const ACaption: string; AMin, AMax, AValue: Single; ATag: Integer; W: Single): TTrackBar;
+begin
+  PBLabel(ACaption);
+  Result := TTrackBar.Create(FPropBar);
+  Result.Parent := FPropBar;
+  Result.SetBounds(FPropX, 11, W, 20);
+  Result.Min := AMin;
+  Result.Max := AMax;
+  Result.Frequency := 1;
+  Result.Value := AValue;
+  Result.Tag := ATag;
+  Result.OnChange := PropChange;
+  FPropX := FPropX + W + 2;
+  FPropVal[ATag] := PBLabel('', 40);
+  FPropX := FPropX + 8;
+end;
+
+function TMainForm.PBCombo(const ACaption: string; const Items: array of string; Index, ATag: Integer; W: Single): TComboBox;
+var
+  I: Integer;
+begin
+  PBLabel(ACaption);
+  Result := TComboBox.Create(FPropBar);
+  Result.Parent := FPropBar;
+  Result.SetBounds(FPropX, 8, W, 24);
+  for I := 0 to High(Items) do Result.Items.Add(Items[I]);
+  Result.ItemIndex := Index;
+  Result.Tag := ATag;
+  Result.OnChange := PropChange;
+  FPropX := FPropX + W + 10;
+end;
+
+function TMainForm.PBCheck(const ACaption: string; Checked: Boolean; ATag: Integer): TCheckBox;
+var
+  W: Single;
+begin
+  W := Length(ACaption) * 7 + 30;
+  Result := TCheckBox.Create(FPropBar);
+  Result.Parent := FPropBar;
+  Result.SetBounds(FPropX, 9, W, 22);
+  Result.Text := ACaption;
+  Result.IsChecked := Checked;
+  Result.Tag := ATag;
+  Result.OnChange := PropChange;
+  FPropX := FPropX + W + 8;
+end;
+
+function TMainForm.PBButton(const ACaption: string; ATag: Integer): TButton;
+var
+  W: Single;
+begin
+  W := Length(ACaption) * 7 + 24;
+  Result := TButton.Create(FPropBar);
+  Result.Parent := FPropBar;
+  Result.SetBounds(FPropX, 6, W, 28);
+  Result.Text := ACaption;
+  Result.Tag := ATag;
+  Result.OnClick := PropChange;
+  FPropX := FPropX + W + 8;
+end;
+
+procedure TMainForm.SetPropVal(ATag: Integer; const S: string);
+begin
+  if (ATag >= 0) and (ATag <= High(FPropVal)) and (FPropVal[ATag] <> nil) then
+    FPropVal[ATag].Text := S;
+end;
+
+procedure TMainForm.SelectTool(T: TLumTool);
+var
+  B: TBrushSettings;
+  L: TLabel;
+  I: Integer;
+  K: TGradientKind;
+  GK: array of string;
+  Shapes: array of string;
+  S: TBrushShape;
+begin
+  FTools.Tool := T;
+  FToolBtns[T].IsPressed := True;
+  FFillingProp := True;
+  try
+    while FPropBar.ChildrenCount > 0 do FPropBar.Children[0].Free;
+    for I := 0 to High(FPropVal) do FPropVal[I] := nil;
+    FSizeTrack := nil;
+    FPropX := 8;
+    L := PBLabel(ToolName(T), 120);
+    L.StyledSettings := L.StyledSettings - [TStyledSetting.Style];
+    L.TextSettings.Font.Style := [TFontStyle.fsBold];
+    B := FTools.Brushes[T];
+    case T of
+      ltPaint, ltAirbrush, ltEraser, ltClone, ltSmudge, ltBlur, ltSharpen,
+      ltLighten, ltDarken, ltTint, ltColorReplace:
+        begin
+          FSizeTrack := PBTrack('Size', 1, 300, B.Size, PT_SIZE);
+          PBTrack('Hardness', 0, 100, B.Hardness * 100, PT_HARD, 70);
+          PBTrack('Opacity', 1, 100, Round(B.Opacity * 100 / 255), PT_BOPAC, 70);
+          if T in [ltAirbrush, ltSmudge, ltBlur, ltSharpen, ltLighten, ltDarken, ltTint, ltClone] then
+            PBTrack('Flow', 1, 100, Round(B.Flow * 100 / 255), PT_FLOW, 70);
+          SetLength(Shapes, 0);
+          for S := Low(TBrushShape) to High(TBrushShape) do
+          begin
+            SetLength(Shapes, Length(Shapes) + 1);
+            Shapes[High(Shapes)] := BrushShapeName(S);
+          end;
+          PBCombo('Shape', Shapes, Ord(B.Shape), PT_SHAPE, 100);
+          PBTrack('Spacing', 1, 100, Round(B.Spacing * 100), PT_SPACING, 60);
+          if T = ltClone then PBLabel('Alt-click sets the source');
+        end;
+      ltMaskPaint:
+        begin
+          FSizeTrack := PBTrack('Size', 1, 300, B.Size, PT_SIZE);
+          PBTrack('Hardness', 0, 100, B.Hardness * 100, PT_HARD, 70);
+          PBLabel('Paint adds to the mask, Alt or right button removes');
+        end;
+      ltMaskRect, ltMaskEllipse, ltMaskLasso, ltMaskPolygon:
+        begin
+          PBCombo('Mode', ['New', 'Add', 'Subtract', 'Intersect'], Ord(FTools.Options.MaskOp), PT_MASKOP, 90);
+          PBTrack('Feather', 0, 100, FTools.Options.Feather, PT_FEATHER, 90);
+          PBLabel('Shift = add, Alt = subtract');
+        end;
+      ltMagicWand:
+        begin
+          PBCombo('Mode', ['New', 'Add', 'Subtract', 'Intersect'], Ord(FTools.Options.MaskOp), PT_MASKOP, 90);
+          PBTrack('Tolerance', 0, 255, FTools.Options.Tolerance, PT_TOL, 100);
+          PBCheck('Contiguous', FTools.Options.Contiguous, PT_CONTIG);
+        end;
+      ltColorRange:
+        begin
+          PBCombo('Mode', ['New', 'Add', 'Subtract', 'Intersect'], Ord(FTools.Options.MaskOp), PT_MASKOP, 90);
+          PBTrack('Tolerance', 0, 255, FTools.Options.Tolerance, PT_TOL, 100);
+        end;
+      ltFill:
+        begin
+          PBTrack('Tolerance', 0, 255, FTools.Options.Tolerance, PT_TOL, 100);
+          PBTrack('Opacity', 1, 100, Round(FTools.Options.Opacity * 100 / 255), PT_OPAC, 80);
+          PBCheck('Sample all objects', FTools.Options.SampleMerged, PT_MERGED);
+        end;
+      ltGradient:
+        begin
+          SetLength(GK, 0);
+          for K := Low(TGradientKind) to High(TGradientKind) do
+          begin
+            SetLength(GK, Length(GK) + 1);
+            GK[High(GK)] := GradientKindName(K);
+          end;
+          PBCombo('Type', GK, Ord(FTools.Options.GradientKind), PT_GRADKIND, 120);
+          PBTrack('Repeats', 1, 20, FTools.Options.Repeats, PT_REPEATS, 80);
+          PBTrack('Opacity', 1, 100, Round(FTools.Options.Opacity * 100 / 255), PT_OPAC, 80);
+          PBLabel('Primary to secondary; right-drag reverses');
+        end;
+      ltLine:
+        begin
+          PBTrack('Width', 1, 100, FTools.Options.LineWidth, PT_LINEW, 100);
+          PBTrack('Opacity', 1, 100, Round(FTools.Options.Opacity * 100 / 255), PT_OPAC, 80);
+        end;
+      ltRectShape, ltEllipseShape, ltPolygonShape:
+        begin
+          PBTrack('Line width', 1, 100, FTools.Options.LineWidth, PT_LINEW, 100);
+          PBCheck('Filled', FTools.Options.Filled, PT_FILLED);
+          PBTrack('Opacity', 1, 100, Round(FTools.Options.Opacity * 100 / 255), PT_OPAC, 80);
+        end;
+      ltCrop:
+        begin
+          PBButton('Crop', PT_CROPOK);
+          PBButton('Cancel', PT_CROPCANCEL);
+          PBLabel('Drag a rectangle; Enter or double-click crops');
+        end;
+      ltPicker: PBLabel('Click an object to make it active, drag to move it, arrow keys nudge');
+      ltHand: PBLabel('Drag to scroll. Space-drag or middle button works with any tool');
+      ltZoom: PBLabel('Click to zoom in, Alt-click or right-click to zoom out, wheel zooms anywhere');
+      ltEyedropper: PBLabel('Left click: primary colour, right click: secondary colour');
+      ltText: PBLabel('Click where the text object should be placed');
+    end;
+  finally
+    FFillingProp := False;
+  end;
+  (* fill in the value labels *)
+  for I := 0 to FPropBar.ChildrenCount - 1 do
+    if FPropBar.Children[I] is TTrackBar then
+      PropChange(FPropBar.Children[I]);
+end;
+
+procedure TMainForm.PropChange(Sender: TObject);
+var
+  T: TLumTool;
+  Tag: Integer;
+  V: Single;
+  Idx: Integer;
+  Chk: Boolean;
+begin
+  T := FTools.Tool;
+  Tag := TFmxObject(Sender).Tag;
+  V := 0; Idx := -1; Chk := False;
+  if Sender is TTrackBar then V := TTrackBar(Sender).Value
+  else if Sender is TComboBox then Idx := TComboBox(Sender).ItemIndex
+  else if Sender is TCheckBox then Chk := TCheckBox(Sender).IsChecked;
+  case Tag of
+    PT_SIZE: begin SetPropVal(Tag, IntToStr(Round(V))); if not FFillingProp then FTools.SetBrushSize(V); end;
+    PT_HARD: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Brushes[T].Hardness := V / 100; end;
+    PT_BOPAC: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Brushes[T].Opacity := EnsureRange(Round(V * 2.55), 1, 255); end;
+    PT_FLOW: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Brushes[T].Flow := EnsureRange(Round(V * 2.55), 1, 255); end;
+    PT_SHAPE: if Idx >= 0 then FTools.Brushes[T].Shape := TBrushShape(Idx);
+    PT_SPACING: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Brushes[T].Spacing := Max(0.01, V / 100); end;
+    PT_TOL: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.Tolerance := Round(V); end;
+    PT_CONTIG: FTools.Options.Contiguous := Chk;
+    PT_MERGED: FTools.Options.SampleMerged := Chk;
+    PT_MASKOP: if Idx >= 0 then FTools.Options.MaskOp := TMaskOp(Idx);
+    PT_FEATHER: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.Feather := Round(V); end;
+    PT_GRADKIND: if Idx >= 0 then FTools.Options.GradientKind := TGradientKind(Idx);
+    PT_REPEATS: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.Repeats := Max(1, Round(V)); end;
+    PT_LINEW: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.LineWidth := Max(1, V); end;
+    PT_FILLED: FTools.Options.Filled := Chk;
+    PT_OPAC: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Options.Opacity := EnsureRange(Round(V * 2.55), 1, 255); end;
+    PT_CROPOK: if not FFillingProp then FTools.CommitCrop;
+    PT_CROPCANCEL: if not FFillingProp then FTools.Cancel;
+  end;
+end;
+
+(* ---------- documents ---------- *)
+
+function TMainForm.Current: TDocTab;
+begin
+  Result := nil;
+  if (FTabs <> nil) and (FTabs.ActiveTab <> nil) and (FTabs.ActiveTab.TagObject is TDocTab) then
+    Result := TDocTab(FTabs.ActiveTab.TagObject);
+end;
+
+function TMainForm.CurDoc: TImgDocument;
+var
+  T: TDocTab;
+begin
+  T := Current;
+  if T <> nil then Result := T.Doc else Result := nil;
+end;
+
+function TMainForm.TabOfDoc(D: TImgDocument): TDocTab;
+var
+  T: TDocTab;
+begin
+  for T in FDocs do
+    if T.Doc = D then Exit(T);
+  Result := nil;
+end;
+
+function TMainForm.AddDocument(D: TImgDocument; const ATitle: string): TDocTab;
+begin
+  Result := TDocTab.Create;
+  Result.Doc := D;
+  if ATitle <> '' then Result.Title := ATitle
+  else if D.FileName <> '' then Result.Title := ExtractFileName(D.FileName)
+  else
+  begin
+    Inc(FUntitled);
+    Result.Title := Format('Untitled-%d', [FUntitled]);
+  end;
+  Result.Undo := TUndoStack.Create(D);
+  Result.Undo.OnChange := UndoChanged;
+  D.OnChange := DocChanged;
+  Result.Tab := TTabItem.Create(FTabs);
+  Result.Tab.Parent := FTabs;
+  Result.Tab.Text := Result.Title;
+  Result.Tab.TagObject := Result;
+  Result.View := TLumView.Create(Result.Tab);
+  Result.View.Parent := Result.Tab;
+  Result.View.Align := TAlignLayout.Client;
+  Result.View.OnViewMouseDown := ViewMouseDown;
+  Result.View.OnViewMouseMove := ViewMouseMove;
+  Result.View.OnViewMouseUp := ViewMouseUp;
+  Result.View.OnZoomChanged := ViewZoomChanged;
+  Result.View.SetDocument(D);
+  if FGridItem <> nil then Result.View.ShowGrid := FGridItem.IsChecked;
+  FDocs.Add(Result);
+  FTabs.ActiveTab := Result.Tab;
+  ActivateTab(Result);
+  Result.View.RequestFit;
+end;
+
+procedure TMainForm.ActivateTab(T: TDocTab);
+begin
+  if T = nil then
+  begin
+    FTools.Detach;
+    RefreshAll;
+    Exit;
+  end;
+  FOpacitySession := nil;
+  FTools.Attach(T.Doc, T.View, T.Undo);
+  RefreshAll;
+end;
+
+procedure TMainForm.TabsChange(Sender: TObject);
+begin
+  ActivateTab(Current);
+end;
+
+function TMainForm.ConfirmSave(T: TDocTab): Boolean;
+var
+  R: TModalResult;
+begin
+  Result := True;
+  if (T = nil) or not T.Doc.Modified then Exit;
+  R := mrCancel;
+  TDialogService.MessageDialog('Save changes to "' + T.Title + '"?',
+    TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo, TMsgDlgBtn.mbCancel],
+    TMsgDlgBtn.mbYes, 0,
+    procedure(const AResult: TModalResult)
+    begin
+      R := AResult;
+    end);
+  case R of
+    mrYes: Result := SaveTab(T, False);
+    mrNo: Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+function TMainForm.CloseTab(T: TDocTab): Boolean;
+var
+  Idx: Integer;
+begin
+  Result := False;
+  if T = nil then Exit;
+  FTabs.ActiveTab := T.Tab;
+  if not ConfirmSave(T) then Exit;
+  FTools.Detach;
+  Idx := FDocs.IndexOf(T);
+  T.Doc.OnChange := nil;
+  T.Tab.TagObject := nil;
+  T.Tab.Free;
+  FDocs.Delete(Idx); (* frees doc + undo *)
+  if FDocs.Count > 0 then
+  begin
+    FTabs.ActiveTab := FDocs[Min(Idx, FDocs.Count - 1)].Tab;
+    ActivateTab(Current);
+  end
+  else
+    ActivateTab(nil);
+  Result := True;
+end;
+
+function TMainForm.SaveTab(T: TDocTab; SaveAs: Boolean): Boolean;
+var
+  SD: TSaveDialog;
+  FN, Ext: string;
+  Q: Integer;
+  R: TModalResult;
+begin
+  Result := False;
+  if T = nil then Exit;
+  FN := T.Doc.FileName;
+  Ext := LowerCase(ExtractFileExt(FN));
+  if SaveAs or (FN = '') or not (CanSaveExt(Ext) or IsFmxImageExt(Ext)) then
+  begin
+    SD := TSaveDialog.Create(nil);
+    try
+      SD.Title := 'Save Image As';
+      SD.Filter := SaveFilter;
+      SD.FilterIndex := 1;
+      if FN <> '' then SD.FileName := ChangeFileExt(ExtractFileName(FN), '.lmi')
+      else SD.FileName := T.Title + '.lmi';
+      SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
+      if not SD.Execute then Exit;
+      FN := SD.FileName;
+      if ExtractFileExt(FN) = '' then
+      begin
+        Ext := ExtFromFilter(SD.Filter, SD.FilterIndex);
+        if Ext = '' then Ext := '.lmi';
+        FN := FN + Ext;
+      end;
+    finally
+      SD.Free;
+    end;
+  end;
+  Ext := LowerCase(ExtractFileExt(FN));
+  if (T.Doc.Count > 1) and (Ext <> '.lmi') and SaveAs then
+  begin
+    R := mrNo;
+    TDialogService.MessageDialog('This format does not keep objects. The saved file will be flattened ' +
+      '(the open image keeps its objects). Continue?', TMsgDlgType.mtWarning,
+      [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbYes, 0,
+      procedure(const AResult: TModalResult)
+      begin
+        R := AResult;
+      end);
+    if R <> mrYes then Exit;
+  end;
+  Q := 90;
+  if ((Ext = '.jpg') or (Ext = '.jpeg')) and SaveAs then
+    if not DlgNumber('JPEG Quality', 'Quality (1-100)', 1, 100, Q) then Exit;
+  BeginBusy('Saving ' + ExtractFileName(FN) + '...');
+  try
+    SaveDocument(T.Doc, FN, Q);
+  finally
+    EndBusy;
+  end;
+  T.Title := ExtractFileName(FN);
+  AddRecent(FN);
+  Msg('Saved ' + FN);
+  FNeedStatus := True;
+  RefreshTitle;
+  Result := True;
+end;
+
+procedure TMainForm.OpenFile(const FN: string);
+var
+  D: TImgDocument;
+begin
+  BeginBusy('Opening ' + ExtractFileName(FN) + '...');
+  try
+    D := LoadDocument(FN);
+  finally
+    EndBusy;
+  end;
+  AddDocument(D, ExtractFileName(FN));
+  AddRecent(FN);
+  Msg(Format('Opened %s (%d x %d)', [FN, D.Width, D.Height]));
+end;
+
+function TMainForm.RecentFileName: string;
+begin
+  Result := System.IOUtils.TPath.Combine(System.IOUtils.TPath.Combine(System.IOUtils.TPath.GetHomePath, 'LuminaImageStudio'), 'recent.txt');
+end;
+
+procedure TMainForm.LoadRecent;
+begin
+  try
+    if FileExists(RecentFileName) then FRecent.LoadFromFile(RecentFileName);
+  except
+    FRecent.Clear;
+  end;
+end;
+
+procedure TMainForm.SaveRecent;
+begin
+  try
+    ForceDirectories(ExtractFilePath(RecentFileName));
+    FRecent.SaveToFile(RecentFileName);
+  except
+    (* not fatal *)
+  end;
+end;
+
+procedure TMainForm.AddRecent(const FN: string);
+var
+  I: Integer;
+begin
+  I := FRecent.IndexOf(FN);
+  if I >= 0 then FRecent.Delete(I);
+  FRecent.Insert(0, FN);
+  while FRecent.Count > 10 do FRecent.Delete(FRecent.Count - 1);
+  SaveRecent;
+  RebuildRecentMenu;
+end;
+
+procedure TMainForm.RebuildRecentMenu;
+var
+  I: Integer;
+  It: TMenuItem;
+begin
+  if FRecentMenu = nil then Exit;
+  while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
+  if FRecent.Count = 0 then
+  begin
+    It := AddMenu(FRecentMenu, '(empty)', nil);
+    It.Enabled := False;
+  end
+  else
+    for I := 0 to FRecent.Count - 1 do
+    begin
+      It := AddMenu(FRecentMenu, Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]), CmdRecent);
+      It.TagString := FRecent[I];
+    end;
+  if FMenu <> nil then FMenu.RecreateOSMenu;
+end;
+
+(* ---------- events ---------- *)
+
+procedure TMainForm.DocChanged(Sender: TObject);
+var
+  T: TDocTab;
+begin
+  T := TabOfDoc(TImgDocument(Sender));
+  if T = nil then Exit;
+  T.View.InvalidateAll;
+  if T = Current then
+  begin
+    FNeedObj := True;
+    FNeedStatus := True;
+  end;
+end;
+
+procedure TMainForm.UndoChanged(Sender: TObject);
+begin
+  FNeedHist := True;
+end;
+
+procedure TMainForm.UiTick(Sender: TObject);
+begin
+  if FBusy then Exit;
+  if FNeedObj then RefreshObjects;
+  if FNeedHist then RefreshHistory;
+  if FNeedStatus then
+  begin
+    RefreshStatus;
+    RefreshTitle;
+  end;
+end;
+
+procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+begin
+  if FBusy then Exit;
+  FOpacitySession := nil;
+  if (Current <> nil) and (Sender = Current.View) then
+  try
+    FTools.MouseDown(Button, Shift, S);
+  except
+    on E: Exception do ShowError(E.Message);
+  end;
+end;
+
+procedure TMainForm.ViewMouseMove(Sender: TObject; Shift: TShiftState; const S: TPointF);
+var
+  D: TImgDocument;
+  P: TPointF;
+  X, Y: Integer;
+  C: TPixel;
+begin
+  if (Current = nil) or (Sender <> Current.View) then Exit;
+  D := Current.Doc;
+  P := Current.View.ScreenToDoc(S);
+  X := Floor(P.X); Y := Floor(P.Y);
+  if (X >= 0) and (Y >= 0) and (X < D.Width) and (Y < D.Height) then
+  begin
+    FLblPos.Text := Format('%d, %d', [X, Y]);
+    C := CompositePixelAt(D, X, Y);
+    FColorDot.Fill.Color := PixelToAlphaColor(C);
+    FLblColor.Text := Format('R%d G%d B%d A%d', [C.R, C.G, C.B, C.A]);
+  end
+  else
+    FLblPos.Text := '';
+  if not FBusy then
+  try
+    FTools.MouseMove(Shift, S);
+  except
+    on E: Exception do ShowError(E.Message);
+  end;
+end;
+
+procedure TMainForm.ViewMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
+begin
+  if (Current = nil) or (Sender <> Current.View) then Exit;
+  try
+    FTools.MouseUp(Button, Shift, S);
+  except
+    on E: Exception do ShowError(E.Message);
+  end;
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.ViewZoomChanged(Sender: TObject);
+begin
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.ToolStatus(Sender: TObject; const Msg: string);
+begin
+  FLblMsg.Text := Msg;
+end;
+
+procedure TMainForm.ToolColors(Sender: TObject);
+begin
+  RefreshSwatches;
+end;
+
+procedure TMainForm.ToolActiveChanged(Sender: TObject);
+begin
+  FOpacitySession := nil;
+  FNeedObj := True;
+end;
+
+function TMainForm.ToolTextRequest(Sender: TObject; var P: TTextParams): Boolean;
+begin
+  Result := DlgText(P);
+end;
+
+procedure TMainForm.ToolBtnClick(Sender: TObject);
+begin
+  SelectTool(TLumTool(TSpeedButton(Sender).Tag));
+end;
+
+procedure TMainForm.PrimaryClick(Sender: TObject);
+var
+  C: TPixel;
+begin
+  C := FTools.Primary;
+  if DlgPickColor(C, 'Primary Colour') then
+  begin
+    FTools.Primary := C;
+    RefreshSwatches;
+  end;
+end;
+
+procedure TMainForm.SecondaryClick(Sender: TObject);
+var
+  C: TPixel;
+begin
+  C := FTools.Secondary;
+  if DlgPickColor(C, 'Secondary Colour') then
+  begin
+    FTools.Secondary := C;
+    RefreshSwatches;
+  end;
+end;
+
+procedure TMainForm.SwapClick(Sender: TObject);
+var
+  C: TPixel;
+begin
+  C := FTools.Primary;
+  FTools.Primary := FTools.Secondary;
+  FTools.Secondary := C;
+  RefreshSwatches;
+end;
+
+procedure TMainForm.ResetColorsClick(Sender: TObject);
+begin
+  FTools.Primary := clBlackPx;
+  FTools.Secondary := clWhitePx;
+  RefreshSwatches;
+end;
+
+procedure TMainForm.ComboColorChange(Sender: TObject);
+begin
+  if FFillingProp then Exit;
+  FTools.Primary := AlphaColorToPx(FComboColor.Color);
+  FTools.Primary.A := 255;
+  RefreshSwatches;
+end;
+
+procedure TMainForm.RefreshSwatches;
+begin
+  FPrimarySw.Fill.Color := PixelToAlphaColor(FTools.Primary);
+  FSecondarySw.Fill.Color := PixelToAlphaColor(FTools.Secondary);
+  FFillingProp := True;
+  try
+    FComboColor.Color := PixelToAlphaColor(FTools.Primary);
+  finally
+    FFillingProp := False;
+  end;
+end;
+
+procedure TMainForm.ObjListChange(Sender: TObject);
+var
+  D: TImgDocument;
+begin
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if (D = nil) or (FObjList.Selected = nil) then Exit;
+  if D.ActiveIndex <> FObjList.Selected.Tag then
+  begin
+    D.ActiveIndex := FObjList.Selected.Tag;
+    FOpacitySession := nil;
+    Current.View.Repaint;
+    FNeedObj := True;
+  end;
+end;
+
+procedure TMainForm.ObjEyeChange(Sender: TObject);
+var
+  D: TImgDocument;
+  I: Integer;
+begin
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if D = nil then Exit;
+  I := TCheckBox(Sender).Tag;
+  if (I < 0) or (I >= D.Count) then Exit;
+  if TCheckBox(Sender).IsChecked then Current.Undo.Push('Show Object')
+  else Current.Undo.Push('Hide Object');
+  D[I].Visible := TCheckBox(Sender).IsChecked;
+  D.Changed;
+end;
+
+procedure TMainForm.ObjLockChange(Sender: TObject);
+var
+  D: TImgDocument;
+  I: Integer;
+begin
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if D = nil then Exit;
+  I := TCheckBox(Sender).Tag;
+  if (I < 0) or (I >= D.Count) then Exit;
+  if TCheckBox(Sender).IsChecked then Current.Undo.Push('Lock Object')
+  else Current.Undo.Push('Unlock Object');
+  D[I].Locked := TCheckBox(Sender).IsChecked;
+  D.Changed;
+end;
+
+procedure TMainForm.ObjListDblClick(Sender: TObject);
+begin
+  CmdObjProps(Sender);
+end;
+
+procedure TMainForm.ObjOpacityChange(Sender: TObject);
+var
+  D: TImgDocument;
+  V: Byte;
+begin
+  FObjOpacityLbl.Text := Format('%d%%', [Round(FObjOpacity.Value)]);
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if (D = nil) or (D.Active = nil) then Exit;
+  V := EnsureRange(Round(FObjOpacity.Value * 2.55), 0, 255);
+  if V = D.Active.Opacity then Exit;
+  if FOpacitySession <> D.Active then
+  begin
+    Current.Undo.Push('Object Opacity');
+    FOpacitySession := D.Active;
+  end;
+  D.Active.Opacity := V;
+  D.Modified := True;
+  Current.View.InvalidateAll;
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.ObjBlendChange(Sender: TObject);
+var
+  D: TImgDocument;
+begin
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if (D = nil) or (D.Active = nil) or (FObjBlend.ItemIndex < 0) then Exit;
+  if TBlendMode(FObjBlend.ItemIndex) = D.Active.BlendMode then Exit;
+  Current.Undo.Push('Object Merge Mode');
+  D.Active.BlendMode := TBlendMode(FObjBlend.ItemIndex);
+  D.Changed;
+end;
+
+procedure TMainForm.HistListChange(Sender: TObject);
+begin
+  if FFillingHist or (Current = nil) or (FHistList.Selected = nil) then Exit;
+  if FTools.Busy then Exit;
+  FTools.Cancel;
+  Current.Undo.RevertTo(FHistList.Selected.Tag);
+  FNeedHist := True;
+  FNeedObj := True;
+end;
+
+procedure TMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+var
+  T: TDocTab;
+begin
+  CanClose := not FBusy;
+  if not CanClose then Exit;
+  for T in FDocs do
+    if T.Doc.Modified then
+    begin
+      FTabs.ActiveTab := T.Tab;
+      if not ConfirmSave(T) then
+      begin
+        CanClose := False;
+        Exit;
+      end;
+    end;
+  if CanClose then FTools.Detach;
+end;
+
+procedure TMainForm.FilterProgress(Percent: Integer);
+begin
+  if Abs(Percent - FLastProgress) < 4 then Exit;
+  FLastProgress := Percent;
+  FProgress.Value := Percent;
+  Application.ProcessMessages;
+end;
+
+(* ---------- keyboard ---------- *)
+
+procedure TMainForm.KeyDown(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState);
+var
+  InEdit: Boolean;
+  T: TDocTab;
+  NewTool: Integer;
+begin
+  InEdit := (Focused <> nil) and ((Focused.GetObject is TCustomEdit) or (Focused.GetObject is TCustomMemo));
+  T := Current;
+  if not InEdit and not FBusy and (T <> nil) then
+  begin
+    if FTools.KeyDown(Key, KeyChar, Shift) then
+    begin
+      Key := 0; KeyChar := #0;
+      Exit;
+    end;
+    if (Key = vkSpace) and (Shift * [ssCtrl, ssAlt] = []) then
+    begin
+      T.View.SpaceDown := True;
+      Key := 0; KeyChar := #0;
+      Exit;
+    end;
+    if (Shift * [ssCtrl, ssAlt, ssCommand] = []) then
+    begin
+      NewTool := -1;
+      case Key of
+        vkB: NewTool := Ord(ltPaint);
+        vkE: NewTool := Ord(ltEraser);
+        vkM: if FTools.Tool = ltMaskRect then NewTool := Ord(ltMaskEllipse) else NewTool := Ord(ltMaskRect);
+        vkG: NewTool := Ord(ltGradient);
+        vkT: NewTool := Ord(ltText);
+        vkV: NewTool := Ord(ltPicker);
+        vkI: NewTool := Ord(ltEyedropper);
+        vkW: NewTool := Ord(ltMagicWand);
+        vkL: NewTool := Ord(ltMaskLasso);
+        vkH: NewTool := Ord(ltHand);
+        vkZ: NewTool := Ord(ltZoom);
+        vkC: NewTool := Ord(ltCrop);
+        vkK: NewTool := Ord(ltFill);
+        vkA: NewTool := Ord(ltAirbrush);
+        vkS: NewTool := Ord(ltClone);
+        vkN: NewTool := Ord(ltLine);
+        vkR: NewTool := Ord(ltRectShape);
+        vkO: NewTool := Ord(ltEllipseShape);
+        vkP: NewTool := Ord(ltPolygonShape);
+        vkX:
+          begin
+            SwapClick(nil);
+            Key := 0; KeyChar := #0;
+            Exit;
+          end;
+        vkAdd, $BB:
+          begin
+            T.View.ZoomIn;
+            Key := 0; KeyChar := #0;
+            Exit;
+          end;
+        vkSubtract, $BD:
+          begin
+            T.View.ZoomOut;
+            Key := 0; KeyChar := #0;
+            Exit;
+          end;
+        $DB, $DD:
+          if FTools.IsBrushTool then
+          begin
+            if Key = $DB then FTools.SetBrushSize(Max(1, FTools.CurrentBrush.Size / 1.25))
+            else FTools.SetBrushSize(Max(FTools.CurrentBrush.Size + 1, FTools.CurrentBrush.Size * 1.25));
+            if FSizeTrack <> nil then
+            begin
+              FFillingProp := True;
+              try
+                FSizeTrack.Value := FTools.CurrentBrush.Size;
+              finally
+                FFillingProp := False;
+              end;
+              SetPropVal(PT_SIZE, IntToStr(Round(FTools.CurrentBrush.Size)));
+            end;
+            Key := 0; KeyChar := #0;
+            Exit;
+          end;
+      end;
+      if NewTool >= 0 then
+      begin
+        SelectTool(TLumTool(NewTool));
+        Key := 0; KeyChar := #0;
+        Exit;
+      end;
+      if (Key = 0) and CharInSet(KeyChar, ['+', '=', '-', '[', ']']) then
+      begin
+        (* already handled through the virtual key *)
+        KeyChar := #0;
+        Exit;
+      end;
+    end;
+  end;
+  inherited KeyDown(Key, KeyChar, Shift);
+end;
+
+procedure TMainForm.KeyUp(var Key: Word; var KeyChar: System.WideChar; Shift: TShiftState);
+var
+  T: TDocTab;
+begin
+  if Key = vkSpace then
+  begin
+    T := Current;
+    if T <> nil then T.View.SpaceDown := False;
+  end;
+  inherited KeyUp(Key, KeyChar, Shift);
+end;
+
+(* ---------- refresh ---------- *)
+
+procedure TMainForm.RefreshAll;
+begin
+  FNeedObj := True;
+  FNeedHist := True;
+  FNeedStatus := True;
+  UiTick(nil);
+end;
+
+procedure TMainForm.RefreshObjects;
+var
+  D: TImgDocument;
+  I: Integer;
+  Item: TListBoxItem;
+  Img: TImage;
+  Lbl: TLabel;
+  Eye, Lock: TCheckBox;
+  Th: TRaster;
+  Obj: TImgObject;
+  SelItem: TListBoxItem;
+begin
+  FNeedObj := False;
+  D := CurDoc;
+  FFillingObj := True;
+  FObjList.BeginUpdate;
+  try
+    FObjList.Clear;
+    if D = nil then Exit;
+    SelItem := nil;
+    for I := D.Count - 1 downto 0 do
+    begin
+      Obj := D[I];
+      Item := TListBoxItem.Create(FObjList);
+      Item.Height := 46;
+      Item.Tag := I;
+      Item.Text := '';
+      FObjList.AddObject(Item);
+      Eye := TCheckBox.Create(Item);
+      Eye.Parent := Item;
+      Eye.SetBounds(2, 12, 22, 22);
+      Eye.IsChecked := Obj.Visible;
+      Eye.Tag := I;
+      Eye.Hint := 'Visible';
+      Eye.ShowHint := True;
+      Eye.OnChange := ObjEyeChange;
+      Img := TImage.Create(Item);
+      Img.Parent := Item;
+      Img.SetBounds(26, 3, 40, 40);
+      Img.HitTest := False;
+      Img.WrapMode := TImageWrapMode.Fit;
+      Th := MakeThumbnail(Obj.Raster, 40, 40);
+      try
+        RasterToBitmap(Th, Img.Bitmap);
+      finally
+        Th.Free;
+      end;
+      Lbl := TLabel.Create(Item);
+      Lbl.Parent := Item;
+      Lbl.SetBounds(72, 4, 120, 20);
+      Lbl.Text := Obj.Name;
+      Lbl.HitTest := False;
+      Lbl := TLabel.Create(Item);
+      Lbl.Parent := Item;
+      Lbl.SetBounds(72, 22, 120, 20);
+      Lbl.HitTest := False;
+      Lbl.Text := Format('%d%%  %s', [Round(Obj.Opacity * 100 / 255), BlendModeName(Obj.BlendMode)]);
+      Lbl.StyledSettings := Lbl.StyledSettings - [TStyledSetting.Size, TStyledSetting.FontColor];
+      Lbl.TextSettings.Font.Size := 10;
+      Lbl.TextSettings.FontColor := $FF606060;
+      Lock := TCheckBox.Create(Item);
+      Lock.Parent := Item;
+      Lock.SetBounds(196, 12, 50, 22);
+      Lock.Text := 'Lock';
+      Lock.IsChecked := Obj.Locked;
+      Lock.Tag := I;
+      Lock.OnChange := ObjLockChange;
+      if I = D.ActiveIndex then SelItem := Item;
+    end;
+    if SelItem <> nil then FObjList.ItemIndex := SelItem.Index;
+    if D.Active <> nil then
+    begin
+      FObjOpacity.Value := Round(D.Active.Opacity * 100 / 255);
+      FObjOpacityLbl.Text := Format('%d%%', [Round(FObjOpacity.Value)]);
+      FObjBlend.ItemIndex := Ord(D.Active.BlendMode);
+    end;
+  finally
+    FObjList.EndUpdate;
+    FFillingObj := False;
+  end;
+end;
+
+procedure TMainForm.RefreshHistory;
+var
+  U: TUndoStack;
+  I: Integer;
+  Item: TListBoxItem;
+begin
+  FNeedHist := False;
+  FFillingHist := True;
+  FHistList.BeginUpdate;
+  try
+    FHistList.Clear;
+    if Current = nil then
+    begin
+      FUndoItem.Text := '&Undo';
+      FRedoItem.Text := '&Redo';
+      Exit;
+    end;
+    U := Current.Undo;
+    for I := 0 to U.Count do
+    begin
+      Item := TListBoxItem.Create(FHistList);
+      if I = 0 then Item.Text := 'Original'
+      else Item.Text := Format('%d. %s', [I, U.Description(I - 1)]);
+      Item.Tag := I;
+      if I > U.CurrentIndex then Item.Opacity := 0.45;
+      FHistList.AddObject(Item);
+    end;
+    if (U.CurrentIndex >= 0) and (U.CurrentIndex < FHistList.Count) then
+      FHistList.ItemIndex := U.CurrentIndex;
+    if U.CanUndo then FUndoItem.Text := '&Undo ' + U.UndoDescription else FUndoItem.Text := '&Undo';
+    if U.CanRedo then FRedoItem.Text := '&Redo ' + U.RedoDescription else FRedoItem.Text := '&Redo';
+  finally
+    FHistList.EndUpdate;
+    FFillingHist := False;
+  end;
+  if FHistList.Selected <> nil then FHistList.ScrollToItem(FHistList.Selected);
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.RefreshStatus;
+var
+  T: TDocTab;
+begin
+  FNeedStatus := False;
+  T := Current;
+  if T = nil then
+  begin
+    FLblSize.Text := '';
+    FLblZoom.Text := '';
+    FLblMem.Text := '';
+    Exit;
+  end;
+  FLblSize.Text := Format('%d x %d px', [T.Doc.Width, T.Doc.Height]);
+  FLblZoom.Text := Format('%d%%', [Round(T.View.Zoom * 100)]);
+  FLblMem.Text := 'Undo: ' + SizeText(T.Undo.MemoryUsed);
+end;
+
+procedure TMainForm.RefreshTitle;
+var
+  T: TDocTab;
+  S: string;
+begin
+  for T in FDocs do
+  begin
+    S := T.Title;
+    if T.Doc.Modified then S := S + ' *';
+    if T.Tab.Text <> S then T.Tab.Text := S;
+  end;
+  T := Current;
+  if T = nil then S := AppTitle
+  else
+  begin
+    S := AppTitle + ' - ' + T.Title;
+    if T.Doc.Modified then S := S + ' *';
+  end;
+  if Caption <> S then Caption := S;
+end;
+
+procedure TMainForm.Msg(const S: string);
+begin
+  FLblMsg.Text := S;
+end;
+
+procedure TMainForm.BeginBusy(const S: string);
+var
+  CS: IFMXCursorService;
+begin
+  FBusy := True;
+  FLastProgress := -100;
+  Msg(S);
+  FProgress.Value := 0;
+  FProgress.Visible := True;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXCursorService, CS) then
+    CS.SetCursor(crHourGlass);
+  Application.ProcessMessages;
+end;
+
+procedure TMainForm.EndBusy;
+var
+  CS: IFMXCursorService;
+begin
+  if not FBusy then Exit;
+  FBusy := False;
+  FProgress.Visible := False;
+  if TPlatformServices.Current.SupportsPlatformService(IFMXCursorService, CS) then
+    CS.SetCursor(crDefault);
+end;
+
+procedure TMainForm.ShowError(const S: string);
+begin
+  TDialogService.MessageDialog(S, TMsgDlgType.mtError, [TMsgDlgBtn.mbOK], TMsgDlgBtn.mbOK, 0,
+    procedure(const AResult: TModalResult)
+    begin
+    end);
+end;
+
+function TMainForm.RequireDoc: Boolean;
+begin
+  Result := CurDoc <> nil;
+  if Result then FTools.Cancel;
+end;
+
+function TMainForm.RequirePaintable: Boolean;
+begin
+  Result := RequireDoc;
+  if not Result then Exit;
+  Result := CanPaintActive(CurDoc);
+  if not Result then Msg('The active object is hidden or locked');
+end;
+
+(* ---------- File ---------- *)
+
+procedure TMainForm.CmdNew(Sender: TObject);
+var
+  W, H, Bg: Integer;
+  C: TPixel;
+begin
+  W := FNewW; H := FNewH; Bg := FBgKind;
+  if not DlgNewImage(W, H, Bg) then Exit;
+  FNewW := W; FNewH := H; FBgKind := Bg;
+  case Bg of
+    1: C := clTransparentPx;
+    2: C := FTools.Primary;
+  else
+    C := clWhitePx;
+  end;
+  AddDocument(TImgDocument.Create(W, H, C), '');
+end;
+
+procedure TMainForm.CmdOpen(Sender: TObject);
+var
+  OD: TOpenDialog;
+  I: Integer;
+begin
+  OD := TOpenDialog.Create(nil);
+  try
+    OD.Title := 'Open Image';
+    OD.Filter := OpenFilter;
+    OD.Options := OD.Options + [TOpenOption.ofAllowMultiSelect, TOpenOption.ofFileMustExist];
+    if not OD.Execute then Exit;
+    for I := 0 to OD.Files.Count - 1 do
+      try
+        OpenFile(OD.Files[I]);
+      except
+        on E: Exception do ShowError('Could not open ' + OD.Files[I] + ':'#13#10 + E.Message);
+      end;
+  finally
+    OD.Free;
+  end;
+end;
+
+procedure TMainForm.CmdRecent(Sender: TObject);
+var
+  FN: string;
+begin
+  FN := TMenuItem(Sender).TagString;
+  if not FileExists(FN) then
+  begin
+    ShowError('File not found: ' + FN);
+    FRecent.Delete(FRecent.IndexOf(FN));
+    SaveRecent;
+    RebuildRecentMenu;
+    Exit;
+  end;
+  OpenFile(FN);
+end;
+
+procedure TMainForm.CmdSave(Sender: TObject);
+begin
+  if RequireDoc then SaveTab(Current, False);
+end;
+
+procedure TMainForm.CmdSaveAs(Sender: TObject);
+begin
+  if RequireDoc then SaveTab(Current, True);
+end;
+
+procedure TMainForm.CmdRevert(Sender: TObject);
+var
+  T: TDocTab;
+  D: TImgDocument;
+  R: TModalResult;
+begin
+  if not RequireDoc then Exit;
+  T := Current;
+  if (T.Doc.FileName = '') or not FileExists(T.Doc.FileName) then
+  begin
+    Msg('This image has not been saved yet');
+    Exit;
+  end;
+  R := mrNo;
+  TDialogService.MessageDialog('Revert to the saved version of "' + T.Title + '"?',
+    TMsgDlgType.mtConfirmation, [TMsgDlgBtn.mbYes, TMsgDlgBtn.mbNo], TMsgDlgBtn.mbNo, 0,
+    procedure(const AResult: TModalResult)
+    begin
+      R := AResult;
+    end);
+  if R <> mrYes then Exit;
+  D := LoadDocument(T.Doc.FileName);
+  try
+    T.Undo.Push('Revert');
+    T.Doc.AssignFrom(D);
+    T.Doc.Changed;
+    T.Doc.Modified := False;
+  finally
+    D.Free;
+  end;
+  T.View.InvalidateAll;
+  FNeedStatus := True;
+end;
+
+procedure TMainForm.CmdExportGif(Sender: TObject);
+var
+  Anim: TGifAnimation;
+  SD: TSaveDialog;
+  FN: string;
+begin
+  if not RequireDoc then Exit;
+  if not DlgAnimGif(FGifDelay, FGifLoop, FGifColors, FGifKeepBg, FGifDither) then Exit;
+  SD := TSaveDialog.Create(nil);
+  try
+    SD.Title := 'Export Animated GIF';
+    SD.Filter := 'GIF animation (*.gif)|*.gif';
+    SD.DefaultExt := 'gif';
+    SD.FileName := ChangeFileExt(Current.Title, '') + '.gif';
+    SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
+    if not SD.Execute then Exit;
+    FN := SD.FileName;
+    if ExtractFileExt(FN) = '' then FN := FN + '.gif';
+  finally
+    SD.Free;
+  end;
+  BeginBusy('Writing animated GIF...');
+  try
+    Anim := AnimationFromObjects(CurDoc, FGifDelay, FGifKeepBg);
+    try
+      Anim.LoopCount := FGifLoop;
+      Anim.MaxColors := FGifColors;
+      Anim.Dither := FGifDither;
+      Anim.SaveToFile(FN);
+      Msg(Format('Saved %d frames to %s', [Anim.FrameCount, FN]));
+    finally
+      Anim.Free;
+    end;
+  finally
+    EndBusy;
+  end;
+end;
+
+procedure TMainForm.CmdExportWeb(Sender: TObject);
+begin
+  if RequireDoc then DlgExportWeb(CurDoc);
+end;
+
+procedure TMainForm.CmdClose(Sender: TObject);
+begin
+  if Current <> nil then CloseTab(Current);
+end;
+
+procedure TMainForm.CmdExit(Sender: TObject);
+begin
+  Close;
+end;
+
+(* ---------- Edit ---------- *)
+
+procedure TMainForm.CmdUndo(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if Current.Undo.CanUndo then
+  begin
+    Msg('Undo ' + Current.Undo.UndoDescription);
+    Current.Undo.Undo;
+  end;
+end;
+
+procedure TMainForm.CmdRedo(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if Current.Undo.CanRedo then
+  begin
+    Msg('Redo ' + Current.Undo.RedoDescription);
+    Current.Undo.Redo;
+  end;
+end;
+
+procedure TMainForm.CmdHistoryPanel(Sender: TObject);
+begin
+  CmdShowHistory(Sender);
+end;
+
+function TMainForm.SelectionRaster(out R: TIntRect): TRaster;
+var
+  D: TImgDocument;
+  Obj: TImgObject;
+  X, Y: Integer;
+  P: PPixel;
+  M: Byte;
+  HasSel: Boolean;
+begin
+  Result := nil;
+  D := CurDoc;
+  Obj := D.Active;
+  if Obj = nil then Exit;
+  HasSel := D.HasSelection;
+  if HasSel then R := IntersectIntRect(D.Mask.Bounds, Obj.DocRect)
+  else R := IntersectIntRect(Obj.DocRect, IntRect(0, 0, D.Width, D.Height));
+  if RectIsEmpty(R) then Exit;
+  Result := TRaster.Create(RectWidth(R), RectHeight(R));
+  Result.CopyRect(Obj.Raster, IntRect(R.Left - Obj.Left, R.Top - Obj.Top,
+    R.Right - Obj.Left, R.Bottom - Obj.Top), 0, 0);
+  if HasSel then
+    for Y := 0 to Result.Height - 1 do
+    begin
+      P := Result.PixelPtr(0, Y);
+      for X := 0 to Result.Width - 1 do
+      begin
+        M := D.Mask[R.Left + X, R.Top + Y];
+        if M < 255 then P^.A := (P^.A * M) div 255;
+        Inc(P);
+      end;
+    end;
+end;
+
+procedure TMainForm.CmdCopy(Sender: TObject);
+var
+  R: TIntRect;
+  Ras: TRaster;
+  Bmp: TBitmap;
+  Surf: TBitmapSurface;
+  Svc: IFMXExtendedClipboardService;
+begin
+  if not RequireDoc then Exit;
+  if not TPlatformServices.Current.SupportsPlatformService(IFMXExtendedClipboardService, Svc) then
+  begin
+    Msg('Clipboard images are not supported on this platform');
+    Exit;
+  end;
+  Ras := SelectionRaster(R);
+  if Ras = nil then
+  begin
+    Msg('Nothing to copy');
+    Exit;
+  end;
+  Bmp := TBitmap.Create;
+  Surf := TBitmapSurface.Create;
+  try
+    RasterToBitmap(Ras, Bmp);
+    Surf.Assign(Bmp);
+    Svc.SetImage(Surf);
+    Msg(Format('Copied %d x %d', [Ras.Width, Ras.Height]));
+  finally
+    Surf.Free;
+    Bmp.Free;
+    Ras.Free;
+  end;
+end;
+
+procedure TMainForm.ClearSelection(const Desc: string);
+var
+  D: TImgDocument;
+  Obj: TImgObject;
+  X, Y, DX, DY: Integer;
+  P: PPixel;
+  M: Byte;
+  HasSel, IsBg: Boolean;
+  Bg: TPixel;
+begin
+  D := CurDoc;
+  Obj := D.Active;
+  HasSel := D.HasSelection;
+  IsBg := D.ActiveIndex = 0;
+  Bg := FTools.Secondary;
+  Current.Undo.Push(Desc);
+  for Y := 0 to Obj.Raster.Height - 1 do
+  begin
+    P := Obj.Raster.PixelPtr(0, Y);
+    DY := Y + Obj.Top;
+    for X := 0 to Obj.Raster.Width - 1 do
+    begin
+      DX := X + Obj.Left;
+      if HasSel then M := D.Mask[DX, DY] else M := 255;
+      if M > 0 then
+      begin
+        if IsBg then BlendPixel(P^, Bg, bmNormal, M)
+        else P^.A := (P^.A * (255 - M)) div 255;
+      end;
+      Inc(P);
+    end;
+  end;
+  D.Changed;
+end;
+
+procedure TMainForm.CmdCut(Sender: TObject);
+begin
+  if not RequirePaintable then Exit;
+  CmdCopy(Sender);
+  ClearSelection('Cut');
+end;
+
+function TMainForm.ClipboardRaster: TRaster;
+var
+  Svc: IFMXExtendedClipboardService;
+  Surf: TBitmapSurface;
+  Bmp: TBitmap;
+begin
+  Result := nil;
+  if not TPlatformServices.Current.SupportsPlatformService(IFMXExtendedClipboardService, Svc) then Exit;
+  if not Svc.HasImage then Exit;
+  Surf := Svc.GetImage;
+  if Surf = nil then Exit;
+  Bmp := TBitmap.Create;
+  try
+    Bmp.Assign(Surf);
+    Result := BitmapToRaster(Bmp);
+  finally
+    Bmp.Free;
+    Surf.Free;
+  end;
+end;
+
+procedure TMainForm.CmdPaste(Sender: TObject);
+var
+  R: TRaster;
+  D: TImgDocument;
+  Obj: TImgObject;
+begin
+  if not RequireDoc then Exit;
+  R := ClipboardRaster;
+  if R = nil then
+  begin
+    Msg('The clipboard holds no image');
+    Exit;
+  end;
+  D := CurDoc;
+  try
+    Current.Undo.Push('Paste');
+    Obj := TImgObject.Create(Format('Pasted %d', [D.Count]), 0, 0);
+    Obj.Raster.Assign(R);
+    Obj.Left := (D.Width - R.Width) div 2;
+    Obj.Top := (D.Height - R.Height) div 2;
+    D.ActiveIndex := D.Count - 1;
+    D.AddObject(Obj);
+    SelectTool(ltPicker);
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TMainForm.CmdPasteNew(Sender: TObject);
+var
+  R: TRaster;
+  D: TImgDocument;
+begin
+  R := ClipboardRaster;
+  if R = nil then
+  begin
+    Msg('The clipboard holds no image');
+    Exit;
+  end;
+  try
+    D := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+    D[0].Raster.Assign(R);
+    D.Modified := True;
+    AddDocument(D, '');
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TMainForm.CmdClear(Sender: TObject);
+begin
+  if RequirePaintable then ClearSelection('Clear');
+end;
+
+procedure TMainForm.CmdFillPrimary(Sender: TObject);
+var
+  D: TImgDocument;
+  Obj: TImgObject;
+  X, Y: Integer;
+  P: PPixel;
+  M: Byte;
+  HasSel: Boolean;
+  C: TPixel;
+begin
+  if not RequirePaintable then Exit;
+  D := CurDoc;
+  Obj := D.Active;
+  HasSel := D.HasSelection;
+  C := FTools.Primary;
+  Current.Undo.Push('Fill');
+  for Y := 0 to Obj.Raster.Height - 1 do
+  begin
+    P := Obj.Raster.PixelPtr(0, Y);
+    for X := 0 to Obj.Raster.Width - 1 do
+    begin
+      if HasSel then M := D.Mask[X + Obj.Left, Y + Obj.Top] else M := 255;
+      if M > 0 then BlendPixel(P^, C, bmNormal, M);
+      Inc(P);
+    end;
+  end;
+  D.Changed;
+end;
+
+(* ---------- Image ---------- *)
+
+procedure TMainForm.CmdImageSize(Sender: TObject);
+var
+  W, H: Integer;
+begin
+  if not RequireDoc then Exit;
+  if not DlgResize(CurDoc, W, H) then Exit;
+  BeginBusy('Resizing...');
+  try
+    Current.Undo.Push('Image Size');
+    CurDoc.ResizeImage(W, H);
+  finally
+    EndBusy;
+  end;
+  Current.View.ZoomFit;
+end;
+
+procedure TMainForm.CmdCanvasSize(Sender: TObject);
+var
+  W, H, OX, OY: Integer;
+begin
+  if not RequireDoc then Exit;
+  if not DlgCanvasSize(CurDoc, W, H, OX, OY) then Exit;
+  Current.Undo.Push('Canvas Size');
+  CurDoc.ResizeCanvas(W, H, OX, OY);
+  Current.View.ZoomFit;
+end;
+
+procedure TMainForm.CmdRotCW(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Rotate 90 CW');
+  CurDoc.RotateImage90CW;
+end;
+
+procedure TMainForm.CmdRotCCW(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Rotate 90 CCW');
+  CurDoc.RotateImage90CCW;
+end;
+
+procedure TMainForm.CmdRot180(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Rotate 180');
+  CurDoc.RotateImage180;
+end;
+
+procedure TMainForm.CmdFlipH(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Flip Horizontal');
+  CurDoc.FlipImageHorizontal;
+end;
+
+procedure TMainForm.CmdFlipV(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Flip Vertical');
+  CurDoc.FlipImageVertical;
+end;
+
+procedure TMainForm.CmdCropToMask(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if not CurDoc.HasSelection then
+  begin
+    Msg('Crop to Mask needs a mask');
+    Exit;
+  end;
+  Current.Undo.Push('Crop to Mask');
+  CropDocToMask(CurDoc);
+  CurDoc.Changed;
+  Current.View.ZoomFit;
+end;
+
+procedure TMainForm.CmdFlatten(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Flatten');
+  CurDoc.Flatten;
+end;
+
+procedure TMainForm.CmdImageInfo(Sender: TObject);
+begin
+  if RequireDoc then DlgImageInfo(CurDoc, Current.Undo.MemoryUsed, Current.Undo.Count);
+end;
+
+(* ---------- Mask ---------- *)
+
+procedure TMainForm.CmdSelectAll(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Mask All');
+  CurDoc.SelectAll;
+end;
+
+procedure TMainForm.CmdSelectNone(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if not CurDoc.HasSelection then Exit;
+  Current.Undo.Push('Mask None');
+  CurDoc.SelectNone;
+end;
+
+procedure TMainForm.CmdInvertMask(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Invert Mask');
+  CurDoc.Mask.Invert;
+  CurDoc.Changed;
+end;
+
+procedure TMainForm.MaskCommand(const Desc: string; Op: Integer);
+const
+  Defaults: array[0..4] of Integer = (4, 4, 4, 4, 3);
+  Prompts: array[0..4] of string = ('Feather radius (px)', 'Grow by (px)', 'Shrink by (px)',
+    'Border width (px)', 'Smooth radius (px)');
+var
+  V: Integer;
+begin
+  if not RequireDoc then Exit;
+  if not CurDoc.HasSelection then
+  begin
+    Msg(Desc + ' needs a mask');
+    Exit;
+  end;
+  V := Defaults[Op];
+  if not DlgNumber(Desc, Prompts[Op], 1, 250, V) then Exit;
+  BeginBusy(Desc + '...');
+  try
+    Current.Undo.Push(Desc);
+    case Op of
+      0: MaskFeather(CurDoc.Mask, V);
+      1: MaskGrow(CurDoc.Mask, V);
+      2: MaskShrink(CurDoc.Mask, V);
+      3: MaskBorder(CurDoc.Mask, V);
+      4: MaskSmooth(CurDoc.Mask, V);
+    end;
+    CurDoc.Changed;
+  finally
+    EndBusy;
+  end;
+end;
+
+procedure TMainForm.CmdFeather(Sender: TObject);
+begin
+  MaskCommand('Feather Mask', 0);
+end;
+
+procedure TMainForm.CmdGrow(Sender: TObject);
+begin
+  MaskCommand('Grow Mask', 1);
+end;
+
+procedure TMainForm.CmdShrink(Sender: TObject);
+begin
+  MaskCommand('Shrink Mask', 2);
+end;
+
+procedure TMainForm.CmdBorder(Sender: TObject);
+begin
+  MaskCommand('Border Mask', 3);
+end;
+
+procedure TMainForm.CmdSmooth(Sender: TObject);
+begin
+  MaskCommand('Smooth Mask', 4);
+end;
+
+procedure TMainForm.CmdMaskFromAlpha(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Mask from Object');
+  MaskFromAlpha(CurDoc.Mask, CurDoc.Active, moReplace);
+  CurDoc.Changed;
+end;
+
+procedure TMainForm.CmdObjFromMask(Sender: TObject);
+var
+  Obj: TImgObject;
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Create Object from Mask');
+  Obj := CreateObjectFromMask(CurDoc, False);
+  if Obj = nil then
+  begin
+    Current.Undo.DiscardLast;
+    Msg('Nothing to copy into a new object');
+    Exit;
+  end;
+  CurDoc.Changed;
+  SelectTool(ltPicker);
+end;
+
+procedure TMainForm.CmdCutObjFromMask(Sender: TObject);
+var
+  Obj: TImgObject;
+begin
+  if not RequirePaintable then Exit;
+  Current.Undo.Push('Cut Object from Mask');
+  Obj := CreateObjectFromMask(CurDoc, True);
+  if Obj = nil then
+  begin
+    Current.Undo.DiscardLast;
+    Msg('Nothing to cut into a new object');
+    Exit;
+  end;
+  CurDoc.Changed;
+  SelectTool(ltPicker);
+end;
+
+(* ---------- Object ---------- *)
+
+procedure TMainForm.CmdObjNew(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('New Object');
+  CurDoc.AddObject(Format('Object %d', [CurDoc.Count]));
+end;
+
+procedure TMainForm.CmdObjDuplicate(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  Current.Undo.Push('Duplicate Object');
+  CurDoc.DuplicateObject(CurDoc.ActiveIndex);
+end;
+
+procedure TMainForm.CmdObjDelete(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if CurDoc.Count <= 1 then
+  begin
+    Msg('The last object cannot be deleted');
+    Exit;
+  end;
+  Current.Undo.Push('Delete Object');
+  CurDoc.DeleteObject(CurDoc.ActiveIndex);
+end;
+
+procedure TMainForm.CmdObjMergeDown(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if CurDoc.ActiveIndex <= 0 then Exit;
+  Current.Undo.Push('Merge Down');
+  CurDoc.MergeDown(CurDoc.ActiveIndex);
+end;
+
+procedure TMainForm.CmdObjCombineAll(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if CurDoc.Count <= 1 then Exit;
+  Current.Undo.Push('Combine All Objects');
+  CurDoc.Flatten;
+end;
+
+procedure TMainForm.MoveActive(Delta: Integer; Absolute: Boolean);
+var
+  D: TImgDocument;
+  I, Target: Integer;
+begin
+  if not RequireDoc then Exit;
+  D := CurDoc;
+  I := D.ActiveIndex;
+  if I <= 0 then
+  begin
+    Msg('The background object stays at the bottom');
+    Exit;
+  end;
+  if Absolute then
+  begin
+    if Delta > 0 then Target := D.Count - 1 else Target := 1;
+  end
+  else
+    Target := I + Delta;
+  Target := EnsureRange(Target, 1, D.Count - 1);
+  if Target = I then Exit;
+  Current.Undo.Push('Arrange Object');
+  D.MoveObject(I, Target);
+end;
+
+procedure TMainForm.CmdObjForward(Sender: TObject);
+begin
+  MoveActive(1, False);
+end;
+
+procedure TMainForm.CmdObjBackward(Sender: TObject);
+begin
+  MoveActive(-1, False);
+end;
+
+procedure TMainForm.CmdObjToFront(Sender: TObject);
+begin
+  MoveActive(1, True);
+end;
+
+procedure TMainForm.CmdObjToBack(Sender: TObject);
+begin
+  MoveActive(-1, True);
+end;
+
+procedure TMainForm.CmdObjProps(Sender: TObject);
+var
+  Obj: TImgObject;
+  N: string;
+  Op: Byte;
+  B: TBlendMode;
+  V, L: Boolean;
+begin
+  if not RequireDoc then Exit;
+  Obj := CurDoc.Active;
+  if Obj = nil then Exit;
+  if not DlgObjectProps(Obj, N, Op, B, V, L) then Exit;
+  Current.Undo.Push('Object Properties');
+  Obj.Name := N;
+  Obj.Opacity := Op;
+  Obj.BlendMode := B;
+  Obj.Visible := V;
+  Obj.Locked := L;
+  CurDoc.Changed;
+end;
+
+procedure TMainForm.CmdObjAlignCenter(Sender: TObject);
+var
+  Obj: TImgObject;
+begin
+  if not RequireDoc then Exit;
+  Obj := CurDoc.Active;
+  if (Obj = nil) or Obj.Locked then Exit;
+  Current.Undo.Push('Align Center');
+  Obj.Left := (CurDoc.Width - Obj.Raster.Width) div 2;
+  Obj.Top := (CurDoc.Height - Obj.Raster.Height) div 2;
+  CurDoc.Changed;
+end;
+
+(* ---------- Effects ---------- *)
+
+procedure TMainForm.RunFilter(Index: Integer; const P: TSingleArray; const C: TPixel);
+var
+  D: TImgDocument;
+  Obj: TImgObject;
+  Info: TFilterInfo;
+begin
+  if not RequirePaintable then Exit;
+  D := CurDoc;
+  Obj := D.Active;
+  Info := FilterInfo(Index);
+  BeginBusy('Applying ' + Info.Name + '...');
+  try
+    Current.Undo.Push('Effect: ' + Info.Name);
+    ApplyFilter(Index, Obj.Raster, D.Mask, Obj.Left, Obj.Top, P, C, FilterProgress);
+    D.Changed;
+  finally
+    EndBusy;
+  end;
+  FLastFilter := Index;
+  FLastParams := Copy(P);
+  FLastColor := C;
+  Msg('Applied ' + Info.Name);
+end;
+
+procedure TMainForm.CmdEffect(Sender: TObject);
+var
+  Idx, I: Integer;
+  Info: TFilterInfo;
+  P: TSingleArray;
+  C: TPixel;
+begin
+  if not RequirePaintable then Exit;
+  Idx := Round(TMenuItem(Sender).TagFloat);
+  Info := FilterInfo(Idx);
+  C := FLastColor;
+  if (Info.ParamCount > 0) or Info.UsesColor then
+  begin
+    if Info.UsesColor then C := FTools.Primary;
+    if not DlgEffectsGallery(CurDoc, Idx, P, C) then Exit;
+  end
+  else
+  begin
+    SetLength(P, Info.ParamCount);
+    for I := 0 to Info.ParamCount - 1 do P[I] := Info.Params[I].DefValue;
+  end;
+  RunFilter(Idx, P, C);
+end;
+
+procedure TMainForm.CmdEffectsGallery(Sender: TObject);
+var
+  Idx: Integer;
+  P: TSingleArray;
+  C: TPixel;
+begin
+  if not RequirePaintable then Exit;
+  Idx := FLastFilter;
+  if Idx < 0 then Idx := 0;
+  C := FTools.Primary;
+  if DlgEffectsGallery(CurDoc, Idx, P, C) then RunFilter(Idx, P, C);
+end;
+
+procedure TMainForm.CmdRepeatEffect(Sender: TObject);
+begin
+  if FLastFilter < 0 then
+  begin
+    Msg('No effect applied yet');
+    Exit;
+  end;
+  RunFilter(FLastFilter, FLastParams, FLastColor);
+end;
+
+(* ---------- View ---------- *)
+
+procedure TMainForm.CmdZoomIn(Sender: TObject);
+begin
+  if Current <> nil then Current.View.ZoomIn;
+end;
+
+procedure TMainForm.CmdZoomOut(Sender: TObject);
+begin
+  if Current <> nil then Current.View.ZoomOut;
+end;
+
+procedure TMainForm.CmdZoomFit(Sender: TObject);
+begin
+  if Current <> nil then Current.View.ZoomFit;
+end;
+
+procedure TMainForm.CmdZoom100(Sender: TObject);
+begin
+  if Current <> nil then Current.View.ZoomActual;
+end;
+
+procedure TMainForm.CmdShowGrid(Sender: TObject);
+var
+  T: TDocTab;
+begin
+  FGridItem.IsChecked := not FGridItem.IsChecked;
+  for T in FDocs do T.View.ShowGrid := FGridItem.IsChecked;
+end;
+
+procedure TMainForm.CmdShowObjects(Sender: TObject);
+begin
+  FObjPalItem.IsChecked := not FObjPalItem.IsChecked;
+  FObjPanel.Visible := FObjPalItem.IsChecked;
+  FRightPanel.Visible := FObjPanel.Visible or FHistPanel.Visible;
+  FSplitter.Visible := FRightPanel.Visible;
+  if FObjPanel.Visible and FHistPanel.Visible then
+  begin
+    FHistPanel.Align := TAlignLayout.Bottom;
+    FHistPanel.Height := 230;
+  end
+  else if FHistPanel.Visible then
+    FHistPanel.Align := TAlignLayout.Client;
+end;
+
+procedure TMainForm.CmdShowHistory(Sender: TObject);
+begin
+  FHistItem.IsChecked := not FHistItem.IsChecked;
+  FHistItem2.IsChecked := FHistItem.IsChecked;
+  FHistPanel.Visible := FHistItem.IsChecked;
+  if FHistPanel.Visible then
+  begin
+    if FObjPanel.Visible then
+    begin
+      FHistPanel.Align := TAlignLayout.Bottom;
+      FHistPanel.Height := 230;
+    end
+    else
+      FHistPanel.Align := TAlignLayout.Client;
+  end;
+  FRightPanel.Visible := FObjPanel.Visible or FHistPanel.Visible;
+  FSplitter.Visible := FRightPanel.Visible;
+end;
+
+procedure TMainForm.CmdAbout(Sender: TObject);
+begin
+  DlgAbout;
+end;
+
+end.
