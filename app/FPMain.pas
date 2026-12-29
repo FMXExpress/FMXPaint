@@ -64,7 +64,7 @@ type
     Shown: Cardinal;     (* hash of the bitmap the row shows *)
     HasShown: Boolean;
     (* ---- layers: group disclosure, clip arrow, layer-mask thumbnail ---- *)
-    Disclose: TLabel;
+    Disclose: TPath;
     MaskBox: TRectangle;
     MaskImg: TImage;
     MaskShown: Cardinal;
@@ -2898,7 +2898,7 @@ var
   R: ^TObjRow;
   RowH: Single;
   Ind: TLayout;  (* layers *)
-  Lbl: TLabel;
+  Pth: TPath;
 begin
   FObjKey := ObjStructureKey(D);
   RowH := FThumbSize + 8;
@@ -2949,28 +2949,38 @@ begin
         Ind.Align := TAlignLayout.Left;
         Ind.HitTest := False;
         Ind.Width := Obj.Depth * 14 + 2;
-        Lbl := TLabel.Create(Item);
-        Lbl.Parent := Item;
-        Lbl.Align := TAlignLayout.Left;
-        Lbl.Width := 16;
-        Lbl.TextSettings.HorzAlign := TTextAlign.Center;
-        Lbl.StyledSettings := Lbl.StyledSettings - [TStyledSetting.Size, TStyledSetting.FontColor];
-        Lbl.TextSettings.Font.Size := 13;
-        Lbl.TextSettings.FontColor := $FF404040;
-        Lbl.HitTest := False;
+        (* drawn shapes: the Wine fonts lack the arrow characters *)
+        Pth := TPath.Create(Item);
+        Pth.Parent := Item;
+        Pth.Align := TAlignLayout.Left;
+        Pth.Width := 16;
+        Pth.Margins.Rect := RectF(3, (RowH - 10) / 2, 3, (RowH - 10) / 2);
+        Pth.WrapMode := TPathWrapMode.Fit;
+        Pth.HitTest := False;
+        Pth.Fill.Color := $FF404040;
+        Pth.Stroke.Color := $FF404040;
+        Pth.Stroke.Thickness := 1.5;
         if Obj.IsGroup then
         begin
-          if TImgGroup(Obj).Collapsed then Lbl.Text := #$25B8 else Lbl.Text := #$25BE;
-          Lbl.HitTest := True;
-          Lbl.Cursor := crHandPoint;
-          Lbl.Tag := I;
-          Lbl.Hint := 'Show or hide the group''s contents';
-          Lbl.ShowHint := True;
-          Lbl.OnClick := ObjDiscloseClick;
-          R^.Disclose := Lbl;
+          Pth.Stroke.Kind := TBrushKind.None;
+          if TImgGroup(Obj).Collapsed then Pth.Data.Data := 'M0,0 L8,5 L0,10 Z'
+          else Pth.Data.Data := 'M0,0 L10,0 L5,8 Z';
+          Pth.HitTest := True;
+          Pth.Cursor := crHandPoint;
+          Pth.Tag := I;
+          Pth.Hint := 'Show or hide the group''s contents';
+          Pth.ShowHint := True;
+          Pth.OnClick := ObjDiscloseClick;
+          R^.Disclose := Pth;
         end
         else if Obj.Clipped then
-          Lbl.Text := #$21B3; (* clipped to the object below *)
+        begin
+          (* clipped to the object below: a bent arrow *)
+          Pth.Fill.Kind := TBrushKind.None;
+          Pth.Data.Data := 'M1,0 L1,7 L9,7 M6,4 L9,7 L6,10';
+        end
+        else
+          Pth.Opacity := 0; (* keeps the indentation *)
       end;
       (* ---- end layers ---- *)
       R^.Img := TImage.Create(Item);
@@ -3090,8 +3100,8 @@ begin
       end;
       if FObjRows[I].Disclose <> nil then
       begin
-        if TImgGroup(Obj).Collapsed then S := #$25B8 else S := #$25BE;
-        if FObjRows[I].Disclose.Text <> S then FObjRows[I].Disclose.Text := S;
+        if TImgGroup(Obj).Collapsed then S := 'M0,0 L8,5 L0,10 Z' else S := 'M0,0 L10,0 L5,8 Z';
+        if FObjRows[I].Disclose.Data.Data <> S then FObjRows[I].Disclose.Data.Data := S;
       end;
       if FObjRows[I].Eye.IsChecked <> Obj.Visible then FObjRows[I].Eye.IsChecked := Obj.Visible;
       if FObjRows[I].Lock.IsChecked <> Obj.Locked then FObjRows[I].Lock.IsChecked := Obj.Locked;
