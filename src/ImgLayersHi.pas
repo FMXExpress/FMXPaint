@@ -51,7 +51,8 @@ function HiRenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: 
 implementation
 
 uses
-  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgAdjustMore; (* smartadj *)
 
 type
   TIntArr = array of Integer;
@@ -514,8 +515,16 @@ var
   P: TAdjustParams;
   L: THiLuts;
   I: Integer;
+  MK: TMoreKind; (* smartadj *)
 begin
   P := A.Params;
+  (* ---- smartadj: Black & White, Selective Color, Vibrance, Color Lookup ---- *)
+  if AdjustMoreKindOf(P.Kind, MK) then
+  begin
+    MoreApply16(MK, P.More, R);
+    Exit;
+  end;
+  (* ---- end smartadj ---- *)
   case P.Kind of
     akLevels, akCurves:
       begin
