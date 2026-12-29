@@ -878,28 +878,28 @@ begin
   NeedItem(AddMenu(M, 'Flip Object &Vertical', CmdObjFlipV), cnTransform);
   (* ---- layers: groups, layer masks, clipping masks ---- *)
   AddMenu(M, '-', nil);
-  AddMenu(M, '&Group', CmdLayerItem, scCtrl or Ord('G')).Tag := 0;
-  AddMenu(M, '&Ungroup', CmdLayerItem, scCtrl or scShift or Ord('G')).Tag := 1;
-  AddMenu(M, 'New Gro&up', CmdLayerItem).Tag := 2;
-  AddMenu(M, 'Delete Group, Keep Contents', CmdLayerItem).Tag := 3;
-  AddMenu(M, 'Merge Group', CmdLayerItem).Tag := 4;
-  AddMenu(M, 'Move into Group', CmdLayerItem).Tag := 5;
-  AddMenu(M, 'Move out of Group', CmdLayerItem).Tag := 6;
-  AddMenu(M, 'Create / Release &Clipping Mask', CmdLayerItem, scCtrl or scAlt or Ord('G')).Tag := 7;
+  AddMenu(M, '&Group', CmdLayerItem, scCtrl or Ord('G')).TagFloat := 0;
+  AddMenu(M, '&Ungroup', CmdLayerItem, scCtrl or scShift or Ord('G')).TagFloat := 1;
+  AddMenu(M, 'New Gro&up', CmdLayerItem).TagFloat := 2;
+  AddMenu(M, 'Delete Group, Keep Contents', CmdLayerItem).TagFloat := 3;
+  AddMenu(M, 'Merge Group', CmdLayerItem).TagFloat := 4;
+  AddMenu(M, 'Move into Group', CmdLayerItem).TagFloat := 5;
+  AddMenu(M, 'Move out of Group', CmdLayerItem).TagFloat := 6;
+  AddMenu(M, 'Create / Release &Clipping Mask', CmdLayerItem, scCtrl or scAlt or Ord('G')).TagFloat := 7;
   Sub := AddMenu(M, 'La&yer Mask', nil);
-  AddMenu(Sub, '&Reveal All', CmdLayerItem).Tag := 8;
-  AddMenu(Sub, '&Hide All', CmdLayerItem).Tag := 9;
-  AddMenu(Sub, 'Reveal &Selection', CmdLayerItem).Tag := 10;
-  AddMenu(Sub, 'Hide S&election', CmdLayerItem).Tag := 11;
+  AddMenu(Sub, '&Reveal All', CmdLayerItem).TagFloat := 8;
+  AddMenu(Sub, '&Hide All', CmdLayerItem).TagFloat := 9;
+  AddMenu(Sub, 'Reveal &Selection', CmdLayerItem).TagFloat := 10;
+  AddMenu(Sub, 'Hide S&election', CmdLayerItem).TagFloat := 11;
   AddMenu(Sub, '-', nil);
   FMaskEditItem := AddMenu(Sub, '&Edit Mask (Paint on the Mask)', CmdMaskEditToggle, scCtrl or $DC);
   FMaskViewItem := AddMenu(Sub, '&View Mask Alone', CmdMaskViewToggle);
-  AddMenu(Sub, 'E&nable / Disable', CmdLayerItem).Tag := 12;
-  AddMenu(Sub, '&Link / Unlink', CmdLayerItem).Tag := 13;
-  AddMenu(Sub, 'Load as Selec&tion', CmdLayerItem).Tag := 14;
+  AddMenu(Sub, 'E&nable / Disable', CmdLayerItem).TagFloat := 12;
+  AddMenu(Sub, '&Link / Unlink', CmdLayerItem).TagFloat := 13;
+  AddMenu(Sub, 'Load as Selec&tion', CmdLayerItem).TagFloat := 14;
   AddMenu(Sub, '-', nil);
-  AddMenu(Sub, '&Apply', CmdLayerItem).Tag := 15;
-  AddMenu(Sub, '&Delete', CmdLayerItem).Tag := 16;
+  AddMenu(Sub, '&Apply', CmdLayerItem).TagFloat := 15;
+  AddMenu(Sub, '&Delete', CmdLayerItem).TagFloat := 16;
   (* ---- end layers ---- *)
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
@@ -5059,7 +5059,7 @@ var
   L: TImgObject;
 begin
   if not RequireDoc or not (Sender is TMenuItem) then Exit;
-  K := TMenuItem(Sender).Tag;
+  K := Round(TMenuItem(Sender).TagFloat); (* Tag is the dispatcher's handler index *)
   if (K < Low(LayerMenuCmds)) or (K > High(LayerMenuCmds)) then Exit;
   C := LayerMenuCmds[K];
   L := CurDoc.ActiveLayer;
