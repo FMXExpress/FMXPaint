@@ -1,0 +1,256 @@
+{
+  "format": "fmxpaint-ai-models",
+  "version": 1,
+  "models": [
+    {
+      "id": "remove-bg-fast",
+      "name": "Remove Background (fast)",
+      "category": "Background",
+      "description": "Quick, low-cost background removal. The matte becomes the object's layer mask; paint on it to refine.",
+      "provider": "replicate",
+      "model": "851-labs/background-remover",
+      "version": "a029dff38972b5fda4ec5d75d7d1cd25aeff621d2cf4946a41055d7db66b80bc",
+      "output": "cutout",
+      "placement": "mask",
+      "max_side": 2048,
+      "price": {"per": "run", "usd": 0.00039},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "threshold", "kind": "number", "default": "0", "min": 0, "max": 1,
+         "description": "0 keeps a soft edge; above 0 makes a hard cut at that level"},
+        {"name": "reverse", "kind": "boolean", "default": "false", "hidden": true},
+        {"name": "background_type", "kind": "string", "default": "rgba", "hidden": true},
+        {"name": "format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "remove-bg-hq",
+      "name": "Remove Background (high quality)",
+      "category": "Background",
+      "description": "Bria RMBG 2.0 (BiRefNet architecture): fine hair and edge detail. The matte becomes the object's layer mask; paint on it to refine.",
+      "provider": "replicate",
+      "model": "bria/remove-background",
+      "official": true,
+      "output": "cutout",
+      "placement": "mask",
+      "max_side": 4096,
+      "price": {"per": "image", "usd": 0.018},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "preserve_partial_alpha", "kind": "boolean", "caption": "Soft edges", "default": "true"},
+        {"name": "preserve_alpha", "kind": "boolean", "default": "true", "hidden": true},
+        {"name": "content_moderation", "kind": "boolean", "default": "false", "hidden": true}
+      ]
+    },
+    {
+      "id": "upscale",
+      "name": "Upscale",
+      "category": "Upscale",
+      "description": "Crystal Upscaler: enlarges without changing the picture. Opens the result as a new image. Billed per output image by its size.",
+      "provider": "replicate",
+      "model": "philz1337x/crystal-upscaler",
+      "official": true,
+      "output": "resized",
+      "placement": "new-document",
+      "scale_param": "scale_factor",
+      "price": {"per": "tiers", "tiers": [[4.4, 0.05], [8.8, 0.10], [17.6, 0.20], [27.5, 0.40], [55, 0.80], [110, 1.60], [0, 3.20]]},
+      "notice": "The price depends on the size of the result (from $0.05 up to 4.4 megapixels).",
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "scale_factor", "kind": "number", "caption": "Scale factor", "default": "2", "min": 1, "max": 8},
+        {"name": "creativity", "kind": "number", "default": "0", "min": 0, "max": 10,
+         "description": "0 stays faithful to the original; higher values may invent detail"},
+        {"name": "output_format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "enhance-upscale",
+      "name": "Enhance & Upscale",
+      "category": "Upscale",
+      "description": "Clarity Pro Upscaler: enlarges and adds realistic detail while keeping identity. Opens the result as a new image. $0.03 per output megapixel (minimum $0.03).",
+      "provider": "replicate",
+      "model": "philz1337x/clarity-pro-upscaler",
+      "official": true,
+      "output": "resized",
+      "placement": "new-document",
+      "scale_param": "scale_factor",
+      "price": {"per": "megapixel", "usd": 0.03, "min": 0.03},
+      "notice": "Billed per output megapixel: a 4x enlargement of a 1 megapixel photo costs about $0.48.",
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "scale_factor", "kind": "enum", "type": "integer", "caption": "Scale factor", "default": "2", "choices": ["2", "4", "8", "16"]},
+        {"name": "creativity", "kind": "number", "default": "0", "min": -10, "max": 10,
+         "description": "Negative stays closer to the original; positive adds more detail"},
+        {"name": "output_format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "face-restore",
+      "name": "Restore Faces",
+      "category": "Retouch",
+      "description": "CodeFormer face restoration for old or blurry photos. The result goes in a new object above.",
+      "provider": "replicate",
+      "model": "sczhou/codeformer",
+      "version": "cc4956dd26fa5a7185d5660cc9100fab1b8070a1d1654a8bb5eb6d443b020bb2",
+      "output": "image",
+      "placement": "new-object",
+      "max_side": 2048,
+      "price": {"per": "run", "usd": 0.0022},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "codeformer_fidelity", "kind": "number", "caption": "Fidelity", "default": "0.5", "min": 0, "max": 1,
+         "description": "0 = best looking faces, 1 = closest to the original"},
+        {"name": "background_enhance", "kind": "boolean", "caption": "Enhance background", "default": "false"},
+        {"name": "face_upsample", "kind": "boolean", "default": "false", "hidden": true},
+        {"name": "upscale", "kind": "integer", "default": "1", "hidden": true}
+      ]
+    },
+    {
+      "id": "colorize",
+      "name": "Colourise",
+      "category": "Retouch",
+      "description": "DDColor: adds natural colour to black-and-white photos. The result goes in a new object above.",
+      "provider": "replicate",
+      "model": "piddnad/ddcolor",
+      "version": "ca494ba129e44e45f661d6ece83c4c98a9a7c774309beca01429b58fce8aa695",
+      "output": "image",
+      "placement": "new-object",
+      "max_side": 2048,
+      "price": {"per": "run", "usd": 0.00098},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "model_size", "kind": "enum", "caption": "Model", "default": "large", "choices": ["large", "tiny"]}
+      ]
+    },
+    {
+      "id": "depth-map",
+      "name": "Depth Map",
+      "category": "Analyse",
+      "description": "Depth Anything V2: a greyscale depth map (near = bright) in a new object above.",
+      "provider": "replicate",
+      "model": "chenxwh/depth-anything-v2",
+      "version": "b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4",
+      "output": "map",
+      "placement": "new-object",
+      "output_key": "grey_depth",
+      "max_side": 2048,
+      "price": {"per": "run", "usd": 0.0017},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "model_size", "kind": "enum", "caption": "Model", "default": "Large", "choices": ["Small", "Base", "Large"]}
+      ]
+    },
+    {
+      "id": "generative-fill",
+      "name": "Generative Fill",
+      "category": "Generate",
+      "description": "FLUX Fill Pro: repaints the selected area from a prompt. The new pixels go in a new object limited to the selection.",
+      "provider": "replicate",
+      "model": "black-forest-labs/flux-fill-pro",
+      "official": true,
+      "output": "image",
+      "placement": "new-object",
+      "max_side": 2048,
+      "price": {"per": "image", "usd": 0.05},
+      "notice": "Select the area to fill first; without a selection the whole object is repainted.",
+      "inputs": [
+        {"name": "prompt", "kind": "text", "required": true, "description": "What should appear in the selected area"},
+        {"name": "image", "kind": "image", "source": "image", "required": true},
+        {"name": "mask", "kind": "image", "source": "selection"},
+        {"name": "steps", "kind": "integer", "default": "50", "min": 15, "max": 50},
+        {"name": "guidance", "kind": "number", "default": "60", "min": 1.5, "max": 100},
+        {"name": "prompt_upsampling", "kind": "boolean", "caption": "Expand prompt", "default": "false"},
+        {"name": "seed", "kind": "integer", "description": "Leave empty for a random result"},
+        {"name": "outpaint", "kind": "string", "default": "None", "hidden": true},
+        {"name": "safety_tolerance", "kind": "integer", "default": "2", "hidden": true},
+        {"name": "output_format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "edit-prompt",
+      "name": "Edit with a Prompt",
+      "category": "Generate",
+      "description": "FLUX Kontext Pro: changes the picture as you describe (\"make it night\", \"remove the sign\"). The result goes in a new object above.",
+      "provider": "replicate",
+      "model": "black-forest-labs/flux-kontext-pro",
+      "official": true,
+      "output": "image",
+      "placement": "new-object",
+      "max_side": 2048,
+      "price": {"per": "image", "usd": 0.04},
+      "inputs": [
+        {"name": "prompt", "kind": "text", "required": true, "description": "The change to make"},
+        {"name": "input_image", "kind": "image", "source": "image"},
+        {"name": "prompt_upsampling", "kind": "boolean", "caption": "Expand prompt", "default": "false"},
+        {"name": "seed", "kind": "integer", "description": "Leave empty for a random result"},
+        {"name": "aspect_ratio", "kind": "string", "default": "match_input_image", "hidden": true},
+        {"name": "safety_tolerance", "kind": "integer", "default": "2", "hidden": true},
+        {"name": "output_format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "edit-prompt-nano",
+      "name": "Edit with a Prompt (Nano Banana)",
+      "category": "Generate",
+      "description": "Google Nano Banana image editing. The result goes in a new object above.",
+      "provider": "replicate",
+      "model": "google/nano-banana",
+      "official": true,
+      "output": "image",
+      "placement": "new-object",
+      "max_side": 2048,
+      "price": {"per": "image", "usd": 0.039},
+      "inputs": [
+        {"name": "prompt", "kind": "text", "required": true, "description": "The change to make"},
+        {"name": "image_input", "kind": "images", "source": "image"},
+        {"name": "aspect_ratio", "kind": "string", "default": "match_input_image", "hidden": true},
+        {"name": "output_format", "kind": "string", "default": "png", "hidden": true}
+      ]
+    },
+    {
+      "id": "local-remove-bg",
+      "name": "Remove Background (local, U2-Net)",
+      "category": "Background",
+      "description": "Runs on this computer with ONNX Runtime: nothing is uploaded. Needs onnxruntime.dll and u2net.onnx (see AI Settings).",
+      "provider": "onnx",
+      "model": "u2net.onnx",
+      "download": {"url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx", "mb": 176, "md5": "60024c5c889badc19c04ad937298a77b"},
+      "output": "matte",
+      "placement": "mask",
+      "onnx": {"size": 320, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225], "post": "clip-minmax"},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image"}
+      ]
+    },
+    {
+      "id": "local-remove-bg-isnet",
+      "name": "Remove Background (local, IS-Net)",
+      "category": "Background",
+      "description": "Runs on this computer with ONNX Runtime. Needs isnet-general-use.onnx (see AI Settings).",
+      "provider": "onnx",
+      "model": "isnet-general-use.onnx",
+      "download": {"url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx", "mb": 179, "md5": "fc16ebd8b0c10d971d3513d564d01e29"},
+      "output": "matte",
+      "placement": "mask",
+      "onnx": {"size": 1024, "mean": [0.5, 0.5, 0.5], "std": [1, 1, 1], "post": "minmax"},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image"}
+      ]
+    },
+    {
+      "id": "local-remove-bg-birefnet",
+      "name": "Remove Background (local, BiRefNet lite)",
+      "category": "Background",
+      "description": "Runs on this computer with ONNX Runtime; best edges of the local models, slowest. Needs BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx (see AI Settings).",
+      "provider": "onnx",
+      "model": "BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx",
+      "download": {"url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx", "mb": 224, "md5": "4fab47adc4ff364be1713e97b7e66334"},
+      "output": "matte",
+      "placement": "mask",
+      "onnx": {"size": 1024, "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225], "post": "sigmoid-minmax"},
+      "inputs": [
+        {"name": "image", "kind": "image", "source": "image"}
+      ]
+    }
+  ]
+}

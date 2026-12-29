@@ -1,0 +1,94 @@
+{
+ "url": "https://replicate.com/851-labs/background-remover",
+ "owner": "851-labs",
+ "name": "background-remover",
+ "description": "Remove backgrounds from images.",
+ "visibility": "public",
+ "latest_version": {
+  "id": "a029dff38972b5fda4ec5d75d7d1cd25aeff621d2cf4946a41055d7db66b80bc",
+  "created_at": "2024-12-19T23:34:16.940107Z",
+  "openapi_schema": {
+   "openapi": "3.0.2",
+   "info": {
+    "title": "Cog",
+    "version": "0.1.0"
+   },
+   "components": {
+    "schemas": {
+     "Input": {
+      "type": "object",
+      "title": "Input",
+      "required": [
+       "image"
+      ],
+      "properties": {
+       "image": {
+        "type": "string",
+        "title": "Image",
+        "format": "uri",
+        "x-order": 0,
+        "description": "Input image"
+       },
+       "format": {
+        "type": "string",
+        "title": "Format",
+        "default": "png",
+        "x-order": 4,
+        "description": "Output format (e.g., png, jpg). Defaults to png."
+       },
+       "reverse": {
+        "type": "boolean",
+        "title": "Reverse",
+        "default": false,
+        "x-order": 2,
+        "description": "If True, remove the foreground instead of the background."
+       },
+       "threshold": {
+        "type": "number",
+        "title": "Threshold",
+        "default": 0,
+        "x-order": 1,
+        "description": "Threshold for hard segmentation (0.0-1.0). If 0.0, uses soft alpha."
+       },
+       "background_type": {
+        "type": "string",
+        "title": "Background Type",
+        "default": "rgba",
+        "x-order": 3,
+        "description": "Background type: 'rgba', 'map', 'green', 'white', [R,G,B] array, 'blur', 'overlay', or path to an image."
+       }
+      }
+     },
+     "Output": {
+      "type": "string",
+      "title": "Output",
+      "format": "uri"
+     },
+     "Status": {
+      "enum": [
+       "starting",
+       "processing",
+       "succeeded",
+       "canceled",
+       "failed"
+      ],
+      "type": "string",
+      "title": "Status",
+      "description": "An enumeration."
+     },
+     "WebhookEvent": {
+      "enum": [
+       "start",
+       "output",
+       "logs",
+       "completed"
+      ],
+      "type": "string",
+      "title": "WebhookEvent",
+      "description": "An enumeration."
+     }
+    }
+   }
+  }
+ }
+}

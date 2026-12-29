@@ -77,6 +77,24 @@ The engine (`src/`) has no UI dependencies and builds with both
 - **Web output**: image maps and slicing.
 - **Printing** with layout and preview; **image browser** with thumbnails.
 
+### AI models (Effects > AI)
+- **Replicate** (cloud, needs your own API token, stored encrypted with
+  Windows DPAPI): Remove Background (fast / high quality), Upscale
+  (crystal-upscaler), Enhance & Upscale (clarity-pro-upscaler), Restore
+  Faces, Colourise, Depth Map, Generative Fill (sends the selection as the
+  mask), Edit with a Prompt. The run dialog shows the output size and the
+  estimated price; a notice explains that images are uploaded.
+- **Run Any Replicate Model…** builds a settings form from the model's
+  published input schema; results can be saved as presets. Presets live in
+  an editable JSON file.
+- **Local (offline, free)**: background removal with U2-Net, IS-Net or
+  BiRefNet-lite through ONNX Runtime (`onnxruntime.dll`, 64-bit build);
+  results match rembg. AI Settings explains where to get the runtime and
+  can download the models.
+- Background removal adds a **layer mask**, so the original pixels are kept
+  and the edge can be refined with a brush. Every run is one undo step and
+  is recordable (`ai.run`), so batch can process a folder.
+
 ## File formats
 
 All codecs marked *native* are implemented in Object Pascal in `src/`.
@@ -115,6 +133,8 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
     `ImgHeif*`, `ImgJpegDec` / `ImgJpegEnc` / `ImgJpegCmyk`, `ImgPdf*`,
     `ImgSvg*`, `ImgIco`, `ImgFormatsExtra`
   - `ImgAcquire`, `ImgTwain`, `ImgWia`, `ImgDib` scanner and camera import
+  - `ImgAi`, `ImgAiReplicate`, `ImgOnnx`, `ImgJson` AI models (presets in
+    `ImgAiPresets.json`)
 - `app/` – the FMX application (Delphi). Forms are built in code (no `.fmx`
   files). Feature units register their menu commands and panels through
   `FPPlugins` and talk to the application only through `TFPHost`.
@@ -148,3 +168,5 @@ Each `tests/Test*.dpr` builds the same way.
   (Windows 10 / 11); otherwise only the images on a page are imported.
 - SVG: no filters, patterns, markers or text on a path.
 - HEIC needs the Windows HEIF / HEVC extensions; macOS is not supported.
+- AI: Replicate calls are tested against recorded responses only; local
+  ONNX models need the 64-bit build (ONNX Runtime ships no 32-bit DLL).
