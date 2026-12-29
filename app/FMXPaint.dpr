@@ -59,6 +59,11 @@ uses
   ImgWia in '..\src\ImgWia.pas',
   ImgIcc in '..\src\ImgIcc.pas',
   ImgIccIO in '..\src\ImgIccIO.pas',
+  (* AI (Effects > AI) *)
+  ImgJson in '..\src\ImgJson.pas',
+  ImgAi in '..\src\ImgAi.pas',
+  ImgAiReplicate in '..\src\ImgAiReplicate.pas',
+  ImgOnnx in '..\src\ImgOnnx.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
   FPTools in 'FPTools.pas',
@@ -84,6 +89,8 @@ uses
   FPWiaCom in 'FPWiaCom.pas',
   FPAcquire in 'FPAcquire.pas',
   FPColour in 'FPColour.pas',
+  FPAiNet in 'FPAiNet.pas',
+  FPAi in 'FPAi.pas',
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

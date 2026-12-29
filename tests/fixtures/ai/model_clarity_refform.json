@@ -1,0 +1,104 @@
+{
+ "url": "https://replicate.com/philz1337x/clarity-pro-upscaler",
+ "owner": "philz1337x",
+ "name": "clarity-pro-upscaler",
+ "description": "The first creative upscaler which keeps identity. Stunning photorealistic results, realistic skin, and full creative control.",
+ "visibility": "public",
+ "latest_version": {
+  "id": "240889dae0a3481a482394a6cbc948d2d600032ecfe700b6fdd09f78a5e00db1",
+  "created_at": "2026-05-01T15:35:52.047308Z",
+  "openapi_schema": {
+   "openapi": "3.0.2",
+   "info": {
+    "title": "Cog",
+    "version": "0.1.0"
+   },
+   "components": {
+    "schemas": {
+     "Input": {
+      "type": "object",
+      "title": "Input",
+      "required": [
+       "image"
+      ],
+      "properties": {
+       "image": {
+        "type": "string",
+        "title": "Image",
+        "format": "uri",
+        "x-order": 0,
+        "description": "An input image for upscaling"
+       },
+       "creativity": {
+        "type": "number",
+        "title": "Creativity",
+        "default": 0,
+        "maximum": 10,
+        "minimum": -10,
+        "x-order": 2,
+        "description": "Creativity level for upscaling. Negative values stay closer to the original image; positive values let the model add more detail."
+       },
+       "scale_factor": {
+        "allOf": [
+         {
+          "$ref": "#/components/schemas/scale_factor"
+         }
+        ],
+        "default": 2,
+        "x-order": 1,
+        "description": "Scale factor for upscaling"
+       },
+       "output_format": {
+        "allOf": [
+         {
+          "$ref": "#/components/schemas/output_format"
+         }
+        ],
+        "default": "png",
+        "x-order": 3,
+        "description": "Format of the output image (JPG uses 95% quality)"
+       }
+      }
+     },
+     "Output": {
+      "type": "string",
+      "title": "Output",
+      "format": "uri"
+     },
+     "Status": {
+      "enum": [
+       "starting",
+       "processing",
+       "succeeded",
+       "canceled",
+       "failed"
+      ],
+      "type": "string",
+      "title": "Status",
+      "description": "An enumeration."
+     },
+     "scale_factor": {
+      "enum": [
+       2,
+       4,
+       8,
+       16
+      ],
+      "type": "integer",
+      "title": "scale_factor",
+      "description": "An enumeration."
+     },
+     "output_format": {
+      "enum": [
+       "png",
+       "jpg"
+      ],
+      "type": "string",
+      "title": "output_format",
+      "description": "An enumeration."
+     }
+    }
+   }
+  }
+ }
+}

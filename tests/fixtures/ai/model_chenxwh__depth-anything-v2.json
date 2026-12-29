@@ -1,0 +1,103 @@
+{
+ "url": "https://replicate.com/chenxwh/depth-anything-v2",
+ "owner": "chenxwh",
+ "name": "depth-anything-v2",
+ "description": "Depth estimation with faster inference speed, fewer parameters, and higher depth accuracy.",
+ "visibility": "public",
+ "latest_version": {
+  "id": "b239ea33cff32bb7abb5db39ffe9a09c14cbc2894331d1ef66fe096eed88ebd4",
+  "created_at": "2024-06-29T23:19:06.519891Z",
+  "openapi_schema": {
+   "openapi": "3.0.2",
+   "info": {
+    "title": "Cog",
+    "version": "0.1.0"
+   },
+   "components": {
+    "schemas": {
+     "Input": {
+      "type": "object",
+      "title": "Input",
+      "required": [
+       "image"
+      ],
+      "properties": {
+       "image": {
+        "type": "string",
+        "title": "Image",
+        "format": "uri",
+        "x-order": 0,
+        "description": "Input image"
+       },
+       "model_size": {
+        "enum": [
+         "Small",
+         "Base",
+         "Large"
+        ],
+        "type": "string",
+        "title": "model_size",
+        "description": "Choose a model",
+        "default": "Large",
+        "x-order": 1
+       }
+      }
+     },
+     "Output": {
+      "type": "object",
+      "title": "ModelOutput",
+      "required": [
+       "color_depth",
+       "grey_depth"
+      ],
+      "properties": {
+       "grey_depth": {
+        "type": "string",
+        "title": "Grey Depth",
+        "format": "uri"
+       },
+       "color_depth": {
+        "type": "string",
+        "title": "Color Depth",
+        "format": "uri"
+       }
+      }
+     },
+     "Status": {
+      "enum": [
+       "starting",
+       "processing",
+       "succeeded",
+       "canceled",
+       "failed"
+      ],
+      "type": "string",
+      "title": "Status",
+      "description": "An enumeration."
+     },
+     "model_size": {
+      "enum": [
+       "Small",
+       "Base",
+       "Large"
+      ],
+      "type": "string",
+      "title": "model_size",
+      "description": "An enumeration."
+     },
+     "WebhookEvent": {
+      "enum": [
+       "start",
+       "output",
+       "logs",
+       "completed"
+      ],
+      "type": "string",
+      "title": "WebhookEvent",
+      "description": "An enumeration."
+     }
+    }
+   }
+  }
+ }
+}
