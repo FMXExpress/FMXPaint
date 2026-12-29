@@ -474,16 +474,38 @@ begin
     (E = '.tiff') or (E = '.jpe') or (E = '.wdp') or (E = '.jxr') or (E = '.ico');
 end;
 
+(* FMX codecs cover what no engine codec registered; the engine's own PNG,
+   TIFF and ICO readers win when their units are linked in *)
+function FmxOnlyMask(Load: Boolean): string;
+const
+  Exts: array[0..5] of string = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.ico');
+var
+  I: Integer;
+  Have: Boolean;
+begin
+  Result := '';
+  for I := 0 to High(Exts) do
+  begin
+    if Load then Have := CanLoadExt(Exts[I]) else Have := CanSaveExt(Exts[I]);
+    if not Have then Result := Result + ';*' + Exts[I];
+  end;
+end;
+
 function OpenFilter: string;
 begin
-  Result := 'All images|' + AllLoadMask + ';*.png;*.jpg;*.jpeg;*.tif;*.tiff|' +
-    LoadFilterString + '|PNG (*.png)|*.png|JPEG (*.jpg;*.jpeg)|*.jpg;*.jpeg|' +
-    'TIFF (*.tif;*.tiff)|*.tif;*.tiff|All files (*.*)|*.*';
+  Result := 'All images|' + AllLoadMask + FmxOnlyMask(True) + '|' + LoadFilterString;
+  if not CanLoadExt('.png') then Result := Result + '|PNG (*.png)|*.png';
+  if not CanLoadExt('.jpg') then Result := Result + '|JPEG (*.jpg;*.jpeg)|*.jpg;*.jpeg';
+  if not CanLoadExt('.tif') then Result := Result + '|TIFF (*.tif;*.tiff)|*.tif;*.tiff';
+  Result := Result + '|All files (*.*)|*.*';
 end;
 
 function SaveFilter: string;
 begin
-  Result := SaveFilterString + '|PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|TIFF (*.tif)|*.tif';
+  Result := SaveFilterString;
+  if not CanSaveExt('.png') then Result := Result + '|PNG (*.png)|*.png';
+  if not CanSaveExt('.jpg') then Result := Result + '|JPEG (*.jpg)|*.jpg';
+  if not CanSaveExt('.tif') then Result := Result + '|TIFF (*.tif)|*.tif';
 end;
 
 function ExtFromFilter(const Filter: string; Index: Integer): string;

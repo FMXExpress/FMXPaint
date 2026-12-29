@@ -18,7 +18,7 @@ uses
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
-  ImgBrushPresets, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel;
+  ImgBrushPresets, ImgChannels, ImgWebP, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins;
 
 type
   TDocTab = class
@@ -28,6 +28,7 @@ type
     View: TFPView;
     Tab: TTabItem;
     Title: string;
+    KnownW, KnownH: Integer; (* size the view last fitted; a feature module may resize the doc *)
     destructor Destroy; override;
   end;
 
@@ -60,8 +61,23 @@ type
     HasShown: Boolean;
   end;
 
+  (* a menu item made from a command registered through FPPlugins *)
+  TPlugItem = record
+    Item: TMenuItem;
+    Need: TFPNeed;
+  end;
+
   TMainForm = class(TForm)
   private
+    (* feature modules (FPPlugins): host, menu items, right-panel tabs *)
+    FHost: TFPHost;
+    FPlugItems: array of TPlugItem;
+    FPanelTabs: array of TTabItem;
+    FPanelCtls: array of TControl;
+    FPanelDirty: array of Boolean;
+    FPanelItems: array of TMenuItem;
+    FPanelOn: TStringList;     (* Name=0/1 from settings.ini, read before the menu exists *)
+    FNeedPanels: Boolean;
     FMenu: TMainMenu;
     FHandlers: array of TNotifyEvent;
     FPropBar: TRectangle;
@@ -134,10 +150,8 @@ type
     FLastParams: TSingleArray;
     FLastColor: TPixel;
     FBgKind, FNewW, FNewH: Integer;
-    FGifDelay, FGifLoop, FGifColors: Integer;
-    FGifKeepBg: Boolean;
-    FGifDither: TGifDither;
     FCmds: array of TCmdState;
+    FWebPQuality: Integer;
     FNeedCmds: Boolean;
     FXformQuality: TResampleQuality;
     (* construction *)
@@ -152,6 +166,15 @@ type
     function Need(C: TControl; ANeed: TCmdNeed): TControl;
     function NeedItem(It: TMenuItem; ANeed: TCmdNeed): TMenuItem;
     procedure UpdateCommandStates;
+    (* feature modules *)
+    procedure AddPluginItems(Parent: TMenuItem; const MenuName: string);
+    procedure AddPluginTopMenus;
+    procedure PluginDispatch(Sender: TObject);
+    procedure BuildPluginPanels;
+    procedure EnsurePanel(I: Integer);
+    procedure NotifyPanels;
+    procedure BottomTabsChange(Sender: TObject);
+    procedure CmdTogglePanel(Sender: TObject);
     (* property bar helpers *)
     function PBLabel(const S: string; W: Single = 0): TLabel;
     function PBTrack(const ACaption: string; AMin, AMax, AValue: Single; ATag: Integer; W: Single = 90): TTrackBar;
@@ -170,6 +193,7 @@ type
     function ConfirmSave(T: TDocTab): Boolean;
     function SaveTab(T: TDocTab; SaveAs: Boolean): Boolean;
     procedure OpenFile(const FN: string);
+    procedure OpenCommandLineFiles;
     procedure AddRecent(const FN: string);
     procedure LoadRecent;
     procedure SaveRecent;
@@ -252,7 +276,6 @@ type
     procedure CmdSave(Sender: TObject);
     procedure CmdSaveAs(Sender: TObject);
     procedure CmdRevert(Sender: TObject);
-    procedure CmdExportGif(Sender: TObject);
     procedure CmdExportWeb(Sender: TObject);
     procedure CmdClose(Sender: TObject);
     procedure CmdExit(Sender: TObject);
@@ -328,6 +351,28 @@ var
   MainForm: TMainForm;
 
 implementation
+
+type
+  (* TFPHost for the feature modules: forwards to the main form *)
+  TMainHost = class(TFPHost)
+  private
+    F: TMainForm;
+  public
+    constructor Create(AForm: TMainForm);
+    function Doc: TImgDocument; override;
+    function Undo: TUndoStack; override;
+    function MainForm: TCommonCustomForm; override;
+    function PrimaryColor: TPixel; override;
+    function SecondaryColor: TPixel; override;
+    procedure SetPrimaryColor(const C: TPixel); override;
+    procedure DocChanged; override;
+    procedure OpenDocument(ADoc: TImgDocument; const Title: string); override;
+    procedure OpenFile(const FileName: string); override;
+    procedure SetStatus(const Text: string); override;
+    function SettingsDir: string; override;
+  end;
+
+procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer); forward;
 
 const
   AppTitle = 'FMXPaint';
@@ -431,14 +476,15 @@ begin
   FLastFilter := -1;
   FLastColor := MakePixel(255, 200, 0);
   FBgKind := 0; FNewW := 800; FNewH := 600;
-  FGifDelay := 200; FGifLoop := 0; FGifColors := 256; FGifKeepBg := True;
-  FGifDither := gdFloydSteinberg;
   FXformQuality := rqBicubic;
   FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues]);
   FThumbSize := 48;
   FRowPress := -1;
   FRowGap := -1;
   FShowBrushes := True;
+  FPanelOn := TStringList.Create;
+  FWebPQuality := 100;
+  FHost := TMainHost.Create(Self);
   LoadRecent;
   LoadSettings;
   BuildMenu;
@@ -457,7 +503,22 @@ begin
   SelectTool(ltPaint);
   RefreshSwatches;
   AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+  OpenCommandLineFiles;
   UpdateCommandStates;
+end;
+
+(* files passed on the command line (Explorer "Open with", drag onto the exe) *)
+procedure TMainForm.OpenCommandLineFiles;
+var
+  I: Integer;
+begin
+  for I := 1 to ParamCount do
+    if FileExists(ParamStr(I)) then
+    try
+      OpenFile(ParamStr(I));
+    except
+      on E: Exception do ShowError(ExtractFileName(ParamStr(I)) + ': ' + E.Message);
+    end;
 end;
 
 destructor TMainForm.Destroy;
@@ -470,6 +531,9 @@ begin
   inherited;
   (* after inherited: the palette rows (and their images) are gone by now *)
   FThumbs.Free;
+  (* feature panels are gone too; nothing can call the host any more *)
+  FHost.Free;
+  FPanelOn.Free;
 end;
 
 function TMainForm.AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
@@ -583,6 +647,8 @@ begin
     end;
     SetEn(FCmds[I].Ctl, HasDoc and E);
   end;
+  for I := 0 to High(FPlugItems) do
+    SetEn(FPlugItems[I].Item, NeedSatisfied(FHost, FPlugItems[I].Need));
 end;
 
 procedure TMainForm.BuildMenu;
@@ -606,8 +672,8 @@ begin
   NeedItem(AddMenu(M, 'Save &As...', CmdSaveAs, scCtrl or scShift or Ord('S')), cnDoc);
   NeedItem(AddMenu(M, 'Re&vert', CmdRevert), cnRevert);
   AddMenu(M, '-', nil);
-  NeedItem(AddMenu(M, 'Export Animated &GIF...', CmdExportGif), cnDoc);
   NeedItem(AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S')), cnDoc);
+  AddPluginItems(M, 'File');
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W')), cnDoc);
   AddMenu(M, 'E&xit', CmdExit);
@@ -626,6 +692,7 @@ begin
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, 'Cl&ear', CmdClear, vkDelete), cnDoc);
   NeedItem(AddMenu(M, '&Fill with Primary Colour', CmdFillPrimary, scShift or vkBack), cnDoc);
+  AddPluginItems(M, 'Edit');
 
   M := NeedItem(AddMenu(FMenu, '&Image', nil), cnDoc);
   AddMenu(M, 'Image &Size...', CmdImageSize, scCtrl or scAlt or Ord('I'));
@@ -641,6 +708,7 @@ begin
   AddMenu(M, '&Flatten', CmdFlatten);
   AddMenu(M, '-', nil);
   AddMenu(M, 'Image &Info...', CmdImageInfo);
+  AddPluginItems(M, 'Image');
 
   M := NeedItem(AddMenu(FMenu, '&Mask', nil), cnDoc);
   AddMenu(M, 'Select &All', CmdSelectAll, scCtrl or Ord('A'));
@@ -656,6 +724,7 @@ begin
   AddMenu(M, 'Mask from Object &Alpha', CmdMaskFromAlpha);
   NeedItem(AddMenu(M, '&Create Object from Mask', CmdObjFromMask, scCtrl or Ord('J')), cnSelection);
   NeedItem(AddMenu(M, 'Cu&t Object from Mask', CmdCutObjFromMask, scCtrl or scShift or Ord('J')), cnSelection);
+  AddPluginItems(M, 'Mask');
 
   M := NeedItem(AddMenu(FMenu, '&Object', nil), cnDoc);
   AddMenu(M, '&New Object', CmdObjNew, scCtrl or scShift or Ord('N'));
@@ -678,6 +747,7 @@ begin
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
   NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
+  AddPluginItems(M, 'Object');
 
   M := NeedItem(AddMenu(FMenu, 'Effe&cts', nil), cnDoc);
   AddMenu(M, '&Effects Gallery...', CmdEffectsGallery, scCtrl or Ord('G'));
@@ -705,6 +775,7 @@ begin
   finally
     Cats.Free;
   end;
+  AddPluginItems(M, 'Effects');
 
   M := AddMenu(FMenu, '&View', nil);
   NeedItem(AddMenu(M, 'Zoom &In', CmdZoomIn, scCtrl or $BB), cnDoc);
@@ -731,9 +802,29 @@ begin
     FThumbItems[I].TagFloat := ThumbSizes[I];
     FThumbItems[I].IsChecked := ThumbSizes[I] = FThumbSize;
   end;
+  if PanelCount > 0 then
+  begin
+    Sub := AddMenu(M, '&Panels', nil);
+    SetLength(FPanelItems, PanelCount);
+    for I := 0 to PanelCount - 1 do
+    begin
+      FPanelItems[I] := AddMenu(Sub, GetPanel(I).Caption, CmdTogglePanel);
+      FPanelItems[I].TagFloat := I;
+      (* Histogram and Channels show by default; the rest via View > Panels *)
+      if FPanelOn.Values[GetPanel(I).Caption] <> '' then
+        FPanelItems[I].IsChecked := FPanelOn.Values[GetPanel(I).Caption] = '1'
+      else
+        FPanelItems[I].IsChecked := SameText(GetPanel(I).Caption, 'Histogram') or
+          SameText(GetPanel(I).Caption, 'Channels');
+    end;
+  end;
+  AddPluginItems(M, 'View');
+
+  AddPluginTopMenus;
 
   M := AddMenu(FMenu, '&Help', nil);
   AddMenu(M, '&About FMXPaint...', CmdAbout);
+  AddPluginItems(M, 'Help');
 end;
 
 procedure TMainForm.BuildStatusBar;
@@ -947,7 +1038,9 @@ begin
   FBrushPanel.SetColor(FTools.Primary);
   FBrushPanel.LoadPresets;
   FBrushPanel.Build;
+  BuildPluginPanels;
   FBottomTabs.ActiveTab := FHistTab;
+  FBottomTabs.OnChange := BottomTabsChange;
 
   (* objects palette *)
   FObjPanel := TLayout.Create(Self);
@@ -1076,7 +1169,9 @@ end;
 
 procedure TMainForm.LayoutRightPanel;
 var
-  ObjOn, HistOn, BrushOn: Boolean;
+  ObjOn, HistOn, BrushOn, PanOn, AnyOn: Boolean;
+  I: Integer;
+  First: TTabItem;
 begin
   if FBottomTabs = nil then Exit;
   ObjOn := (FObjPalItem = nil) or FObjPalItem.IsChecked;
@@ -1084,9 +1179,21 @@ begin
   BrushOn := FShowBrushes;
   FHistTab.Visible := HistOn;
   FBrushTab.Visible := BrushOn;
-  FBottomTabs.Visible := HistOn or BrushOn;
-  if (FBottomTabs.ActiveTab = FHistTab) and not HistOn and BrushOn then FBottomTabs.ActiveTab := FBrushTab
-  else if (FBottomTabs.ActiveTab = FBrushTab) and not BrushOn and HistOn then FBottomTabs.ActiveTab := FHistTab;
+  PanOn := False;
+  for I := 0 to High(FPanelTabs) do
+  begin
+    FPanelTabs[I].Visible := (I <= High(FPanelItems)) and FPanelItems[I].IsChecked;
+    PanOn := PanOn or FPanelTabs[I].Visible;
+  end;
+  AnyOn := HistOn or BrushOn or PanOn;
+  FBottomTabs.Visible := AnyOn;
+  if AnyOn and ((FBottomTabs.ActiveTab = nil) or not FBottomTabs.ActiveTab.Visible) then
+  begin
+    First := nil;
+    for I := 0 to FBottomTabs.TabCount - 1 do
+      if (First = nil) and FBottomTabs.Tabs[I].Visible then First := FBottomTabs.Tabs[I];
+    if First <> nil then FBottomTabs.ActiveTab := First;
+  end;
   if FObjPanel <> nil then FObjPanel.Visible := ObjOn;
   if ObjOn then
   begin
@@ -1095,7 +1202,7 @@ begin
   end
   else
     FBottomTabs.Align := TAlignLayout.Client;
-  FRightPanel.Visible := ObjOn or HistOn or BrushOn;
+  FRightPanel.Visible := ObjOn or AnyOn;
   FSplitter.Visible := FRightPanel.Visible;
 end;
 
@@ -1387,6 +1494,8 @@ begin
   FTabs.ActiveTab := Result.Tab;
   ActivateTab(Result);
   Result.View.RequestFit;
+  Result.KnownW := D.Width;
+  Result.KnownH := D.Height;
 end;
 
 procedure TMainForm.ActivateTab(T: TDocTab);
@@ -1399,6 +1508,7 @@ begin
   end;
   FOpacitySession := nil;
   FTools.Attach(T.Doc, T.View, T.Undo);
+  FNeedPanels := True;
   RefreshAll;
 end;
 
@@ -1440,6 +1550,7 @@ begin
   FTools.Detach;
   Idx := FDocs.IndexOf(T);
   T.Doc.OnChange := nil;
+  ReleaseDocChannels(T.Doc);
   T.Tab.TagObject := nil;
   T.Tab.Free;
   FDocs.Delete(Idx); (* frees doc + undo *)
@@ -1487,7 +1598,9 @@ begin
     end;
   end;
   Ext := LowerCase(ExtractFileExt(FN));
-  if (T.Doc.Count > 1) and (Ext <> '.fxp') and SaveAs then
+  (* .fxp and .psd keep objects; GIF, WebP and TIFF keep them as frames/pages
+     only through their own export commands *)
+  if (T.Doc.Count > 1) and (Ext <> '.fxp') and (Ext <> '.psd') and SaveAs then
   begin
     R := mrNo;
     TDialogService.MessageDialog('This format does not keep objects. The saved file will be flattened ' +
@@ -1502,9 +1615,18 @@ begin
   Q := 90;
   if ((Ext = '.jpg') or (Ext = '.jpeg')) and SaveAs then
     if not DlgNumber('JPEG Quality', 'Quality (1-100)', 1, 100, Q) then Exit;
+  if Ext = '.webp' then
+  begin
+    Q := FWebPQuality;
+    if SaveAs and not DlgNumber('WebP Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
+    FWebPQuality := Q;
+  end;
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   try
-    SaveDocument(T.Doc, FN, Q);
+    if Ext = '.webp' then
+      SaveWebPFile(T.Doc, FN, Q)
+    else
+      SaveDocument(T.Doc, FN, Q);
   finally
     EndBusy;
   end;
@@ -1553,6 +1675,7 @@ begin
       V := Ini.ReadInteger('Palette', 'ThumbnailSize', FThumbSize);
       if (V = 32) or (V = 48) or (V = 72) then FThumbSize := V;
       FShowBrushes := Ini.ReadBool('Palette', 'ShowBrushPresets', FShowBrushes);
+      Ini.ReadSectionValues('Panels', FPanelOn);
     finally
       Ini.Free;
     end;
@@ -1564,6 +1687,7 @@ end;
 procedure TMainForm.SaveSettings;
 var
   Ini: TMemIniFile;
+  I: Integer;
 begin
   try
     ForceDirectories(ExtractFilePath(SettingsFileName));
@@ -1571,6 +1695,8 @@ begin
     try
       Ini.WriteInteger('Palette', 'ThumbnailSize', FThumbSize);
       Ini.WriteBool('Palette', 'ShowBrushPresets', FShowBrushes);
+      for I := 0 to High(FPanelItems) do
+        Ini.WriteBool('Panels', GetPanel(I).Caption, FPanelItems[I].IsChecked);
       Ini.UpdateFile;
     finally
       Ini.Free;
@@ -1646,6 +1772,7 @@ begin
     FNeedObj := True;
     FNeedStatus := True;
     FNeedCmds := True;
+    FNeedPanels := True;
   end;
 end;
 
@@ -1681,6 +1808,7 @@ begin
     RefreshTitle;
   end;
   if FNeedCmds then UpdateCommandStates;
+  if FNeedPanels and not FTools.Dragging then NotifyPanels;
 end;
 
 procedure TMainForm.ViewMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; const S: TPointF);
@@ -2396,6 +2524,7 @@ end;
 
 procedure TMainForm.RefreshAll;
 begin
+  FNeedPanels := True;
   FNeedObj := True;
   FNeedHist := True;
   FNeedStatus := True;
@@ -2874,44 +3003,6 @@ begin
   end;
   T.View.InvalidateAll;
   FNeedStatus := True;
-end;
-
-procedure TMainForm.CmdExportGif(Sender: TObject);
-var
-  Anim: TGifAnimation;
-  SD: TSaveDialog;
-  FN: string;
-begin
-  if not RequireDoc then Exit;
-  if not DlgAnimGif(FGifDelay, FGifLoop, FGifColors, FGifKeepBg, FGifDither) then Exit;
-  SD := TSaveDialog.Create(nil);
-  try
-    SD.Title := 'Export Animated GIF';
-    SD.Filter := 'GIF animation (*.gif)|*.gif';
-    SD.DefaultExt := 'gif';
-    SD.FileName := ChangeFileExt(Current.Title, '') + '.gif';
-    SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
-    if not SD.Execute then Exit;
-    FN := SD.FileName;
-    if ExtractFileExt(FN) = '' then FN := FN + '.gif';
-  finally
-    SD.Free;
-  end;
-  BeginBusy('Writing animated GIF...');
-  try
-    Anim := AnimationFromObjects(CurDoc, FGifDelay, FGifKeepBg);
-    try
-      Anim.LoopCount := FGifLoop;
-      Anim.MaxColors := FGifColors;
-      Anim.Dither := FGifDither;
-      Anim.SaveToFile(FN);
-      Msg(Format('Saved %d frames to %s', [Anim.FrameCount, FN]));
-    finally
-      Anim.Free;
-    end;
-  finally
-    EndBusy;
-  end;
 end;
 
 procedure TMainForm.CmdExportWeb(Sender: TObject);
@@ -3761,6 +3852,339 @@ end;
 procedure TMainForm.CmdAbout(Sender: TObject);
 begin
   DlgAbout;
+end;
+
+(* WebP keeps the quality choice: 100 writes lossless VP8L, lower values lossy VP8 *)
+procedure SaveWebPFile(Doc: TImgDocument; const FileName: string; Quality: Integer);
+var
+  FS: TFileStream;
+begin
+  FS := TFileStream.Create(FileName, fmCreate);
+  try
+    SaveWebP(Doc, FS, Quality >= 100, Quality);
+  finally
+    FS.Free;
+  end;
+  Doc.FileName := FileName;
+  Doc.Modified := False;
+end;
+
+(* ---------- feature modules (FPPlugins) ---------- *)
+
+constructor TMainHost.Create(AForm: TMainForm);
+begin
+  inherited Create;
+  F := AForm;
+end;
+
+function TMainHost.Doc: TImgDocument;
+begin
+  Result := F.CurDoc;
+end;
+
+function TMainHost.Undo: TUndoStack;
+begin
+  if F.Current <> nil then Result := F.Current.Undo else Result := nil;
+end;
+
+function TMainHost.MainForm: TCommonCustomForm;
+begin
+  Result := F;
+end;
+
+function TMainHost.PrimaryColor: TPixel;
+begin
+  Result := F.FTools.Primary;
+end;
+
+function TMainHost.SecondaryColor: TPixel;
+begin
+  Result := F.FTools.Secondary;
+end;
+
+procedure TMainHost.SetPrimaryColor(const C: TPixel);
+begin
+  F.FTools.Primary := C;
+  F.RefreshSwatches;
+end;
+
+procedure TMainHost.DocChanged;
+var
+  T: TDocTab;
+begin
+  T := F.Current;
+  if T <> nil then
+  begin
+    T.View.InvalidateAll;
+    (* Straighten, crop and similar commands change the canvas size *)
+    if (T.KnownW <> T.Doc.Width) or (T.KnownH <> T.Doc.Height) then
+    begin
+      T.KnownW := T.Doc.Width;
+      T.KnownH := T.Doc.Height;
+      T.View.ZoomFit;
+    end;
+  end;
+  F.RefreshAll;
+end;
+
+procedure TMainHost.OpenDocument(ADoc: TImgDocument; const Title: string);
+begin
+  if ADoc <> nil then F.AddDocument(ADoc, Title);
+end;
+
+procedure TMainHost.OpenFile(const FileName: string);
+begin
+  F.OpenFile(FileName);
+end;
+
+procedure TMainHost.SetStatus(const Text: string);
+begin
+  F.Msg(Text);
+end;
+
+function TMainHost.SettingsDir: string;
+begin
+  (* %APPDATA%\FMXPaint on Windows, the same folder as settings.ini (the
+     8BF plug-in scan reads plugins.ini from here before any host exists) *)
+  Result := ExtractFilePath(F.SettingsFileName);
+  ForceDirectories(Result);
+end;
+
+procedure TMainForm.AddPluginItems(Parent: TMenuItem; const MenuName: string);
+var
+  I, J, P: Integer;
+  C: TFPCommand;
+  Subs: TStringList;
+  Owner, It, Found: TMenuItem;
+  Path, Part, Key: string;
+  Started: Boolean;
+begin
+  Started := False;
+  Subs := TStringList.Create;
+  try
+    for I := 0 to CommandCount - 1 do
+    begin
+      C := GetCommand(I);
+      if not SameText(C.Menu, MenuName) then Continue;
+      if not Started then
+      begin
+        Started := True;
+        if (Parent.ItemsCount > 0) and (Parent.Items[Parent.ItemsCount - 1].Text <> '-') then
+          AddMenu(Parent, '-', nil);
+      end;
+      (* SubMenu may name a path: 'Plug-in Filters|Distort' *)
+      Owner := Parent;
+      Path := C.SubMenu;
+      Key := '';
+      while Path <> '' do
+      begin
+        P := Pos('|', Path);
+        if P > 0 then
+        begin
+          Part := Copy(Path, 1, P - 1);
+          Delete(Path, 1, P);
+        end
+        else
+        begin
+          Part := Path;
+          Path := '';
+        end;
+        if Part = '' then Continue;
+        Key := Key + '|' + LowerCase(Part);
+        J := Subs.IndexOf(Key);
+        if J >= 0 then
+          Found := TMenuItem(Subs.Objects[J])
+        else
+        begin
+          Found := AddMenu(Owner, Part, nil);
+          Subs.AddObject(Key, Found);
+        end;
+        Owner := Found;
+      end;
+      It := TMenuItem.Create(Self);
+      It.Text := C.Caption;
+      It.Tag := I;
+      It.OnClick := PluginDispatch;
+      if C.ShortCut <> 0 then It.ShortCut := C.ShortCut;
+      It.Parent := Owner;
+      J := Length(FPlugItems);
+      SetLength(FPlugItems, J + 1);
+      FPlugItems[J].Item := It;
+      FPlugItems[J].Need := C.Needs;
+    end;
+  finally
+    Subs.Free;
+  end;
+end;
+
+procedure TMainForm.AddPluginTopMenus;
+const
+  Builtin: array[0..7] of string = ('File', 'Edit', 'Image', 'Mask', 'Object', 'Effects', 'View', 'Help');
+var
+  Names: TStringList;
+  I, K: Integer;
+  Known: Boolean;
+  M: TMenuItem;
+  N: string;
+begin
+  (* menus FPMain does not have itself (Web, Tools, ...), in registration
+     order, Web and Tools first *)
+  Names := TStringList.Create;
+  try
+    Names.Add('Web');
+    Names.Add('Tools');
+    for I := 0 to CommandCount - 1 do
+    begin
+      N := GetCommand(I).Menu;
+      Known := False;
+      for K := 0 to High(Builtin) do
+        if SameText(N, Builtin[K]) then Known := True;
+      if not Known and (Names.IndexOf(N) < 0) then Names.Add(N);
+    end;
+    for I := 0 to Names.Count - 1 do
+    begin
+      Known := False;
+      for K := 0 to CommandCount - 1 do
+        if SameText(GetCommand(K).Menu, Names[I]) then Known := True;
+      if not Known then Continue;
+      M := AddMenu(FMenu, '&' + Names[I], nil);
+      AddPluginItems(M, Names[I]);
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure TMainForm.PluginDispatch(Sender: TObject);
+var
+  I: Integer;
+  C: TFPCommand;
+begin
+  if FBusy then Exit;
+  I := TMenuItem(Sender).Tag;
+  if (I < 0) or (I >= CommandCount) then Exit;
+  C := GetCommand(I);
+  if not NeedSatisfied(FHost, C.Needs) then Exit;
+  try
+    C.Proc(FHost);
+  except
+    on E: Exception do
+    begin
+      EndBusy;
+      ShowError(E.Message);
+    end;
+  end;
+  RefreshAll;
+end;
+
+procedure TMainForm.BuildPluginPanels;
+var
+  I: Integer;
+begin
+  SetLength(FPanelTabs, PanelCount);
+  SetLength(FPanelCtls, PanelCount);
+  SetLength(FPanelDirty, PanelCount);
+  for I := 0 to PanelCount - 1 do
+  begin
+    FPanelTabs[I] := TTabItem.Create(FBottomTabs);
+    FPanelTabs[I].Parent := FBottomTabs;
+    FPanelTabs[I].Text := GetPanel(I).Caption;
+    FPanelTabs[I].Tag := I;
+    FPanelCtls[I] := nil;
+    FPanelDirty[I] := True;
+  end;
+end;
+
+procedure TMainForm.EnsurePanel(I: Integer);
+var
+  P: TFPPanel;
+begin
+  if (I < 0) or (I > High(FPanelTabs)) or (FPanelCtls[I] <> nil) then Exit;
+  P := GetPanel(I);
+  (* built on first show: the Browser scans folders, others render thumbnails *)
+  try
+    FPanelCtls[I] := P.Factory(FHost, FPanelTabs[I]);
+  except
+    on E: Exception do
+    begin
+      FPanelCtls[I] := nil;
+      ShowError(P.Caption + ' panel: ' + E.Message);
+      Exit;
+    end;
+  end;
+  if FPanelCtls[I] <> nil then
+  begin
+    if FPanelCtls[I].Parent = nil then FPanelCtls[I].Parent := FPanelTabs[I];
+    if FPanelCtls[I].Align = TAlignLayout.None then FPanelCtls[I].Align := TAlignLayout.Client;
+  end;
+  FPanelDirty[I] := True;
+end;
+
+procedure TMainForm.NotifyPanels;
+var
+  I: Integer;
+  P: TFPPanel;
+  Active: TTabItem;
+begin
+  FNeedPanels := False;
+  Active := nil;
+  if (FBottomTabs <> nil) and FBottomTabs.Visible then Active := FBottomTabs.ActiveTab;
+  for I := 0 to High(FPanelTabs) do
+  begin
+    FPanelDirty[I] := True;
+    (* only the panel on show works now; the others catch up when shown *)
+    if (FPanelTabs[I] = Active) and (FPanelCtls[I] <> nil) then
+    begin
+      P := GetPanel(I);
+      FPanelDirty[I] := False;
+      if Assigned(P.OnDocChanged) then
+      try
+        P.OnDocChanged(FHost, FPanelCtls[I]);
+      except
+        on E: Exception do Msg(P.Caption + ': ' + E.Message);
+      end;
+    end;
+  end;
+end;
+
+procedure TMainForm.BottomTabsChange(Sender: TObject);
+var
+  I: Integer;
+  P: TFPPanel;
+begin
+  if FBottomTabs.ActiveTab = nil then Exit;
+  for I := 0 to High(FPanelTabs) do
+    if FPanelTabs[I] = FBottomTabs.ActiveTab then
+    begin
+      EnsurePanel(I);
+      if FPanelDirty[I] and (FPanelCtls[I] <> nil) then
+      begin
+        P := GetPanel(I);
+        FPanelDirty[I] := False;
+        if Assigned(P.OnDocChanged) then
+        try
+          P.OnDocChanged(FHost, FPanelCtls[I]);
+        except
+          on E: Exception do Msg(P.Caption + ': ' + E.Message);
+        end;
+      end;
+    end;
+end;
+
+procedure TMainForm.CmdTogglePanel(Sender: TObject);
+var
+  I: Integer;
+begin
+  I := Round(TMenuItem(Sender).TagFloat);
+  if (I < 0) or (I > High(FPanelItems)) then Exit;
+  FPanelItems[I].IsChecked := not FPanelItems[I].IsChecked;
+  LayoutRightPanel;
+  if FPanelItems[I].IsChecked then
+  begin
+    FBottomTabs.ActiveTab := FPanelTabs[I];
+    BottomTabsChange(FBottomTabs);
+  end;
+  SaveSettings;
 end;
 
 end.
