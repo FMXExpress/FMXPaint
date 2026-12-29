@@ -1,0 +1,1236 @@
+unit ImgLayers;
+
+(*
+  FMXPaint - layer groups, layer masks and clipping masks.
+
+  Model (fields in ImgCore.TImgObject):
+  - Groups live in the flat object list. A group (TImgGroup, no pixels)
+    sits above its children: the run of objects directly below it with a
+    greater Depth. Groups nest. A group has a name, visibility, opacity,
+    blend mode (default Pass Through), Collapsed and Locked.
+  - Layer mask: TImgObject.LayerMask (TLayerMask, itself an object with a
+    grey raster, so the painting tools edit it when Doc.MaskTarget is on),
+    with Enabled and Linked, and DefaultColor outside its raster.
+  - Clipping: TImgObject.Clipped. A clipped object (or group) shows only
+    where its base is opaque: the base is the nearest unclipped unit below
+    it at the same depth. Several clipped units can stack on one base.
+
+  Compositing follows Photoshop (and psd-tools, the reference of the
+  tests):
+  - a group that is not Pass Through is composited in isolation (on a
+    transparent buffer) and then blended as one layer with its mode,
+    opacity and mask;
+  - a Pass Through group composites its children straight onto what is
+    below it; the result is mixed with the backdrop by the group's opacity
+    and mask (in premultiplied space);
+  - a clipping group (base + its clipped units): the clipped units are
+    composited onto the base's colour taken as opaque; the result gets the
+    base's alpha and is blended with the base's mode, opacity and mask
+    ("blend clipped layers as group");
+  - an adjustment object applies to what has been composited below it
+    within its group (a Pass Through group: everything below), and a
+    clipped adjustment only to its base.
+  The compositor is installed in ImgCore (LayerCompositeProc) and used
+  whenever Doc.HasLayerStructure. It works on any rectangle of the
+  document (the view's partial updates); with a non-pointwise (Filter)
+  adjustment it renders the whole document.
+
+  Adjustment layers keep their mask in their own raster (ImgAdjust): that
+  raster IS their layer mask, edited like any mask, and is what the
+  objects panel shows; they do not take a second, general LayerMask.
+
+  .fxp chunks (an older build skips them and still loads every object:
+  a group then reads as an empty object, masks are not applied):
+    'LGRP' u32 count, then per object: u32 index, u8 flags (1 group,
+           2 collapsed, 4 clipped), i32 depth
+    'LMSK' per mask: u32 index, i32 left, i32 top, u8 default, u8 flags
+           (1 enabled, 2 linked), i32 ownerLeft, i32 ownerTop, i32 w,
+           i32 h, u32 len, PackBits grey plane (mask values)
+
+  Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+{$R-}{$Q-}
+
+interface
+
+uses
+  SysUtils, Classes, Math, ImgCore;
+
+type
+  TMaskInit = (miRevealAll, miHideAll, miFromSelection, miHideSelection);
+
+(* ---- structure queries ---- *)
+(* lowest index of the unit whose top object is Top (a group's first child) *)
+function UnitStart(Doc: TImgDocument; Top: Integer): Integer;
+(* the group directly containing Doc[Index], or -1 *)
+function ParentGroup(Doc: TImgDocument; Index: Integer): Integer;
+(* the base Doc[Index] is clipped to, or -1 when it is not clipped / has no base *)
+function ClipBase(Doc: TImgDocument; Index: Integer): Integer;
+(* a collapsed group above it hides Doc[Index] in the objects panel *)
+function IsHiddenByCollapse(Doc: TImgDocument; Index: Integer): Boolean;
+(* the union of the pixel bounds of a unit (document coordinates) *)
+function UnitBounds(Doc: TImgDocument; Top: Integer): TIntRect;
+function GroupCount(Doc: TImgDocument): Integer;
+
+(* ---- group commands (no undo push; return False when nothing changed) ---- *)
+(* puts the units Doc[Lo..Hi] (same depth, Hi a unit top) into a new group *)
+function GroupRange(Doc: TImgDocument; Lo, Hi: Integer; const AName: string = ''): Boolean;
+(* groups the active unit *)
+function GroupActive(Doc: TImgDocument; const AName: string = ''): Boolean;
+(* removes the group header; the children move up one level *)
+function UngroupAt(Doc: TImgDocument; Index: Integer): Boolean;
+(* a new empty group above the active object *)
+function NewGroup(Doc: TImgDocument; const AName: string = ''): TImgGroup;
+(* deletes a group, with its contents or keeping them *)
+function DeleteGroup(Doc: TImgDocument; Index: Integer; WithContents: Boolean): Boolean;
+(* moves the unit whose top is Top so that it sits directly below index
+   Before (Count = at the very top), at depth NewDepth *)
+function MoveUnit(Doc: TImgDocument; Top, Before, NewDepth: Integer): Boolean;
+(* moves a unit into group G (at its top) or out of its group (above it) *)
+function MoveIntoGroup(Doc: TImgDocument; Top, G: Integer): Boolean;
+function MoveOutOfGroup(Doc: TImgDocument; Top: Integer): Boolean;
+(* moves every object of a unit (and linked masks) by DX, DY *)
+procedure OffsetUnit(Doc: TImgDocument; Top, DX, DY: Integer);
+(* duplicates a whole unit above itself; returns the new top index *)
+function DuplicateUnit(Doc: TImgDocument; Top: Integer): Integer;
+(* renders a group to one pixel object (Merge Group) *)
+function MergeGroup(Doc: TImgDocument; Index: Integer): Boolean;
+
+(* ---- clipping ---- *)
+function SetClipped(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+
+(* ---- layer masks ---- *)
+function AddLayerMask(Doc: TImgDocument; Index: Integer; Init: TMaskInit): Boolean;
+function DeleteLayerMask(Doc: TImgDocument; Index: Integer): Boolean;
+(* multiplies the mask into the object's alpha and deletes it *)
+function ApplyLayerMask(Doc: TImgDocument; Index: Integer): Boolean;
+function SetMaskEnabled(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+function SetMaskLinked(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+(* the mask raster covers the whole document (filled with DefaultColor) *)
+procedure ExpandMaskToDocument(Doc: TImgDocument; M: TLayerMask);
+(* selection := the mask; mask := the selection *)
+procedure MaskToSelection(Doc: TImgDocument; Index: Integer);
+(* builds a mask from a plane of values (document area R, W*H bytes) *)
+function MakeLayerMask(const Values: TBytes; const R: TIntRect; DefaultColor: Byte): TLayerMask;
+(* the mask values of M inside R (document coordinates), W*H bytes *)
+function LayerMaskValues(M: TLayerMask; const R: TIntRect): TBytes;
+
+(* ---- compositing ---- *)
+procedure LayersComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
+(* the units Doc[First..Last] at Depth, isolated on transparency, inside R *)
+function RenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
+
+implementation
+
+uses
+  ImgAdjust, ImgFile;
+
+type
+  TIntArr = array of Integer;
+
+(* ====================================================================== *)
+(* structure                                                               *)
+(* ====================================================================== *)
+
+function UnitStart(Doc: TImgDocument; Top: Integer): Integer;
+var
+  I, D: Integer;
+begin
+  Result := Top;
+  if (Top < 0) or (Top >= Doc.Count) then Exit;
+  if not Doc[Top].IsGroup then Exit;
+  D := Doc[Top].Depth;
+  I := Top - 1;
+  while (I >= 0) and (Doc[I].Depth > D) do Dec(I);
+  Result := I + 1;
+end;
+
+function ParentGroup(Doc: TImgDocument; Index: Integer): Integer;
+var
+  I, D: Integer;
+begin
+  Result := -1;
+  if (Index < 0) or (Index >= Doc.Count) then Exit;
+  D := Doc[Index].Depth;
+  if D = 0 then Exit;
+  for I := Index + 1 to Doc.Count - 1 do
+    if Doc[I].Depth < D then
+    begin
+      if Doc[I].IsGroup then Result := I;
+      Exit;
+    end;
+end;
+
+(* the top index of the unit directly below the unit starting at S, at depth D *)
+function UnitBelow(Doc: TImgDocument; S, D: Integer): Integer;
+begin
+  Result := S - 1;
+  if Result < 0 then Exit;
+  if Doc[Result].Depth <> D then Result := -1; (* the bottom of a group *)
+end;
+
+function ClipBase(Doc: TImgDocument; Index: Integer): Integer;
+var
+  T, D: Integer;
+begin
+  Result := -1;
+  if (Index < 0) or (Index >= Doc.Count) or not Doc[Index].Clipped then Exit;
+  D := Doc[Index].Depth;
+  T := UnitBelow(Doc, UnitStart(Doc, Index), D);
+  while T >= 0 do
+  begin
+    if not Doc[T].Clipped then
+    begin
+      Result := T;
+      Exit;
+    end;
+    T := UnitBelow(Doc, UnitStart(Doc, T), D);
+  end;
+end;
+
+function IsHiddenByCollapse(Doc: TImgDocument; Index: Integer): Boolean;
+var
+  G: Integer;
+begin
+  Result := False;
+  G := ParentGroup(Doc, Index);
+  while G >= 0 do
+  begin
+    if (Doc[G] is TImgGroup) and TImgGroup(Doc[G]).Collapsed then
+    begin
+      Result := True;
+      Exit;
+    end;
+    G := ParentGroup(Doc, G);
+  end;
+end;
+
+function UnitBounds(Doc: TImgDocument; Top: Integer): TIntRect;
+var
+  I: Integer;
+  O: TImgObject;
+begin
+  Result := IntRect(0, 0, 0, 0);
+  for I := UnitStart(Doc, Top) to Top do
+  begin
+    O := Doc[I];
+    if O.IsGroup then Continue;
+    if O.IsAdjustment then
+      Result := UnionIntRect(Result, IntRect(0, 0, Doc.Width, Doc.Height))
+    else if (O.Raster.Width > 0) and (O.Raster.Height > 0) then
+      Result := UnionIntRect(Result, O.DocRect);
+  end;
+end;
+
+function GroupCount(Doc: TImgDocument): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].IsGroup then Inc(Result);
+end;
+
+(* ====================================================================== *)
+(* group commands                                                          *)
+(* ====================================================================== *)
+
+function NextGroupName(Doc: TImgDocument): string;
+begin
+  Result := 'Group ' + IntToStr(GroupCount(Doc) + 1);
+end;
+
+function GroupRange(Doc: TImgDocument; Lo, Hi: Integer; const AName: string): Boolean;
+var
+  I, D: Integer;
+  G: TImgGroup;
+begin
+  Result := False;
+  if (Lo < 0) or (Hi >= Doc.Count) or (Lo > Hi) then Exit;
+  D := Doc[Hi].Depth;
+  for I := Lo to Hi do
+    if Doc[I].Depth < D then Exit;
+  if Doc[Lo].Depth <> D then
+    if UnitStart(Doc, Hi) > Lo then Exit;
+  if AName <> '' then G := TImgGroup.CreateGroup(AName)
+  else G := TImgGroup.CreateGroup(NextGroupName(Doc));
+  G.Depth := D;
+  for I := Lo to Hi do Doc[I].Depth := Doc[I].Depth + 1;
+  (* the bottom unit of a range cannot stay clipped to something outside *)
+  if Doc[Lo].Clipped then Doc[Lo].Clipped := False;
+  Doc.InsertObjectAt(Hi + 1, G);
+  Doc.ActiveIndex := Hi + 1;
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function GroupActive(Doc: TImgDocument; const AName: string): Boolean;
+var
+  T: Integer;
+begin
+  T := Doc.ActiveIndex;
+  Result := GroupRange(Doc, UnitStart(Doc, T), T, AName);
+end;
+
+function UngroupAt(Doc: TImgDocument; Index: Integer): Boolean;
+var
+  I, S: Integer;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or not Doc[Index].IsGroup then Exit;
+  S := UnitStart(Doc, Index);
+  for I := S to Index - 1 do Doc[I].Depth := Doc[I].Depth - 1;
+  Doc.ExtractObjectAt(Index).Free;
+  if Doc.Count = 0 then Doc.InsertObjectAt(0, TImgObject.Create('Background', Doc.Width, Doc.Height));
+  Doc.ActiveIndex := Min(Max(S, Index - 1), Doc.Count - 1);
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function NewGroup(Doc: TImgDocument; const AName: string): TImgGroup;
+var
+  A: Integer;
+begin
+  if AName <> '' then Result := TImgGroup.CreateGroup(AName)
+  else Result := TImgGroup.CreateGroup(NextGroupName(Doc));
+  A := Doc.ActiveIndex;
+  if (A >= 0) and (A < Doc.Count) then
+  begin
+    (* inside the active group, at its top; else beside the active object *)
+    if Doc[A].IsGroup then Result.Depth := Doc[A].Depth + 1
+    else Result.Depth := Doc[A].Depth;
+    if Doc[A].IsGroup then
+    begin
+      Doc.InsertObjectAt(A, Result);
+      Doc.ActiveIndex := A;
+    end
+    else
+    begin
+      Doc.InsertObjectAt(A + 1, Result);
+      Doc.ActiveIndex := A + 1;
+    end;
+  end
+  else
+  begin
+    Doc.InsertObjectAt(Doc.Count, Result);
+    Doc.ActiveIndex := Doc.Count - 1;
+  end;
+  Doc.NormalizeDepths;
+  Doc.Changed;
+end;
+
+function DeleteGroup(Doc: TImgDocument; Index: Integer; WithContents: Boolean): Boolean;
+var
+  S, I: Integer;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or not Doc[Index].IsGroup then Exit;
+  if not WithContents then
+  begin
+    Result := UngroupAt(Doc, Index);
+    Exit;
+  end;
+  S := UnitStart(Doc, Index);
+  if (S = 0) and (Index = Doc.Count - 1) then
+  begin
+    (* everything goes: keep an empty background *)
+    Doc.InsertObjectAt(Doc.Count, TImgObject.Create('Background', Doc.Width, Doc.Height));
+  end;
+  for I := Index downto S do Doc.ExtractObjectAt(I).Free;
+  Doc.ActiveIndex := Min(Max(0, S), Doc.Count - 1);
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function MoveUnit(Doc: TImgDocument; Top, Before, NewDepth: Integer): Boolean;
+var
+  S, N, I, Delta, Ins: Integer;
+  Items: array of TImgObject;
+  WasActive: Boolean;
+begin
+  Result := False;
+  if (Top < 0) or (Top >= Doc.Count) then Exit;
+  S := UnitStart(Doc, Top);
+  if (Before > S) and (Before <= Top + 1) and (NewDepth = Doc[Top].Depth) then Exit; (* no move *)
+  if (Before > S) and (Before <= Top) then Exit; (* into itself *)
+  N := Top - S + 1;
+  WasActive := (Doc.ActiveIndex >= S) and (Doc.ActiveIndex <= Top);
+  Delta := NewDepth - Doc[Top].Depth;
+  SetLength(Items, N);
+  for I := Top downto S do Items[I - S] := Doc.ExtractObjectAt(I);
+  Ins := Before;
+  if Ins > Top then Dec(Ins, N);
+  if Ins < 0 then Ins := 0;
+  if Ins > Doc.Count then Ins := Doc.Count;
+  for I := 0 to N - 1 do
+  begin
+    Items[I].Depth := Max(0, Items[I].Depth + Delta);
+    Doc.InsertObjectAt(Ins + I, Items[I]);
+  end;
+  if WasActive then Doc.ActiveIndex := Ins + N - 1;
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function MoveIntoGroup(Doc: TImgDocument; Top, G: Integer): Boolean;
+begin
+  Result := False;
+  if (G < 0) or (G >= Doc.Count) or not Doc[G].IsGroup or (Top = G) then Exit;
+  (* not into itself or one of its own subgroups *)
+  if (G >= UnitStart(Doc, Top)) and (G <= Top) then Exit;
+  Result := MoveUnit(Doc, Top, G, Doc[G].Depth + 1);
+end;
+
+function MoveOutOfGroup(Doc: TImgDocument; Top: Integer): Boolean;
+var
+  G: Integer;
+begin
+  Result := False;
+  G := ParentGroup(Doc, Top);
+  if G < 0 then Exit;
+  Result := MoveUnit(Doc, Top, G + 1, Doc[G].Depth);
+end;
+
+procedure OffsetUnit(Doc: TImgDocument; Top, DX, DY: Integer);
+var
+  I: Integer;
+begin
+  if (Top < 0) or (Top >= Doc.Count) then Exit;
+  for I := UnitStart(Doc, Top) to Top do
+  begin
+    if Doc[I].LayerMask <> nil then Doc[I].LayerMask.SyncToOwner(Doc[I]);
+    Inc(Doc[I].Left, DX);
+    Inc(Doc[I].Top, DY);
+  end;
+end;
+
+function DuplicateUnit(Doc: TImgDocument; Top: Integer): Integer;
+var
+  S, I, N: Integer;
+  C: TImgObject;
+begin
+  S := UnitStart(Doc, Top);
+  N := Top - S + 1;
+  for I := 0 to N - 1 do
+  begin
+    C := Doc[S + I].Clone;
+    if I = N - 1 then C.Name := C.Name + ' copy';
+    Doc.InsertObjectAt(Top + 1 + I, C);
+  end;
+  Result := Top + N;
+  Doc.ActiveIndex := Result;
+  Doc.Changed;
+end;
+
+(* ====================================================================== *)
+(* clipping and masks                                                      *)
+(* ====================================================================== *)
+
+function SetClipped(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) then Exit;
+  if Doc[Index].Clipped = Value then Exit;
+  (* the bottom object of a level has nothing to clip to *)
+  if Value and (UnitBelow(Doc, UnitStart(Doc, Index), Doc[Index].Depth) < 0) then Exit;
+  Doc[Index].Clipped := Value;
+  Doc.Changed;
+  Result := True;
+end;
+
+function MakeLayerMask(const Values: TBytes; const R: TIntRect; DefaultColor: Byte): TLayerMask;
+var
+  X, Y, W, H: Integer;
+  P: PPixel;
+  V: Byte;
+begin
+  W := Max(0, RectWidth(R));
+  H := Max(0, RectHeight(R));
+  Result := TLayerMask.CreateMask(W, H, DefaultColor);
+  Result.Left := R.Left;
+  Result.Top := R.Top;
+  if Length(Values) < W * H then Exit;
+  for Y := 0 to H - 1 do
+  begin
+    P := Result.Raster.PixelPtr(0, Y);
+    for X := 0 to W - 1 do
+    begin
+      V := Values[Y * W + X];
+      P^ := MakePixel(V, V, V, 255);
+      Inc(P);
+    end;
+  end;
+end;
+
+function LayerMaskValues(M: TLayerMask; const R: TIntRect): TBytes;
+var
+  X, Y, W: Integer;
+begin
+  W := RectWidth(R);
+  Result := nil;
+  SetLength(Result, Max(0, W * RectHeight(R)));
+  for Y := R.Top to R.Bottom - 1 do
+    for X := R.Left to R.Right - 1 do
+      Result[(Y - R.Top) * W + X - R.Left] := M.ValueAt(X, Y);
+end;
+
+function AddLayerMask(Doc: TImgDocument; Index: Integer; Init: TMaskInit): Boolean;
+var
+  O: TImgObject;
+  M: TLayerMask;
+  X, Y: Integer;
+  V: Byte;
+  HasSel: Boolean;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) then Exit;
+  O := Doc[Index];
+  if O.IsAdjustment or (O.LayerMask <> nil) then Exit; (* adjustments have their own *)
+  if Init = miHideAll then V := 0 else V := 255;
+  M := TLayerMask.CreateMask(Doc.Width, Doc.Height, V);
+  HasSel := Doc.HasSelection;
+  if (Init in [miFromSelection, miHideSelection]) and HasSel then
+    for Y := 0 to Doc.Height - 1 do
+      for X := 0 to Doc.Width - 1 do
+      begin
+        V := Doc.SelectionAt(X, Y);
+        if Init = miHideSelection then V := 255 - V;
+        M.Raster.PixelPtr(X, Y)^ := MakePixel(V, V, V, 255);
+      end;
+  M.Name := O.Name + ' mask';
+  M.OwnerLeft := O.Left;
+  M.OwnerTop := O.Top;
+  O.LayerMask := M;
+  Doc.Changed;
+  Result := True;
+end;
+
+function DeleteLayerMask(Doc: TImgDocument; Index: Integer): Boolean;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or (Doc[Index].LayerMask = nil) then Exit;
+  FreeAndNil(Doc[Index].LayerMask);
+  Doc.MaskView := False;
+  Doc.Changed;
+  Result := True;
+end;
+
+function ApplyLayerMask(Doc: TImgDocument; Index: Integer): Boolean;
+var
+  O: TImgObject;
+  X, Y: Integer;
+  P: PPixel;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) then Exit;
+  O := Doc[Index];
+  if (O.LayerMask = nil) or O.IsGroup then Exit;
+  O.LayerMask.SyncToOwner(O);
+  if O.LayerMask.Enabled then
+    for Y := 0 to O.Raster.Height - 1 do
+    begin
+      P := O.Raster.PixelPtr(0, Y);
+      for X := 0 to O.Raster.Width - 1 do
+      begin
+        P^.A := (P^.A * O.LayerMask.ValueAt(X + O.Left, Y + O.Top) + 127) div 255;
+        Inc(P);
+      end;
+    end;
+  FreeAndNil(O.LayerMask);
+  Doc.MaskView := False;
+  Doc.Changed;
+  Result := True;
+end;
+
+function SetMaskEnabled(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or (Doc[Index].LayerMask = nil) then Exit;
+  if Doc[Index].LayerMask.Enabled = Value then Exit;
+  Doc[Index].LayerMask.Enabled := Value;
+  Doc.Changed;
+  Result := True;
+end;
+
+function SetMaskLinked(Doc: TImgDocument; Index: Integer; Value: Boolean): Boolean;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or (Doc[Index].LayerMask = nil) then Exit;
+  Doc[Index].LayerMask.SyncToOwner(Doc[Index]);
+  if Doc[Index].LayerMask.Linked = Value then Exit;
+  Doc[Index].LayerMask.Linked := Value;
+  Doc.Changed;
+  Result := True;
+end;
+
+procedure ExpandMaskToDocument(Doc: TImgDocument; M: TLayerMask);
+var
+  R, Full: TIntRect;
+  Tmp: TRaster;
+begin
+  Full := IntRect(0, 0, Doc.Width, Doc.Height);
+  R := UnionIntRect(M.DocRect, Full);
+  if (R.Left = M.Left) and (R.Top = M.Top) and (RectWidth(R) = M.Raster.Width) and
+    (RectHeight(R) = M.Raster.Height) then Exit;
+  Tmp := TRaster.Create(RectWidth(R), RectHeight(R),
+    MakePixel(M.DefaultColor, M.DefaultColor, M.DefaultColor, 255));
+  try
+    Tmp.CopyRect(M.Raster, M.Raster.BoundsRect, M.Left - R.Left, M.Top - R.Top);
+    M.Raster.Assign(Tmp);
+  finally
+    Tmp.Free;
+  end;
+  M.Left := R.Left;
+  M.Top := R.Top;
+end;
+
+procedure MaskToSelection(Doc: TImgDocument; Index: Integer);
+var
+  X, Y: Integer;
+  M: TLayerMask;
+begin
+  if (Index < 0) or (Index >= Doc.Count) then Exit;
+  M := Doc[Index].LayerMask;
+  if M = nil then Exit;
+  M.SyncToOwner(Doc[Index]);
+  for Y := 0 to Doc.Height - 1 do
+    for X := 0 to Doc.Width - 1 do
+      Doc.Mask[X, Y] := M.ValueAt(X, Y);
+  Doc.Changed;
+end;
+
+(* ====================================================================== *)
+(* compositing                                                             *)
+(* ====================================================================== *)
+
+type
+  TCtx = record
+    Doc: TImgDocument;
+    CR: TIntRect;  (* the document area the buffers cover *)
+  end;
+
+procedure RenderLevel(const C: TCtx; First, Last, Depth: Integer; Buf: TRaster); forward;
+
+function MaskOn(O: TImgObject): TLayerMask;
+begin
+  Result := O.LayerMask;
+  if (Result <> nil) and not Result.Enabled then Result := nil;
+  if (Result <> nil) and O.IsAdjustment then Result := nil;
+  if Result <> nil then Result.SyncToOwner(O);
+end;
+
+(* blends Src (its pixel (0,0) at document SrcL, SrcT) onto Buf *)
+procedure BlendLayer(const C: TCtx; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Opacity: Byte; M: TLayerMask);
+var
+  R: TIntRect;
+  X, Y, Cov: Integer;
+  S, D: PPixel;
+begin
+  if Opacity = 0 then Exit;
+  R := IntersectIntRect(C.CR, IntRect(SrcL, SrcT, SrcL + Src.Width, SrcT + Src.Height));
+  if RectIsEmpty(R) then Exit;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    S := Src.PixelPtr(R.Left - SrcL, Y - SrcT);
+    D := Buf.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top);
+    for X := R.Left to R.Right - 1 do
+    begin
+      if S^.A <> 0 then
+      begin
+        if M = nil then Cov := Opacity
+        else Cov := (Opacity * M.ValueAt(X, Y) + 127) div 255;
+        if Cov > 0 then BlendPixelAt(D^, S^, Mode, Cov, X, Y);
+      end;
+      Inc(S);
+      Inc(D);
+    end;
+  end;
+end;
+
+(* Buf := Buf mixed with T by the group's opacity and mask (premultiplied) *)
+procedure MixPassThrough(const C: TCtx; Buf, T: TRaster; Opacity: Byte; M: TLayerMask);
+var
+  X, Y, K, Ab, At, A: Integer;
+  B, P: PPixel;
+  Mf, Wb, Wt: Double;
+begin
+  if (Opacity = 255) and (M = nil) then
+  begin
+    Buf.Assign(T);
+    Exit;
+  end;
+  for Y := 0 to Buf.Height - 1 do
+  begin
+    B := Buf.PixelPtr(0, Y);
+    P := T.PixelPtr(0, Y);
+    for X := 0 to Buf.Width - 1 do
+    begin
+      if M = nil then K := Opacity
+      else K := (Opacity * M.ValueAt(X + C.CR.Left, Y + C.CR.Top) + 127) div 255;
+      if K = 255 then B^ := P^
+      else if K > 0 then
+      begin
+        Mf := K / 255;
+        Ab := B^.A;
+        At := P^.A;
+        Wb := Ab * (1 - Mf);
+        Wt := At * Mf;
+        A := Round(Wb + Wt);
+        if Wb + Wt > 0 then
+        begin
+          B^.R := ClampF255((B^.R * Wb + P^.R * Wt) / (Wb + Wt));
+          B^.G := ClampF255((B^.G * Wb + P^.G * Wt) / (Wb + Wt));
+          B^.B := ClampF255((B^.B * Wb + P^.B * Wt) / (Wb + Wt));
+        end;
+        B^.A := Clamp255(A);
+      end;
+      Inc(B);
+      Inc(P);
+    end;
+  end;
+end;
+
+function NewBuf(const C: TCtx): TRaster;
+begin
+  Result := TRaster.Create(RectWidth(C.CR), RectHeight(C.CR));
+end;
+
+procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster); forward;
+
+(* the base's own colour and alpha, isolated, in a buffer *)
+function UnitLayer(const C: TCtx; S, K: Integer): TRaster;
+var
+  O: TImgObject;
+begin
+  O := C.Doc[K];
+  Result := NewBuf(C);
+  if O.IsGroup then
+    RenderLevel(C, S, K - 1, O.Depth + 1, Result)
+  else
+    Result.CopyRect(O.Raster, O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+end;
+
+procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster);
+var
+  O: TImgObject;
+  T, Seed: TRaster;
+  I, N: Integer;
+  Mode: TBlendMode;
+  NoClips: TIntArr;
+  P, Q: PPixel;
+begin
+  O := C.Doc[K];
+  if not O.Visible then Exit; (* a hidden base hides its clipping group *)
+  NoClips := nil;
+  if O.IsAdjustment and not O.IsGroup then
+  begin
+    O.ApplyAdjustment(Buf, C.CR.Left, C.CR.Top, Buf.BoundsRect);
+    (* nothing can be clipped to an adjustment: its clips draw as plain units *)
+    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Buf);
+    Exit;
+  end;
+  if NClips = 0 then
+  begin
+    if O.IsGroup then
+    begin
+      if O.BlendMode = bmPassThrough then
+      begin
+        T := Buf.Clone;
+        try
+          RenderLevel(C, S, K - 1, O.Depth + 1, T);
+          MixPassThrough(C, Buf, T, O.Opacity, MaskOn(O));
+        finally
+          T.Free;
+        end;
+      end
+      else
+      begin
+        T := NewBuf(C);
+        try
+          RenderLevel(C, S, K - 1, O.Depth + 1, T);
+          BlendLayer(C, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, O.Opacity, MaskOn(O));
+        finally
+          T.Free;
+        end;
+      end;
+    end
+    else
+      BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O));
+    Exit;
+  end;
+  (* a clipping group: clips painted onto the base's colour taken as opaque *)
+  T := UnitLayer(C, S, K);
+  Seed := nil;
+  try
+    Seed := T.Clone;
+    N := Seed.Width * Seed.Height;
+    if N > 0 then
+    begin
+      P := Seed.PixelPtr(0, 0);
+      for I := 0 to N - 1 do
+      begin
+        P^.A := 255;
+        Inc(P);
+      end;
+    end;
+    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    if N > 0 then
+    begin
+      P := Seed.PixelPtr(0, 0);
+      Q := T.PixelPtr(0, 0);
+      for I := 0 to N - 1 do
+      begin
+        P^.A := Q^.A;
+        Inc(P);
+        Inc(Q);
+      end;
+    end;
+    Mode := O.BlendMode;
+    if Mode = bmPassThrough then Mode := bmNormal;
+    BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
+  finally
+    T.Free;
+    Seed.Free;
+  end;
+end;
+
+(* the top index of the unit whose lowest object is I, within [I..Last] at Depth *)
+function UnitTopFrom(Doc: TImgDocument; I, Last, Depth: Integer): Integer;
+begin
+  Result := I;
+  while (Result < Last) and (Doc[Result].Depth > Depth) do Inc(Result);
+end;
+
+procedure RenderLevel(const C: TCtx; First, Last, Depth: Integer; Buf: TRaster);
+var
+  I, K, J, K2, N: Integer;
+  ClipS, ClipK: TIntArr;
+begin
+  I := First;
+  while I <= Last do
+  begin
+    K := UnitTopFrom(C.Doc, I, Last, Depth);
+    N := 0;
+    ClipS := nil;
+    ClipK := nil;
+    J := K + 1;
+    while J <= Last do
+    begin
+      K2 := UnitTopFrom(C.Doc, J, Last, Depth);
+      if not C.Doc[K2].Clipped then Break;
+      SetLength(ClipS, N + 1);
+      SetLength(ClipK, N + 1);
+      ClipS[N] := J;
+      ClipK[N] := K2;
+      Inc(N);
+      J := K2 + 1;
+    end;
+    DrawUnit(C, I, K, ClipS, ClipK, N, Buf);
+    I := J;
+  end;
+end;
+
+function NeedsWholeImage(Doc: TImgDocument): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and (Doc[I] is TAdjustmentObject) and
+      not TAdjustmentObject(Doc[I]).Pointwise then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+procedure DrawMaskView(Doc: TImgDocument; Dest: TRaster; const CR: TIntRect);
+var
+  O: TImgObject;
+  X, Y: Integer;
+  V: Byte;
+begin
+  O := Doc.ActiveLayer;
+  for Y := CR.Top to CR.Bottom - 1 do
+    for X := CR.Left to CR.Right - 1 do
+    begin
+      if (O <> nil) and (O.LayerMask <> nil) then V := O.LayerMask.ValueAt(X, Y)
+      else if (O <> nil) and (O is TAdjustmentObject) then V := TAdjustmentObject(O).MaskAt(X, Y)
+      else V := 255;
+      Dest.PixelPtr(X, Y)^ := MakePixel(V, V, V, 255);
+    end;
+end;
+
+function RenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
+var
+  C: TCtx;
+begin
+  C.Doc := Doc;
+  C.CR := R;
+  Result := NewBuf(C);
+  if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+end;
+
+procedure LayersComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
+var
+  C: TCtx;
+  Buf: TRaster;
+  X, Y: Integer;
+  P: PPixel;
+  Ch: Byte;
+  Bg: TPixel;
+begin
+  if (Dest.Width <> Doc.Width) or (Dest.Height <> Doc.Height) then Dest.SetSize(Doc.Width, Doc.Height);
+  C.Doc := Doc;
+  C.CR := IntersectIntRect(R, IntRect(0, 0, Doc.Width, Doc.Height));
+  if RectIsEmpty(C.CR) then Exit;
+  Doc.SyncLayerMasks;
+  if Doc.MaskView and (Doc.ActiveLayer <> nil) and
+    ((Doc.ActiveLayer.LayerMask <> nil) or Doc.ActiveLayer.IsAdjustment) then
+  begin
+    DrawMaskView(Doc, Dest, C.CR);
+    Exit;
+  end;
+  if NeedsWholeImage(Doc) then C.CR := IntRect(0, 0, Doc.Width, Doc.Height);
+  Buf := NewBuf(C);
+  try
+    RenderLevel(C, 0, Doc.Count - 1, 0, Buf);
+    Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
+  finally
+    Buf.Free;
+  end;
+  if Checker then
+    for Y := C.CR.Top to C.CR.Bottom - 1 do
+    begin
+      P := Dest.PixelPtr(C.CR.Left, Y);
+      for X := C.CR.Left to C.CR.Right - 1 do
+      begin
+        if P^.A < 255 then
+        begin
+          if ((X shr 3) xor (Y shr 3)) and 1 = 0 then Ch := 255 else Ch := 204;
+          Bg := MakePixel(Ch, Ch, Ch);
+          if P^.A > 0 then BlendPixel(Bg, P^, bmNormal, 255);
+          P^ := Bg;
+        end;
+        Inc(P);
+      end;
+    end;
+end;
+
+(* ====================================================================== *)
+(* merging                                                                 *)
+(* ====================================================================== *)
+
+(* replaces the objects Doc[S..K] by Obj *)
+procedure ReplaceRange(Doc: TImgDocument; S, K: Integer; Obj: TImgObject);
+var
+  I: Integer;
+begin
+  Doc.InsertObjectAt(K + 1, Obj);
+  for I := K downto S do Doc.ExtractObjectAt(I).Free;
+  Doc.ActiveIndex := S;
+end;
+
+function MergeGroup(Doc: TImgDocument; Index: Integer): Boolean;
+var
+  G, O: TImgObject;
+  S: Integer;
+  R: TIntRect;
+  Ras: TRaster;
+begin
+  Result := False;
+  if (Index < 0) or (Index >= Doc.Count) or not Doc[Index].IsGroup then Exit;
+  G := Doc[Index];
+  S := UnitStart(Doc, Index);
+  R := IntersectIntRect(UnitBounds(Doc, Index), IntRect(0, 0, Doc.Width, Doc.Height));
+  if RectIsEmpty(R) then R := IntRect(0, 0, 1, 1);
+  if S < Index then Ras := RenderRange(Doc, S, Index - 1, G.Depth + 1, R)
+  else Ras := TRaster.Create(RectWidth(R), RectHeight(R));
+  O := TImgObject.Create(G.Name, 0, 0);
+  O.Raster.Free;
+  O.Raster := Ras;
+  O.Left := R.Left;
+  O.Top := R.Top;
+  O.Opacity := G.Opacity;
+  O.Visible := G.Visible;
+  O.Locked := G.Locked;
+  O.BlendMode := G.BlendMode;
+  if O.BlendMode = bmPassThrough then O.BlendMode := bmNormal;
+  O.Depth := G.Depth;
+  O.Clipped := G.Clipped;
+  if G.LayerMask <> nil then
+  begin
+    G.LayerMask.SyncToOwner(G);
+    O.LayerMask := TLayerMask(G.LayerMask.Clone);
+    O.LayerMask.OwnerLeft := O.Left;
+    O.LayerMask.OwnerTop := O.Top;
+  end;
+  ReplaceRange(Doc, S, Index, O);
+  Doc.NormalizeDepths;
+  Doc.Changed;
+  Result := True;
+end;
+
+function LayerMergeDown(Doc: TImgDocument; Index: Integer): Boolean;
+var
+  Up, Lo, O: TImgObject;
+  LT, LS: Integer;
+  R: TIntRect;
+  Ras: TRaster;
+  KeepMode: TBlendMode;
+  KeepClip: Boolean;
+begin
+  Result := True;
+  Up := Doc[Index];
+  if Up.IsGroup then
+  begin
+    MergeGroup(Doc, Index);
+    Exit;
+  end;
+  LT := Index - 1;
+  if Doc[LT].Depth <> Up.Depth then Exit;  (* bottom of a group: nothing below in it *)
+  Lo := Doc[LT];
+  if Lo.IsGroup then Exit;                 (* merge into a group: not offered *)
+  if (Up.LayerMask = nil) and (Lo.LayerMask = nil) and not Up.Clipped and not Lo.Clipped and
+    (Up.Depth = 0) then
+  begin
+    Result := False; (* ImgCore's plain merge *)
+    Exit;
+  end;
+  if Up.IsAdjustment or Lo.IsAdjustment then
+  begin
+    Result := False;
+    Exit;
+  end;
+  LS := LT;
+  R := UnionIntRect(Up.DocRect, Lo.DocRect);
+  if Up.Clipped then R := Lo.DocRect;
+  R := IntersectIntRect(R, IntRect(-MaxInt div 4, -MaxInt div 4, MaxInt div 4, MaxInt div 4));
+  if RectIsEmpty(R) then R := IntRect(Lo.Left, Lo.Top, Lo.Left + 1, Lo.Top + 1);
+  (* the lower object draws as Normal (as ImgCore's merge), unclipped *)
+  KeepMode := Lo.BlendMode;
+  KeepClip := Lo.Clipped;
+  Lo.BlendMode := bmNormal;
+  Lo.Clipped := False;
+  try
+    Ras := RenderRange(Doc, LS, Index, Up.Depth, R);
+  finally
+    Lo.BlendMode := KeepMode;
+    Lo.Clipped := KeepClip;
+  end;
+  O := TImgObject.Create(Lo.Name, 0, 0);
+  O.Raster.Free;
+  O.Raster := Ras;
+  O.Left := R.Left;
+  O.Top := R.Top;
+  O.Depth := Lo.Depth;
+  O.Clipped := Lo.Clipped;
+  O.Locked := Lo.Locked;
+  ReplaceRange(Doc, LS, Index, O);
+  Doc.NormalizeDepths;
+  Doc.Changed;
+end;
+
+(* ====================================================================== *)
+(* .fxp chunks                                                             *)
+(* ====================================================================== *)
+
+procedure PutU8(S: TStream; V: Byte);
+begin
+  S.WriteBuffer(V, 1);
+end;
+
+procedure PutI32(S: TStream; V: Integer);
+var
+  B: array[0..3] of Byte;
+begin
+  B[0] := V and $FF;
+  B[1] := (V shr 8) and $FF;
+  B[2] := (V shr 16) and $FF;
+  B[3] := (V shr 24) and $FF;
+  S.WriteBuffer(B, 4);
+end;
+
+type
+  TChunkRd = record
+    D: TBytes;
+    P, Lim: Integer;
+    Ok: Boolean;
+  end;
+
+function GetU8(var R: TChunkRd): Integer;
+begin
+  if R.P >= R.Lim then
+  begin
+    R.Ok := False;
+    Result := 0;
+    Exit;
+  end;
+  Result := R.D[R.P];
+  Inc(R.P);
+end;
+
+function GetI32(var R: TChunkRd): Integer;
+var
+  V: Cardinal;
+begin
+  V := Cardinal(GetU8(R));
+  V := V or (Cardinal(GetU8(R)) shl 8);
+  V := V or (Cardinal(GetU8(R)) shl 16);
+  V := V or (Cardinal(GetU8(R)) shl 24);
+  Result := Integer(V);
+end;
+
+procedure SaveGroupsChunk(Doc: TImgDocument; Data: TStream);
+var
+  I, N: Integer;
+  O: TImgObject;
+  F: Byte;
+begin
+  N := 0;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].IsGroup or (Doc[I].Depth > 0) or Doc[I].Clipped then Inc(N);
+  if N = 0 then Exit;
+  PutI32(Data, N);
+  for I := 0 to Doc.Count - 1 do
+  begin
+    O := Doc[I];
+    if not (O.IsGroup or (O.Depth > 0) or O.Clipped) then Continue;
+    F := 0;
+    if O.IsGroup then F := F or 1;
+    if (O is TImgGroup) and TImgGroup(O).Collapsed then F := F or 2;
+    if O.Clipped then F := F or 4;
+    PutI32(Data, I);
+    PutU8(Data, F);
+    PutI32(Data, O.Depth);
+  end;
+end;
+
+procedure LoadGroupsChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  R: TChunkRd;
+  N, I, Idx, F, D: Integer;
+  Old: TImgObject;
+  G: TImgGroup;
+begin
+  R.D := Data;
+  R.P := Ofs;
+  R.Lim := Ofs + Len;
+  R.Ok := True;
+  N := GetI32(R);
+  for I := 0 to N - 1 do
+  begin
+    Idx := GetI32(R);
+    F := GetU8(R);
+    D := GetI32(R);
+    if not R.Ok then Break;
+    if (Idx < 0) or (Idx >= Doc.Count) then Continue;
+    Old := Doc[Idx];
+    if (F and 1) <> 0 then
+    begin
+      G := TImgGroup.CreateGroup(Old.Name);
+      G.Left := Old.Left;
+      G.Top := Old.Top;
+      G.Opacity := Old.Opacity;
+      G.Visible := Old.Visible;
+      G.Locked := Old.Locked;
+      G.BlendMode := Old.BlendMode;
+      G.CopyLayerProps(Old);
+      G.Collapsed := (F and 2) <> 0;
+      Doc.ReplaceObject(Idx, G);
+      Old := G;
+    end;
+    Old.Clipped := (F and 4) <> 0;
+    Old.Depth := Max(0, Min(D, 1000));
+  end;
+  Doc.NormalizeDepths;
+end;
+
+procedure SaveMasksChunk(Doc: TImgDocument; Data: TStream);
+var
+  I: Integer;
+  M: TLayerMask;
+  V, Pk: TBytes;
+  F: Byte;
+begin
+  for I := 0 to Doc.Count - 1 do
+  begin
+    M := Doc[I].LayerMask;
+    if M = nil then Continue;
+    M.SyncToOwner(Doc[I]);
+    PutI32(Data, I);
+    PutI32(Data, M.Left);
+    PutI32(Data, M.Top);
+    PutU8(Data, M.DefaultColor);
+    F := 0;
+    if M.Enabled then F := F or 1;
+    if M.Linked then F := F or 2;
+    PutU8(Data, F);
+    PutI32(Data, M.OwnerLeft);
+    PutI32(Data, M.OwnerTop);
+    PutI32(Data, M.Raster.Width);
+    PutI32(Data, M.Raster.Height);
+    V := LayerMaskValues(M, M.DocRect);
+    Pk := PackBitsEncode(V, Length(V));
+    PutI32(Data, Length(Pk));
+    if Length(Pk) > 0 then Data.WriteBuffer(Pk[0], Length(Pk));
+  end;
+end;
+
+procedure LoadMasksChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  R: TChunkRd;
+  Idx, L, T, Def, F, OL, OT, W, H, PL: Integer;
+  V: TBytes;
+  M: TLayerMask;
+begin
+  R.D := Data;
+  R.P := Ofs;
+  R.Lim := Ofs + Len;
+  R.Ok := True;
+  while R.Ok and (R.P + 34 <= R.Lim) do
+  begin
+    Idx := GetI32(R);
+    L := GetI32(R);
+    T := GetI32(R);
+    Def := GetU8(R);
+    F := GetU8(R);
+    OL := GetI32(R);
+    OT := GetI32(R);
+    W := GetI32(R);
+    H := GetI32(R);
+    PL := GetI32(R);
+    if (not R.Ok) or (W < 0) or (H < 0) or (Int64(W) * H > 1 shl 30) or (PL < 0) or
+      (PL > R.Lim - R.P) then Break;
+    V := nil;
+    SetLength(V, W * H);
+    if W * H > 0 then PackBitsDecode(R.D, R.P, PL, V, W * H);
+    Inc(R.P, PL);
+    if (Idx < 0) or (Idx >= Doc.Count) then Continue;
+    M := MakeLayerMask(V, IntRect(L, T, L + W, T + H), Def);
+    M.Enabled := (F and 1) <> 0;
+    M.Linked := (F and 2) <> 0;
+    M.OwnerLeft := OL;
+    M.OwnerTop := OT;
+    M.Name := Doc[Idx].Name + ' mask';
+    Doc[Idx].LayerMask.Free;
+    Doc[Idx].LayerMask := M;
+  end;
+end;
+
+initialization
+  LayerCompositeProc := LayersComposite;
+  LayerMergeDownProc := LayerMergeDown;
+  RegisterFxpChunk('LGRP', SaveGroupsChunk, LoadGroupsChunk);
+  RegisterFxpChunk('LMSK', SaveMasksChunk, LoadMasksChunk);
+
+end.

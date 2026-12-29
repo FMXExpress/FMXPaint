@@ -934,6 +934,7 @@ begin
       AdjObj.Visible := Plain.Visible;
       AdjObj.Locked := Plain.Locked;
       AdjObj.BlendMode := Plain.BlendMode;
+      AdjObj.CopyLayerProps(Plain); (* layers: depth, clipping, mask, PSD data *)
       Result.ReplaceObject(AdjIdx[I], AdjObj);
     end;
     AdjList.Free;

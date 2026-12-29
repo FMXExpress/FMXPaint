@@ -44,8 +44,16 @@ type
   end;
   TIntSegArray = array of TIntSeg;
 
+  (* Files store Ord(TBlendMode): new modes are only ever appended.
+     The modes after bmColorBurn are computed by ImgBlend (one place for the
+     maths, shared with the 16-bit compositor). bmAdd is Photoshop's Linear
+     Dodge (Add). bmPassThrough is for groups; a single layer draws as Normal. *)
   TBlendMode = (bmNormal, bmMultiply, bmScreen, bmOverlay, bmDarken,
-    bmLighten, bmDifference, bmAdd, bmSubtract, bmColorDodge, bmColorBurn);
+    bmLighten, bmDifference, bmAdd, bmSubtract, bmColorDodge, bmColorBurn,
+    (* ---- blend modes added for Photoshop parity ---- *)
+    bmSoftLight, bmHardLight, bmVividLight, bmLinearLight, bmPinLight, bmHardMix,
+    bmExclusion, bmDivide, bmLinearBurn, bmDarkerColor, bmLighterColor,
+    bmHue, bmSaturation, bmColor, bmLuminosity, bmDissolve, bmPassThrough);
 
   { TRaster }
 
@@ -161,6 +169,8 @@ type
 
   { TImgObject - a layer in Picture-Publisher-style terms }
 
+  TLayerMask = class;
+
   TImgObject = class
   public
     Name: string;
@@ -189,7 +199,60 @@ type
        whatever the object cached about them *)
     procedure InvalidateAdjustCache(const R: TIntRect); virtual;
     (* ---- end adjustment layers ---- *)
+    (* ---- layers: groups, layer masks, clipping, PSD round trip ----
+       (ImgLayers composites and edits them; ImgPsdLayers reads / writes
+       them in PSD files)
+       Groups live in the flat object list: a group object (TImgGroup,
+       no pixels) sits ABOVE its children, which are the run of objects
+       directly below it with a greater Depth. Depth 0 = top level. *)
+  public
+    Depth: Integer;
+    (* clipping mask: the object only shows where the base below it (the
+       nearest unclipped object at the same depth) is opaque *)
+    Clipped: Boolean;
+    (* grey layer mask (owned), nil = none *)
+    LayerMask: TLayerMask;
+    (* PSD: 0 plain pixels, 1 text, 2 smart object, 3 shape / fill, 4 other
+       (objects-panel badge); PsdKeep: raw PSD blocks kept for the round
+       trip (ImgPsdLayers; dropped once the pixels change) *)
+    PsdKind: Byte;
+    PsdKeep: TBytes;
+    function IsGroup: Boolean; virtual;
+    (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep *)
+    procedure CopyLayerProps(Source: TImgObject);
+    (* ---- end layers ---- *)
   end;
+
+  (* ---- layers ----
+     A layer mask is an object too, so every painting tool, fill, effect
+     and the move tool edit it when the document targets the mask
+     (TImgDocument.MaskTarget makes Doc.Active return it). Its Raster is
+     grey: the mask value of a pixel is luminance * alpha (white = shown,
+     black or erased = hidden); outside the raster it is DefaultColor.
+     Left / Top are document coordinates. Linked: the mask follows its
+     owner's moves (OwnerLeft / OwnerTop remember where the owner was). *)
+  TLayerMask = class(TImgObject)
+  public
+    DefaultColor: Byte;
+    Enabled: Boolean;
+    Linked: Boolean;
+    OwnerLeft, OwnerTop: Integer;
+    constructor CreateMask(AWidth, AHeight: Integer; Fill: Byte);
+    function Clone: TImgObject; override;
+    function ValueAt(DocX, DocY: Integer): Byte;
+    (* follows the owner's move when linked *)
+    procedure SyncToOwner(Owner: TImgObject);
+  end;
+
+  (* a folder of objects: no pixels of its own *)
+  TImgGroup = class(TImgObject)
+  public
+    Collapsed: Boolean;
+    constructor CreateGroup(const AName: string);
+    function Clone: TImgObject; override;
+    function IsGroup: Boolean; override;
+  end;
+  (* ---- end layers ---- *)
 
   { TImgDocument }
 
@@ -234,6 +297,33 @@ type
     function HasVisibleAdjustment: Boolean;
     property ChangeStamp: Cardinal read FChangeStamp;  (* incremented by Changed *)
     (* ---- end hibit ---- *)
+    (* ---- layers ----
+       MaskTarget: paint / edit the layer mask of the active object (Active
+       then returns the mask object); MaskView: show that mask alone.
+       Neither is saved nor undone (view state). *)
+  public
+    MaskTarget: Boolean;
+    MaskView: Boolean;
+    (* PSD: raw document-level blocks (linked smart-object data, patterns,
+       text engine data) kept for the round trip (ImgPsdLayers) *)
+    PsdGlobalKeep: TBytes;
+    (* the object at ActiveIndex, never the mask *)
+    function ActiveLayer: TImgObject;
+    (* some object is a group, nested, clipped or has an enabled mask, or
+       the mask is viewed: needs ImgLayers' compositor *)
+    function HasLayerStructure: Boolean;
+    (* HasVisibleAdjustment or HasLayerStructure: the 16-bit compositor
+       falls back to the 8-bit one *)
+    function NeedsGeneralCompositor: Boolean;
+    (* repairs Depth values after objects were added, deleted or moved *)
+    procedure NormalizeDepths;
+    (* low level: insert / take out without depth rules or Changed *)
+    procedure InsertObjectAt(Index: Integer; Obj: TImgObject);
+    function ExtractObjectAt(Index: Integer): TImgObject;
+    (* masks follow their owners' moves; image geometry for the masks *)
+    procedure SyncLayerMasks;
+    procedure LayerMaskGeometry(Op, A, B, C, D: Integer);
+    (* ---- end layers ---- *)
     constructor Create(AWidth, AHeight: Integer; const Background: TPixel);
     destructor Destroy; override;
     function Clone: TImgDocument;
@@ -315,6 +405,10 @@ function Luminance(const P: TPixel): Byte; inline;
 function LerpPixel(const A, B: TPixel; T: Byte): TPixel; inline;
 (* Blends Src over Dst with the given mode and extra 0..255 coverage *)
 procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+(* The same at document position (X, Y): needed by Dissolve (elsewhere it
+   draws as Normal) *)
+procedure BlendPixelAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
 procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);   (* H 0..360, S/L 0..1 *)
 procedure HSLToRGB(H, S, L: Single; out R, G, B: Byte);
 function BlendModeName(M: TBlendMode): string;
@@ -322,6 +416,11 @@ function BlendModeName(M: TBlendMode): string;
 var
   (* set by ImgAdjust's initialization *)
   AdjustCompositeProc: TAdjustCompositeProc = nil;
+  (* ---- layers: set by ImgLayers' initialization ---- *)
+  LayerCompositeProc: TAdjustCompositeProc = nil;
+  (* merges Doc[Index] into the object below when groups, masks or
+     clipping are involved; returns False to use the plain merge *)
+  LayerMergeDownProc: function(Doc: TImgDocument; Index: Integer): Boolean = nil;
   (* hibit: concrete high-depth raster class (set by ImgHiBit) *)
   HiRasterClass: TRasterHiClass = nil;
 
@@ -331,6 +430,9 @@ const
   clBlackPx: TPixel = (B: 0; G: 0; R: 0; A: 255);
 
 implementation
+
+uses
+  ImgBlend; (* blend modes after Color Burn *)
 
 (* ---------- helpers ---------- *)
 
@@ -423,10 +525,13 @@ begin
     bmDifference: Result := Abs(D - S);
     bmAdd: Result := Min(255, D + S);
     bmSubtract: Result := Max(0, D - S);
+    (* backdrop extremes first, as Photoshop (see ImgBlend) *)
     bmColorDodge:
-      if S >= 255 then Result := 255 else Result := Min(255, (D * 255) div (255 - S));
+      if D <= 0 then Result := 0
+      else if S >= 255 then Result := 255 else Result := Min(255, (D * 255) div (255 - S));
     bmColorBurn:
-      if S <= 0 then Result := 0 else Result := Max(0, 255 - ((255 - D) * 255) div S);
+      if D >= 255 then Result := 255
+      else if S <= 0 then Result := 0 else Result := Max(0, 255 - ((255 - D) * 255) div S);
   else
     Result := S;
   end;
@@ -440,9 +545,16 @@ begin
   SA := (Src.A * Coverage + 127) div 255;
   if SA = 0 then Exit;
   DA := Dst.A;
-  if Mode = bmNormal then
+  if (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough) then
   begin
     SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else if BlendIsExtended(Mode) then
+  begin
+    BlendRGB8(Mode, Dst.R, Dst.G, Dst.B, Src.R, Src.G, Src.B, SR, SG, SB);
+    SR := Src.R + ((SR - Src.R) * DA) div 255;
+    SG := Src.G + ((SG - Src.G) * DA) div 255;
+    SB := Src.B + ((SB - Src.B) * DA) div 255;
   end
   else
   begin
@@ -468,6 +580,22 @@ begin
   Dst.G := Clamp255((SG * SA + (Dst.G * DA * (255 - SA)) div 255) div OA);
   Dst.B := Clamp255((SB * SA + (Dst.B * DA * (255 - SA)) div 255) div OA);
   Dst.A := OA;
+end;
+
+procedure BlendPixelAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+var
+  P: TPixel;
+begin
+  if Mode <> bmDissolve then
+  begin
+    BlendPixel(Dst, Src, Mode, Coverage);
+    Exit;
+  end;
+  if not DissolveKeep(X, Y, (Src.A * Coverage + 127) div 255) then Exit;
+  P := Src;
+  P.A := 255;
+  BlendPixel(Dst, P, bmNormal, 255);
 end;
 
 procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);
@@ -527,7 +655,10 @@ function BlendModeName(M: TBlendMode): string;
 const
   Names: array[TBlendMode] of string = ('Normal', 'Multiply', 'Screen',
     'Overlay', 'Darken', 'Lighten', 'Difference', 'Add', 'Subtract',
-    'Color Dodge', 'Color Burn');
+    'Color Dodge', 'Color Burn',
+    'Soft Light', 'Hard Light', 'Vivid Light', 'Linear Light', 'Pin Light', 'Hard Mix',
+    'Exclusion', 'Divide', 'Linear Burn', 'Darker Color', 'Lighter Color',
+    'Hue', 'Saturation', 'Color', 'Luminosity', 'Dissolve', 'Pass Through');
 begin
   Result := Names[M];
 end;
@@ -645,7 +776,7 @@ begin
     D := @FData[Y * FWidth + X0];
     for X := X0 to X1 - 1 do
     begin
-      if S^.A <> 0 then BlendPixel(D^, S^, Mode, Opacity);
+      if S^.A <> 0 then BlendPixelAt(D^, S^, Mode, Opacity, X, Y);
       Inc(S); Inc(D);
     end;
   end;
@@ -1015,6 +1146,7 @@ end;
 
 destructor TImgObject.Destroy;
 begin
+  LayerMask.Free; (* layers *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1031,6 +1163,7 @@ begin
   Result.Locked := Locked;
   Result.BlendMode := BlendMode;
   if Hi <> nil then Result.Hi := Hi.CloneHi;
+  Result.CopyLayerProps(Self); (* layers *)
 end;
 
 function TImgObject.DocRect: TIntRect;
@@ -1054,6 +1187,109 @@ procedure TImgObject.InvalidateAdjustCache(const R: TIntRect);
 begin
 end;
 (* ---- end adjustment layers ---- *)
+
+(* ---------- layers ---------- *)
+
+function TImgObject.IsGroup: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TImgObject.CopyLayerProps(Source: TImgObject);
+begin
+  if Source = Self then Exit;
+  Depth := Source.Depth;
+  Clipped := Source.Clipped;
+  FreeAndNil(LayerMask);
+  if Source.LayerMask <> nil then LayerMask := TLayerMask(Source.LayerMask.Clone);
+  PsdKind := Source.PsdKind;
+  PsdKeep := Copy(Source.PsdKeep, 0, Length(Source.PsdKeep));
+end;
+
+constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
+begin
+  inherited Create('Layer mask', AWidth, AHeight);
+  Raster.Clear(MakePixel(Fill, Fill, Fill, 255));
+  DefaultColor := Fill;
+  Enabled := True;
+  Linked := True;
+end;
+
+function TLayerMask.Clone: TImgObject;
+var
+  M: TLayerMask;
+begin
+  M := TLayerMask.CreateMask(0, 0, DefaultColor);
+  M.Name := Name;
+  M.Raster.Assign(Raster);
+  M.Left := Left;
+  M.Top := Top;
+  M.Opacity := Opacity;
+  M.Visible := Visible;
+  M.Locked := Locked;
+  M.BlendMode := BlendMode;
+  M.Enabled := Enabled;
+  M.Linked := Linked;
+  M.OwnerLeft := OwnerLeft;
+  M.OwnerTop := OwnerTop;
+  Result := M;
+end;
+
+function TLayerMask.ValueAt(DocX, DocY: Integer): Byte;
+var
+  X, Y: Integer;
+  P: PPixel;
+begin
+  X := DocX - Left;
+  Y := DocY - Top;
+  if (X >= 0) and (Y >= 0) and (X < Raster.Width) and (Y < Raster.Height) then
+  begin
+    P := Raster.PixelPtr(X, Y);
+    Result := (Luminance(P^) * P^.A + 127) div 255;
+  end
+  else
+    Result := DefaultColor;
+end;
+
+procedure TLayerMask.SyncToOwner(Owner: TImgObject);
+begin
+  if (Owner.Left = OwnerLeft) and (Owner.Top = OwnerTop) then Exit;
+  if Linked then
+  begin
+    Inc(Left, Owner.Left - OwnerLeft);
+    Inc(Top, Owner.Top - OwnerTop);
+  end;
+  OwnerLeft := Owner.Left;
+  OwnerTop := Owner.Top;
+end;
+
+constructor TImgGroup.CreateGroup(const AName: string);
+begin
+  inherited Create(AName, 0, 0);
+  BlendMode := bmPassThrough;
+end;
+
+function TImgGroup.Clone: TImgObject;
+var
+  G: TImgGroup;
+begin
+  G := TImgGroup.CreateGroup(Name);
+  G.Left := Left;
+  G.Top := Top;
+  G.Opacity := Opacity;
+  G.Visible := Visible;
+  G.Locked := Locked;
+  G.BlendMode := BlendMode;
+  G.Collapsed := Collapsed;
+  G.CopyLayerProps(Self);
+  Result := G;
+end;
+
+function TImgGroup.IsGroup: Boolean;
+begin
+  Result := True;
+end;
+(* ---------- end layers ---------- *)
 
 (* ---------- document lifetime hook ---------- *)
 
@@ -1124,6 +1360,7 @@ begin
   IccProfile := Copy(Source.IccProfile, 0, Length(Source.IccProfile)); (* colour management *)
   BitDepth := Source.BitDepth;
   HiWarned := Source.HiWarned;
+  PsdGlobalKeep := Copy(Source.PsdGlobalKeep, 0, Length(Source.PsdGlobalKeep)); (* layers *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1149,6 +1386,55 @@ procedure TImgDocument.EndUpdate;
 begin
   Dec(FUpdateCount);
   if FUpdateCount = 0 then Changed;
+end;
+
+(* ---------- layers ---------- *)
+
+function TImgDocument.ActiveLayer: TImgObject;
+begin
+  if (FActiveIndex >= 0) and (FActiveIndex < FObjects.Count) then
+    Result := GetObject(FActiveIndex)
+  else
+    Result := nil;
+end;
+
+function TImgDocument.HasLayerStructure: Boolean;
+var
+  I: Integer;
+  O: TImgObject;
+begin
+  Result := True;
+  if MaskView then Exit;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    O := GetObject(I);
+    if O.IsGroup or (O.Depth > 0) or O.Clipped then Exit;
+    if (O.LayerMask <> nil) and O.LayerMask.Enabled then Exit;
+  end;
+  Result := False;
+end;
+
+function TImgDocument.NeedsGeneralCompositor: Boolean;
+begin
+  Result := HasVisibleAdjustment or HasLayerStructure;
+end;
+
+procedure TImgDocument.NormalizeDepths;
+var
+  I, D, Open: Integer;
+  O: TImgObject;
+begin
+  (* top-down: Open = how many groups enclose the next object *)
+  Open := 0;
+  for I := FObjects.Count - 1 downto 0 do
+  begin
+    O := GetObject(I);
+    D := O.Depth;
+    if D < 0 then D := 0;
+    if D > Open then D := Open;
+    O.Depth := D;
+    if O.IsGroup then Open := D + 1 else Open := D;
+  end;
 end;
 
 (* ---------- hibit ---------- *)
@@ -1207,6 +1493,12 @@ begin
     Result := GetObject(FActiveIndex)
   else
     Result := nil;
+  (* ---- layers: the layer mask when it is the edit target ---- *)
+  if MaskTarget and (Result <> nil) and (Result.LayerMask <> nil) then
+  begin
+    Result.LayerMask.SyncToOwner(Result);
+    Result := Result.LayerMask;
+  end;
 end;
 
 procedure TImgDocument.SetActiveIndex(Value: Integer);
@@ -1225,6 +1517,10 @@ function TImgDocument.AddObject(Obj: TImgObject): TImgObject;
 begin
   FActiveIndex := FActiveIndex + 1;
   if FActiveIndex > FObjects.Count then FActiveIndex := FObjects.Count;
+  (* ---- layers: the new object joins the group of the object below it ---- *)
+  if (FActiveIndex > 0) and (Obj.Depth = 0) then
+    Obj.Depth := GetObject(FActiveIndex - 1).Depth;
+  (* ---- end layers ---- *)
   FObjects.Insert(FActiveIndex, Obj);
   Result := Obj;
   Changed;
@@ -1235,8 +1531,106 @@ begin
   if (FObjects.Count <= 1) or (Index < 0) or (Index >= FObjects.Count) then Exit;
   FObjects.Delete(Index);
   if FActiveIndex >= FObjects.Count then FActiveIndex := FObjects.Count - 1;
+  NormalizeDepths; (* layers: children of a deleted group move up a level *)
   Changed;
 end;
+
+(* ---- layers ---- *)
+procedure TImgDocument.InsertObjectAt(Index: Integer; Obj: TImgObject);
+begin
+  if Index < 0 then Index := 0;
+  if Index > FObjects.Count then Index := FObjects.Count;
+  FObjects.Insert(Index, Obj);
+end;
+
+function TImgDocument.ExtractObjectAt(Index: Integer): TImgObject;
+begin
+  Result := GetObject(Index);
+  FObjects.OwnsObjects := False;
+  try
+    FObjects.Delete(Index);
+  finally
+    FObjects.OwnsObjects := True;
+  end;
+end;
+procedure TImgDocument.SyncLayerMasks;
+var
+  I: Integer;
+begin
+  for I := 0 to FObjects.Count - 1 do
+    if GetObject(I).LayerMask <> nil then GetObject(I).LayerMask.SyncToOwner(GetObject(I));
+end;
+
+(* Op: 0 resize to A x B, 1 canvas A x B with offset C, D, 2 crop at A, B,
+   3 rotate cw, 4 ccw, 5 180, 6 flip h, 7 flip v. Called after the objects
+   were transformed and before the document size changes. *)
+procedure TImgDocument.LayerMaskGeometry(Op, A, B, C, D: Integer);
+var
+  I, OldL: Integer;
+  O: TImgObject;
+  M: TLayerMask;
+  SX, SY: Double;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    O := GetObject(I);
+    M := O.LayerMask;
+    if M = nil then Continue;
+    case Op of
+      0:
+        begin
+          SX := A / FWidth;
+          SY := B / FHeight;
+          M.Raster.Resample(Max(1, Round(M.Raster.Width * SX)), Max(1, Round(M.Raster.Height * SY)));
+          M.Left := Round(M.Left * SX);
+          M.Top := Round(M.Top * SY);
+        end;
+      1:
+        begin
+          Inc(M.Left, C);
+          Inc(M.Top, D);
+        end;
+      2:
+        begin
+          Dec(M.Left, A);
+          Dec(M.Top, B);
+        end;
+      3:
+        begin
+          OldL := M.Left;
+          M.Left := FHeight - (M.Top + M.Raster.Height);
+          M.Top := OldL;
+          M.Raster.Rotate90CW;
+        end;
+      4:
+        begin
+          OldL := M.Top;
+          M.Top := FWidth - (M.Left + M.Raster.Width);
+          M.Left := OldL;
+          M.Raster.Rotate90CCW;
+        end;
+      5:
+        begin
+          M.Left := FWidth - (M.Left + M.Raster.Width);
+          M.Top := FHeight - (M.Top + M.Raster.Height);
+          M.Raster.Rotate180;
+        end;
+      6:
+        begin
+          M.Left := FWidth - (M.Left + M.Raster.Width);
+          M.Raster.FlipHorizontal;
+        end;
+      7:
+        begin
+          M.Top := FHeight - (M.Top + M.Raster.Height);
+          M.Raster.FlipVertical;
+        end;
+    end;
+    M.OwnerLeft := O.Left;
+    M.OwnerTop := O.Top;
+  end;
+end;
+(* ---- end layers ---- *)
 
 procedure TImgDocument.MoveObject(FromIndex, ToIndex: Integer);
 begin
@@ -1246,6 +1640,7 @@ begin
   if FromIndex = ToIndex then Exit;
   FObjects.Move(FromIndex, ToIndex);
   if FActiveIndex = FromIndex then FActiveIndex := ToIndex;
+  NormalizeDepths; (* layers *)
   Changed;
 end;
 
@@ -1265,6 +1660,9 @@ var
   MergedHi: TRasterHi;
 begin
   if (Index <= 0) or (Index >= FObjects.Count) then Exit;
+  (* ---- layers: groups, masks, clipping ---- *)
+  if Assigned(LayerMergeDownProc) and LayerMergeDownProc(Self, Index) then Exit;
+  (* ---- end layers ---- *)
   Upper := GetObject(Index);
   Lower := GetObject(Index - 1);
   (* ---- adjustment layers: an adjustment merges into the pixels below it;
@@ -1328,7 +1726,7 @@ var
 begin
   (* hibit: composite in 16 bits *)
   SyncHi;
-  if IsHiBit and not HasVisibleAdjustment then
+  if IsHiBit and not NeedsGeneralCompositor then (* layers: or groups / masks / clipping *)
   begin
     FlatHi := HiRasterClass.Create(FWidth, FHeight);
     try
@@ -1392,6 +1790,14 @@ var
   P: PPixel;
   C: Byte;
 begin
+  (* ---- layers ---- *)
+  if Assigned(LayerCompositeProc) and HasLayerStructure then
+  begin
+    if (Dest.Width <> FWidth) or (Dest.Height <> FHeight) then Dest.SetSize(FWidth, FHeight);
+    LayerCompositeProc(Self, Dest, IntRect(0, 0, FWidth, FHeight), Checker);
+    Exit;
+  end;
+  (* ---- end layers ---- *)
   (* ---- adjustment layers ---- *)
   if Assigned(AdjustCompositeProc) and HasAdjustments then
   begin
@@ -1448,6 +1854,13 @@ begin
   end;
   CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
   if RectIsEmpty(CR) then Exit;
+  (* ---- layers ---- *)
+  if Assigned(LayerCompositeProc) and HasLayerStructure then
+  begin
+    LayerCompositeProc(Self, Dest, CR, Checker);
+    Exit;
+  end;
+  (* ---- end layers ---- *)
   if Assigned(AdjustCompositeProc) and HasAdjustments then
   begin
     AdjustCompositeProc(Self, Dest, CR, Checker);
@@ -1479,7 +1892,7 @@ begin
       S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
       for X := OR_.Left to OR_.Right - 1 do
       begin
-        if S^.A <> 0 then BlendPixel(P^, S^, Obj.BlendMode, Obj.Opacity);
+        if S^.A <> 0 then BlendPixelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y);
         Inc(P); Inc(S);
       end;
     end;
@@ -1517,6 +1930,7 @@ var
   NewMask: TMask;
   X, Y: Integer;
 begin
+  SyncLayerMasks; (* layers *)
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
   SX := NewWidth / FWidth;
   SY := NewHeight / FHeight;
@@ -1535,6 +1949,7 @@ begin
     Obj.Left := Round(Obj.Left * SX);
     Obj.Top := Round(Obj.Top * SY);
   end;
+  LayerMaskGeometry(0, NewWidth, NewHeight, 0, 0); (* layers *)
   NewMask := TMask.Create(NewWidth, NewHeight);
   try
     if not FMask.IsEmpty then
@@ -1555,6 +1970,7 @@ var
   I: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
   SyncHi; (* hibit *)
   for I := 0 to FObjects.Count - 1 do
@@ -1575,6 +1991,7 @@ begin
       Inc(Obj.Top, OffY);
     end;
   end;
+  LayerMaskGeometry(1, NewWidth, NewHeight, OffX, OffY); (* layers *)
   FMask.ResizeCanvas(NewWidth, NewHeight, OffX, OffY);
   FWidth := NewWidth;
   FHeight := NewHeight;
@@ -1587,6 +2004,7 @@ var
   I: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
   if RectIsEmpty(CR) then Exit;
   SyncHi; (* hibit *)
@@ -1604,6 +2022,7 @@ begin
       Obj.Top := 0;
     end;
   end;
+  LayerMaskGeometry(2, CR.Left, CR.Top, 0, 0); (* layers *)
   FMask.ResizeCanvas(RectWidth(CR), RectHeight(CR), -CR.Left, -CR.Top);
   FWidth := RectWidth(CR);
   FHeight := RectHeight(CR);
@@ -1615,6 +2034,7 @@ var
   I, OldL: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1624,6 +2044,7 @@ begin
     Obj.Raster.Rotate90CW;
     if Obj.Hi <> nil then Obj.Hi.HiRotate90CW; (* hibit *)
   end;
+  LayerMaskGeometry(3, 0, 0, 0, 0); (* layers *)
   FMask.Rotate90CW;
   I := FWidth; FWidth := FHeight; FHeight := I;
   Changed;
@@ -1634,6 +2055,7 @@ var
   I, OldT: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1643,6 +2065,7 @@ begin
     Obj.Raster.Rotate90CCW;
     if Obj.Hi <> nil then Obj.Hi.HiRotate90CCW; (* hibit *)
   end;
+  LayerMaskGeometry(4, 0, 0, 0, 0); (* layers *)
   FMask.Rotate90CCW;
   I := FWidth; FWidth := FHeight; FHeight := I;
   Changed;
@@ -1653,6 +2076,7 @@ var
   I: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1661,6 +2085,7 @@ begin
     Obj.Raster.Rotate180;
     if Obj.Hi <> nil then Obj.Hi.HiRotate180; (* hibit *)
   end;
+  LayerMaskGeometry(5, 0, 0, 0, 0); (* layers *)
   FMask.Rotate180;
   Changed;
 end;
@@ -1670,6 +2095,7 @@ var
   I: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1677,6 +2103,7 @@ begin
     Obj.Raster.FlipHorizontal;
     if Obj.Hi <> nil then Obj.Hi.HiFlipHorizontal; (* hibit *)
   end;
+  LayerMaskGeometry(6, 0, 0, 0, 0); (* layers *)
   FMask.FlipHorizontal;
   Changed;
 end;
@@ -1686,6 +2113,7 @@ var
   I: Integer;
   Obj: TImgObject;
 begin
+  SyncLayerMasks; (* layers *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1693,6 +2121,7 @@ begin
     Obj.Raster.FlipVertical;
     if Obj.Hi <> nil then Obj.Hi.HiFlipVertical; (* hibit *)
   end;
+  LayerMaskGeometry(7, 0, 0, 0, 0); (* layers *)
   FMask.FlipVertical;
   Changed;
 end;

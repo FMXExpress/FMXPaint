@@ -670,7 +670,8 @@ begin
   if N < 2 then N := 2;
   if N > 256 then N := 256;
   for I := 0 to 255 do
-    L[I] := Clamp255(Round(Round(I * (N - 1) / 255) * 255 / (N - 1)));
+    (* N equal bands of the input, as Photoshop *)
+    L[I] := Clamp255(Round(Min(N - 1, (I * N) div 256) * 255 / (N - 1)));
 end;
 
 procedure FltPosterize(R: TRaster; const P: TFParams; const C: TPixel);

@@ -58,6 +58,14 @@ type
        virtual), a pixel-less clone that Restore clones back; nil otherwise ---- *)
     Proto: TImgObject;
     HiBuffer: TUndoBuffer;   (* hibit: nil when the object had no Hi *)
+    (* ---- layers: depth, clipping, PSD data, layer mask (pixel-less
+       clone + its pixels in a shared buffer) ---- *)
+    Depth: Integer;
+    Clipped: Boolean;
+    PsdKind: Byte;
+    PsdKeep: TBytes;
+    LMask: TLayerMask;
+    LMBuffer: TUndoBuffer;
   end;
 
   (* ---- undo extensions ----
@@ -354,6 +362,8 @@ begin
   begin
     ReleaseBuffer(Snap.Objects[I].Buffer);
     Snap.Objects[I].Proto.Free; (* adjustment layers *)
+    Snap.Objects[I].LMask.Free; (* layers *)
+    ReleaseBuffer(Snap.Objects[I].LMBuffer);
     ReleaseBuffer(Snap.Objects[I].HiBuffer); (* hibit *)
   end;
   ReleaseBuffer(Snap.MaskBuffer);
@@ -368,6 +378,7 @@ var
   Obj: TImgObject;
   Keep: TRaster;
   KeepHi: TRasterHi; (* hibit: the clone must not copy the 16-bit data *)
+  KeepLM: TLayerMask; (* layers *)
 begin
   Result := TUndoSnapshot.Create;
   Result.Description := Desc;
@@ -398,16 +409,39 @@ begin
     begin
       Keep := Obj.Raster;
       KeepHi := Obj.Hi;
+      KeepLM := Obj.LayerMask;
       Obj.Raster := TRaster.Create(0, 0);
       Obj.Hi := nil;
+      Obj.LayerMask := nil;
       try
         Result.Objects[I].Proto := Obj.Clone;
       finally
         Obj.Raster.Free;
         Obj.Raster := Keep;
         Obj.Hi := KeepHi;
+        Obj.LayerMask := KeepLM;
       end;
     end;
+    (* ---- layers ---- *)
+    Result.Objects[I].Depth := Obj.Depth;
+    Result.Objects[I].Clipped := Obj.Clipped;
+    Result.Objects[I].PsdKind := Obj.PsdKind;
+    Result.Objects[I].PsdKeep := Obj.PsdKeep;
+    Result.Objects[I].LMask := nil;
+    Result.Objects[I].LMBuffer := nil;
+    if Obj.LayerMask <> nil then
+    begin
+      Result.Objects[I].LMBuffer := AcquireRaster(Obj.LayerMask.Raster);
+      Keep := Obj.LayerMask.Raster;
+      Obj.LayerMask.Raster := TRaster.Create(0, 0);
+      try
+        Result.Objects[I].LMask := TLayerMask(Obj.LayerMask.Clone);
+      finally
+        Obj.LayerMask.Raster.Free;
+        Obj.LayerMask.Raster := Keep;
+      end;
+    end;
+    (* ---- end layers ---- *)
     (* ---- end adjustment layers ---- *)
     if Obj.Hi <> nil then Result.Objects[I].HiBuffer := AcquireHi(Obj.Hi)
     else Result.Objects[I].HiBuffer := nil;
@@ -464,6 +498,19 @@ begin
       Obj.Visible := Snap.Objects[I].Visible;
       Obj.Locked := Snap.Objects[I].Locked;
       Obj.BlendMode := Snap.Objects[I].BlendMode;
+      (* ---- layers ---- *)
+      Obj.Depth := Snap.Objects[I].Depth;
+      Obj.Clipped := Snap.Objects[I].Clipped;
+      Obj.PsdKind := Snap.Objects[I].PsdKind;
+      Obj.PsdKeep := Snap.Objects[I].PsdKeep;
+      FreeAndNil(Obj.LayerMask);
+      if Snap.Objects[I].LMask <> nil then
+      begin
+        Obj.LayerMask := TLayerMask(Snap.Objects[I].LMask.Clone);
+        Obj.LayerMask.Raster.Free;
+        Obj.LayerMask.Raster := Snap.Objects[I].LMBuffer.Raster; (* borrowed *)
+      end;
+      (* ---- end layers ---- *)
     end;
     Tmp.Mask.Assign(Snap.MaskBuffer.Mask);
     Tmp.ActiveIndex := Snap.ActiveIndex;
@@ -481,6 +528,7 @@ begin
       begin
         Borrowed[I].Raster := nil;
         Borrowed[I].Hi := nil;
+        if Borrowed[I].LayerMask <> nil then Borrowed[I].LayerMask.Raster := nil; (* layers *)
       end;
     Tmp.Free;
   end;
