@@ -1,0 +1,496 @@
+unit ImgUndo;
+
+(*
+  Lumina Image Studio - unlimited multi-level undo / redo.
+
+  Model
+  - Push(Description) is called BEFORE a command modifies the document. It
+    records a snapshot of the current state and discards any redo states.
+  - The state after the newest command is captured lazily by the first
+    Undo, so Redo can return to it.
+  - Undo / Redo / RevertTo restore through Doc.AssignFrom, so the UI's
+    document instance and its OnChange handler stay valid, then call
+    Doc.Changed.
+
+  Memory
+  - Snapshots do not hold full document clones. Every raster (and the
+    selection mask) is stored in a reference-counted shared buffer. When a
+    snapshot is taken, each object's raster is looked up by size plus a
+    cheap 64-bit hash of its data; a candidate is confirmed with a byte
+    compare, so a hash collision can never restore the wrong pixels.
+    Unchanged objects therefore cost nothing in later snapshots.
+  - MemoryUsed counts every shared buffer once. When it exceeds the cap
+    given to Create, the oldest snapshots are dropped (the newest one is
+    always kept).
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+{$R-}{$Q-}
+
+interface
+
+uses
+  SysUtils, Classes, Math, Contnrs, ImgCore;
+
+type
+  (* A reference-counted copy of a raster or of a selection mask *)
+  TUndoBuffer = class
+  public
+    Raster: TRaster;
+    Mask: TMask;
+    Width, Height: Integer;
+    Hash: UInt64;
+    RefCount: Integer;
+    destructor Destroy; override;
+    function Bytes: Int64;
+  end;
+
+  TUndoObjectState = record
+    Name: string;
+    Left, Top: Integer;
+    Opacity: Byte;
+    Visible: Boolean;
+    Locked: Boolean;
+    BlendMode: TBlendMode;
+    Buffer: TUndoBuffer;
+  end;
+
+  TUndoSnapshot = class
+  public
+    Description: string;
+    Width, Height: Integer;
+    ActiveIndex: Integer;
+    FileName: string;
+    Modified: Boolean;
+    DPI: Integer;
+    Objects: array of TUndoObjectState;
+    MaskBuffer: TUndoBuffer;
+  end;
+
+  TUndoStack = class
+  private
+    FDoc: TImgDocument;
+    FMaxBytes: Int64;
+    FItems: TObjectList;     (* TUndoSnapshot: state before command I; owns nothing else *)
+    FTop: TUndoSnapshot;     (* state after the newest command, captured on first Undo *)
+    FIndex: Integer;         (* number of commands currently applied *)
+    FPool: TList;            (* all live TUndoBuffer *)
+    FMemory: Int64;
+    FOnChange: TNotifyEvent;
+    function Capture(const Desc: string): TUndoSnapshot;
+    procedure Restore(Snap: TUndoSnapshot);
+    procedure ReleaseSnapshot(Snap: TUndoSnapshot);
+    function AcquireRaster(R: TRaster): TUndoBuffer;
+    function AcquireMask(M: TMask): TUndoBuffer;
+    procedure ReleaseBuffer(B: TUndoBuffer);
+    procedure DeleteItem(Index: Integer);
+    procedure EnforceCap;
+    procedure DoChange;
+    function GetItem(Index: Integer): TUndoSnapshot;
+  public
+    constructor Create(ADoc: TImgDocument; AMaxBytes: Int64 = 768 * 1024 * 1024);
+    destructor Destroy; override;
+    procedure SetDocument(ADoc: TImgDocument); (* clears history *)
+    procedure Push(const Description: string);  (* call BEFORE modifying the doc: snapshot current state *)
+    procedure Undo;
+    procedure Redo;
+    function CanUndo: Boolean;
+    function CanRedo: Boolean;
+    function UndoDescription: string;
+    function RedoDescription: string;
+    procedure Clear;
+    function Count: Integer;
+    function Description(Index: Integer): string;  (* history list, 0 = oldest *)
+    procedure RevertTo(Index: Integer);             (* jump to the state before command Index *)
+    function MemoryUsed: Int64;
+    (* extras *)
+    function CurrentIndex: Integer;   (* commands applied: Undo goes to CurrentIndex-1; equals Count when nothing is undone *)
+    procedure DiscardLast;            (* forget the newest Push (e.g. a cancelled command); doc untouched *)
+    property MaxBytes: Int64 read FMaxBytes write FMaxBytes;
+    property Document: TImgDocument read FDoc;
+    property OnChange: TNotifyEvent read FOnChange write FOnChange; (* history list changed *)
+  end;
+
+(* 64-bit FNV-style hash over a block of memory, word at a time *)
+function HashMemory(P: Pointer; Size: Integer): UInt64;
+
+implementation
+
+type
+  TCardArr = array[0..(MaxInt div 4) - 1] of Cardinal;
+  PCardArr = ^TCardArr;
+  TByteArr = array[0..MaxInt - 1] of Byte;
+  PByteArr = ^TByteArr;
+
+function HashMemory(P: Pointer; Size: Integer): UInt64;
+const
+  Prime: UInt64 = $100000001B3;
+var
+  I, N: Integer;
+  C: PCardArr;
+  B: PByteArr;
+begin
+  Result := UInt64($CBF29CE484222325);
+  if (P = nil) or (Size <= 0) then Exit;
+  C := PCardArr(P);
+  N := Size div 4;
+  for I := 0 to N - 1 do
+    Result := (Result xor C^[I]) * Prime;
+  B := PByteArr(P);
+  for I := N * 4 to Size - 1 do
+    Result := (Result xor B^[I]) * Prime;
+  Result := Result xor UInt64(Size);
+end;
+
+function RasterBytes(R: TRaster): Integer;
+begin
+  Result := R.Width * R.Height * SizeOf(TPixel);
+end;
+
+function RasterPtr(R: TRaster): Pointer;
+begin
+  if (R.Width > 0) and (R.Height > 0) then Result := R.PixelPtr(0, 0) else Result := nil;
+end;
+
+function MaskPtr(M: TMask): Pointer;
+begin
+  if (M.Width > 0) and (M.Height > 0) then Result := M.RowPtr(0) else Result := nil;
+end;
+
+{ TUndoBuffer }
+
+destructor TUndoBuffer.Destroy;
+begin
+  Raster.Free;
+  Mask.Free;
+  inherited;
+end;
+
+function TUndoBuffer.Bytes: Int64;
+begin
+  Result := 64;
+  if Raster <> nil then Inc(Result, Int64(Width) * Height * SizeOf(TPixel));
+  if Mask <> nil then Inc(Result, Int64(Width) * Height);
+end;
+
+{ TUndoStack }
+
+constructor TUndoStack.Create(ADoc: TImgDocument; AMaxBytes: Int64);
+begin
+  inherited Create;
+  FDoc := ADoc;
+  FMaxBytes := AMaxBytes;
+  FItems := TObjectList.Create(False);
+  FPool := TList.Create;
+end;
+
+destructor TUndoStack.Destroy;
+begin
+  Clear;
+  FItems.Free;
+  FPool.Free;
+  inherited;
+end;
+
+procedure TUndoStack.DoChange;
+begin
+  if Assigned(FOnChange) then FOnChange(Self);
+end;
+
+function TUndoStack.GetItem(Index: Integer): TUndoSnapshot;
+begin
+  Result := TUndoSnapshot(FItems[Index]);
+end;
+
+function TUndoStack.AcquireRaster(R: TRaster): TUndoBuffer;
+var
+  I, N: Integer;
+  H: UInt64;
+  B: TUndoBuffer;
+begin
+  N := RasterBytes(R);
+  H := HashMemory(RasterPtr(R), N);
+  for I := 0 to FPool.Count - 1 do
+  begin
+    B := TUndoBuffer(FPool[I]);
+    if (B.Raster <> nil) and (B.Hash = H) and (B.Width = R.Width) and (B.Height = R.Height) and
+      ((N = 0) or CompareMem(RasterPtr(B.Raster), RasterPtr(R), N)) then
+    begin
+      Inc(B.RefCount);
+      Exit(B);
+    end;
+  end;
+  B := TUndoBuffer.Create;
+  B.Raster := R.Clone;
+  B.Width := R.Width;
+  B.Height := R.Height;
+  B.Hash := H;
+  B.RefCount := 1;
+  FPool.Add(B);
+  Inc(FMemory, B.Bytes);
+  Result := B;
+end;
+
+function TUndoStack.AcquireMask(M: TMask): TUndoBuffer;
+var
+  I, N: Integer;
+  H: UInt64;
+  B: TUndoBuffer;
+begin
+  N := M.Width * M.Height;
+  H := HashMemory(MaskPtr(M), N);
+  for I := 0 to FPool.Count - 1 do
+  begin
+    B := TUndoBuffer(FPool[I]);
+    if (B.Mask <> nil) and (B.Hash = H) and (B.Width = M.Width) and (B.Height = M.Height) and
+      ((N = 0) or CompareMem(MaskPtr(B.Mask), MaskPtr(M), N)) then
+    begin
+      Inc(B.RefCount);
+      Exit(B);
+    end;
+  end;
+  B := TUndoBuffer.Create;
+  B.Mask := M.Clone;
+  B.Width := M.Width;
+  B.Height := M.Height;
+  B.Hash := H;
+  B.RefCount := 1;
+  FPool.Add(B);
+  Inc(FMemory, B.Bytes);
+  Result := B;
+end;
+
+procedure TUndoStack.ReleaseBuffer(B: TUndoBuffer);
+begin
+  if B = nil then Exit;
+  Dec(B.RefCount);
+  if B.RefCount <= 0 then
+  begin
+    Dec(FMemory, B.Bytes);
+    FPool.Remove(B);
+    B.Free;
+  end;
+end;
+
+procedure TUndoStack.ReleaseSnapshot(Snap: TUndoSnapshot);
+var
+  I: Integer;
+begin
+  if Snap = nil then Exit;
+  for I := 0 to High(Snap.Objects) do
+    ReleaseBuffer(Snap.Objects[I].Buffer);
+  ReleaseBuffer(Snap.MaskBuffer);
+  Dec(FMemory, 256 + Length(Snap.Objects) * 64);
+  Snap.Free;
+end;
+
+function TUndoStack.Capture(const Desc: string): TUndoSnapshot;
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  Result := TUndoSnapshot.Create;
+  Result.Description := Desc;
+  Result.Width := FDoc.Width;
+  Result.Height := FDoc.Height;
+  Result.ActiveIndex := FDoc.ActiveIndex;
+  Result.FileName := FDoc.FileName;
+  Result.Modified := FDoc.Modified;
+  Result.DPI := FDoc.DPI;
+  SetLength(Result.Objects, FDoc.Count);
+  for I := 0 to FDoc.Count - 1 do
+  begin
+    Obj := FDoc[I];
+    Result.Objects[I].Name := Obj.Name;
+    Result.Objects[I].Left := Obj.Left;
+    Result.Objects[I].Top := Obj.Top;
+    Result.Objects[I].Opacity := Obj.Opacity;
+    Result.Objects[I].Visible := Obj.Visible;
+    Result.Objects[I].Locked := Obj.Locked;
+    Result.Objects[I].BlendMode := Obj.BlendMode;
+    Result.Objects[I].Buffer := AcquireRaster(Obj.Raster);
+  end;
+  Result.MaskBuffer := AcquireMask(FDoc.Mask);
+  Inc(FMemory, 256 + Length(Result.Objects) * 64);
+end;
+
+procedure TUndoStack.Restore(Snap: TUndoSnapshot);
+var
+  Tmp: TImgDocument;
+  I: Integer;
+  Obj: TImgObject;
+  Borrowed: array of TImgObject;
+begin
+  if (Snap = nil) or (FDoc = nil) then Exit;
+  (* Build a temporary document whose objects borrow the shared rasters
+     (no copy), let AssignFrom deep-copy it, then hand the rasters back. *)
+  Tmp := TImgDocument.Create(Snap.Width, Snap.Height, clTransparentPx);
+  SetLength(Borrowed, Length(Snap.Objects));
+  try
+    for I := 0 to High(Snap.Objects) do
+    begin
+      if I = 0 then
+        Obj := Tmp[0]
+      else
+      begin
+        Obj := TImgObject.Create('', 0, 0);
+        Tmp.ActiveIndex := I - 1;
+        Tmp.AddObject(Obj);
+      end;
+      Obj.Raster.Free;
+      Obj.Raster := Snap.Objects[I].Buffer.Raster;
+      Borrowed[I] := Obj;
+      Obj.Name := Snap.Objects[I].Name;
+      Obj.Left := Snap.Objects[I].Left;
+      Obj.Top := Snap.Objects[I].Top;
+      Obj.Opacity := Snap.Objects[I].Opacity;
+      Obj.Visible := Snap.Objects[I].Visible;
+      Obj.Locked := Snap.Objects[I].Locked;
+      Obj.BlendMode := Snap.Objects[I].BlendMode;
+    end;
+    Tmp.Mask.Assign(Snap.MaskBuffer.Mask);
+    Tmp.ActiveIndex := Snap.ActiveIndex;
+    Tmp.FileName := Snap.FileName;
+    Tmp.Modified := Snap.Modified;
+    Tmp.DPI := Snap.DPI;
+    FDoc.AssignFrom(Tmp);
+  finally
+    for I := 0 to High(Borrowed) do
+      if Borrowed[I] <> nil then Borrowed[I].Raster := nil;
+    Tmp.Free;
+  end;
+  FDoc.Changed;
+end;
+
+procedure TUndoStack.DeleteItem(Index: Integer);
+var
+  Snap: TUndoSnapshot;
+begin
+  Snap := GetItem(Index);
+  FItems.Delete(Index);
+  ReleaseSnapshot(Snap);
+end;
+
+procedure TUndoStack.EnforceCap;
+begin
+  (* drop the oldest snapshots; always keep the newest undo step *)
+  while (FMemory > FMaxBytes) and (FItems.Count > 1) and (FIndex > 1) do
+  begin
+    DeleteItem(0);
+    Dec(FIndex);
+  end;
+end;
+
+procedure TUndoStack.SetDocument(ADoc: TImgDocument);
+begin
+  Clear;
+  FDoc := ADoc;
+end;
+
+procedure TUndoStack.Push(const Description: string);
+begin
+  if FDoc = nil then Exit;
+  while FItems.Count > FIndex do DeleteItem(FItems.Count - 1);
+  ReleaseSnapshot(FTop);
+  FTop := nil;
+  FItems.Add(Capture(Description));
+  FIndex := FItems.Count;
+  EnforceCap;
+  DoChange;
+end;
+
+procedure TUndoStack.Undo;
+begin
+  if not CanUndo then Exit;
+  if (FIndex = FItems.Count) and (FTop = nil) then FTop := Capture('');
+  Dec(FIndex);
+  Restore(GetItem(FIndex));
+  DoChange;
+end;
+
+procedure TUndoStack.Redo;
+begin
+  if not CanRedo then Exit;
+  Inc(FIndex);
+  if FIndex = FItems.Count then Restore(FTop)
+  else Restore(GetItem(FIndex));
+  DoChange;
+end;
+
+procedure TUndoStack.RevertTo(Index: Integer);
+begin
+  if FDoc = nil then Exit;
+  if Index < 0 then Index := 0;
+  if Index > FItems.Count then Index := FItems.Count;
+  if Index = FIndex then Exit;
+  if (FIndex = FItems.Count) and (FTop = nil) then FTop := Capture('');
+  FIndex := Index;
+  if FIndex = FItems.Count then Restore(FTop)
+  else Restore(GetItem(FIndex));
+  DoChange;
+end;
+
+procedure TUndoStack.DiscardLast;
+begin
+  if FItems.Count = 0 then Exit;
+  if FIndex <> FItems.Count then Exit; (* only valid right after Push *)
+  DeleteItem(FItems.Count - 1);
+  FIndex := FItems.Count;
+  ReleaseSnapshot(FTop);
+  FTop := nil;
+  DoChange;
+end;
+
+function TUndoStack.CanUndo: Boolean;
+begin
+  Result := (FDoc <> nil) and (FIndex > 0);
+end;
+
+function TUndoStack.CanRedo: Boolean;
+begin
+  Result := (FDoc <> nil) and (FIndex < FItems.Count) and
+    ((FIndex + 1 < FItems.Count) or (FTop <> nil));
+end;
+
+function TUndoStack.UndoDescription: string;
+begin
+  if FIndex > 0 then Result := GetItem(FIndex - 1).Description else Result := '';
+end;
+
+function TUndoStack.RedoDescription: string;
+begin
+  if CanRedo then Result := GetItem(FIndex).Description else Result := '';
+end;
+
+procedure TUndoStack.Clear;
+begin
+  while FItems.Count > 0 do DeleteItem(FItems.Count - 1);
+  ReleaseSnapshot(FTop);
+  FTop := nil;
+  FIndex := 0;
+  FMemory := 0;
+  DoChange;
+end;
+
+function TUndoStack.Count: Integer;
+begin
+  Result := FItems.Count;
+end;
+
+function TUndoStack.CurrentIndex: Integer;
+begin
+  Result := FIndex;
+end;
+
+function TUndoStack.Description(Index: Integer): string;
+begin
+  if (Index >= 0) and (Index < FItems.Count) then Result := GetItem(Index).Description
+  else Result := '';
+end;
+
+function TUndoStack.MemoryUsed: Int64;
+begin
+  Result := FMemory;
+end;
+
+end.

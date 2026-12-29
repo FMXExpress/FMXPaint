@@ -1,0 +1,9 @@
+app/__history/
+app/Win32/
+app/Win64/
+*.dcu
+*.o
+*.ppu
+*.exe
+*.local
+*.identcache

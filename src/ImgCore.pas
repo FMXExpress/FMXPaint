@@ -108,6 +108,14 @@ type
     function IsEmpty: Boolean;            (* all 0 *)
     function Bounds: TIntRect;            (* bounding box of non-zero, empty rect if none *)
     function RowPtr(Y: Integer): PByte; inline;
+    (* geometry, mirroring TRaster *)
+    procedure FlipHorizontal;
+    procedure FlipVertical;
+    procedure Rotate90CW;
+    procedure Rotate90CCW;
+    procedure Rotate180;
+    (* new size, old content placed at (OffX,OffY), rest 0 *)
+    procedure ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
     property Values[X, Y: Integer]: Byte read GetValue write SetValue; default;
@@ -464,11 +472,13 @@ end;
 
 function TRaster.Scanline(Y: Integer): PPixelArray;
 begin
+  if FData = nil then Exit(nil);
   Result := @FData[Y * FWidth];
 end;
 
 function TRaster.PixelPtr(X, Y: Integer): PPixel;
 begin
+  if FData = nil then Exit(nil);
   Result := @FData[Y * FWidth + X];
 end;
 
@@ -522,6 +532,7 @@ begin
   X0 := Max(0, DX); Y0 := Max(0, DY);
   X1 := Min(FWidth, DX + Source.FWidth);
   Y1 := Min(FHeight, DY + Source.FHeight);
+  if (X1 <= X0) or (Y1 <= Y0) then Exit;
   for Y := Y0 to Y1 - 1 do
   begin
     S := @Source.FData[(Y - DY) * Source.FWidth + (X0 - DX)];
@@ -767,7 +778,100 @@ end;
 
 function TMask.RowPtr(Y: Integer): PByte;
 begin
+  if FData = nil then Exit(nil);
   Result := @FData[Y * FWidth];
+end;
+
+procedure TMask.FlipHorizontal;
+var
+  X, Y, Row: Integer;
+  T: Byte;
+begin
+  for Y := 0 to FHeight - 1 do
+  begin
+    Row := Y * FWidth;
+    for X := 0 to FWidth div 2 - 1 do
+    begin
+      T := FData[Row + X];
+      FData[Row + X] := FData[Row + FWidth - 1 - X];
+      FData[Row + FWidth - 1 - X] := T;
+    end;
+  end;
+end;
+
+procedure TMask.FlipVertical;
+var
+  Y: Integer;
+  Tmp: array of Byte;
+begin
+  if FWidth = 0 then Exit;
+  SetLength(Tmp, FWidth);
+  for Y := 0 to FHeight div 2 - 1 do
+  begin
+    Move(FData[Y * FWidth], Tmp[0], FWidth);
+    Move(FData[(FHeight - 1 - Y) * FWidth], FData[Y * FWidth], FWidth);
+    Move(Tmp[0], FData[(FHeight - 1 - Y) * FWidth], FWidth);
+  end;
+end;
+
+procedure TMask.Rotate90CW;
+var
+  NewData: array of Byte;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[X * NW + (NW - 1 - Y)] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TMask.Rotate90CCW;
+var
+  NewData: array of Byte;
+  X, Y, NW, NH: Integer;
+begin
+  NW := FHeight; NH := FWidth;
+  SetLength(NewData, NW * NH);
+  for Y := 0 to FHeight - 1 do
+    for X := 0 to FWidth - 1 do
+      NewData[(NH - 1 - X) * NW + Y] := FData[Y * FWidth + X];
+  FData := NewData;
+  FWidth := NW; FHeight := NH;
+end;
+
+procedure TMask.Rotate180;
+var
+  I, N: Integer;
+  T: Byte;
+begin
+  N := Length(FData);
+  for I := 0 to N div 2 - 1 do
+  begin
+    T := FData[I];
+    FData[I] := FData[N - 1 - I];
+    FData[N - 1 - I] := T;
+  end;
+end;
+
+procedure TMask.ResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer);
+var
+  Old: TMask;
+  Y, X0, X1: Integer;
+begin
+  Old := Clone;
+  try
+    SetSize(NewWidth, NewHeight);
+    X0 := Max(0, OffX);
+    X1 := Min(FWidth, OffX + Old.FWidth);
+    if X1 <= X0 then Exit;
+    for Y := Max(0, OffY) to Min(FHeight, OffY + Old.FHeight) - 1 do
+      Move(Old.FData[(Y - OffY) * Old.FWidth + (X0 - OffX)], FData[Y * FWidth + X0], X1 - X0);
+  finally
+    Old.Free;
+  end;
 end;
 
 function TMask.GetValue(X, Y: Integer): Byte;
@@ -848,6 +952,7 @@ procedure TImgDocument.AssignFrom(Source: TImgDocument);
 var
   I: Integer;
 begin
+  if Source = Self then Exit;
   FWidth := Source.FWidth;
   FHeight := Source.FHeight;
   FObjects.Clear;
@@ -961,7 +1066,8 @@ begin
   R := UnionIntRect(Upper.DocRect, Lower.DocRect);
   Merged := TRaster.Create(RectWidth(R), RectHeight(R));
   try
-    Merged.Draw(Lower.Raster, Lower.Left - R.Left, Lower.Top - R.Top, Lower.Opacity, bmNormal);
+    if Lower.Visible then
+      Merged.Draw(Lower.Raster, Lower.Left - R.Left, Lower.Top - R.Top, Lower.Opacity, bmNormal);
     if Upper.Visible then
       Merged.Draw(Upper.Raster, Upper.Left - R.Left, Upper.Top - R.Top, Upper.Opacity, Upper.BlendMode);
     Lower.Raster.Assign(Merged);
@@ -971,6 +1077,8 @@ begin
   Lower.Left := R.Left;
   Lower.Top := R.Top;
   Lower.Opacity := 255;
+  Lower.Visible := True;
+  Lower.BlendMode := bmNormal;
   FObjects.Delete(Index);
   FActiveIndex := Index - 1;
   Changed;
@@ -1101,7 +1209,7 @@ begin
       Inc(Obj.Top, OffY);
     end;
   end;
-  FMask.SetSize(NewWidth, NewHeight);
+  FMask.ResizeCanvas(NewWidth, NewHeight, OffX, OffY);
   FWidth := NewWidth;
   FHeight := NewHeight;
   Changed;
@@ -1127,7 +1235,7 @@ begin
       Obj.Top := 0;
     end;
   end;
-  FMask.SetSize(RectWidth(CR), RectHeight(CR));
+  FMask.ResizeCanvas(RectWidth(CR), RectHeight(CR), -CR.Left, -CR.Top);
   FWidth := RectWidth(CR);
   FHeight := RectHeight(CR);
   Changed;
@@ -1146,7 +1254,7 @@ begin
     Obj.Top := OldL;
     Obj.Raster.Rotate90CW;
   end;
-  FMask.SetSize(FHeight, FWidth);
+  FMask.Rotate90CW;
   I := FWidth; FWidth := FHeight; FHeight := I;
   Changed;
 end;
@@ -1164,7 +1272,7 @@ begin
     Obj.Left := OldT;
     Obj.Raster.Rotate90CCW;
   end;
-  FMask.SetSize(FHeight, FWidth);
+  FMask.Rotate90CCW;
   I := FWidth; FWidth := FHeight; FHeight := I;
   Changed;
 end;
@@ -1181,7 +1289,7 @@ begin
     Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
     Obj.Raster.Rotate180;
   end;
-  FMask.Clear;
+  FMask.Rotate180;
   Changed;
 end;
 
@@ -1196,7 +1304,7 @@ begin
     Obj.Left := FWidth - (Obj.Left + Obj.Raster.Width);
     Obj.Raster.FlipHorizontal;
   end;
-  FMask.Clear;
+  FMask.FlipHorizontal;
   Changed;
 end;
 
@@ -1211,7 +1319,7 @@ begin
     Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
     Obj.Raster.FlipVertical;
   end;
-  FMask.Clear;
+  FMask.FlipVertical;
   Changed;
 end;
 
