@@ -3725,7 +3725,7 @@ begin
   FLastParams := Copy(P);
   FLastColor := C;
   Msg('Applied ' + Info.Name);
-  if Obj.IsAdjustment then Msg('Applied ' + Info.Name + ' to the adjustment layer''s mask'); (* adjustment layers *)
+  if (CurDoc.Active <> nil) and CurDoc.Active.IsAdjustment then Msg('Applied ' + Info.Name + ' to the adjustment layer''s mask'); (* adjustment layers *)
 end;
 
 procedure TMainForm.CmdEffect(Sender: TObject);
