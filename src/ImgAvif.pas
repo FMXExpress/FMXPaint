@@ -90,6 +90,12 @@ unit ImgAvif;
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+(* Single arithmetic must round to single precision after every operation,
+   as FPC and libavif do, so that every build decodes the same pixels.
+   Delphi Win64 otherwise keeps Single intermediates in double; Delphi
+   Win32 (x87) is switched to single precision while converting, see
+   BeginSingleFloat. *)
+{$IFNDEF FPC}{$IF Defined(CPUX64)}{$EXCESSPRECISION OFF}{$IFEND}{$ENDIF}
 
 interface
 
@@ -392,7 +398,50 @@ begin
     end;
 end;
 
+{$IF not Defined(FPC) and Defined(CPUX86)}
+  {$DEFINE AVIF_X87}
+{$IFEND}
+
+type
+  {$WARN SYMBOL_PLATFORM OFF}
+  TAvifFpuState = {$IFDEF AVIF_X87}TFPUPrecisionMode{$ELSE}Integer{$ENDIF};
+  {$WARN SYMBOL_PLATFORM ON}
+
+function BeginSingleFloat: TAvifFpuState;
+begin
+  {$IFDEF AVIF_X87}
+  {$WARN SYMBOL_PLATFORM OFF}
+  Result := SetPrecisionMode(pmSingle);
+  {$WARN SYMBOL_PLATFORM ON}
+  {$ELSE}
+  Result := 0;
+  {$ENDIF}
+end;
+
+procedure EndSingleFloat(S: TAvifFpuState);
+begin
+  {$IFDEF AVIF_X87}
+  {$WARN SYMBOL_PLATFORM OFF}
+  SetPrecisionMode(S);
+  {$WARN SYMBOL_PLATFORM ON}
+  {$ENDIF}
+end;
+
+function AvifMatrixKrKbImpl(Matrix, Primaries: Integer; out Kr, Kb: Single): Boolean; forward;
+
 function AvifMatrixKrKb(Matrix, Primaries: Integer; out Kr, Kb: Single): Boolean;
+var
+  S: TAvifFpuState;
+begin
+  S := BeginSingleFloat;
+  try
+    Result := AvifMatrixKrKbImpl(Matrix, Primaries, Kr, Kb);
+  finally
+    EndSingleFloat(S);
+  end;
+end;
+
+function AvifMatrixKrKbImpl(Matrix, Primaries: Integer; out Kr, Kb: Single): Boolean;
 var
   P: array[0..7] of Single;
   rX, rY, gX, gY, bX, bY, wX, wY, rZ, gZ, bZ, wZ, Den: Single;
@@ -449,7 +498,23 @@ begin
   if V >= 0 then Result := Trunc(V + 0.5) else Result := -Trunc(-V + 0.5);
 end;
 
+procedure AvifYuvToRasterImpl(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
+  const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster); forward;
+
 procedure AvifYuvToRaster(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
+  const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster);
+var
+  S: TAvifFpuState;
+begin
+  S := BeginSingleFloat;
+  try
+    AvifYuvToRasterImpl(Img, Cicp, HasAlpha, Alpha, AlphaPremultiplied, R);
+  finally
+    EndSingleFloat(S);
+  end;
+end;
+
+procedure AvifYuvToRasterImpl(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
   const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster);
 const
   W9: Single = 0.5625;

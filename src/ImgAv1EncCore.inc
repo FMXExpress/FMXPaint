@@ -1,6 +1,13 @@
 (* ImgAv1EncCore.inc - part of ImgAv1Enc.pas: the encoder proper. *)
 
 const
+  (* typed, so that Delphi Win32 does not use them as Extended *)
+  C_0_115: Double = 0.115;
+  C_0_9: Double = 0.9;
+  C_0_03: Double = 0.03;
+  C_0_12: Double = 0.12;
+
+const
   SB4 = 16;                  (* 64x64 superblock in 4x4 units *)
   COST_ONE_BIT = 256;        (* rate unit: 1/256 bit *)
   MAX_TILES = 64;
@@ -129,7 +136,7 @@ type
     (* scratch *)
     RCtx: TAv1ReconCtx;
     ResBuf: TAv1IntArray;      (* 64 * 64 residual *)
-    CoefBuf, TmpBuf: array of Single;
+    CoefBuf, TmpBuf: array of Double;
     QuantBuf: TAv1IntArray;    (* 32 * 32 *)
     BestQuant: TAv1IntArray;
     LevelBuf: TAv1IntArray;    (* 32 * 32 levels for contexts *)
@@ -281,8 +288,39 @@ begin
   {$ENDIF}
 end;
 
+{$IF not Defined(FPC) and Defined(CPUX86)}
+  {$DEFINE AV1_X87}
+{$IFEND}
+
+type
+  {$WARN SYMBOL_PLATFORM OFF}
+  TAv1FpuState = {$IFDEF AV1_X87}TFPUPrecisionMode{$ELSE}Integer{$ENDIF};
+  {$WARN SYMBOL_PLATFORM ON}
+
+(* x87 (Delphi Win32): round every operation to Double, as SSE does *)
+function EncFloatBegin: TAv1FpuState;
+begin
+  {$IFDEF AV1_X87}
+  {$WARN SYMBOL_PLATFORM OFF}
+  Result := SetPrecisionMode(pmDouble);
+  {$WARN SYMBOL_PLATFORM ON}
+  {$ELSE}
+  Result := 0;
+  {$ENDIF}
+end;
+
+procedure EncFloatEnd(S: TAv1FpuState);
+begin
+  {$IFDEF AV1_X87}
+  {$WARN SYMBOL_PLATFORM OFF}
+  SetPrecisionMode(S);
+  {$WARN SYMBOL_PLATFORM ON}
+  {$ENDIF}
+end;
+
 procedure TAv1WorkThread.Execute;
 begin
+  EncFloatBegin;
   Proc(Data);
 end;
 
@@ -566,7 +604,7 @@ begin
   (* lambda per bit for SSE: high-rate theory dD/dR = (ln 2 / 6) * step^2,
      step = q / 8 in sample units; empirical factor *)
   Q := AcQ[0] / 8.0;
-  Lambda := 0.115 * Q * Q * 0.9;
+  Lambda := C_0_115 * Q * Q * C_0_9;
   if Lambda < 0.01 then Lambda := 0.01;
   for I := 0 to 3 do
     LfLevel[I] := 0;
@@ -620,7 +658,7 @@ begin
   VarPruneHigh := 0;
   if Speed >= 4 then
   begin
-    VarPruneLow := 0.03 * (Speed - 4);
+    VarPruneLow := C_0_03 * (Speed - 4);
     VarPruneHigh := 400.0 / (Speed - 3);
   end;
 end;
@@ -2524,6 +2562,7 @@ end;
 
 procedure TAv1TileThread.Execute;
 begin
+  EncFloatBegin;
   TileWorkerLoop(Enc, Job, Index);
 end;
 
@@ -2675,6 +2714,7 @@ function Av1EncodeStill(const Img: TAv1Image; const Opts: TAv1EncodeOptions;
 var
   E: TAv1Enc;
   P: Integer;
+  Fpu: TAv1FpuState;
 begin
   if (Img.Width < 1) or (Img.Height < 1) or (Img.Width > 65536) or (Img.Height > 65536) then
     raise EImgFormat.Create('AV1 encoder: bad picture size');
@@ -2690,6 +2730,7 @@ begin
         (Length(Img.Planes[P].Data) < Img.Planes[P].Stride * (Img.Planes[P].Height - 1) + Img.Planes[P].Width) then
         raise EImgFormat.Create('AV1 encoder: plane data missing');
   E := TAv1Enc.Create;
+  Fpu := EncFloatBegin;
   try
     E.Setup(Img, Opts);
     E.SeqLevelIdx := LevelFor(Img.Width, Img.Height);
@@ -2704,6 +2745,7 @@ begin
     Info.ChromaSamplePosition := E.ChromaSamplePosition;
     Info.SeqHeaderObu := E.SequenceHeaderObu;
   finally
+    EncFloatEnd(Fpu);
     E.Free;
   end;
 end;

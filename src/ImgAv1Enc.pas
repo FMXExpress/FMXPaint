@@ -26,6 +26,12 @@ unit ImgAv1Enc;
      encoder (ImgAv1Post runs the decoder's filters for the decision). *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
+(* Every build must make the same decisions and so write the same bytes:
+   the encoder computes in Double only, Delphi Win64 must not widen, and
+   Delphi Win32 runs the x87 in double precision while encoding (see
+   EncFloatBegin). Non-dyadic constants used in Double expressions are
+   typed Double constants, since Delphi Win32 would use them as Extended. *)
+{$IFNDEF FPC}{$IF Defined(CPUX64)}{$EXCESSPRECISION OFF}{$IFEND}{$ENDIF}
 {$Q-}
 
 interface
@@ -88,7 +94,7 @@ procedure Av1CdfUpdate(Cdf: PAv1Cdf; N, S: Integer);
    samples (stride ResStride); Coef receives the Dequant-domain coefficients
    in the spec Quant layout (th rows of tw). *)
 procedure Av1FwdTransform(TxSz, TxType: Integer; const Res: array of Integer;
-  ResOfs, ResStride: Integer; var Coef: array of Single);
+  ResOfs, ResStride: Integer; var Coef: array of Double);
 (* Lossless 4x4 WHT, exact inverse of the decoder: Quant values. *)
 procedure Av1FwdWht(const Res: array of Integer; ResOfs, ResStride: Integer;
   var Quant: array of Integer);
@@ -103,9 +109,9 @@ uses
 {$I ImgAv1EncCore.inc}
 
 procedure Av1FwdTransform(TxSz, TxType: Integer; const Res: array of Integer;
-  ResOfs, ResStride: Integer; var Coef: array of Single);
+  ResOfs, ResStride: Integer; var Coef: array of Double);
 var
-  Tmp: array of Single;
+  Tmp: array of Double;
 begin
   InitBasis;
   SetLength(Tmp, 64 * 64);

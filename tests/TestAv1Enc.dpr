@@ -332,7 +332,7 @@ var
   Ctx: TAv1ReconCtx;
   TxSz, TxType, W, H, TW, TH, I, J, N, MaxErr, E: Integer;
   Res, Dq, Back: TAv1IntArray;
-  Coef: array of Single;
+  Coef: array of Double;
   Q: array[0..3] of Integer;
   Rec4: TAv1IntArray;
   WRes: TAv1IntArray;

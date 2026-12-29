@@ -241,7 +241,7 @@ begin
 
   (* ---- deblocking: per plane level, all planes filtered in each run ---- *)
   FillChar(Tried, SizeOf(Tried), 0);
-  Est := Round(BaseQ * 0.12 + 1);
+  Est := Round(BaseQ * C_0_12 + 1);
   if Est > 63 then Est := 63;
   EvalLevel(0);
   EvalLevel(Est);

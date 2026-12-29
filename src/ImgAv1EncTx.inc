@@ -27,7 +27,7 @@ const
     TX1D_IDTX, TX1D_ADST, TX1D_IDTX, TX1D_FLIPADST);
 
 type
-  TAv1Basis = array of Single;      (* [k * N + n] *)
+  TAv1Basis = array of Double;      (* [k * N + n] *)
   TAv1BasisSet = array[0..3, 2..6] of TAv1Basis;
 
 var
@@ -70,24 +70,26 @@ begin
           else
             if K = I then V := Sqrt(N / 2) else V := 0;
           end;
-          GBasis[T, L][K * N + I] := V * 2 / N;
+          (* on a 2^-24 grid, so that a last-bit difference between the
+             Sin / Cos of two run-time libraries cannot reach the encoder *)
+          GBasis[T, L][K * N + I] := Round(V * 2 / N * 16777216) / 16777216;
         end;
     end;
   GBasisReady := True;
 end;
 
 type
-  TFwdVec = array[0..63] of Single;
+  TFwdVec = array[0..63] of Double;
 
 (* One forward 1D transform of N = 2^L inputs X (already flipped for
    FLIPADST) giving the first NOut outputs at Dst[k * DstStep]. *)
-procedure Fwd1D(T, L: Integer; const X: TFwdVec; Dst: PSingle; DstStep: NativeInt; NOut: Integer);
+procedure Fwd1D(T, L: Integer; const X: TFwdVec; Dst: PDouble; DstStep: NativeInt; NOut: Integer);
 var
   N, H, K, I: Integer;
   E, O: TFwdVec;
-  S, Sc: Single;
-  P: PSingle;
-  B: PSingle;
+  S, Sc: Double;
+  P: PDouble;
+  B: PDouble;
 begin
   N := 1 shl L;
   if T = TX1D_IDTX then
@@ -152,14 +154,14 @@ end;
    the spec Quant layout (th rows of tw = Min(32, w), the decoder coefficient
    scale before dequantisation, i.e. Dequant values). Tmp: >= 64 * 64. *)
 procedure FwdTransform2D(TxSz, TxType: Integer; const Res: array of Integer;
-  ResOfs, ResStride: Integer; var Coef: array of Single; var Tmp: array of Single);
+  ResOfs, ResStride: Integer; var Coef: array of Double; var Tmp: array of Double);
 var
   Log2W, Log2H, W, H, TW, TH, I, J, ColT, RowT, Src: Integer;
-  K: Single;
+  K: Double;
   X: TFwdVec;
   RowShift: Integer;
   FlipR, FlipC: Boolean;
-  P: PSingle;
+  P: PDouble;
 begin
   Log2W := Tx_Width_Log2[TxSz];
   Log2H := Tx_Height_Log2[TxSz];

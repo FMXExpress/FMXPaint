@@ -121,7 +121,8 @@ begin
     T0 := TThread.GetTickCount64;
     SaveAvifRaster(R, MS, 85, 10, False);
     T0 := Int64(TThread.GetTickCount64) - T0;
-    Writeln(ExtractFileName(FN), ' ', R.Width, 'x', R.Height, ' threads=', Av1EncodeThreads,
+    Writeln(ExtractFileName(FN), ' ', R.Width, 'x', R.Height, ' dec=', IntToHex(RasterHash(R), 8),
+      ' threads=', Av1EncodeThreads,
       ' q85 s10: ', MS.Size, ' bytes hash=', IntToHex(Fnv(2166136261, MS.Memory, MS.Size), 8), ' ', T0, ' ms');
   finally
     MS.Free;
