@@ -24,7 +24,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.Objects, FMX.Dialogs, FMX.Edit, FMX.EditBox,
   System.TypInfo, System.Math.Vectors,
-  ImgCore, ImgGif, ImgTone, FPBridge, FPPlugins;
+  ImgCore, ImgGif, ImgTone, FPBridge, FPPlugins,
+  ImgHiBit; (* hibit *)
 
 (* entry points (also registered as commands) *)
 procedure CmdCurves(Host: TFPHost);
@@ -217,12 +218,16 @@ type
     FBackup: TRaster;
     FMask: TMask;
     FDirty: Boolean;
+    (* hibit: tables used instead of the 8-bit ones in a 16-bit document *)
+    FHiLuts: THiLuts;
+    FHasHi: Boolean;
   public
     constructor Create(AHost: TFPHost);
     destructor Destroy; override;
     procedure Preview(const L: TToneLuts);
     procedure Revert;
     procedure Commit(const L: TToneLuts; const UndoName: string);
+    procedure SetHiLuts(const H: THiLuts); (* hibit: call before Commit *)
     property Backup: TRaster read FBackup;
     property Mask: TMask read FMask;
     property Obj: TImgObject read FObj;
@@ -235,12 +240,21 @@ begin
   FObj := FHost.Doc.Active;
   FBackup := FObj.Raster.Clone;
   if FHost.Doc.HasSelection then FMask := FHost.Doc.Mask else FMask := nil;
+  Inc(HiSyncHold); (* hibit: the preview is not an 8-bit edit *)
 end;
 
 destructor TToneSession.Destroy;
 begin
+  Dec(HiSyncHold); (* hibit *)
   FBackup.Free;
   inherited;
+end;
+
+(* hibit *)
+procedure TToneSession.SetHiLuts(const H: THiLuts);
+begin
+  FHiLuts := H;
+  FHasHi := True;
 end;
 
 procedure TToneSession.Preview(const L: TToneLuts);
@@ -269,7 +283,10 @@ begin
     Exit;
   end;
   FHost.Undo.Push(UndoName);
-  ApplyToneLuts(FObj.Raster, FMask, FObj.Left, FObj.Top, L);
+  if FHasHi and HiDocIs16(FHost.Doc) then
+    HiApplyLutsToObject(FHost.Doc, FObj, FHiLuts) (* hibit: 16 bits *)
+  else
+    ApplyToneLuts(FObj.Raster, FMask, FObj.Left, FObj.Top, L);
   FHost.Doc.Changed;
   FHost.DocChanged;
 end;
@@ -388,6 +405,7 @@ type
     function FromScreenY(Y: Single): Integer;
     function ShownPoints(C: TToneChannel): TCurvePoints;
     procedure CurrentLuts(out L: TToneLuts);
+    function CurrentHiLuts: THiLuts; (* hibit *)
     procedure Changed;
     procedure SyncSpins;
     procedure BoxPaint(Sender: TObject; Canvas: TCanvas);
@@ -520,6 +538,16 @@ var
 begin
   for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := ShownPoints(C);
   CurveSetToLuts(S, L);
+end;
+
+(* hibit *)
+function TCurvesDlg.CurrentHiLuts: THiLuts;
+var
+  S: TCurveSet;
+  C: TToneChannel;
+begin
+  for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := ShownPoints(C);
+  HiCurveSetToLuts(S, Result);
 end;
 
 procedure TCurvesDlg.Changed;
@@ -853,6 +881,7 @@ begin
   if Ok then
   begin
     CurrentLuts(L);
+    if HiDocIs16(FHost.Doc) then FSession.SetHiLuts(CurrentHiLuts); (* hibit *)
     FSession.Commit(L, 'Curves');
   end
   else
@@ -1212,11 +1241,17 @@ end;
 procedure TLevelsDlg.Finish(Ok: Boolean);
 var
   L: TToneLuts;
+  HL: THiLuts; (* hibit *)
 begin
   FTimer.Enabled := False;
   if Ok then
   begin
     LevelsSetToLuts(FSet, L);
+    if HiDocIs16(FHost.Doc) then (* hibit *)
+    begin
+      HiLevelsSetToLuts(FSet, HL);
+      FSession.SetHiLuts(HL);
+    end;
     FSession.Commit(L, 'Levels');
   end
   else
@@ -1244,7 +1279,8 @@ procedure CmdAutoEnhance(Host: TFPHost);
 begin
   if not ActiveEditable(Host) then Exit;
   Host.Undo.Push('Auto Enhance');
-  if AutoToneObject(Host.Doc, atColor, DefaultAutoClip) then
+  if (HiDocIs16(Host.Doc) and HiAutoToneObject(Host.Doc, atColor, DefaultAutoClip)) or (* hibit *)
+    ((not HiDocIs16(Host.Doc)) and AutoToneObject(Host.Doc, atColor, DefaultAutoClip)) then
   begin
     Host.Doc.Changed;
     Host.DocChanged;
@@ -1261,6 +1297,7 @@ procedure CmdGrayscale(Host: TFPHost);
 begin
   if Host.Doc = nil then Exit;
   Host.Undo.Push('Grayscale');
+  if HiDocIs16(Host.Doc) then HiDocToGrayscale(Host.Doc) else (* hibit *)
   DocToGrayscale(Host.Doc);
   Host.Doc.Changed;
   Host.DocChanged;
@@ -1270,6 +1307,7 @@ procedure CmdSepia(Host: TFPHost);
 begin
   if Host.Doc = nil then Exit;
   Host.Undo.Push('Sepia');
+  if HiDocIs16(Host.Doc) then HiDocToSepia(Host.Doc) else (* hibit *)
   DocToSepia(Host.Doc);
   Host.Doc.Changed;
   Host.DocChanged;

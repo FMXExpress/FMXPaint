@@ -56,7 +56,10 @@ def pil_rgba(im):
         raw = im.tobytes()
         out = bytearray()
         for i in range(0, len(raw), 2):
-            g = raw[i + 1]
+            # a 16-bit file opens as a 16-bit document whose 8-bit view is
+            # rounded (ImgHiBit): round(v * 255 / 65535)
+            v = raw[i] | (raw[i + 1] << 8)
+            g = (2 * v + 257) // 514
             out += bytes((g, g, g, 255))
         return im.size[0], im.size[1], bytes(out)
     im = im.convert("RGBA")

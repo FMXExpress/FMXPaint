@@ -21,7 +21,7 @@ unit ImgFile;
 interface
 
 uses
-  SysUtils, Classes, Math, Contnrs, ImgCore, ImgGif;
+  SysUtils, Classes, Math, Contnrs, ImgCore, ImgGif, ImgHiBit;
 
 type
   (* Same class as ImgGif.EImgFormat (an alias), so one handler catches both. *)
@@ -351,6 +351,9 @@ end;
              then 4 planes in order B, G, R, A: u32 len + data
              (one OBJ chunk per object, bottom to top)
       'MASK' i32 width, i32 height, u8 compression, u32 len, data
+      'BITD' i32 bits per channel (16; absent = 8)                 (hibit)
+      'HI16' 16-bit data of one object, see ImgHiBit.HiEncodeObjectChunk;
+             written after the OBJ chunks, one per object        (hibit)
       'END '  (length 0)
     Unknown chunks are skipped; a file with a newer major version is refused.
 *)
@@ -461,6 +464,23 @@ begin
       WriteChunk(S, 'OBJ ', M);
     end;
 
+    (* ---- hibit: document depth and 16-bit object data ---- *)
+    if Doc.IsHiBit then
+    begin
+      Doc.SyncHi;
+      M.Clear;
+      WI32(M, 16);
+      WriteChunk(S, FxpChunkBitDepth, M);
+      for I := 0 to Doc.Count - 1 do
+        if Doc[I].Hi <> nil then
+        begin
+          M.Clear;
+          HiEncodeObjectChunk(Doc[I], I, M);
+          WriteChunk(S, FxpChunkHi16, M);
+        end;
+    end;
+    (* ---- end hibit ---- *)
+
     if (Doc.Mask.Width = Doc.Width) and (Doc.Mask.Height = Doc.Height) then
     begin
       M.Clear;
@@ -521,8 +541,12 @@ var
   P: PPixel;
   Row: PByte;
   Version: Integer;
+  HiDepth: Integer;           (* hibit *)
+  HiChunks: array of TBytes;  (* hibit *)
 begin
   BinLoad(B, S);
+  HiDepth := 8;
+  HiChunks := nil;
   Need(B, 8);
   if (B.Data[0] <> Ord('F')) or (B.Data[1] <> Ord('X')) or (B.Data[2] <> Ord('P')) or
     (B.Data[3] <> Ord('T')) then Fail('Not a FMXPaint image (bad magic)');
@@ -645,6 +669,18 @@ begin
         end;
         (* a mask of another size is ignored *)
       end
+      (* ---- hibit ---- *)
+      else if Id = FxpChunkBitDepth then
+      begin
+        if RdI32(B) = 16 then HiDepth := 16;
+      end
+      else if Id = FxpChunkHi16 then
+      begin
+        SetLength(HiChunks, Length(HiChunks) + 1);
+        SetLength(HiChunks[High(HiChunks)], ChunkLen);
+        if ChunkLen > 0 then Move(B.Data[B.Pos], HiChunks[High(HiChunks)][0], ChunkLen);
+      end
+      (* ---- end hibit ---- *)
       else if Id = 'END ' then
         Done := True;
       (* anything else: unknown chunk, skipped *)
@@ -653,6 +689,15 @@ begin
     end;
     if not HaveHead then Fail('LMI: missing header');
     if ObjIndex <> ObjCount then Fail('LMI: file is missing objects');
+    (* ---- hibit: 16-bit documents (objects without valid data are widened) ---- *)
+    if HiDepth = 16 then
+    begin
+      Result.BitDepth := 16;
+      for I := 0 to High(HiChunks) do HiDecodeObjectChunk(Result, HiChunks[I]);
+      HiChunks := nil;
+      Result.SyncHi;
+    end;
+    (* ---- end hibit ---- *)
     Result.ActiveIndex := Active;
     Result.Modified := False;
   except

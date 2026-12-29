@@ -18,7 +18,8 @@ uses
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
-  ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins;
+  ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
+  ImgHiBit, FPHiBit; (* hibit *)
 
 type
   TDocTab = class
@@ -488,6 +489,7 @@ begin
   FWebPQuality := 100;
   FAvifQuality := 85;
   FHost := TMainHost.Create(Self);
+  HiBitAttach(FHost); (* hibit: keeps 16-bit images in step, tool warning *)
   LoadRecent;
   LoadSettings;
   BuildMenu;
@@ -1637,6 +1639,7 @@ begin
     if SaveAs and not DlgNumber('AVIF Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
     FAvifQuality := Q;
   end;
+  if not HiBitSaveOptions(T.Doc, Ext, SaveAs) then Exit; (* hibit: bits per channel *)
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   try
     if Ext = '.webp' then
@@ -2866,6 +2869,7 @@ begin
   begin
     S := AppTitle + ' - ' + T.Title;
     if T.Doc.Modified then S := S + ' *';
+    S := S + HiBitTitleSuffix(T.Doc); (* hibit *)
   end;
   if Caption <> S then Caption := S;
 end;
@@ -3150,6 +3154,12 @@ begin
   IsBg := D.ActiveIndex = 0;
   Bg := FTools.Secondary;
   Current.Undo.Push(Desc);
+  if HiDocIs16(D) then (* hibit: clear in 16 bits *)
+  begin
+    HiClearObject(D, Obj, IsBg, Bg);
+    D.Changed;
+    Exit;
+  end;
   for Y := 0 to Obj.Raster.Height - 1 do
   begin
     P := Obj.Raster.PixelPtr(0, Y);
@@ -3267,6 +3277,12 @@ begin
   HasSel := D.HasSelection;
   C := FTools.Primary;
   Current.Undo.Push('Fill');
+  if HiDocIs16(D) then (* hibit: fill in 16 bits *)
+  begin
+    HiFillObject(D, Obj, C);
+    D.Changed;
+    Exit;
+  end;
   for Y := 0 to Obj.Raster.Height - 1 do
   begin
     P := Obj.Raster.PixelPtr(0, Y);
@@ -3639,6 +3655,7 @@ begin
   BeginBusy(Desc + '...');
   try
     Current.Undo.Push(Desc);
+    if HiDocIs16(CurDoc) then HiTransformObject(CurDoc, Obj, T, Q) else (* hibit *)
     TransformObject(Obj, T, Q);
     CurDoc.Changed;
   finally
@@ -3717,6 +3734,7 @@ begin
   BeginBusy('Applying ' + Info.Name + '...');
   try
     Current.Undo.Push('Effect: ' + Info.Name);
+    if not (HiDocIs16(D) and HiApplyFilter(D, Obj, Index, P, C)) then (* hibit: 16-bit Adjust effects *)
     ApplyFilter(Index, Obj.Raster, D.Mask, Obj.Left, Obj.Top, P, C, FilterProgress);
     D.Changed;
   finally

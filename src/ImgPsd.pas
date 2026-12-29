@@ -4,7 +4,7 @@ unit ImgPsd;
   FMXPaint - Adobe Photoshop (.psd) reader/writer, layers <-> objects.
 
   Read:  RGB, greyscale and indexed images, 8 or 16 bits per channel
-         (16-bit is reduced to 8). Layers become objects: name (Pascal name,
+         (a 16-bit file opens as a 16-bit document, see ImgHiBit). Layers become objects: name (Pascal name,
          or the Unicode 'luni' block when present), bounds -> Left/Top,
          opacity, visibility, blend mode, transparency channel (-1).
          Raw, PackBits (RLE) and ZIP (with or without prediction) channel
@@ -14,7 +14,8 @@ unit ImgPsd;
          visibility and opacity. 16-bit files keep their layers in the
          'Lr16' block, which is read too. Without layers the merged
          composite image becomes the single object.
-  Write: RGB 8-bit, one layer per object (name + 'luni', bounds, opacity,
+  Write: RGB 8-bit (16-bit for a 16-bit document unless PsdSave8 is set),
+         one layer per object (name + 'luni', bounds, opacity,
          visibility, blend mode, RLE channels incl. transparency), the
          resolution resource and the merged composite (RLE, RGBA).
 
@@ -26,7 +27,12 @@ unit ImgPsd;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib;
+  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib, ImgHiBit;
+
+var
+  (* hibit: True = SavePsdToStream writes 8 bits per channel even for a
+     16-bit document *)
+  PsdSave8: Boolean = False;
 
 function LoadPsdFromStream(S: TStream): TImgDocument;
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
@@ -54,6 +60,7 @@ type
     ChId: TIntArray;
     ChLen: TIntArray;
     Planes: TBytesArray;
+    Planes16: TBytesArray;   (* hibit: big-endian 16-bit samples of 16-bit files *)
     Blend: string;
     Opacity, Flags: Byte;
     HasMask: Boolean;
@@ -270,7 +277,7 @@ end;
 
 (* Decodes channel data whose compression word is at R.P and which ends at
    R.P + Len (Len < 0: until R.Lim, rows counted by the caller). *)
-function DecodeChannel(var R: TRd; Len, W, H, Bps: Integer): TBytes;
+function DecodeChannel(var R: TRd; Len, W, H, Bps: Integer; out Raw16: TBytes): TBytes;
 var
   Comp, Y, RowB, Sum, N, I, X: Integer;
   Counts: TIntArray;
@@ -279,6 +286,7 @@ var
   V: Integer;
 begin
   Result := nil;
+  Raw16 := nil;
   Stop := Int64(R.P) + Len;
   if Stop > R.Lim then Fail('PSD: channel data exceeds file size');
   if Len < 2 then
@@ -355,6 +363,7 @@ begin
   end;
   N := W * H;
   Result := ToPlane8(Buf, N, Bps);
+  if Bps = 2 then Raw16 := Buf;
   R.P := Integer(Stop);
 end;
 
@@ -379,6 +388,7 @@ begin
   SetLength(Result.ChId, Result.NCh);
   SetLength(Result.ChLen, Result.NCh);
   SetLength(Result.Planes, Result.NCh);
+  SetLength(Result.Planes16, Result.NCh);
   for I := 0 to Result.NCh - 1 do
   begin
     Result.ChId[I] := I16(R);
@@ -506,7 +516,7 @@ begin
         W := Layers[I].Right - Layers[I].Left;
         H := Layers[I].Bottom - Layers[I].Top;
       end;
-      Layers[I].Planes[J] := DecodeChannel(R, Layers[I].ChLen[J], W, H, Bps);
+      Layers[I].Planes[J] := DecodeChannel(R, Layers[I].ChLen[J], W, H, Bps, Layers[I].Planes16[J]);
     end;
 end;
 
@@ -519,11 +529,19 @@ begin
   Result := -1;
 end;
 
+function BE16(const B: TBytes; I: Integer): Integer; inline;
+begin
+  Result := (Integer(B[I * 2]) shl 8) or B[I * 2 + 1];
+end;
+
 function LayerToObject(const L: TPsdLayer; IsRGB: Boolean; Index: Integer): TImgObject;
 var
   W, H, X, Y, I, PR, PG, PB, PA, PM, MW, MX, MY: Integer;
   P: PPixel;
   M: Integer;
+  Hi: TRaster16;
+  Q: PPixel16;
+  Has16: Boolean;
 begin
   W := L.Right - L.Left;
   H := L.Bottom - L.Top;
@@ -575,10 +593,52 @@ begin
         Inc(P);
       end;
     end;
+    (* ---- hibit: the same layer at 16 bits ---- *)
+    Has16 := (PR >= 0) and (Length(L.Planes16[PR]) >= W * H * 2);
+    if Has16 then
+    begin
+      Hi := TRaster16.Create(W, H);
+      Result.Hi := Hi;
+      for Y := 0 to H - 1 do
+      begin
+        Q := Hi.PixelPtr(0, Y);
+        for X := 0 to W - 1 do
+        begin
+          I := Y * W + X;
+          Q^.R := BE16(L.Planes16[PR], I);
+          if PG >= 0 then Q^.G := BE16(L.Planes16[PG], I) else Q^.G := 0;
+          if PB >= 0 then Q^.B := BE16(L.Planes16[PB], I) else Q^.B := 0;
+          if PA >= 0 then Q^.A := BE16(L.Planes16[PA], I) else Q^.A := 65535;
+          if PM >= 0 then
+          begin
+            MX := L.Left + X - L.MLeft;
+            MY := L.Top + Y - L.MTop;
+            if (MX >= 0) and (MY >= 0) and (MX < MW) and (MY < L.MBottom - L.MTop) and
+              (Length(L.Planes16[PM]) > 0) then
+              M := BE16(L.Planes16[PM], MY * MW + MX)
+            else
+              M := L.MDefault * 257;
+            Q^.A := (Int64(Q^.A) * M + 32767) div 65535;
+          end;
+          Inc(Q);
+        end;
+      end;
+      HiUpdateProxy(Result);
+    end;
   except
     Result.Free;
     raise;
   end;
+end;
+
+function Unmatte16(C, A: Integer): Word;
+var
+  V: Int64;
+begin
+  V := ((Int64(C) - (65535 - A)) * 65535 + A div 2) div A;
+  if V < 0 then V := 0;
+  if V > 65535 then V := 65535;
+  Result := V;
 end;
 
 (* ---------------- loader ---------------- *)
@@ -608,7 +668,12 @@ var
   SP, V, Op, Added: Integer;
   Vis: Boolean;
   Objs: array of TImgObject;
+  Planes16: TBytesArray;  (* hibit *)
+  Hi: TRaster16;
+  Q: PPixel16;
+  A16: Integer;
 begin
+  Planes16 := nil;
   R.D := Data;
   R.P := 0;
   R.Lim := Length(Data);
@@ -786,6 +851,7 @@ begin
       (* merged composite *)
       Comp := U16(R);
       SetLength(Planes, Channels);
+      SetLength(Planes16, Channels);
       Total := Int64(W) * H * Bps;
       case Comp of
         0:
@@ -796,6 +862,7 @@ begin
             Move(R.D[R.P], Buf[0], Total);
             Inc(R.P, Integer(Total));
             Planes[I] := ToPlane8(Buf, W * H, Bps);
+            if Bps = 2 then Planes16[I] := Copy(Buf);
           end;
         1:
           begin
@@ -811,6 +878,7 @@ begin
                 Inc(R.P, Counts[I * H + J]);
               end;
               Planes[I] := ToPlane8(Buf, W * H, Bps);
+              if Bps = 2 then Planes16[I] := Copy(Buf);
             end;
           end;
       else
@@ -821,6 +889,7 @@ begin
           begin
             SetLength(Planes[I], W * H);
             for J := 0 to W * H - 1 do Planes[I][J] := Buf[Integer((Int64(I) * W * H + J) * Bps)];
+            if Bps = 2 then Planes16[I] := Copy(Buf, Integer(Int64(I) * W * H * 2), W * H * 2);
           end;
         end;
       end;
@@ -869,6 +938,52 @@ begin
           Inc(P);
         end;
       end;
+      (* ---- hibit: the merged image at 16 bits ---- *)
+      if (Bps = 2) and (Mode <> 2) and (Length(Planes16[0]) >= W * H * 2) then
+      begin
+        Hi := TRaster16.Create(W, H);
+        Obj.Hi := Hi;
+        for J := 0 to H - 1 do
+        begin
+          Q := Hi.PixelPtr(0, J);
+          for I := 0 to W - 1 do
+          begin
+            K := J * W + I;
+            Q^.R := BE16(Planes16[0], K);
+            if Mode = 3 then
+            begin
+              Q^.G := BE16(Planes16[1], K);
+              Q^.B := BE16(Planes16[2], K);
+            end
+            else
+            begin
+              Q^.G := Q^.R;
+              Q^.B := Q^.R;
+            end;
+            if Channels > NBase then
+            begin
+              A16 := BE16(Planes16[NBase], K);
+              Q^.A := A16;
+              if (A16 > 0) and (A16 < 65535) then
+              begin
+                Q^.R := Unmatte16(Q^.R, A16);
+                Q^.G := Unmatte16(Q^.G, A16);
+                Q^.B := Unmatte16(Q^.B, A16);
+              end;
+            end
+            else
+              Q^.A := 65535;
+            Inc(Q);
+          end;
+        end;
+        HiUpdateProxy(Obj);
+      end;
+    end;
+    (* hibit: a 16-bit file opens as a 16-bit document *)
+    if Bps = 2 then
+    begin
+      Doc.BitDepth := 16;
+      Doc.SyncHi;
     end;
     Doc.ActiveIndex := Doc.Count - 1;
     Doc.Modified := False;
@@ -995,6 +1110,60 @@ begin
   end;
 end;
 
+(* ---- hibit: 16-bit channels (big-endian samples, RLE rows of 2W bytes) ---- *)
+function ExtractPlane16(R: TRaster16; C: Integer): TBytes;
+var
+  I: Integer;
+  V: Word;
+begin
+  Result := nil;
+  SetLength(Result, R.Width * R.Height * 2);
+  for I := 0 to R.Width * R.Height - 1 do
+  begin
+    case C of
+      0: V := R.Data[I].R;
+      1: V := R.Data[I].G;
+      2: V := R.Data[I].B;
+    else
+      V := R.Data[I].A;
+    end;
+    Result[I * 2] := V shr 8;
+    Result[I * 2 + 1] := V and $FF;
+  end;
+end;
+
+function EncodeLayerChannel16(R: TRaster16; C: Integer): TBytes;
+var
+  M, Cnt, Dat: TMemoryStream;
+begin
+  M := TMemoryStream.Create;
+  Cnt := TMemoryStream.Create;
+  Dat := TMemoryStream.Create;
+  try
+    if (R.Width = 0) or (R.Height = 0) then
+      W16(M, 0)
+    else
+    begin
+      W16(M, 1);
+      EncodePlaneRows(ExtractPlane16(R, C), R.Width * 2, R.Height, Cnt, Dat);
+      M.CopyFrom(Cnt, 0);
+      M.CopyFrom(Dat, 0);
+    end;
+    Result := nil;
+    SetLength(Result, M.Size);
+    if M.Size > 0 then Move(M.Memory^, Result[0], M.Size);
+  finally
+    M.Free;
+    Cnt.Free;
+    Dat.Free;
+  end;
+end;
+
+function Matte16(C, A: Integer): Word;
+begin
+  Result := (Int64(C) * A + Int64(65535) * (65535 - A) + 32767) div 65535;
+end;
+
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
 const
   ChIds: array[0..3] of Integer = (-1, 0, 1, 2);
@@ -1010,7 +1179,12 @@ var
   Planes: array[0..3] of TBytes;
   DPIFixed: Cardinal;
   Px: TPixel;
+  Use16: Boolean;
+  Flat16: TRaster16;
+  Q: TPixel16;
 begin
+  Use16 := HiDocIs16(Doc) and not PsdSave8;
+  if Use16 then Doc.SyncHi;
   if (Doc.Width > MaxPsdDim) or (Doc.Height > MaxPsdDim) then Fail('PSD: image too large (max 30000)');
   if Doc.Count > 32767 then Fail('PSD: too many objects');
   (* header *)
@@ -1020,7 +1194,7 @@ begin
   W16(S, 4);
   W32(S, Doc.Height);
   W32(S, Doc.Width);
-  W16(S, 8);
+  if Use16 then W16(S, 16) else W16(S, 8);
   W16(S, 3);
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info *)
@@ -1044,7 +1218,11 @@ begin
       if (O.Raster.Width > MaxPsdDim) or (O.Raster.Height > MaxPsdDim) then
         Fail('PSD: object too large (max 30000)');
       SetLength(Chan[I], 4);
-      for C := 0 to 3 do Chan[I][C] := EncodeLayerChannel(O.Raster, ChSrc[C]);
+      for C := 0 to 3 do
+        if Use16 and (ObjHi(O) <> nil) then
+          Chan[I][C] := EncodeLayerChannel16(ObjHi(O), ChSrc[C])
+        else
+          Chan[I][C] := EncodeLayerChannel(O.Raster, ChSrc[C]);
       W32(LI, Cardinal(O.Top));
       W32(LI, Cardinal(O.Left));
       W32(LI, Cardinal(O.Top + O.Raster.Height));
@@ -1100,6 +1278,33 @@ begin
   end;
 
   (* merged composite, RLE *)
+  if Use16 then
+  begin
+    Flat16 := TRaster16.Create(0, 0);
+    Cnt := TMemoryStream.Create;
+    Dat := TMemoryStream.Create;
+    try
+      HiComposite(Doc, Flat16);
+      for K := 0 to Flat16.Width * Flat16.Height - 1 do
+        if (Flat16.Data[K].A > 0) and (Flat16.Data[K].A < 65535) then
+        begin
+          Q := Flat16.Data[K];
+          Q.R := Matte16(Q.R, Q.A);
+          Q.G := Matte16(Q.G, Q.A);
+          Q.B := Matte16(Q.B, Q.A);
+          Flat16.Data[K] := Q;
+        end;
+      W16(S, 1);
+      for C := 0 to 3 do EncodePlaneRows(ExtractPlane16(Flat16, C), Flat16.Width * 2, Flat16.Height, Cnt, Dat);
+      S.CopyFrom(Cnt, 0);
+      S.CopyFrom(Dat, 0);
+    finally
+      Flat16.Free;
+      Cnt.Free;
+      Dat.Free;
+    end;
+    Exit;
+  end;
   Flat := TRaster.Create(0, 0);
   Cnt := TMemoryStream.Create;
   Dat := TMemoryStream.Create;

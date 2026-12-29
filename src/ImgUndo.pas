@@ -38,6 +38,7 @@ type
   public
     Raster: TRaster;
     Mask: TMask;
+    Hi: TRasterHi;           (* hibit *)
     Width, Height: Integer;
     Hash: UInt64;
     RefCount: Integer;
@@ -53,6 +54,7 @@ type
     Locked: Boolean;
     BlendMode: TBlendMode;
     Buffer: TUndoBuffer;
+    HiBuffer: TUndoBuffer;   (* hibit: nil when the object had no Hi *)
   end;
 
   TUndoSnapshot = class
@@ -63,6 +65,7 @@ type
     FileName: string;
     Modified: Boolean;
     DPI: Integer;
+    BitDepth: Integer;       (* hibit *)
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -82,6 +85,7 @@ type
     procedure ReleaseSnapshot(Snap: TUndoSnapshot);
     function AcquireRaster(R: TRaster): TUndoBuffer;
     function AcquireMask(M: TMask): TUndoBuffer;
+    function AcquireHi(R: TRasterHi): TUndoBuffer;  (* hibit *)
     procedure ReleaseBuffer(B: TUndoBuffer);
     procedure DeleteItem(Index: Integer);
     procedure EnforceCap;
@@ -163,6 +167,7 @@ destructor TUndoBuffer.Destroy;
 begin
   Raster.Free;
   Mask.Free;
+  Hi.Free;
   inherited;
 end;
 
@@ -171,6 +176,7 @@ begin
   Result := 64;
   if Raster <> nil then Inc(Result, Int64(Width) * Height * SizeOf(TPixel));
   if Mask <> nil then Inc(Result, Int64(Width) * Height);
+  if Hi <> nil then Inc(Result, Hi.DataBytes);
 end;
 
 { TUndoStack }
@@ -260,6 +266,37 @@ begin
   Result := B;
 end;
 
+(* hibit: same sharing scheme for the 16-bit companion rasters *)
+function TUndoStack.AcquireHi(R: TRasterHi): TUndoBuffer;
+var
+  I: Integer;
+  N: Int64;
+  H: UInt64;
+  B: TUndoBuffer;
+begin
+  N := R.DataBytes;
+  H := HashMemory(R.DataPtr, Integer(N));
+  for I := 0 to FPool.Count - 1 do
+  begin
+    B := TUndoBuffer(FPool[I]);
+    if (B.Hi <> nil) and (B.Hash = H) and (B.Width = R.HiWidth) and (B.Height = R.HiHeight) and
+      ((N = 0) or CompareMem(B.Hi.DataPtr, R.DataPtr, Integer(N))) then
+    begin
+      Inc(B.RefCount);
+      Exit(B);
+    end;
+  end;
+  B := TUndoBuffer.Create;
+  B.Hi := R.CloneHi;
+  B.Width := R.HiWidth;
+  B.Height := R.HiHeight;
+  B.Hash := H;
+  B.RefCount := 1;
+  FPool.Add(B);
+  Inc(FMemory, B.Bytes);
+  Result := B;
+end;
+
 procedure TUndoStack.ReleaseBuffer(B: TUndoBuffer);
 begin
   if B = nil then Exit;
@@ -278,7 +315,10 @@ var
 begin
   if Snap = nil then Exit;
   for I := 0 to High(Snap.Objects) do
+  begin
     ReleaseBuffer(Snap.Objects[I].Buffer);
+    ReleaseBuffer(Snap.Objects[I].HiBuffer); (* hibit *)
+  end;
   ReleaseBuffer(Snap.MaskBuffer);
   Dec(FMemory, 256 + Length(Snap.Objects) * 64);
   Snap.Free;
@@ -297,6 +337,7 @@ begin
   Result.FileName := FDoc.FileName;
   Result.Modified := FDoc.Modified;
   Result.DPI := FDoc.DPI;
+  Result.BitDepth := FDoc.BitDepth;
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -309,6 +350,8 @@ begin
     Result.Objects[I].Locked := Obj.Locked;
     Result.Objects[I].BlendMode := Obj.BlendMode;
     Result.Objects[I].Buffer := AcquireRaster(Obj.Raster);
+    if Obj.Hi <> nil then Result.Objects[I].HiBuffer := AcquireHi(Obj.Hi)
+    else Result.Objects[I].HiBuffer := nil;
   end;
   Result.MaskBuffer := AcquireMask(FDoc.Mask);
   Inc(FMemory, 256 + Length(Result.Objects) * 64);
@@ -339,6 +382,7 @@ begin
       end;
       Obj.Raster.Free;
       Obj.Raster := Snap.Objects[I].Buffer.Raster;
+      if Snap.Objects[I].HiBuffer <> nil then Obj.Hi := Snap.Objects[I].HiBuffer.Hi; (* hibit *)
       Borrowed[I] := Obj;
       Obj.Name := Snap.Objects[I].Name;
       Obj.Left := Snap.Objects[I].Left;
@@ -353,10 +397,17 @@ begin
     Tmp.FileName := Snap.FileName;
     Tmp.Modified := Snap.Modified;
     Tmp.DPI := Snap.DPI;
+    Tmp.BitDepth := Snap.BitDepth;
+    Tmp.HiWarned := FDoc.HiWarned;
+    Tmp.HiPrecisionLost := FDoc.HiPrecisionLost;
     FDoc.AssignFrom(Tmp);
   finally
     for I := 0 to High(Borrowed) do
-      if Borrowed[I] <> nil then Borrowed[I].Raster := nil;
+      if Borrowed[I] <> nil then
+      begin
+        Borrowed[I].Raster := nil;
+        Borrowed[I].Hi := nil;
+      end;
     Tmp.Free;
   end;
   FDoc.Changed;
