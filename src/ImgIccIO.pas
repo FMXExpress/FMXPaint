@@ -79,6 +79,13 @@ function IccProfileToEmbed(Doc: TImgDocument): TBytes;
    the app for files FMX decodes (JPEG). *)
 procedure IccAttachFromFile(Doc: TImgDocument; const Data: TBytes; const Ext: string);
 
+(* file versions, for files the app encodes or decodes itself (FMX JPEG,
+   options-driven WebP): IccAttachFromFileName reads the file's profile into
+   Doc; IccEmbedInFile rewrites a saved file with Doc's profile (nothing
+   happens when there is nothing to embed or the file already carries it). *)
+procedure IccAttachFromFileName(Doc: TImgDocument; const FileName: string);
+procedure IccEmbedInFile(Doc: TImgDocument; const FileName: string);
+
 (* the hooks installed in ImgFile (exposed for tests) *)
 procedure IccLoadedHook(Doc: TImgDocument; S: TStream; StartPos: Int64; const Ext: string);
 function IccSaveHook(Doc: TImgDocument; S: TStream; const Ext: string): Boolean;
@@ -1117,6 +1124,52 @@ begin
     Exit;
   end;
   Doc.IccProfile := Icc;
+end;
+
+function ReadAll(const FileName: string): TBytes;
+var
+  FS: TFileStream;
+begin
+  Result := nil;
+  FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    if (FS.Size > 0) and (FS.Size < MaxInt) then
+    begin
+      SetLength(Result, FS.Size);
+      FS.ReadBuffer(Result[0], FS.Size);
+    end;
+  finally
+    FS.Free;
+  end;
+end;
+
+procedure IccAttachFromFileName(Doc: TImgDocument; const FileName: string);
+begin
+  try
+    IccAttachFromFile(Doc, ReadAll(FileName), ExtractFileExt(FileName));
+  except
+    (* a damaged profile never stops a file from opening *)
+  end;
+end;
+
+procedure IccEmbedInFile(Doc: TImgDocument; const FileName: string);
+var
+  Icc, Data, Got, Res: TBytes;
+  Src: string;
+  FS: TFileStream;
+begin
+  Icc := IccProfileToEmbed(Doc);
+  if Length(Icc) = 0 then Exit;
+  Data := ReadAll(FileName);
+  if IccExtract(Data, ExtractFileExt(FileName), Got, Src) and IccSameProfile(Got, Icc) and
+    (Length(Got) = Length(Icc)) then Exit;
+  if not IccEmbed(Data, ExtractFileExt(FileName), Icc, Res) then Exit;
+  FS := TFileStream.Create(FileName, fmCreate);
+  try
+    FS.WriteBuffer(Res[0], Length(Res));
+  finally
+    FS.Free;
+  end;
 end;
 
 function StreamTail(S: TStream; StartPos: Int64): TBytes;

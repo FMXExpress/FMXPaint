@@ -103,6 +103,8 @@
         <DCCReference Include="..\src\ImgAv1Enc.pas"/>
         <DCCReference Include="..\src\ImgHeif.pas"/>
         <DCCReference Include="..\src\ImgAvif.pas"/>
+        <DCCReference Include="..\src\ImgIcc.pas"/>
+        <DCCReference Include="..\src\ImgIccIO.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>
@@ -120,6 +122,7 @@
         <DCCReference Include="FPPrint.pas"/>
         <DCCReference Include="FP8bf.pas"/>
         <DCCReference Include="FPOsCodecs.pas"/>
+        <DCCReference Include="FPColour.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
