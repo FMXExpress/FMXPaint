@@ -64,7 +64,7 @@ function TiffLZWDecode(const Src: TBytes; SrcPos, SrcLen, ExpectedSize: Integer)
 implementation
 
 uses
-  ImgZlib;
+  ImgZlib, ImgAdjust; (* ImgAdjust: adjustment layers *)
 
 type
   TInt64Array = array of Int64;
@@ -1276,6 +1276,22 @@ begin
   NextPtrPos := Save;
 end;
 
+(* ---- adjustment layers: pages per object get them merged into the page below ---- *)
+procedure SaveTiffBaked(Doc: TImgDocument; S: TStream; Compression: Integer;
+  FlattenedFirstPage: Boolean);
+var
+  Tmp: TImgDocument;
+begin
+  Tmp := Doc.Clone;
+  try
+    BakeAdjustments(Tmp);
+    SaveTiff(Tmp, S, True, Compression, FlattenedFirstPage);
+  finally
+    Tmp.Free;
+  end;
+end;
+(* ---- end adjustment layers ---- *)
+
 procedure SaveTiff(Doc: TImgDocument; S: TStream; MultiPage: Boolean;
   Compression: Integer; FlattenedFirstPage: Boolean);
 var
@@ -1287,6 +1303,11 @@ begin
   if (Compression <> TiffCompNone) and (Compression <> TiffCompLZW) and
     (Compression <> TiffCompPackBits) and (Compression <> TiffCompDeflate) then
     Fail(Format('cannot write compression %d', [Compression]));
+  if MultiPage and DocHasAdjustmentObjects(Doc) then
+  begin
+    SaveTiffBaked(Doc, S, Compression, FlattenedFirstPage); (* adjustment layers *)
+    Exit;
+  end;
   M := TMemoryStream.Create;
   try
     MW16(M, $4949);
@@ -1299,7 +1320,7 @@ begin
       try
         (* a single plain full-size object is written as is (keeps the colour
            of fully transparent pixels) *)
-        if (Doc.Count = 1) and Doc[0].Visible and (Doc[0].Opacity = 255) and (Doc[0].Left = 0) and
+        if (Doc.Count = 1) and Doc[0].Visible and not Doc[0].IsAdjustment and (Doc[0].Opacity = 255) and (Doc[0].Left = 0) and
           (Doc[0].Top = 0) and (Doc[0].Raster.Width = Doc.Width) and (Doc[0].Raster.Height = Doc.Height) then
           Flat.Assign(Doc[0].Raster)
         else

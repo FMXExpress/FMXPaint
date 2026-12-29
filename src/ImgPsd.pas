@@ -38,6 +38,9 @@ function BlendToPsdKey(M: TBlendMode): string;
 
 implementation
 
+uses
+  ImgAdjust; (* adjustment layers *)
+
 type
   TIntArray = array of Integer;
   TBytesArray = array of TBytes;
@@ -995,6 +998,21 @@ begin
   end;
 end;
 
+(* ---- adjustment layers: written flattened into the layers below them ---- *)
+procedure SavePsdBaked(Doc: TImgDocument; S: TStream);
+var
+  Tmp: TImgDocument;
+begin
+  Tmp := Doc.Clone;
+  try
+    BakeAdjustments(Tmp);
+    SavePsdToStream(Tmp, S);
+  finally
+    Tmp.Free;
+  end;
+end;
+(* ---- end adjustment layers ---- *)
+
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
 const
   ChIds: array[0..3] of Integer = (-1, 0, 1, 2);
@@ -1011,6 +1029,11 @@ var
   DPIFixed: Cardinal;
   Px: TPixel;
 begin
+  if DocHasAdjustmentObjects(Doc) then
+  begin
+    SavePsdBaked(Doc, S); (* adjustment layers *)
+    Exit;
+  end;
   if (Doc.Width > MaxPsdDim) or (Doc.Height > MaxPsdDim) then Fail('PSD: image too large (max 30000)');
   if Doc.Count > 32767 then Fail('PSD: too many objects');
   (* header *)

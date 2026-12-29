@@ -44,6 +44,10 @@ type
     procedure SetStatus(const Text: string); virtual; abstract;
     (* folder for settings of feature modules (created on demand) *)
     function SettingsDir: string; virtual; abstract;
+    (* ---- adjustment layers: repaints the image after a change the
+       document's caches already know about (an adjustment's parameters),
+       without dropping those caches. Defaults to DocChanged. ---- *)
+    procedure RefreshView; virtual;
   end;
 
   (* what must be true for a command to be enabled *)
@@ -85,6 +89,11 @@ function GetPanel(Index: Integer): TFPPanel;
 function NeedSatisfied(Host: TFPHost; Need: TFPNeed): Boolean;
 
 implementation
+
+procedure TFPHost.RefreshView;
+begin
+  DocChanged;
+end;
 
 var
   GCommands: array of TFPCommand;

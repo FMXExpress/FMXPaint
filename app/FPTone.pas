@@ -35,6 +35,20 @@ procedure CmdBlackWhite(Host: TFPHost);
 procedure CmdIndexed(Host: TFPHost);
 procedure CmdSepia(Host: TFPHost);
 
+(* ---- adjustment layers (FPAdjust): the Curves and Levels editors without
+   touching pixels. Hist is drawn behind the graph, S is edited in place and
+   Live is called (throttled) with the values to preview; with Preview off it
+   gets the identity. True on OK. ---- *)
+type
+  TCurvesLiveProc = procedure(const S: TCurveSet) of object;
+  TLevelsLiveProc = procedure(const S: TLevelsSet) of object;
+
+function EditCurvesLive(Host: TFPHost; const ACaption: string; const Hist: TToneHistograms;
+  var S: TCurveSet; Live: TCurvesLiveProc): Boolean;
+function EditLevelsLive(Host: TFPHost; const ACaption: string; const Hist: TToneHistograms;
+  var S: TLevelsSet; Live: TLevelsLiveProc): Boolean;
+(* ---- end adjustment layers ---- *)
+
 implementation
 
 const
@@ -403,8 +417,11 @@ type
     procedure PreviewClick(Sender: TObject);
     procedure TimerTick(Sender: TObject);
     procedure DlgKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char; Shift: TShiftState);
+  private
+    FLive: TCurvesLiveProc; (* adjustment layers: preview through a callback *)
   public
-    constructor CreateCurves(AHost: TFPHost);
+    constructor CreateCurves(AHost: TFPHost; ALive: TCurvesLiveProc = nil);
+    procedure InitLive(const ACaption: string; const Hist: TToneHistograms; const S: TCurveSet);
     destructor Destroy; override;
     procedure Finish(Ok: Boolean);
   end;
@@ -415,15 +432,19 @@ const
   CurvePlotT = 4;
   CurvePlotSize = 320;
 
-constructor TCurvesDlg.CreateCurves(AHost: TFPHost);
+constructor TCurvesDlg.CreateCurves(AHost: TFPHost; ALive: TCurvesLiveProc);
 var
   B: TButton;
   X: Single;
 begin
   CreateTone(AHost, 'Curves', 560, 470);
-  FSession := TToneSession.Create(AHost);
+  FLive := ALive;
   HistogramClear(FHist);
-  HistogramAdd(FHist, FSession.Backup, FSession.Mask, FSession.Obj.Left, FSession.Obj.Top);
+  if not Assigned(FLive) then
+  begin
+    FSession := TToneSession.Create(AHost);
+    HistogramAdd(FHist, FSession.Backup, FSession.Mask, FSession.Obj.Left, FSession.Obj.Top);
+  end;
   CurveSetReset(FSet);
   FChan := tcMaster;
   FSel := -1;
@@ -465,7 +486,7 @@ begin
   B.OnClick := SaveClick;
   FPreview := AddCheck('Preview', X, 236, 156, True);
   FPreview.OnChange := PreviewClick;
-  if FSession.Mask <> nil then
+  if (FSession <> nil) and (FSession.Mask <> nil) then
     AddLabel('Applies to the selection', X, 266, 170);
 
   FTimer := TTimer.Create(Self);
@@ -529,11 +550,35 @@ begin
   FTimer.Enabled := True;
 end;
 
+procedure TCurvesDlg.InitLive(const ACaption: string; const Hist: TToneHistograms;
+  const S: TCurveSet);
+var
+  C: TToneChannel;
+begin
+  Caption := ACaption;
+  FHist := Hist;
+  for C := Low(TToneChannel) to High(TToneChannel) do FSet.Points[C] := Copy(S.Points[C]);
+  FSel := -1;
+  SyncSpins;
+  FBox.Repaint;
+end;
+
 procedure TCurvesDlg.TimerTick(Sender: TObject);
 var
   L: TToneLuts;
+  S: TCurveSet;
+  C: TToneChannel;
 begin
   FTimer.Enabled := False;
+  if Assigned(FLive) then
+  begin
+    if FPreview.IsChecked then
+      for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := ShownPoints(C)
+    else
+      CurveSetReset(S);
+    FLive(S);
+    Exit;
+  end;
   if FPreview.IsChecked then
   begin
     CurrentLuts(L);
@@ -908,8 +953,11 @@ type
     procedure AutoClick(Sender: TObject);
     procedure PreviewClick(Sender: TObject);
     procedure TimerTick(Sender: TObject);
+  private
+    FLive: TLevelsLiveProc; (* adjustment layers: preview through a callback *)
   public
-    constructor CreateLevels(AHost: TFPHost);
+    constructor CreateLevels(AHost: TFPHost; ALive: TLevelsLiveProc = nil);
+    procedure InitLive(const ACaption: string; const Hist: TToneHistograms; const S: TLevelsSet);
     destructor Destroy; override;
     procedure Finish(Ok: Boolean);
   end;
@@ -921,15 +969,19 @@ const
   LvInH = 194;
   LvOutH = 40;
 
-constructor TLevelsDlg.CreateLevels(AHost: TFPHost);
+constructor TLevelsDlg.CreateLevels(AHost: TFPHost; ALive: TLevelsLiveProc);
 var
   B: TButton;
   X, Y: Single;
 begin
   CreateTone(AHost, 'Levels', 640, 432);
-  FSession := TToneSession.Create(AHost);
+  FLive := ALive;
   HistogramClear(FHist);
-  HistogramAdd(FHist, FSession.Backup, FSession.Mask, FSession.Obj.Left, FSession.Obj.Top);
+  if not Assigned(FLive) then
+  begin
+    FSession := TToneSession.Create(AHost);
+    HistogramAdd(FHist, FSession.Backup, FSession.Mask, FSession.Obj.Left, FSession.Obj.Top);
+  end;
   LevelsSetReset(FSet);
   FChan := tcMaster;
 
@@ -987,7 +1039,7 @@ begin
   FClip := AddSpin(X + 56, 256, 108, 0, 10, DefaultAutoClip, 2);
   FPreview := AddCheck('Preview', X, 300, 164, True);
   FPreview.OnChange := PreviewClick;
-  if FSession.Mask <> nil then
+  if (FSession <> nil) and (FSession.Mask <> nil) then
     AddLabel('Applies to the selection', X, 330, 170);
 
   FTimer := TTimer.Create(Self);
@@ -1021,11 +1073,29 @@ begin
   FTimer.Enabled := True;
 end;
 
+procedure TLevelsDlg.InitLive(const ACaption: string; const Hist: TToneHistograms;
+  const S: TLevelsSet);
+begin
+  Caption := ACaption;
+  FHist := Hist;
+  FSet := S;
+  SyncSpins;
+  FInBox.Repaint;
+  FOutBox.Repaint;
+end;
+
 procedure TLevelsDlg.TimerTick(Sender: TObject);
 var
   L: TToneLuts;
+  S: TLevelsSet;
 begin
   FTimer.Enabled := False;
+  if Assigned(FLive) then
+  begin
+    if FPreview.IsChecked then S := FSet else LevelsSetReset(S);
+    FLive(S);
+    Exit;
+  end;
   if FPreview.IsChecked then
   begin
     LevelsSetToLuts(FSet, L);
@@ -1235,6 +1305,43 @@ begin
     Dlg.Free;
   end;
 end;
+
+(* ---- adjustment layers ---- *)
+
+function EditCurvesLive(Host: TFPHost; const ACaption: string; const Hist: TToneHistograms;
+  var S: TCurveSet; Live: TCurvesLiveProc): Boolean;
+var
+  Dlg: TCurvesDlg;
+  C: TToneChannel;
+begin
+  Dlg := TCurvesDlg.CreateCurves(Host, Live);
+  try
+    Dlg.InitLive(ACaption, Hist, S);
+    Result := Dlg.ShowModal = mrOk;
+    Dlg.FTimer.Enabled := False;
+    if Result then
+      for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := Copy(Dlg.FSet.Points[C]);
+  finally
+    Dlg.Free;
+  end;
+end;
+
+function EditLevelsLive(Host: TFPHost; const ACaption: string; const Hist: TToneHistograms;
+  var S: TLevelsSet; Live: TLevelsLiveProc): Boolean;
+var
+  Dlg: TLevelsDlg;
+begin
+  Dlg := TLevelsDlg.CreateLevels(Host, Live);
+  try
+    Dlg.InitLive(ACaption, Hist, S);
+    Result := Dlg.ShowModal = mrOk;
+    Dlg.FTimer.Enabled := False;
+    if Result then S := Dlg.FSet;
+  finally
+    Dlg.Free;
+  end;
+end;
+(* ---- end adjustment layers ---- *)
 
 (* ====================================================================== *)
 (* Auto Enhance and the simple modes                                       *)

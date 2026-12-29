@@ -238,6 +238,7 @@ var
   I: Integer;
   Obj: TImgObject;
   S: TPixel;
+  One: TRaster;
 begin
   Result := clTransparentPx;
   if (X < 0) or (Y < 0) or (X >= Doc.Width) or (Y >= Doc.Height) then Exit;
@@ -245,6 +246,20 @@ begin
   begin
     Obj := Doc[I];
     if not Obj.Visible then Continue;
+    (* ---- adjustment layers ---- *)
+    if Obj.IsAdjustment then
+    begin
+      One := TRaster.Create(1, 1);
+      try
+        One.Pixels[0, 0] := Result;
+        Obj.ApplyAdjustment(One, X, Y, One.BoundsRect);
+        Result := One.Pixels[0, 0];
+      finally
+        One.Free;
+      end;
+      Continue;
+    end;
+    (* ---- end adjustment layers ---- *)
     if not Obj.Raster.InBounds(X - Obj.Left, Y - Obj.Top) then Continue;
     S := Obj.Raster.PixelPtr(X - Obj.Left, Y - Obj.Top)^;
     if S.A <> 0 then BlendPixel(Result, S, Obj.BlendMode, Obj.Opacity);
