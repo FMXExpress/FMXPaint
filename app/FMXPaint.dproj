@@ -115,6 +115,12 @@
         <DCCReference Include="..\src\ImgWia.pas"/>
         <DCCReference Include="..\src\ImgIcc.pas"/>
         <DCCReference Include="..\src\ImgIccIO.pas"/>
+        <DCCReference Include="..\src\ImgJpegEnc.pas"/>
+        <DCCReference Include="..\src\ImgPdfCrypt.pas"/>
+        <DCCReference Include="..\src\ImgPdfParser.pas"/>
+        <DCCReference Include="..\src\ImgPdf.pas"/>
+        <DCCReference Include="..\src\ImgSvgRaster.pas"/>
+        <DCCReference Include="..\src\ImgSvg.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
         <DCCReference Include="FPTools.pas"/>
@@ -141,6 +147,7 @@
         <DCCReference Include="FPAcquire.pas"/>
         <DCCReference Include="FPColour.pas"/>
         <DCCReference Include="FPHeal.pas"/>
+        <DCCReference Include="FPPdfSvg.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="120" height="90" viewBox="0 0 120 90" style="isolation:isolate">
+  <!-- written by FMXPaint -->
+  <g id="obj0_Background">
+    <image x="0" y="0" width="120" height="90" preserveAspectRatio="none" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAABaCAIAAAD8YgW4AAAACXBIWXMAAA7EAAAOxAGVKw4bAAAA4klEQVR4nO3QQQ3AMBADwWtUqOWPoQqI29eMLAPYZ+Y7M7a99x77hI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR35TlANqosoAeQAAAABJRU5ErkJggg=="/>
+  </g>
+  <g opacity="0.502" id="obj1_Red_box">
+    <image x="10" y="15" width="40" height="30" preserveAspectRatio="none" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAeAQMAAABkE86eAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAA1BMVEX/AAAZ4gk3AAAAAXRSTlPI1VmS5AAAAAxJREFUeJxjYBh6AAAAtAABj1KP4AAAAABJRU5ErkJggg=="/>
+  </g>
+  <g style="mix-blend-mode:multiply" id="obj2_Mul">
+    <image x="60" y="30" width="50" height="50" preserveAspectRatio="none" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADIAAAAyAQMAAAAk8RryAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAA1BMVEUAAP+KeNJXAAAADklEQVR4nGNgGAWDCQAAAZAAAdO7EP4AAAAASUVORK5CYII="/>
+  </g>
+</svg>

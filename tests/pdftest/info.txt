@@ -1,0 +1,16 @@
+Producer:        FMXPaint
+CreationDate:    Tue Dec 29 07:08:42 2026 UTC
+Custom Metadata: no
+Metadata Stream: no
+Tagged:          no
+UserProperties:  no
+Suspects:        no
+Form:            none
+JavaScript:      no
+Pages:           1
+Encrypted:       no
+Page size:       141.732 x 283.465 pts
+Page rot:        0
+File size:       167296 bytes
+Optimized:       no
+PDF version:     1.4
