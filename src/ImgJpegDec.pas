@@ -65,7 +65,15 @@ function JpegReadInfo(const Data: TBytes; out Info: TJpegInfo): Boolean;
 function JpegIsFourComponent(const Data: TBytes): Boolean;
 
 (* decodes to interleaved Gray / RGB / CMYK samples (see above) *)
-procedure JpegDecode(const Data: TBytes; out Info: TJpegInfo; out Samples: TBytes);
+procedure JpegDecode(const Data: TBytes; out Info: TJpegInfo; out Samples: TBytes); overload;
+(* the same with the coded colour space given by the container instead of
+   the markers (TIFF Photometric, PDF): jcUnknown = from the markers *)
+procedure JpegDecode(const Data: TBytes; ForceColor: TJpegColor; out Info: TJpegInfo;
+  out Samples: TBytes); overload;
+
+(* JPEG-in-TIFF (compression 7) and similar: the tables (an abbreviated
+   'SOI DQT/DHT EOI' stream) put in front of the image stream's markers *)
+function JpegMergeTables(const Tables, Data: TBytes): TBytes;
 
 (* decodes to a raster; CMYK uses the naive formula (R = (255-C)(255-K)/255) *)
 function JpegDecodeRaster(const Data: TBytes): TRaster;
@@ -168,6 +176,8 @@ type
     constructor Create(const AData: TBytes);
     function ParseHeader: Boolean;   (* up to and including the frame header *)
     procedure Decode(out AInfo: TJpegInfo; out Samples: TBytes);
+  public
+    ForceColor: TJpegColor;
   end;
 
 (* ---------------------------------------------------------------------- *)
@@ -431,6 +441,15 @@ procedure TJpegDecoder.ChooseColor;
 var
   T: Integer;
 begin
+  if (ForceColor <> jcUnknown) and (
+    ((NComp = 1) and (ForceColor = jcGray)) or
+    ((NComp = 3) and (ForceColor in [jcRGB, jcYCbCr])) or
+    ((NComp = 4) and (ForceColor in [jcCMYK, jcYCCK]))) then
+  begin
+    Info.Color := ForceColor;
+    Info.Inverted := (NComp = 4) and Info.HasAdobe;
+    Exit;
+  end;
   (* as libjpeg's default_decompress_parms *)
   case NComp of
     1: Info.Color := jcGray;
@@ -1384,15 +1403,42 @@ begin
 end;
 
 procedure JpegDecode(const Data: TBytes; out Info: TJpegInfo; out Samples: TBytes);
+begin
+  JpegDecode(Data, jcUnknown, Info, Samples);
+end;
+
+procedure JpegDecode(const Data: TBytes; ForceColor: TJpegColor; out Info: TJpegInfo;
+  out Samples: TBytes);
 var
   Dec: TJpegDecoder;
 begin
   Dec := TJpegDecoder.Create(Data);
   try
+    Dec.ForceColor := ForceColor;
     Dec.Decode(Info, Samples);
   finally
     Dec.Free;
   end;
+end;
+
+function JpegMergeTables(const Tables, Data: TBytes): TBytes;
+var
+  TL, DOfs: Integer;
+begin
+  Result := nil;
+  if Length(Tables) < 4 then
+  begin
+    Result := Copy(Data, 0, Length(Data));
+    Exit;
+  end;
+  (* tables without their EOI, then the image stream without its SOI *)
+  TL := Length(Tables);
+  if (Tables[TL - 2] = $FF) and (Tables[TL - 1] = $D9) then Dec(TL, 2);
+  DOfs := 0;
+  if (Length(Data) >= 2) and (Data[0] = $FF) and (Data[1] = $D8) then DOfs := 2;
+  SetLength(Result, TL + Length(Data) - DOfs);
+  Move(Tables[0], Result[0], TL);
+  if Length(Data) > DOfs then Move(Data[DOfs], Result[TL], Length(Data) - DOfs);
 end;
 
 function JpegDecodeRaster(const Data: TBytes): TRaster;

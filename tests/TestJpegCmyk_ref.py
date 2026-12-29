@@ -179,6 +179,21 @@ for nm in names:
     lines.append('%s|%s|%d|%d|%d' % (nm, kind, im.width, im.height, int(adobe)))
 open(J('cases.txt'), 'w').write('\n'.join(lines) + '\n')
 
+# ------------------------------------------------------------ CMYK JPEG in a PDF
+# Pillow writes CMYK as an Adobe (inverted) DCT image with /Decode [1 0 1 0 1 0 1 0],
+# as Adobe tools do; expected = the patches through the generic profile
+patches = [(100, 0, 0, 0), (0, 100, 0, 0), (0, 0, 100, 0), (0, 0, 0, 100), (100, 100, 0, 0),
+           (0, 100, 100, 0), (40, 20, 60, 10), (20, 60, 30, 40), (0, 0, 0, 0)]
+PW, PH = 64, 48
+pa = np.zeros((PH, PW * len(patches), 4), np.uint8)
+for i, p in enumerate(patches):
+    pa[:, i * PW:(i + 1) * PW] = np.round(np.array(p) * 2.55)
+Image.fromarray(pa, 'CMYK').save(J('patches_cmyk.pdf'), quality=95)
+inp = bytes(int(round(v * 2.55)) for p in patches for v in p)
+exp = lcms(generic, inp, len(patches), BPC_FLAG | NOOPT_FLAG)
+open(J('patches_cmyk.txt'), 'w').write('%d %d %d\n' % (len(patches), PW, PH) +
+                                       '\n'.join('%d %d %d' % tuple(exp[i * 3:i * 3 + 3]) for i in range(len(patches))) + '\n')
+
 # ------------------------------------------------------------ model vs FOGRA39
 g = np.linspace(0, 1, 6)
 grid = np.array(np.meshgrid(g, g, g, g, indexing='ij')).reshape(4, -1).T * 100

@@ -31,6 +31,18 @@ function JpegCmykDecode(const Data: TBytes; out Note: string): TRaster;
    extension is not a JPEG one *)
 function JpegCmykLoadFile(const FileName: string; out Note: string): TRaster;
 
+(* any JPEG to a raster, nil on failure (an image decoder hook, e.g. for
+   PDF / SVG): four-component JPEGs as JpegCmykDecode, others through the
+   Pascal decoder (bit-exact with libjpeg-turbo's defaults) *)
+function JpegDecodeManaged(const Data: TBytes): TRaster;
+
+(* PDF DCTDecode images with four components: the samples are taken as
+   stored (PDF readers ignore the Adobe inversion and apply the image's
+   /Decode array instead; DecodeInverted = /Decode [1 0 1 0 1 0 1 0]) and
+   converted as ink amounts through the JPEG's embedded CMYK profile or the
+   generic one. nil when Data is not a four-component JPEG or on failure. *)
+function JpegDecodePdfCmyk(const Data: TBytes; DecodeInverted: Boolean): TRaster;
+
 implementation
 
 function IsJpegExt(const Ext: string): Boolean;
@@ -66,6 +78,36 @@ begin
   end;
   Result := CmykToRaster(S, Info.Width, Info.Height, Icc, Info.Inverted);
   if Result = nil then raise EJpegDec.Create('JPEG: the CMYK colours could not be converted');
+end;
+
+function JpegDecodeManaged(const Data: TBytes): TRaster;
+var
+  Note: string;
+begin
+  Result := nil;
+  try
+    Result := JpegCmykDecode(Data, Note);
+    if Result = nil then Result := JpegDecodeRaster(Data);
+  except
+    FreeAndNil(Result);
+  end;
+end;
+
+function JpegDecodePdfCmyk(const Data: TBytes; DecodeInverted: Boolean): TRaster;
+var
+  Info: TJpegInfo;
+  S, Icc: TBytes;
+begin
+  Result := nil;
+  try
+    if not JpegReadInfo(Data, Info) or (Info.Components <> 4) then Exit;
+    JpegDecode(Data, Info, S);
+    if not IccExtractJpeg(Data, Icc) or not CmykProfileUsable(Icc) then Icc := nil;
+    (* Inverted for CmykToBGRA means 255 = no ink *)
+    Result := CmykToRaster(S, Info.Width, Info.Height, Icc, DecodeInverted);
+  except
+    FreeAndNil(Result);
+  end;
 end;
 
 function ReadFileBytes(const FileName: string): TBytes;

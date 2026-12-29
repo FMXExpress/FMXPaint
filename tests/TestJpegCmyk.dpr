@@ -18,7 +18,7 @@ program TestJpegCmyk;
 
 uses
   {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
-  SysUtils, Classes, Math, ImgCore, ImgFile, ImgIcc, ImgIccIO, ImgTiff, ImgCmyk, ImgJpegDec, ImgJpegCmyk;
+  SysUtils, Classes, Math, ImgCore, ImgFile, ImgIcc, ImgIccIO, ImgTiff, ImgCmyk, ImgJpegDec, ImgJpegCmyk, ImgPdf;
 
 var
   Passed, Failed: Integer;
@@ -328,6 +328,53 @@ end;
 (* against libjpeg-turbo and LittleCMS                                    *)
 (* ---------------------------------------------------------------------- *)
 
+(* a CMYK DCT image in a PDF (Adobe-inverted samples, /Decode [1 0 ...]) *)
+procedure TestPdfCmyk(const Dir: string);
+var
+  L: TStringList;
+  FS: TFileStream;
+  Doc: TImgDocument;
+  I, N, PW, PH, MaxD: Integer;
+  Parts: TStringList;
+  P: TPixel;
+  Flat: TRaster;
+begin
+  if not FileExists(Dir + 'patches_cmyk.pdf') then Exit;
+  PdfJpegDecoder := JpegDecodeManaged;
+  PdfJpegCmykDecoder := JpegDecodePdfCmyk;
+  L := TStringList.Create;
+  Parts := TStringList.Create;
+  FS := TFileStream.Create(Dir + 'patches_cmyk.pdf', fmOpenRead or fmShareDenyWrite);
+  try
+    L.LoadFromFile(Dir + 'patches_cmyk.txt');
+    Parts.Delimiter := ' ';
+    Parts.DelimitedText := L[0];
+    N := StrToInt(Parts[0]); PW := StrToInt(Parts[1]); PH := StrToInt(Parts[2]);
+    Doc := LoadPdfDoc(FS);
+    try
+      Check((Doc.Width = N * PW) and (Doc.Height = PH), Format('PDF CMYK: page image %dx%d', [Doc.Width, Doc.Height]));
+      Flat := TRaster.Create(Doc.Width, Doc.Height);
+      Doc.Composite(Flat, False);
+      MaxD := 0;
+      for I := 0 to N - 1 do
+      begin
+        Parts.DelimitedText := L[I + 1];
+        P := Flat.Pixels[I * PW + PW div 2, PH div 2];
+        MaxD := Max(MaxD, Max(Abs(P.R - StrToInt(Parts[0])), Max(Abs(P.G - StrToInt(Parts[1])), Abs(P.B - StrToInt(Parts[2])))));
+        WriteLn(Format('   patch %d: %d,%d,%d (lcms %s)', [I, P.R, P.G, P.B, L[I + 1]]));
+      end;
+      Flat.Free;
+      Check(MaxD <= 4, Format('PDF CMYK DCT image (/Decode inverted) through the generic profile: max diff vs LittleCMS %d', [MaxD]));
+    finally
+      Doc.Free;
+    end;
+  finally
+    FS.Free;
+    Parts.Free;
+    L.Free;
+  end;
+end;
+
 procedure CompareRef(const Dir: string);
 var
   L, Parts: TStringList;
@@ -488,7 +535,11 @@ begin
     TestTiffUntagged;
     TestNotJpeg;
     Fuzz([TinyJpeg], 3000);
-    if ParamCount >= 1 then CompareRef(IncludeTrailingPathDelimiter(ParamStr(1)));
+    if ParamCount >= 1 then
+    begin
+      TestPdfCmyk(IncludeTrailingPathDelimiter(ParamStr(1)));
+      CompareRef(IncludeTrailingPathDelimiter(ParamStr(1)));
+    end;
   except
     on E: Exception do
     begin

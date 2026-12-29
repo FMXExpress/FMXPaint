@@ -76,7 +76,8 @@ uses
 {$IFDEF MSWINDOWS}
   Winapi.Windows, Winapi.ActiveX,
 {$ENDIF}
-  System.IOUtils;
+  System.IOUtils,
+  ImgJpegCmyk; (* Pascal JPEG decoder, colour-managed CMYK *)
 
 function IsPdfSvgExt(const Ext: string): Boolean;
 var
@@ -109,6 +110,15 @@ begin
     MS.Free;
   end;
 end;
+
+(* --- JPEG in PDF / SVG: the Pascal decoder (exact, CMYK colour-managed),
+   FMX for what it cannot read (e.g. arithmetic coding) --- *)
+function PascalDecodeJpeg(const Data: TBytes): TRaster;
+begin
+  Result := JpegDecodeManaged(Data);
+  if Result = nil then Result := FmxDecodeImage(Data);
+end;
+(* --- end JPEG --- *)
 
 (* SVG text: FMX draws the line; the raster is cropped to the text origin *)
 function FmxSvgText(const Text, Family: string; SizePx: Double; Bold, Italic: Boolean;
@@ -1033,8 +1043,9 @@ initialization
   LastSvgExport := DefaultSvgExportOptions;
   LastPdfOpen.Import := DefaultPdfImportOptions;
   LastPdfOpen.Separate := False;
-  PdfJpegDecoder := FmxDecodeImage;
-  SvgJpegDecoder := FmxDecodeImage;
+  PdfJpegDecoder := PascalDecodeJpeg;
+  PdfJpegCmykDecoder := JpegDecodePdfCmyk;
+  SvgJpegDecoder := PascalDecodeJpeg;
   SvgTextRenderer := FmxSvgText;
 {$IFDEF MSWINDOWS}
   PdfPageRenderer := WinRtRenderPdfPage;

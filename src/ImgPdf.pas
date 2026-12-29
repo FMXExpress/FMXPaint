@@ -140,6 +140,10 @@ type
 var
   PdfIccProfileHook: TPdfIccHook = nil;
   PdfJpegDecoder: TPdfImageDecoder = nil;
+  (* optional: four-component (CMYK / YCCK) DCT images, given the raw
+     samples' /Decode inversion; returns nil for other JPEGs (then
+     PdfJpegDecoder is used). The app installs ImgJpegCmyk.JpegDecodePdfCmyk. *)
+  PdfJpegCmykDecoder: function(const Data: TBytes; DecodeInverted: Boolean): TRaster = nil;
   PdfJpxDecoder: TPdfImageDecoder = nil;
   PdfPageRenderer: TPdfPageRenderer = nil;
 
@@ -1087,9 +1091,15 @@ begin
   if N > 32 then PdfFail('too many colour components');
   if Filter = 'DCTDecode' then
   begin
-    Result := CopyRasterFromDecoder(PdfJpegDecoder, Sd.Data, 'JPEG');
     HasDecode := DecodeArray(F, S, N, 8, False, DMin, DMax);
-    ApplyDecodedJpeg;
+    (* --- CMYK JPEG: /Decode applies to the raw samples (ImgJpegCmyk) --- *)
+    if Assigned(PdfJpegCmykDecoder) then
+      Result := PdfJpegCmykDecoder(Sd.Data, HasDecode and (N >= 1) and (DMin[0] > DMax[0]));
+    if Result = nil then
+    begin
+      Result := CopyRasterFromDecoder(PdfJpegDecoder, Sd.Data, 'JPEG');
+      ApplyDecodedJpeg;
+    end;
   end
   else if Filter = 'JPXDecode' then
     Result := CopyRasterFromDecoder(PdfJpxDecoder, Sd.Data, 'JPEG 2000')
