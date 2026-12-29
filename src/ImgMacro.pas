@@ -72,7 +72,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgFilters, ImgGif, ImgTone, ImgFile,
-  ImgMask, ImgTransform, ImgGuides;
+  ImgMask, ImgTransform, ImgGuides, ImgHiBit;
 
 type
   EMacroError = class(Exception);
@@ -1848,6 +1848,21 @@ end;
 
 (* ---------- edit ---------- *)
 
+(* hibit: Image > Bit Depth *)
+procedure ExecBitDepth(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  D: Integer;
+begin
+  if P.Str('bits') = '8' then D := 8 else D := 16;
+  if D <> Doc.BitDepth then
+  try
+    HiSetDocumentDepth(Doc, D);
+  except
+    on EOutOfMemory do
+      raise EMacroError.Create('There is not enough memory to keep 16 bits per channel for this image; it stays at 8 bits.');
+  end;
+end;
+
 procedure ExecFill(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 var
   Obj: TImgObject;
@@ -1861,6 +1876,11 @@ begin
   Obj := Doc.Active;
   HasSel := Doc.HasSelection;
   C := P.Color('color');
+  if HiDocIs16(Doc) then (* hibit: fill in 16 bits *)
+  begin
+    HiFillObject(Doc, Obj, C);
+    Exit;
+  end;
   for Y := 0 to Obj.Raster.Height - 1 do
   begin
     Px := Obj.Raster.PixelPtr(0, Y);
@@ -1887,6 +1907,11 @@ begin
   HasSel := Doc.HasSelection;
   IsBg := Doc.ActiveIndex = 0;
   Bg := P.Color('background');
+  if HiDocIs16(Doc) then (* hibit: clear in 16 bits *)
+  begin
+    HiClearObject(Doc, Obj, IsBg, Bg);
+    Exit;
+  end;
   for Y := 0 to Obj.Raster.Height - 1 do
   begin
     Px := Obj.Raster.PixelPtr(0, Y);
@@ -2092,13 +2117,13 @@ begin
       begin
         T := IdentityTransform(Obj.Left + Obj.Raster.Width / 2, Obj.Top + Obj.Raster.Height / 2);
         T.Angle := P.Int('angle');
-        TransformObject(Obj, T, rqNearest);
+        HiTransformObject(Doc, Obj, T, rqNearest); (* hibit: exact in 16 bits *)
       end;
     2: (* flip *)
       begin
         T := IdentityTransform(Obj.Left + Obj.Raster.Width / 2, Obj.Top + Obj.Raster.Height / 2);
         if P.Str('direction') = 'vertical' then T.ScaleY := -1 else T.ScaleX := -1;
-        TransformObject(Obj, T, rqNearest);
+        HiTransformObject(Doc, Obj, T, rqNearest); (* hibit: exact in 16 bits *)
       end;
   else
     begin
@@ -2115,7 +2140,7 @@ begin
         T.ScaleX := W / Max(1, Obj.Raster.Width);
         T.ScaleY := H / Max(1, Obj.Raster.Height);
         T.Angle := A;
-        TransformObject(Obj, T, Q);
+        HiTransformObject(Doc, Obj, T, Q); (* hibit: 8-bit result, Hi rebuilt *)
       end;
     end;
   end;
@@ -2144,7 +2169,8 @@ begin
   if not ParamsToEffect(Cmd, P, Idx, V, C) then
     raise EMacroError.CreateFmt('Effect "%s" is not available', [Cmd.Data]);
   Obj := Doc.Active;
-  ApplyFilter(Idx, Obj.Raster, Doc.Mask, Obj.Left, Obj.Top, V, C, Ctx.Progress);
+  if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C)) then (* hibit: 16-bit effects *)
+    ApplyFilter(Idx, Obj.Raster, Doc.Mask, Obj.Left, Obj.Top, V, C, Ctx.Progress);
 end;
 
 (* ---------- tone and modes ---------- *)
@@ -2165,10 +2191,18 @@ var
   S: TCurveSet;
   C: TToneChannel;
   L: TToneLuts;
+  HL: THiLuts;
 begin
   CurveSetReset(S);
   for C := Low(TToneChannel) to High(TToneChannel) do
     if P.Has(ChannelKeys[C]) then S.Points[C] := TextToCurve(P.Str(ChannelKeys[C]));
+  if HiDocIs16(Doc) then (* hibit: full-precision tables *)
+  begin
+    NeedActive(Doc, True);
+    HiCurveSetToLuts(S, HL);
+    HiApplyLutsToObject(Doc, Doc.Active, HL);
+    Exit;
+  end;
   CurveSetToLuts(S, L);
   ApplyLutsToActive(Doc, L);
 end;
@@ -2178,10 +2212,18 @@ var
   S: TLevelsSet;
   C: TToneChannel;
   L: TToneLuts;
+  HL: THiLuts;
 begin
   LevelsSetReset(S);
   for C := Low(TToneChannel) to High(TToneChannel) do
     if P.Has(ChannelKeys[C]) then S[C] := TextToLevels(P.Str(ChannelKeys[C]));
+  if HiDocIs16(Doc) then (* hibit: full-precision tables *)
+  begin
+    NeedActive(Doc, True);
+    HiLevelsSetToLuts(S, HL);
+    HiApplyLutsToObject(Doc, Doc.Active, HL);
+    Exit;
+  end;
   LevelsSetToLuts(S, L);
   ApplyLutsToActive(Doc, L);
 end;
@@ -2196,7 +2238,8 @@ begin
   if S = 'levels' then K := atLevels
   else if S = 'contrast' then K := atContrast
   else K := atColor;
-  AutoToneObject(Doc, K, P.Float('clip'));
+  if HiDocIs16(Doc) then HiAutoToneObject(Doc, K, P.Float('clip')) (* hibit *)
+  else AutoToneObject(Doc, K, P.Float('clip'));
 end;
 
 procedure ExecMode(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
@@ -2206,8 +2249,8 @@ var
   D: TGifDither;
 begin
   case Cmd.Tag of
-    0: DocToGrayscale(Doc);
-    1: DocToSepia(Doc);
+    0: if HiDocIs16(Doc) then HiDocToGrayscale(Doc) else DocToGrayscale(Doc); (* hibit *)
+    1: if HiDocIs16(Doc) then HiDocToSepia(Doc) else DocToSepia(Doc);
     2:
       begin
         S := P.Str('method');
@@ -2224,7 +2267,8 @@ begin
         else D := gdFloydSteinberg;
         DocToIndexed(Doc, P.Int('colors'), D);
       end;
-    4: DocToDuotone(Doc, P.Color('ink'), P.Color('paper'));
+    4: if HiDocIs16(Doc) then HiDocToDuotone(Doc, P.Color('ink'), P.Color('paper'))
+       else DocToDuotone(Doc, P.Color('ink'), P.Color('paper'));
   end;
 end;
 
@@ -2346,9 +2390,8 @@ begin
   RegisterMacroCommand('image.crop', 'Crop', 'Image', [MPRect('rect', 'Rectangle')], ExecCrop);
   RegisterMacroCommand('image.crop-to-mask', 'Crop to Mask', 'Image', [], ExecCropToMask);
   RegisterMacroCommand('image.flatten', 'Flatten', 'Image', [], ExecFlatten);
-  (* Colour mode / bit depth: the document is 8-bit RGBA only on this
-     branch. A future 'image.mode' (rgb|grayscale|...) or 'image.bit-depth'
-     (8|16) command registers here, next to the mode.* commands below. *)
+  RegisterMacroCommand('image.bit-depth', 'Bits per Channel', 'Image',
+    [MPStr('bits', 'Bits per channel', '16', '8|16')], ExecBitDepth);
 
   (* edit *)
   RegisterMacroCommand('edit.fill', 'Fill', 'Edit',

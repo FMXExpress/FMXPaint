@@ -24,7 +24,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.Objects, FMX.Dialogs, FMX.Edit, FMX.EditBox,
   System.TypInfo, System.Math.Vectors,
-  ImgCore, ImgGif, ImgTone, ImgMacro, FPBridge, FPPlugins;
+  ImgCore, ImgGif, ImgTone, ImgMacro, FPBridge, FPPlugins,
+  ImgHiBit; (* hibit *)
 
 (* entry points (also registered as commands) *)
 procedure CmdCurves(Host: TFPHost);
@@ -231,6 +232,9 @@ type
     FBackup: TRaster;
     FMask: TMask;
     FDirty: Boolean;
+    (* hibit: tables used instead of the 8-bit ones in a 16-bit document *)
+    FHiLuts: THiLuts;
+    FHasHi: Boolean;
   public
     constructor Create(AHost: TFPHost);
     destructor Destroy; override;
@@ -241,6 +245,7 @@ type
        ImgMacro command Id with P (which applies the same tables) *)
     procedure CommitCmd(const L: TToneLuts; const Id: string; P: TMacroParams;
       const UndoName: string);
+    procedure SetHiLuts(const H: THiLuts); (* hibit: call before Commit *)
     property Backup: TRaster read FBackup;
     property Mask: TMask read FMask;
     property Obj: TImgObject read FObj;
@@ -253,12 +258,21 @@ begin
   FObj := FHost.Doc.Active;
   FBackup := FObj.Raster.Clone;
   if FHost.Doc.HasSelection then FMask := FHost.Doc.Mask else FMask := nil;
+  Inc(HiSyncHold); (* hibit: the preview is not an 8-bit edit *)
 end;
 
 destructor TToneSession.Destroy;
 begin
+  Dec(HiSyncHold); (* hibit *)
   FBackup.Free;
   inherited;
+end;
+
+(* hibit *)
+procedure TToneSession.SetHiLuts(const H: THiLuts);
+begin
+  FHiLuts := H;
+  FHasHi := True;
 end;
 
 procedure TToneSession.Preview(const L: TToneLuts);
@@ -287,7 +301,10 @@ begin
     Exit;
   end;
   FHost.Undo.Push(UndoName);
-  ApplyToneLuts(FObj.Raster, FMask, FObj.Left, FObj.Top, L);
+  if FHasHi and HiDocIs16(FHost.Doc) then
+    HiApplyLutsToObject(FHost.Doc, FObj, FHiLuts) (* hibit: 16 bits *)
+  else
+    ApplyToneLuts(FObj.Raster, FMask, FObj.Left, FObj.Top, L);
   FHost.Doc.Changed;
   FHost.DocChanged;
 end;
@@ -419,6 +436,7 @@ type
     function FromScreenY(Y: Single): Integer;
     function ShownPoints(C: TToneChannel): TCurvePoints;
     procedure CurrentLuts(out L: TToneLuts);
+    function CurrentHiLuts: THiLuts; (* hibit *)
     procedure Changed;
     procedure SyncSpins;
     procedure BoxPaint(Sender: TObject; Canvas: TCanvas);
@@ -558,6 +576,16 @@ var
 begin
   for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := ShownPoints(C);
   CurveSetToLuts(S, L);
+end;
+
+(* hibit *)
+function TCurvesDlg.CurrentHiLuts: THiLuts;
+var
+  S: TCurveSet;
+  C: TToneChannel;
+begin
+  for C := Low(TToneChannel) to High(TToneChannel) do S.Points[C] := ShownPoints(C);
+  HiCurveSetToLuts(S, Result);
 end;
 
 procedure TCurvesDlg.Changed;

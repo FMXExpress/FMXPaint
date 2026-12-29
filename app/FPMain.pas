@@ -21,7 +21,8 @@ uses
   ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
   ImgMacro, FPMacro,
   ImgGuides, FPGuides,
-  ImgIcc, FPColour;
+  ImgIcc, FPColour,
+  ImgHiBit, FPHiBit; (* hibit *)
 
 type
   TDocTab = class
@@ -544,6 +545,7 @@ begin
   FAvifQuality := 85;
   FColourParams.Intent := iiRelative; (* colour management: Convert default *)
   FHost := TMainHost.Create(Self);
+  HiBitAttach(FHost); (* hibit: keeps 16-bit images in step, tool warning *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
@@ -1767,6 +1769,7 @@ begin
     if SaveAs and not DlgNumber('AVIF Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
     FAvifQuality := Q;
   end;
+  if not HiBitSaveOptions(T.Doc, Ext, SaveAs) then Exit; (* hibit: bits per channel *)
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   ColourBeforeSave(T.Doc, Ext); (* colour management *)
   try
@@ -3068,6 +3071,7 @@ begin
   begin
     S := AppTitle + ' - ' + T.Title;
     if T.Doc.Modified then S := S + ' *';
+    S := S + HiBitTitleSuffix(T.Doc); (* hibit *)
   end;
   if Caption <> S then Caption := S;
 end;

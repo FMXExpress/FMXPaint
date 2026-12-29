@@ -5,7 +5,9 @@ unit ImgPng;
 
   Read:  every colour type (grey, RGB, palette, grey+alpha, RGBA) and bit
          depth (1/2/4/8/16), PLTE + tRNS, Adam7 interlacing, pHYs -> DPI.
-         16-bit samples are reduced to 8 bits (high byte). gAMA, iCCP,
+         16-bit samples are reduced to 8 bits (high byte) by ReadPNG /
+         DecodePNG; DecodePNG16 and the registered loader keep them (the
+         document opens at 16 bits per channel, see ImgHiBit). gAMA, iCCP,
          text and other ancillary chunks are ignored. CRCs are checked;
          a bad CRC in a critical chunk raises EImgFormat, a bad ancillary
          chunk is skipped. All other corruption also raises EImgFormat.
@@ -13,6 +15,9 @@ unit ImgPng;
          256 distinct colours, otherwise RGB8 when fully opaque and RGBA8
          otherwise. RGB/RGBA rows use adaptive filter selection (minimum
          sum of absolute differences). pHYs carries the DPI.
+         EncodePNG16: 16-bit grey, grey+alpha, RGB or RGBA (the smallest
+         that holds the image); used for 16-bit documents unless
+         PngSave8 is set.
 
   Registered with ImgFile as '.png' ('PNG (native)'). The UI may still
   route .png files to FMX codecs; see the format registry order.
@@ -23,7 +28,7 @@ unit ImgPng;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib;
+  SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib, ImgHiBit;
 
 (* S is read from its current position to the end *)
 function ReadPNG(S: TStream; out DPI: Integer): TRaster;
@@ -32,6 +37,18 @@ function DecodePNG(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer): TRa
 procedure WritePNG(R: TRaster; S: TStream; DPI: Integer = 96; Level: Integer = 9);
 function EncodePNG(R: TRaster; DPI: Integer = 96; Level: Integer = 9): TBytes;
 function IsPNGSignature(const Header: TBytes): Boolean;
+
+(* ---- hibit: 16 bits per channel ---- *)
+(* As DecodePNG; Hi receives the 16-bit samples of a 16-bit PNG, or is nil
+   for 1/2/4/8-bit files. The result is the 8-bit decode either way. *)
+function DecodePNG16(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer;
+  out Hi: TRaster16): TRaster;
+function EncodePNG16(R: TRaster16; DPI: Integer = 96; Level: Integer = 9): TBytes;
+procedure WritePNG16(R: TRaster16; S: TStream; DPI: Integer = 96; Level: Integer = 9);
+
+var
+  (* True: SavePngDoc writes 8 bits per channel even for a 16-bit document *)
+  PngSave8: Boolean = False;
 
 (* registry callbacks *)
 function LoadPngDoc(S: TStream): TImgDocument;
@@ -258,7 +275,64 @@ begin
   end;
 end;
 
+(* hibit: 16-bit samples of one row into Hi *)
+procedure ConvertRow16(const Info: TPngInfo; const Raw: TBytes; RowOfs, PW: Integer;
+  Dest: TRaster16; Y, XStart, XStep: Integer);
+var
+  X, V, A, R, G, B: Integer;
+  D: PPixel16;
+begin
+  for X := 0 to PW - 1 do
+  begin
+    D := Dest.PixelPtr(XStart + X * XStep, Y);
+    case Info.CT of
+      0:
+        begin
+          V := GetSample(Raw, RowOfs, X, 16);
+          if Info.HasKey and (V = Info.KeyR) then A := 0 else A := 65535;
+          D^ := MakePixel16(V, V, V, A);
+        end;
+      2:
+        begin
+          R := GetSample(Raw, RowOfs, X * 3, 16);
+          G := GetSample(Raw, RowOfs, X * 3 + 1, 16);
+          B := GetSample(Raw, RowOfs, X * 3 + 2, 16);
+          if Info.HasKey and (R = Info.KeyR) and (G = Info.KeyG) and (B = Info.KeyB) then
+            A := 0
+          else
+            A := 65535;
+          D^ := MakePixel16(R, G, B, A);
+        end;
+      4:
+        begin
+          V := GetSample(Raw, RowOfs, X * 2, 16);
+          D^ := MakePixel16(V, V, V, GetSample(Raw, RowOfs, X * 2 + 1, 16));
+        end;
+    else (* 6 *)
+      D^ := MakePixel16(GetSample(Raw, RowOfs, X * 4, 16), GetSample(Raw, RowOfs, X * 4 + 1, 16),
+        GetSample(Raw, RowOfs, X * 4 + 2, 16), GetSample(Raw, RowOfs, X * 4 + 3, 16));
+    end;
+  end;
+end;
+
+function DecodePNGImpl(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer;
+  Want16: Boolean; out Hi: TRaster16): TRaster; forward;
+
 function DecodePNG(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer): TRaster;
+var
+  Hi: TRaster16;
+begin
+  Result := DecodePNGImpl(Data, Ofs, Len, DPI, False, Hi);
+end;
+
+function DecodePNG16(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer;
+  out Hi: TRaster16): TRaster;
+begin
+  Result := DecodePNGImpl(Data, Ofs, Len, DPI, True, Hi);
+end;
+
+function DecodePNGImpl(const Data: TBytes; Ofs, Len: Integer; out DPI: Integer;
+  Want16: Boolean; out Hi: TRaster16): TRaster;
 var
   Info: TPngInfo;
   P, Stop, CLen, I, N, Pass, PW, PH, RB, Y, RowOfs, PrevOfs, FT: Integer;
@@ -273,6 +347,7 @@ var
   PassW, PassH: array[0..6] of Integer;
 begin
   Result := nil;
+  Hi := nil;
   DPI := 0;
   if (Ofs < 0) or (Len < 0) or (Int64(Ofs) + Len > Length(Data)) then Fail('PNG: bad buffer');
   if Len < 8 then Fail('PNG: file too short');
@@ -405,6 +480,7 @@ begin
 
   Result := TRaster.Create(Info.W, Info.H);
   try
+    if Want16 and (Info.Depth = 16) then Hi := TRaster16.Create(Info.W, Info.H);
     RowOfs := 0;
     for Pass := 0 to Passes - 1 do
     begin
@@ -422,12 +498,21 @@ begin
         else
           ConvertRow(Info, Raw, RowOfs + 1, PW, Result,
             A7YStart[Pass] + Y * A7YStep[Pass], A7XStart[Pass], A7XStep[Pass]);
+        if Hi <> nil then
+        begin
+          if Passes = 1 then
+            ConvertRow16(Info, Raw, RowOfs + 1, PW, Hi, Y, 0, 1)
+          else
+            ConvertRow16(Info, Raw, RowOfs + 1, PW, Hi,
+              A7YStart[Pass] + Y * A7YStep[Pass], A7XStart[Pass], A7XStep[Pass]);
+        end;
         PrevOfs := RowOfs + 1;
         Inc(RowOfs, RB + 1);
       end;
     end;
   except
     FreeAndNil(Result);
+    FreeAndNil(Hi);
     raise;
   end;
 end;
@@ -722,6 +807,130 @@ begin
   SetLength(Result, OutLen);
 end;
 
+(* ---- hibit: 16-bit encoder ---- *)
+function EncodePNG16(R: TRaster16; DPI: Integer; Level: Integer): TBytes;
+var
+  W, H, X, Y, I, CT, Chan, Bpp, RB, FT, BestFT, FOfs, RowOfs, PrevOfs, OutLen, ZPos, Part: Integer;
+  Opaque, Grey: Boolean;
+  Raw, Filt, Tmp, Hdr, Z: TBytes;
+  Best, Cost: Int64;
+  Px: TPixel16;
+
+  procedure Put(V: Word);
+  begin
+    Raw[I] := V shr 8;
+    Raw[I + 1] := V and $FF;
+    Inc(I, 2);
+  end;
+
+begin
+  W := R.Width;
+  H := R.Height;
+  if (W <= 0) or (H <= 0) then Fail('PNG: cannot save an empty image');
+  if (W > MaxImageDim) or (H > MaxImageDim) then Fail('PNG: image too large');
+  Opaque := True;
+  Grey := True;
+  for I := 0 to W * H - 1 do
+  begin
+    Px := R.Data[I];
+    if Px.A <> 65535 then Opaque := False;
+    if (Px.R <> Px.G) or (Px.G <> Px.B) then Grey := False;
+  end;
+  if Grey then
+  begin
+    if Opaque then begin CT := 0; Chan := 1; end else begin CT := 4; Chan := 2; end;
+  end
+  else if Opaque then
+  begin
+    CT := 2;
+    Chan := 3;
+  end
+  else
+  begin
+    CT := 6;
+    Chan := 4;
+  end;
+  Bpp := Chan * 2;
+  RB := W * Bpp;
+  SetLength(Raw, Int64(RB) * H);
+  I := 0;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      Px := R.Data[Y * W + X];
+      if Grey then Put(Px.G)
+      else
+      begin
+        Put(Px.R);
+        Put(Px.G);
+        Put(Px.B);
+      end;
+      if not Opaque then Put(Px.A);
+    end;
+  SetLength(Filt, Int64(RB + 1) * H);
+  SetLength(Tmp, RB);
+  for Y := 0 to H - 1 do
+  begin
+    RowOfs := Y * RB;
+    if Y > 0 then PrevOfs := RowOfs - RB else PrevOfs := -1;
+    FOfs := Y * (RB + 1);
+    BestFT := 0;
+    Best := High(Int64);
+    for FT := 0 to 4 do
+    begin
+      FilterRow(Raw, RowOfs, PrevOfs, RB, Bpp, FT, Tmp, 0);
+      Cost := RowCost(Tmp, 0, RB);
+      if Cost < Best then
+      begin
+        Best := Cost;
+        BestFT := FT;
+      end;
+    end;
+    Filt[FOfs] := BestFT;
+    FilterRow(Raw, RowOfs, PrevOfs, RB, Bpp, BestFT, Filt, FOfs + 1);
+  end;
+  SetLength(Raw, 0);
+  Z := ZCompress(Filt, Level);
+  SetLength(Filt, 0);
+  Result := nil;
+  SetLength(Result, Length(Z) + 1024);
+  Move(PngSig[0], Result[0], 8);
+  OutLen := 8;
+  SetLength(Hdr, 13);
+  PutBE32(Hdr, 0, Cardinal(W));
+  PutBE32(Hdr, 4, Cardinal(H));
+  Hdr[8] := 16;
+  Hdr[9] := CT;
+  Hdr[10] := 0;
+  Hdr[11] := 0;
+  Hdr[12] := 0;
+  AppendChunk(Result, OutLen, 'IHDR', Hdr, 0, 13);
+  if DPI > 0 then
+  begin
+    SetLength(Hdr, 9);
+    PutBE32(Hdr, 0, Cardinal(Round(DPI / 0.0254)));
+    PutBE32(Hdr, 4, Cardinal(Round(DPI / 0.0254)));
+    Hdr[8] := 1;
+    AppendChunk(Result, OutLen, 'pHYs', Hdr, 0, 9);
+  end;
+  ZPos := 0;
+  repeat
+    Part := Min(Length(Z) - ZPos, 1 shl 20);
+    AppendChunk(Result, OutLen, 'IDAT', Z, ZPos, Part);
+    Inc(ZPos, Part);
+  until ZPos >= Length(Z);
+  AppendChunk(Result, OutLen, 'IEND', nil, 0, 0);
+  SetLength(Result, OutLen);
+end;
+
+procedure WritePNG16(R: TRaster16; S: TStream; DPI: Integer; Level: Integer);
+var
+  B: TBytes;
+begin
+  B := EncodePNG16(R, DPI, Level);
+  S.WriteBuffer(B[0], Length(B));
+end;
+
 procedure WritePNG(R: TRaster; S: TStream; DPI: Integer; Level: Integer);
 var
   B: TBytes;
@@ -761,22 +970,57 @@ function LoadPngDoc(S: TStream): TImgDocument;
 var
   R: TRaster;
   DPI: Integer;
+  N: Int64;
+  Data: TBytes;
+  Hi: TRaster16;
 begin
-  R := ReadPNG(S, DPI);
+  (* hibit: a 16-bit PNG opens as a 16-bit document *)
+  N := S.Size - S.Position;
+  if N < 0 then N := 0;
+  if N > MaxInt - 16 then Fail('File too large');
+  SetLength(Data, N);
+  if N > 0 then S.ReadBuffer(Data[0], N);
+  Hi := nil;
   try
+    R := DecodePNG16(Data, 0, N, DPI, Hi);
+  except
+    on E: EImgFormat do raise;
+    on E: EOutOfMemory do raise EImgFormat.Create('PNG: image too large for memory');
+    on E: Exception do raise EImgFormat.Create('Corrupt PNG: ' + E.Message);
+  end;
+  try
+    if Hi <> nil then
+    begin
+      Result := HiNewDocument(Hi, DPI);
+      Hi := nil;
+      Exit;
+    end;
     Result := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
     Result[0].Raster.Assign(R);
     if DPI > 0 then Result.DPI := DPI;
     Result.Modified := False;
   finally
     R.Free;
+    Hi.Free;
   end;
 end;
 
 procedure SavePngDoc(Doc: TImgDocument; S: TStream);
 var
   R: TRaster;
+  Hi: TRaster16;
 begin
+  (* hibit *)
+  if HiDocIs16(Doc) and not PngSave8 then
+  begin
+    Hi := HiFlattenDocument(Doc);
+    try
+      WritePNG16(Hi, S, Doc.DPI, 6);
+    finally
+      Hi.Free;
+    end;
+    Exit;
+  end;
   R := FlattenDocument(Doc);
   try
     WritePNG(R, S, Doc.DPI, 6);

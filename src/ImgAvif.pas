@@ -81,6 +81,17 @@ unit ImgAvif;
     iinf, iref, iprp with ispe, pixi, av1C (essential), colr nclx, auxC),
     mdat.
 
+  16 bits per channel (hibit)
+  - LoadAvifDoc16 (the registered loader) opens 10/12-bit images as 16-bit
+    documents: AvifYuvToRaster16 uses the same Single maths as
+    AvifYuvToRaster with a 16-bit result. 8-bit images, and LoadAvif /
+    LoadAvifRaster, are unchanged.
+  - SaveAvif writes a 16-bit document at AvifSaveBitDepth (10 or 12) bits
+    through AvifRaster16ToYuv (integer fixed point, 8.24), unless
+    AvifSaveBitDepth = 8. Lossless (quality 100) stores 4:4:4 identity
+    samples round(v * (2^d - 1) / 65535), so 10/12-bit data that came from
+    an AVIF comes back exactly.
+
   Registered with ImgFile as '.avif' (load + save). '.heic/.heif' are NOT
   registered here (the app decodes HEVC with the OS codec and forwards
   AV1-coded HEIF files to the '.avif' loader). An HEVC-coded file opened
@@ -101,7 +112,7 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgGif, ImgFile, ImgAv1Image, ImgHeif, ImgAv1Dec,
-  ImgAv1Enc;
+  ImgAv1Enc, ImgHiBit;
 
 const
   HeicUnsupportedMsg = 'HEIC images use HEVC compression, which FMXPaint cannot decode yet.';
@@ -153,6 +164,9 @@ var
   (* colour management: when set, saved files carry it as a colr 'prof'
      property next to the nclx one (ImgIccIO sets it around a save) *)
   AvifSaveIccProfile: TBytes;
+  (* hibit: bits per sample SaveAvif uses for a 16-bit document: 10 or 12,
+     or 8 to save it like an 8-bit one *)
+  AvifSaveBitDepth: Integer = 10;
 
 function IsAvifHeader(const Header: TBytes): Boolean;
 function IsHeifHeader(const Header: TBytes): Boolean;
@@ -164,6 +178,20 @@ procedure SaveAvif(Doc: TImgDocument; S: TStream; Quality, Speed: Integer; Chrom
 procedure SaveAvifRaster(R: TRaster; S: TStream; Quality, Speed: Integer; Chroma444: Boolean);
 (* registry callback *)
 procedure SaveAvifDefault(Doc: TImgDocument; S: TStream);
+
+(* ---- hibit: 16 bits per channel ---- *)
+(* a 10/12-bit image opens as a 16-bit document, an 8-bit one as LoadAvif *)
+function LoadAvifDoc16(S: TStream): TImgDocument;
+function LoadAvifDoc16FromBytes(const Data: TBytes): TImgDocument;
+(* 16-bit result of the same conversion as AvifYuvToRaster *)
+procedure AvifYuvToRaster16(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
+  const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster16);
+(* BitDepth 8, 10 or 12 *)
+procedure AvifRaster16ToYuv(R: TRaster16; Matrix: Integer; FullRange: Boolean; SubX, SubY,
+  BitDepth: Integer; out Img: TAv1Image);
+procedure AvifRaster16AlphaToImage(R: TRaster16; BitDepth: Integer; out Img: TAv1Image);
+procedure SaveAvifRaster16(R: TRaster16; S: TStream; Quality, Speed: Integer; Chroma444: Boolean;
+  BitDepth: Integer);
 (* same as LoadAvif (any HEIF whose images are AV1); not registered *)
 function LoadHeif(S: TStream): TImgDocument;
 
@@ -830,6 +858,513 @@ begin
     end;
 end;
 
+(* ---- hibit: the same conversion with 16-bit output ----
+   Identical maths (Single, libavif's formulas and upsampling); the result
+   is trunc(0.5 + v * 65535) instead of trunc(0.5 + v * 255); premultiplied
+   colour is un-premultiplied like libavif at 16 bits (in the float
+   conversion for subsampled bilinear input, else afterwards on the
+   16-bit samples). *)
+procedure AvifYuvToRaster16Impl(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
+  const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster16);
+const
+  W9: Single = 0.5625;
+  W3: Single = 0.1875;
+  W1: Single = 0.0625;
+  W34: Single = 0.75;
+  W14: Single = 0.25;
+  Half: Single = 0.5;
+  F65535: Single = 65535.0;
+  FOne: Single = 1.0;
+  FTwo: Single = 2.0;
+var
+  W, H, MaxCh, AMax, I, J, Mode, Cp, YRow, URow, VRow, AdjRow, ARow, V: Integer;
+  TabY, TabUV: TSingleArray;
+  ColIdx, ColAdj: TIntArray;
+  BiasY, RangeY, BiasUV, RangeUV, Kr, Kb, Kg, CoefR, CoefB, KRR, KBB, AMaxF: Single;
+  Yf, Cb, Cr, Rf, Gf, Bf, Af, T: Single;
+  HasColor, Bilinear, Sub, FloatUnmul: Boolean;
+  UP, VP, YP, AP: TAv1Samples;
+  UStride, VStride, CW, CH, U0, U1, U2, U3, V0, V1, V2, V3, Ci, Ca: Integer;
+  Px: PPixel16;
+begin
+  W := Img.Width;
+  H := Img.Height;
+  if (W <= 0) or (H <= 0) then Fail('empty image');
+  if (Img.BitDepth < 8) or (Img.BitDepth > 16) then Fail('unsupported bit depth');
+  if (Img.Planes[0].Width < W) or (Img.Planes[0].Height < H) or
+    (Int64(Img.Planes[0].Stride) * (H - 1) + W > Length(Img.Planes[0].Data)) then
+    Fail('bad luma plane');
+  HasColor := not Img.Mono;
+  Sub := HasColor and ((Img.SubX <> 0) or (Img.SubY <> 0));
+  if HasColor then
+  begin
+    CW := (W + Img.SubX) shr Img.SubX;
+    CH := (H + Img.SubY) shr Img.SubY;
+    for I := 1 to 2 do
+      if (Img.Planes[I].Width < CW) or (Img.Planes[I].Height < CH) or
+        (Int64(Img.Planes[I].Stride) * (CH - 1) + CW > Length(Img.Planes[I].Data)) then
+        Fail('bad chroma plane');
+  end;
+  if HasAlpha then
+    if (Alpha.Planes[0].Width < W) or (Alpha.Planes[0].Height < H) or
+      (Int64(Alpha.Planes[0].Stride) * (H - 1) + W > Length(Alpha.Planes[0].Data)) or
+      (Alpha.BitDepth < 8) or (Alpha.BitDepth > 16) then
+      Fail('bad alpha plane');
+
+  R.SetSize(W, H);
+  MaxCh := (1 shl Img.BitDepth) - 1;
+  if Cicp.FullRange then
+  begin
+    BiasY := 0;
+    RangeY := MaxCh;
+    RangeUV := MaxCh;
+  end
+  else
+  begin
+    BiasY := 16 shl (Img.BitDepth - 8);
+    RangeY := 219 shl (Img.BitDepth - 8);
+    RangeUV := 224 shl (Img.BitDepth - 8);
+  end;
+  BiasUV := 1 shl (Img.BitDepth - 1);
+  (* 0 = coefficients, 1 = identity (GBR), 2 = YCgCo *)
+  Mode := 0;
+  if Cicp.Matrix = 0 then Mode := 1
+  else if Cicp.Matrix = 8 then Mode := 2;
+  if not AvifMatrixKrKb(Cicp.Matrix, Cicp.Primaries, Kr, Kb) then
+  begin
+    Kr := 0;
+    Kb := 0;
+  end;
+  Kg := FOne - Kr - Kb;
+  CoefR := FTwo * (FOne - Kr);
+  CoefB := FTwo * (FOne - Kb);
+  KRR := Kr * (FOne - Kr);
+  KBB := Kb * (FOne - Kb);
+
+  SetLength(TabY, MaxCh + 1);
+  SetLength(TabUV, MaxCh + 1);
+  for Cp := 0 to MaxCh do
+  begin
+    T := Cp;
+    TabY[Cp] := (T - BiasY) / RangeY;
+    if Mode = 1 then
+      TabUV[Cp] := TabY[Cp]
+    else
+      TabUV[Cp] := (T - BiasUV) / RangeUV;
+  end;
+
+  Bilinear := AvifUpsampling = auBilinear;
+  (* libavif un-premultiplies in float inside its slow (bilinear) path,
+     and otherwise as an 8-bit post step after the conversion: c =
+     round(c * 255 / a). (libavif hands that post step to libyuv's
+     fixed-point ARGBUnattenuate when libyuv is present, which differs by
+     up to 2 levels; we keep the exactly rounded formula.) *)
+  FloatUnmul := HasAlpha and AlphaPremultiplied and Sub and Bilinear;
+  SetLength(ColIdx, W);
+  SetLength(ColAdj, W);
+  for I := 0 to W - 1 do
+  begin
+    if HasColor then ColIdx[I] := I shr Img.SubX else ColIdx[I] := 0;
+    if (not HasColor) or (Img.SubX = 0) or (I = 0) or ((I = W - 1) and Odd(I)) then
+      ColAdj[I] := 0
+    else if Odd(I) then
+      ColAdj[I] := 1
+    else
+      ColAdj[I] := -1;
+  end;
+
+  YP := Img.Planes[0].Data;
+  if HasColor then
+  begin
+    UP := Img.Planes[1].Data;
+    VP := Img.Planes[2].Data;
+    UStride := Img.Planes[1].Stride;
+    VStride := Img.Planes[2].Stride;
+  end
+  else
+  begin
+    UP := nil;
+    VP := nil;
+    UStride := 0;
+    VStride := 0;
+  end;
+  if HasAlpha then
+  begin
+    AP := Alpha.Planes[0].Data;
+    AMax := (1 shl Alpha.BitDepth) - 1;
+  end
+  else
+  begin
+    AP := nil;
+    AMax := 255;
+  end;
+  AMaxF := AMax;
+
+  Cb := 0;
+  Cr := 0;
+  for J := 0 to H - 1 do
+  begin
+    YRow := J * Img.Planes[0].Stride;
+    URow := 0;
+    VRow := 0;
+    AdjRow := 0;
+    if HasColor then
+    begin
+      URow := (J shr Img.SubY) * UStride;
+      VRow := (J shr Img.SubY) * VStride;
+      if (Img.SubY = 0) or (J = 0) or ((J = H - 1) and Odd(J)) then
+        AdjRow := 0
+      else if Odd(J) then
+        AdjRow := 1
+      else
+        AdjRow := -1;
+    end;
+    if HasAlpha then ARow := J * Alpha.Planes[0].Stride else ARow := 0;
+    Px := R.PixelPtr(0, J);
+    for I := 0 to W - 1 do
+    begin
+      V := YP[YRow + I];
+      if V > MaxCh then V := MaxCh;
+      Yf := TabY[V];
+      if HasColor then
+      begin
+        Ci := ColIdx[I];
+        if not Sub then
+        begin
+          U0 := UP[URow + Ci];
+          V0 := VP[VRow + Ci];
+          if U0 > MaxCh then U0 := MaxCh;
+          if V0 > MaxCh then V0 := MaxCh;
+          Cb := TabUV[U0];
+          Cr := TabUV[V0];
+        end
+        else
+        begin
+          Ca := Ci + ColAdj[I];
+          U0 := UP[URow + Ci];
+          V0 := VP[VRow + Ci];
+          if U0 > MaxCh then U0 := MaxCh;
+          if V0 > MaxCh then V0 := MaxCh;
+          if not Bilinear then
+          begin
+            Cb := TabUV[U0];
+            Cr := TabUV[V0];
+          end
+          else if Img.SubY = 0 then
+          begin
+            (* 4:2:2: same row twice -> 3/4, 1/4 *)
+            U1 := UP[URow + Ca];
+            V1 := VP[VRow + Ca];
+            if U1 > MaxCh then U1 := MaxCh;
+            if V1 > MaxCh then V1 := MaxCh;
+            Cb := (TabUV[U0] * W9) + (TabUV[U1] * W3) + (TabUV[U0] * W3) + (TabUV[U1] * W1);
+            Cr := (TabUV[V0] * W9) + (TabUV[V1] * W3) + (TabUV[V0] * W3) + (TabUV[V1] * W1);
+          end
+          else
+          begin
+            U1 := UP[URow + Ca];
+            V1 := VP[VRow + Ca];
+            U2 := UP[URow + AdjRow * UStride + Ci];
+            V2 := VP[VRow + AdjRow * VStride + Ci];
+            U3 := UP[URow + AdjRow * UStride + Ca];
+            V3 := VP[VRow + AdjRow * VStride + Ca];
+            if U1 > MaxCh then U1 := MaxCh;
+            if V1 > MaxCh then V1 := MaxCh;
+            if U2 > MaxCh then U2 := MaxCh;
+            if V2 > MaxCh then V2 := MaxCh;
+            if U3 > MaxCh then U3 := MaxCh;
+            if V3 > MaxCh then V3 := MaxCh;
+            Cb := (TabUV[U0] * W9) + (TabUV[U1] * W3) + (TabUV[U2] * W3) + (TabUV[U3] * W1);
+            Cr := (TabUV[V0] * W9) + (TabUV[V1] * W3) + (TabUV[V2] * W3) + (TabUV[V3] * W1);
+          end;
+        end;
+        case Mode of
+          1:
+            begin
+              Gf := Yf;
+              Bf := Cb;
+              Rf := Cr;
+            end;
+          2:
+            begin
+              T := Yf - Cb;
+              Gf := Yf + Cb;
+              Bf := T - Cr;
+              Rf := T + Cr;
+            end;
+        else
+          begin
+            Rf := Yf + CoefR * Cr;
+            Bf := Yf + CoefB * Cb;
+            T := (KRR * Cr) + (KBB * Cb);
+            Gf := Yf - ((FTwo * T) / Kg);
+          end;
+        end;
+      end
+      else
+      begin
+        Rf := Yf;
+        Gf := Yf;
+        Bf := Yf;
+      end;
+      if Rf < 0 then Rf := 0 else if Rf > FOne then Rf := FOne;
+      if Gf < 0 then Gf := 0 else if Gf > FOne then Gf := FOne;
+      if Bf < 0 then Bf := 0 else if Bf > FOne then Bf := FOne;
+      if HasAlpha then
+      begin
+        V := AP[ARow + I];
+        if V > AMax then V := AMax;
+        if FloatUnmul then
+        begin
+          Af := V / AMaxF;
+          if Af = 0 then
+          begin
+            Rf := 0;
+            Gf := 0;
+            Bf := 0;
+          end
+          else if Af < FOne then
+          begin
+            Rf := Rf / Af;
+            Gf := Gf / Af;
+            Bf := Bf / Af;
+            if Rf > FOne then Rf := FOne;
+            if Gf > FOne then Gf := FOne;
+            if Bf > FOne then Bf := FOne;
+          end;
+        end;
+        T := V / AMaxF;
+        T := Half + (T * F65535);
+        Px^.A := Trunc(T);
+      end
+      else
+        Px^.A := 65535;
+      T := Half + (Rf * F65535);
+      Px^.R := Trunc(T);
+      T := Half + (Gf * F65535);
+      Px^.G := Trunc(T);
+      T := Half + (Bf * F65535);
+      Px^.B := Trunc(T);
+      Inc(Px);
+    end;
+  end;
+  if HasAlpha and AlphaPremultiplied and not FloatUnmul then
+    for J := 0 to H - 1 do
+    begin
+      Px := R.PixelPtr(0, J);
+      for I := 0 to W - 1 do
+      begin
+        if Px^.A = 0 then
+        begin
+          Px^.R := 0;
+          Px^.G := 0;
+          Px^.B := 0;
+        end
+        else if Px^.A <> 65535 then
+        begin
+          Af := Px^.A;
+          T := Px^.R;
+          T := T * F65535;
+          Px^.R := Min(65535, RoundF(T / Af));
+          T := Px^.G;
+          T := T * F65535;
+          Px^.G := Min(65535, RoundF(T / Af));
+          T := Px^.B;
+          T := T * F65535;
+          Px^.B := Min(65535, RoundF(T / Af));
+        end;
+        Inc(Px);
+      end;
+    end;
+end;
+
+procedure AvifYuvToRaster16(const Img: TAv1Image; const Cicp: TAvifCicp; HasAlpha: Boolean;
+  const Alpha: TAv1Image; AlphaPremultiplied: Boolean; R: TRaster16);
+var
+  S: TAvifFpuState;
+begin
+  S := BeginSingleFloat;
+  try
+    AvifYuvToRaster16Impl(Img, Cicp, HasAlpha, Alpha, AlphaPremultiplied, R);
+  finally
+    EndSingleFloat(S);
+  end;
+end;
+
+(* hibit: 16-bit RGB -> YUV of BitDepth bits in 8.24 fixed point (the same
+   scheme as AvifRasterToYuv, with more fraction bits for 16-bit input) *)
+procedure AvifRaster16ToYuv(R: TRaster16; Matrix: Integer; FullRange: Boolean; SubX, SubY,
+  BitDepth: Integer; out Img: TAv1Image);
+const
+  ONE = 16777216;
+var
+  W, H, I, J, BI, BJ, BW, BH, N, MaxCh, Mode, BiasY, BiasC: Integer;
+  Kr, Kb: Single;
+  KrD, KbD, KgD, RY, RC: Double;
+  CY, CU, CV: array[0..2] of Int64;
+  SU, SV: Int64;
+  P: TPixel16;
+  YP, UP, VP: TAv1Samples;
+
+  function Fx(V: Double): Int64;
+  begin
+    if V >= 0 then Fx := Trunc(V * ONE + 0.5) else Fx := -Trunc(-V * ONE + 0.5);
+  end;
+
+  function Clip(X: Int64): Integer;
+  begin
+    if X < 0 then X := 0;
+    if X > MaxCh then X := MaxCh;
+    Clip := X;
+  end;
+
+  function RoundDiv(V: Int64; D: Int64): Int64;
+  var
+    T: Int64;
+  begin
+    T := 2 * V + D;
+    if T >= 0 then RoundDiv := T div (2 * D)
+    else RoundDiv := -((-T + 2 * D - 1) div (2 * D));
+  end;
+
+  procedure SetC(var C: array of Int64; Wr, Wg, Wb, Range: Double);
+  begin
+    C[0] := Fx(Wr * Range / 65535);
+    C[1] := Fx(Wg * Range / 65535);
+    C[2] := Fx(Wb * Range / 65535);
+  end;
+
+  function Scale(V: Integer): Integer;
+  begin
+    Scale := (Int64(V) * MaxCh + 32767) div 65535;
+  end;
+
+begin
+  if (BitDepth <> 8) and (BitDepth <> 10) and (BitDepth <> 12) then Fail('unsupported bit depth');
+  W := R.Width;
+  H := R.Height;
+  if Matrix = 0 then
+  begin
+    SubX := 0;
+    SubY := 0;
+  end;
+  Av1InitImage(Img, W, H, BitDepth, False, SubX, SubY);
+  Img.ColorPrimaries := 1;
+  Img.TransferCharacteristics := 13;
+  Img.MatrixCoefficients := Matrix;
+  Img.FullRange := FullRange;
+  Img.ChromaSamplePosition := 0;
+  MaxCh := (1 shl BitDepth) - 1;
+  if FullRange then
+  begin
+    BiasY := 0;
+    RY := MaxCh;
+    RC := MaxCh;
+  end
+  else
+  begin
+    BiasY := 16 shl (BitDepth - 8);
+    RY := 219 shl (BitDepth - 8);
+    RC := 224 shl (BitDepth - 8);
+  end;
+  BiasC := 1 shl (BitDepth - 1);
+  Mode := 0;
+  if Matrix = 0 then Mode := 1 else if Matrix = 8 then Mode := 2;
+  if not AvifMatrixKrKb(Matrix, 1, Kr, Kb) then
+  begin
+    Kr := 0;
+    Kb := 0;
+  end;
+  YP := Img.Planes[0].Data;
+  UP := Img.Planes[1].Data;
+  VP := Img.Planes[2].Data;
+  if (Mode = 1) and FullRange then
+  begin
+    for J := 0 to H - 1 do
+      for I := 0 to W - 1 do
+      begin
+        P := R.Data[J * W + I];
+        YP[J * W + I] := Scale(P.G);
+        UP[J * W + I] := Scale(P.B);
+        VP[J * W + I] := Scale(P.R);
+      end;
+    Exit;
+  end;
+  case Mode of
+    1:
+      begin
+        SetC(CY, 0, 1, 0, RY);
+        SetC(CU, 0, 0, 1, RY);
+        SetC(CV, 1, 0, 0, RY);
+        BiasC := BiasY;
+      end;
+    2:
+      begin
+        SetC(CY, 0.25, 0.5, 0.25, RY);
+        SetC(CU, -0.25, 0.5, -0.25, RC);
+        SetC(CV, 0.5, 0, -0.5, RC);
+      end;
+  else
+    begin
+      KrD := Kr;
+      KbD := Kb;
+      KgD := 1 - KrD - KbD;
+      SetC(CY, KrD, KgD, KbD, RY);
+      if KbD < 1 then
+        SetC(CU, -KrD / (2 * (1 - KbD)), -KgD / (2 * (1 - KbD)), 0.5, RC)
+      else
+        SetC(CU, 0, 0, 0, RC);
+      if KrD < 1 then
+        SetC(CV, 0.5, -KgD / (2 * (1 - KrD)), -KbD / (2 * (1 - KrD)), RC)
+      else
+        SetC(CV, 0, 0, 0, RC);
+    end;
+  end;
+  J := 0;
+  while J < H do
+  begin
+    BH := 1 + SubY;
+    if J + BH > H then BH := H - J;
+    I := 0;
+    while I < W do
+    begin
+      BW := 1 + SubX;
+      if I + BW > W then BW := W - I;
+      SU := 0;
+      SV := 0;
+      N := 0;
+      for BJ := 0 to BH - 1 do
+        for BI := 0 to BW - 1 do
+        begin
+          P := R.Data[(J + BJ) * W + I + BI];
+          YP[(J + BJ) * W + I + BI] :=
+            Clip(RoundDiv(CY[0] * P.R + CY[1] * P.G + CY[2] * P.B, ONE) + BiasY);
+          SU := SU + CU[0] * P.R + CU[1] * P.G + CU[2] * P.B;
+          SV := SV + CV[0] * P.R + CV[1] * P.G + CV[2] * P.B;
+          Inc(N);
+        end;
+      UP[(J shr SubY) * Img.Planes[1].Stride + (I shr SubX)] := Clip(RoundDiv(SU, Int64(N) * ONE) + BiasC);
+      VP[(J shr SubY) * Img.Planes[2].Stride + (I shr SubX)] := Clip(RoundDiv(SV, Int64(N) * ONE) + BiasC);
+      Inc(I, BW);
+    end;
+    Inc(J, BH);
+  end;
+end;
+
+procedure AvifRaster16AlphaToImage(R: TRaster16; BitDepth: Integer; out Img: TAv1Image);
+var
+  I, MaxCh: Integer;
+begin
+  Av1InitImage(Img, R.Width, R.Height, BitDepth, True, 1, 1);
+  Img.FullRange := True;
+  Img.ColorPrimaries := 2;
+  Img.TransferCharacteristics := 2;
+  Img.MatrixCoefficients := 2;
+  MaxCh := (1 shl BitDepth) - 1;
+  for I := 0 to R.Width * R.Height - 1 do
+    Img.Planes[0].Data[I] := (Int64(R.Data[I].A) * MaxCh + 32767) div 65535;
+end;
+
 (* RGB -> YUV in 16.16 fixed point, so every compiler (FPC, Delphi Win32
    x87, Delphi Win64 SSE) produces the same samples and therefore the same
    AVIF bytes. The coefficients are the usual float ones scaled once; each
@@ -1225,7 +1760,8 @@ begin
   Img.Height := H;
 end;
 
-procedure ApplyTransforms(R: TRaster; const Props: THeifPropertyArray; var Info: TAvifLoadInfo);
+procedure ApplyTransforms(R: TRaster; const Props: THeifPropertyArray; var Info: TAvifLoadInfo;
+  Hi: TRaster16 = nil);
 var
   I, CX, CY, CW, CH: Integer;
   HasClap: Boolean;
@@ -1272,7 +1808,10 @@ begin
   begin
     HasClap := ClapCrop(Props[Clap], R.Width, R.Height, CX, CY, CW, CH);
     if HasClap and ((CX <> 0) or (CY <> 0) or (CW <> R.Width) or (CH <> R.Height)) then
+    begin
       R.Crop(IntRect(CX, CY, CX + CW, CY + CH));
+      if Hi <> nil then Hi.Crop(IntRect(CX, CY, CX + CW, CY + CH));
+    end;
     Info.HasClap := HasClap;
   end;
   if Irot >= 0 then
@@ -1283,11 +1822,19 @@ begin
       2: R.Rotate180;
       3: R.Rotate90CW;
     end;
+    if Hi <> nil then
+      case Props[Irot].Angle of
+        1: Hi.Rotate90CCW;
+        2: Hi.Rotate180;
+        3: Hi.Rotate90CW;
+      end;
   end;
   if Imir >= 0 then
   begin
     Info.Mirror := Props[Imir].Axis;
     if Props[Imir].Axis = 0 then R.FlipVertical else R.FlipHorizontal;
+    if Hi <> nil then
+      if Props[Imir].Axis = 0 then Hi.FlipVertical else Hi.FlipHorizontal;
   end;
 end;
 
@@ -1334,7 +1881,17 @@ begin
   CheckImage(Img);
 end;
 
+function LoadFromHeifEx(HF: THeifFile; Want16: Boolean; out Hi: TRaster16): TRaster; forward;
+
 function LoadFromHeif(HF: THeifFile): TRaster;
+var
+  Hi: TRaster16;
+begin
+  Result := LoadFromHeifEx(HF, False, Hi);
+end;
+
+(* Hi: the 16-bit decode when Want16 and the image has more than 8 bits *)
+function LoadFromHeifEx(HF: THeifFile; Want16: Boolean; out Hi: TRaster16): TRaster;
 var
   P, AI, I, K, PI: Integer;
   Img, AImg: TAv1Image;
@@ -1461,12 +2018,21 @@ begin
   Info.Cicp := Cicp;
   Info.HasAlpha := HasAlpha;
   Info.AlphaPremultiplied := Prem;
+  Hi := nil;
   Result := TRaster.Create(0, 0);
   try
-    AvifYuvToRaster(Img, Cicp, HasAlpha, AImg, Prem, Result);
-    ApplyTransforms(Result, Props, Info);
+    if Want16 and ((Img.BitDepth > 8) or (HasAlpha and (AImg.BitDepth > 8))) then
+    begin
+      Hi := TRaster16.Create(0, 0);
+      AvifYuvToRaster16(Img, Cicp, HasAlpha, AImg, Prem, Hi);
+      Hi.ToRaster(Result); (* the proxy of a 16-bit document *)
+    end
+    else
+      AvifYuvToRaster(Img, Cicp, HasAlpha, AImg, Prem, Result);
+    ApplyTransforms(Result, Props, Info, Hi);
   except
     Result.Free;
+    FreeAndNil(Hi);
     raise;
   end;
   Info.Width := Result.Width;
@@ -1503,6 +2069,53 @@ begin
   if N > MaxInt - 16 then Fail('file too large');
   SetLength(Data, N);
   if N > 0 then S.ReadBuffer(Data[0], N);
+end;
+
+(* hibit *)
+function LoadAvifDoc16FromBytes(const Data: TBytes): TImgDocument;
+var
+  HF: THeifFile;
+  R: TRaster;
+  Hi: TRaster16;
+begin
+  Hi := nil;
+  HF := THeifFile.Create;
+  try
+    try
+      HF.LoadFromBytes(Data);
+      R := LoadFromHeifEx(HF, True, Hi);
+    except
+      on E: EImgFormat do raise;
+      on E: EOutOfMemory do raise EImgFormat.Create('AVIF: image too large for memory');
+      on E: Exception do raise EImgFormat.Create('AVIF: corrupt data (' + E.Message + ')');
+    end;
+  finally
+    HF.Free;
+  end;
+  try
+    if Hi <> nil then
+    begin
+      Result := HiNewDocument(Hi);
+      Hi := nil;
+    end
+    else
+    begin
+      Result := TImgDocument.Create(R.Width, R.Height, clTransparentPx);
+      Result[0].Raster.Assign(R);
+      Result.Modified := False;
+    end;
+  finally
+    R.Free;
+    Hi.Free;
+  end;
+end;
+
+function LoadAvifDoc16(S: TStream): TImgDocument;
+var
+  D: TBytes;
+begin
+  ReadAllBytes(S, D);
+  Result := LoadAvifDoc16FromBytes(D);
 end;
 
 function LoadAvifRaster(S: TStream): TRaster;
@@ -1691,10 +2304,79 @@ begin
   S.WriteBuffer(Bytes[0], Length(Bytes));
 end;
 
+(* hibit *)
+function HasTransparency16(R: TRaster16): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to R.Width * R.Height - 1 do
+    if R.Data[I].A <> 65535 then Exit(True);
+  Result := False;
+end;
+
+procedure SaveAvifRaster16(R: TRaster16; S: TStream; Quality, Speed: Integer; Chroma444: Boolean;
+  BitDepth: Integer);
+var
+  Img, AImg: TAv1Image;
+  Opts: TAv1EncodeOptions;
+  Color, Alpha: TAvifCodedImage;
+  HasAlpha: Boolean;
+  Bytes: TBytes;
+begin
+  if (R.Width <= 0) or (R.Height <= 0) then Fail('cannot save an empty image');
+  if (R.Width > 65536) or (R.Height > 65536) then Fail('image too large for AV1 (65536 pixels per side)');
+  if (BitDepth <> 8) and (BitDepth <> 10) and (BitDepth <> 12) then Fail('unsupported bit depth');
+  Quality := EnsureRange(Quality, 0, 100);
+  Speed := EnsureRange(Speed, 0, 10);
+  if Quality >= 100 then
+    AvifRaster16ToYuv(R, 0, True, 0, 0, BitDepth, Img)
+  else if Chroma444 then
+    AvifRaster16ToYuv(R, 6, True, 0, 0, BitDepth, Img)
+  else
+    AvifRaster16ToYuv(R, 6, True, 1, 1, BitDepth, Img);
+  FillChar(Opts, SizeOf(Opts), 0);
+  Opts.Quality := Quality;
+  Opts.Speed := Speed;
+  FillChar(Color, SizeOf(Color), 0);
+  Color.Width := R.Width;
+  Color.Height := R.Height;
+  Color.Obus := Av1EncodeStill(Img, Opts, Color.Info);
+  FixStreamInfo(Color.Info, Img, Color.Obus);
+  Color.Cicp.Primaries := Img.ColorPrimaries;
+  Color.Cicp.Transfer := Img.TransferCharacteristics;
+  Color.Cicp.Matrix := Img.MatrixCoefficients;
+  Color.Cicp.FullRange := Img.FullRange;
+  HasAlpha := HasTransparency16(R);
+  FillChar(Alpha, SizeOf(Alpha), 0);
+  if HasAlpha then
+  begin
+    AvifRaster16AlphaToImage(R, BitDepth, AImg);
+    Opts.Quality := 100;
+    Alpha.Width := R.Width;
+    Alpha.Height := R.Height;
+    Alpha.Obus := Av1EncodeStill(AImg, Opts, Alpha.Info);
+    FixStreamInfo(Alpha.Info, AImg, Alpha.Obus);
+  end;
+  Bytes := AvifAssemble(Color, HasAlpha, Alpha, False);
+  S.WriteBuffer(Bytes[0], Length(Bytes));
+end;
+
 procedure SaveAvif(Doc: TImgDocument; S: TStream; Quality, Speed: Integer; Chroma444: Boolean);
 var
   R: TRaster;
+  Hi: TRaster16;
 begin
+  (* hibit: a 16-bit document is written at AvifSaveBitDepth bits *)
+  if HiDocIs16(Doc) and ((AvifSaveBitDepth = 10) or (AvifSaveBitDepth = 12)) then
+  begin
+    Hi := HiFlattenDocument(Doc);
+    try
+      SaveAvifRaster16(Hi, S, Quality, Speed, Chroma444, AvifSaveBitDepth);
+    finally
+      Hi.Free;
+    end;
+    Exit;
+  end;
   R := TRaster.Create(0, 0);
   try
     if (Doc.Count = 1) and (Doc[0].Left = 0) and (Doc[0].Top = 0) and
@@ -1716,5 +2398,5 @@ end;
 
 initialization
   RegisterHeifItemDecoder(FCC_av01, DecodeAv1Item);
-  RegisterImageFormat('.avif', 'AVIF', LoadAvif, SaveAvifDefault, IsAvifHeader);
+  RegisterImageFormat('.avif', 'AVIF', LoadAvifDoc16, SaveAvifDefault, IsAvifHeader);
 end.

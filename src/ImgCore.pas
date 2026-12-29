@@ -121,6 +121,44 @@ type
     property Values[X, Y: Integer]: Byte read GetValue write SetValue; default;
   end;
 
+  (* ---- hibit: high bit depth companion raster ----
+     The class is abstract here; ImgHiBit.TRaster16 implements it and sets
+     HiRasterClass. In a 16-bit document every object carries one (Hi)
+     next to its 8-bit Raster, which stays the display/proxy copy:
+     Raster = Hi rounded to 8 bits wherever Hi is valid. Operations without a
+     16-bit path change Raster only; SyncHi then rebuilds Hi from Raster for
+     the pixels that no longer match (they lose their extra precision). *)
+  TRasterHi = class;
+  TRasterHiClass = class of TRasterHi;
+  TRasterHi = class
+  public
+    constructor Create(AWidth, AHeight: Integer); virtual;
+    function HiWidth: Integer; virtual; abstract;
+    function HiHeight: Integer; virtual; abstract;
+    function CloneHi: TRasterHi; virtual; abstract;
+    (* geometry, mirroring TRaster *)
+    procedure HiCrop(const R: TIntRect); virtual; abstract;
+    procedure HiFlipHorizontal; virtual; abstract;
+    procedure HiFlipVertical; virtual; abstract;
+    procedure HiRotate90CW; virtual; abstract;
+    procedure HiRotate90CCW; virtual; abstract;
+    procedure HiRotate180; virtual; abstract;
+    procedure HiResample(NewWidth, NewHeight: Integer); virtual; abstract;
+    procedure HiResizeCanvas(NewWidth, NewHeight, OffX, OffY: Integer; const Fill: TPixel); virtual; abstract;
+    (* alpha-composites Source (same class) onto Self at (DX,DY) *)
+    procedure HiDraw(Source: TRasterHi; DX, DY: Integer; Opacity: Byte; Mode: TBlendMode); virtual; abstract;
+    (* Dest := Self rounded to 8 bits (resized to match) *)
+    procedure ToRaster(Dest: TRaster); virtual; abstract;
+    (* Self := Src widened (exact: v * 257) *)
+    procedure FromRaster(Src: TRaster); virtual; abstract;
+    (* Rebuilds the pixels whose 8-bit rounding differs from Src (all of them
+       when the size differs). Returns the number of pixels rebuilt. *)
+    function SyncFrom(Src: TRaster): Int64; virtual; abstract;
+    (* raw storage, for undo hashing and compares *)
+    function DataPtr: Pointer; virtual; abstract;
+    function DataBytes: Int64; virtual; abstract;
+  end;
+
   { TImgObject - a layer in Picture-Publisher-style terms }
 
   TImgObject = class
@@ -132,6 +170,7 @@ type
     Visible: Boolean;
     Locked: Boolean;
     BlendMode: TBlendMode;
+    Hi: TRasterHi;            (* hibit: 16-bit companion of Raster, nil in 8-bit documents *)
     constructor Create(const AName: string; AWidth, AHeight: Integer);
     destructor Destroy; override;
     function Clone: TImgObject; virtual;
@@ -168,6 +207,7 @@ type
     FMask: TMask;
     FOnChange: TNotifyEvent;
     FUpdateCount: Integer;
+    FChangeStamp: Cardinal;   (* hibit *)
     function GetObject(Index: Integer): TImgObject;
     function GetCount: Integer;
     function GetActive: TImgObject;
@@ -180,6 +220,20 @@ type
        sRGB. Pixels are in this space. Copied by Clone/AssignFrom. --- *)
     IccProfile: TBytes;
     (* --- end colour management --- *)
+    (* ---- hibit ---- *)
+    BitDepth: Integer;        (* bits per channel: 8 (default) or 16 *)
+    HiPrecisionLost: Int64;   (* pixels SyncHi had to rebuild from 8 bits (never reset by the engine) *)
+    HiWarned: Boolean;        (* the UI told the user about it *)
+    (* 16-bit documents: makes every object's Hi match its Raster (creates
+       missing ones, rebuilds pixels changed by 8-bit operations).
+       8-bit documents: frees any Hi. *)
+    procedure SyncHi;
+    function IsHiBit: Boolean;
+    (* adjustment layers + hibit: a visible adjustment object needs the 8-bit
+       compositor (the 16-bit one only knows pixel objects) *)
+    function HasVisibleAdjustment: Boolean;
+    property ChangeStamp: Cardinal read FChangeStamp;  (* incremented by Changed *)
+    (* ---- end hibit ---- *)
     constructor Create(AWidth, AHeight: Integer; const Background: TPixel);
     destructor Destroy; override;
     function Clone: TImgDocument;
@@ -268,6 +322,8 @@ function BlendModeName(M: TBlendMode): string;
 var
   (* set by ImgAdjust's initialization *)
   AdjustCompositeProc: TAdjustCompositeProc = nil;
+  (* hibit: concrete high-depth raster class (set by ImgHiBit) *)
+  HiRasterClass: TRasterHiClass = nil;
 
 const
   clTransparentPx: TPixel = (B: 0; G: 0; R: 0; A: 0);
@@ -938,6 +994,13 @@ begin
     FData[Y * FWidth + X] := Value;
 end;
 
+(* ---------- TRasterHi (hibit) ---------- *)
+
+constructor TRasterHi.Create(AWidth, AHeight: Integer);
+begin
+  inherited Create;
+end;
+
 (* ---------- TImgObject ---------- *)
 
 constructor TImgObject.Create(const AName: string; AWidth, AHeight: Integer);
@@ -952,6 +1015,7 @@ end;
 
 destructor TImgObject.Destroy;
 begin
+  Hi.Free;
   Raster.Free;
   inherited;
 end;
@@ -966,6 +1030,7 @@ begin
   Result.Visible := Visible;
   Result.Locked := Locked;
   Result.BlendMode := BlendMode;
+  if Hi <> nil then Result.Hi := Hi.CloneHi;
 end;
 
 function TImgObject.DocRect: TIntRect;
@@ -1026,6 +1091,7 @@ begin
   FObjects := TObjectList.Create(True);
   FMask := TMask.Create(FWidth, FHeight);
   DPI := 96;
+  BitDepth := 8;
   Base := TImgObject.Create('Background', FWidth, FHeight);
   Base.Raster.Clear(Background);
   FObjects.Add(Base);
@@ -1056,6 +1122,8 @@ begin
   Modified := Source.Modified;
   DPI := Source.DPI;
   IccProfile := Copy(Source.IccProfile, 0, Length(Source.IccProfile)); (* colour management *)
+  BitDepth := Source.BitDepth;
+  HiWarned := Source.HiWarned;
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1067,6 +1135,7 @@ end;
 procedure TImgDocument.Changed;
 begin
   InvalidateAdjustCaches;
+  Inc(FChangeStamp);
   Modified := True;
   if (FUpdateCount = 0) and Assigned(FOnChange) then FOnChange(Self);
 end;
@@ -1080,6 +1149,46 @@ procedure TImgDocument.EndUpdate;
 begin
   Dec(FUpdateCount);
   if FUpdateCount = 0 then Changed;
+end;
+
+(* ---------- hibit ---------- *)
+
+function TImgDocument.IsHiBit: Boolean;
+begin
+  Result := (BitDepth = 16) and (HiRasterClass <> nil);
+end;
+
+function TImgDocument.HasVisibleAdjustment: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to FObjects.Count - 1 do
+    if GetObject(I).Visible and GetObject(I).IsAdjustment then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+procedure TImgDocument.SyncHi;
+var
+  I: Integer;
+  Obj: TImgObject;
+begin
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    Obj := GetObject(I);
+    if not IsHiBit then
+      FreeAndNil(Obj.Hi)
+    else if Obj.Hi = nil then
+    begin
+      Obj.Hi := HiRasterClass.Create(Obj.Raster.Width, Obj.Raster.Height);
+      Obj.Hi.FromRaster(Obj.Raster);
+    end
+    else
+      Inc(HiPrecisionLost, Obj.Hi.SyncFrom(Obj.Raster));
+  end;
 end;
 
 function TImgDocument.GetObject(Index: Integer): TImgObject;
@@ -1153,6 +1262,7 @@ var
   Upper, Lower: TImgObject;
   R: TIntRect;
   Merged: TRaster;
+  MergedHi: TRasterHi;
 begin
   if (Index <= 0) or (Index >= FObjects.Count) then Exit;
   Upper := GetObject(Index);
@@ -1171,6 +1281,7 @@ begin
   end;
   (* ---- end adjustment layers ---- *)
   R := UnionIntRect(Upper.DocRect, Lower.DocRect);
+  SyncHi; (* hibit *)
   Merged := TRaster.Create(RectWidth(R), RectHeight(R));
   try
     if Lower.Visible then
@@ -1180,6 +1291,23 @@ begin
     Lower.Raster.Assign(Merged);
   finally
     Merged.Free;
+  end;
+  (* hibit: in a 16-bit document merge the 16-bit data; the proxy follows *)
+  if IsHiBit then
+  begin
+    MergedHi := HiRasterClass.Create(RectWidth(R), RectHeight(R));
+    try
+      if Lower.Visible then
+        MergedHi.HiDraw(Lower.Hi, Lower.Left - R.Left, Lower.Top - R.Top, Lower.Opacity, bmNormal);
+      if Upper.Visible then
+        MergedHi.HiDraw(Upper.Hi, Upper.Left - R.Left, Upper.Top - R.Top, Upper.Opacity, Upper.BlendMode);
+    except
+      MergedHi.Free;
+      raise;
+    end;
+    Lower.Hi.Free;
+    Lower.Hi := MergedHi;
+    Lower.Hi.ToRaster(Lower.Raster);
   end;
   Lower.Left := R.Left;
   Lower.Top := R.Top;
@@ -1195,7 +1323,32 @@ procedure TImgDocument.Flatten;
 var
   Flat: TRaster;
   Base: TImgObject;
+  FlatHi: TRasterHi;
+  I: Integer;
 begin
+  (* hibit: composite in 16 bits *)
+  SyncHi;
+  if IsHiBit and not HasVisibleAdjustment then
+  begin
+    FlatHi := HiRasterClass.Create(FWidth, FHeight);
+    try
+      for I := 0 to FObjects.Count - 1 do
+        if GetObject(I).Visible then
+          FlatHi.HiDraw(GetObject(I).Hi, GetObject(I).Left, GetObject(I).Top,
+            GetObject(I).Opacity, GetObject(I).BlendMode);
+      FObjects.Clear;
+      Base := TImgObject.Create('Background', 0, 0);
+      Base.Hi := FlatHi;
+      FlatHi := nil;
+      Base.Hi.ToRaster(Base.Raster);
+      FObjects.Add(Base);
+      FActiveIndex := 0;
+    finally
+      FlatHi.Free;
+    end;
+    Changed;
+    Exit;
+  end;
   Flat := TRaster.Create(FWidth, FHeight);
   try
     Composite(Flat, False);
@@ -1367,9 +1520,17 @@ begin
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
   SX := NewWidth / FWidth;
   SY := NewHeight / FHeight;
+  SyncHi; (* hibit *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
+    if Obj.Hi <> nil then
+    begin
+      (* hibit: resample the 16-bit data, the proxy follows *)
+      Obj.Hi.HiResample(Max(1, Round(Obj.Raster.Width * SX)), Max(1, Round(Obj.Raster.Height * SY)));
+      Obj.Hi.ToRaster(Obj.Raster);
+    end
+    else
     Obj.Raster.Resample(Max(1, Round(Obj.Raster.Width * SX)), Max(1, Round(Obj.Raster.Height * SY)));
     Obj.Left := Round(Obj.Left * SX);
     Obj.Top := Round(Obj.Top * SY);
@@ -1395,12 +1556,15 @@ var
   Obj: TImgObject;
 begin
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
+  SyncHi; (* hibit *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
     if I = 0 then
     begin
       (* the background object grows with the canvas, filled with white *)
+      if Obj.Hi <> nil then
+        Obj.Hi.HiResizeCanvas(NewWidth, NewHeight, Obj.Left + OffX, Obj.Top + OffY, clWhitePx);
       Obj.Raster.ResizeCanvas(NewWidth, NewHeight, Obj.Left + OffX, Obj.Top + OffY, clWhitePx);
       Obj.Left := 0;
       Obj.Top := 0;
@@ -1425,6 +1589,7 @@ var
 begin
   CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
   if RectIsEmpty(CR) then Exit;
+  SyncHi; (* hibit *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -1432,6 +1597,8 @@ begin
     Dec(Obj.Top, CR.Top);
     if I = 0 then
     begin
+      if Obj.Hi <> nil then
+        Obj.Hi.HiResizeCanvas(RectWidth(CR), RectHeight(CR), Obj.Left, Obj.Top, clTransparentPx);
       Obj.Raster.ResizeCanvas(RectWidth(CR), RectHeight(CR), Obj.Left, Obj.Top, clTransparentPx);
       Obj.Left := 0;
       Obj.Top := 0;
@@ -1455,6 +1622,7 @@ begin
     Obj.Left := FHeight - (Obj.Top + Obj.Raster.Height);
     Obj.Top := OldL;
     Obj.Raster.Rotate90CW;
+    if Obj.Hi <> nil then Obj.Hi.HiRotate90CW; (* hibit *)
   end;
   FMask.Rotate90CW;
   I := FWidth; FWidth := FHeight; FHeight := I;
@@ -1473,6 +1641,7 @@ begin
     Obj.Top := FWidth - (Obj.Left + Obj.Raster.Width);
     Obj.Left := OldT;
     Obj.Raster.Rotate90CCW;
+    if Obj.Hi <> nil then Obj.Hi.HiRotate90CCW; (* hibit *)
   end;
   FMask.Rotate90CCW;
   I := FWidth; FWidth := FHeight; FHeight := I;
@@ -1490,6 +1659,7 @@ begin
     Obj.Left := FWidth - (Obj.Left + Obj.Raster.Width);
     Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
     Obj.Raster.Rotate180;
+    if Obj.Hi <> nil then Obj.Hi.HiRotate180; (* hibit *)
   end;
   FMask.Rotate180;
   Changed;
@@ -1505,6 +1675,7 @@ begin
     Obj := GetObject(I);
     Obj.Left := FWidth - (Obj.Left + Obj.Raster.Width);
     Obj.Raster.FlipHorizontal;
+    if Obj.Hi <> nil then Obj.Hi.HiFlipHorizontal; (* hibit *)
   end;
   FMask.FlipHorizontal;
   Changed;
@@ -1520,6 +1691,7 @@ begin
     Obj := GetObject(I);
     Obj.Top := FHeight - (Obj.Top + Obj.Raster.Height);
     Obj.Raster.FlipVertical;
+    if Obj.Hi <> nil then Obj.Hi.HiFlipVertical; (* hibit *)
   end;
   FMask.FlipVertical;
   Changed;

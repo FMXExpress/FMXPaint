@@ -38,6 +38,7 @@ type
   public
     Raster: TRaster;
     Mask: TMask;
+    Hi: TRasterHi;           (* hibit *)
     Width, Height: Integer;
     Hash: UInt64;
     RefCount: Integer;
@@ -56,6 +57,7 @@ type
     (* ---- adjustment layers: for objects of a subclass (TImgObject.Clone is
        virtual), a pixel-less clone that Restore clones back; nil otherwise ---- *)
     Proto: TImgObject;
+    HiBuffer: TUndoBuffer;   (* hibit: nil when the object had no Hi *)
   end;
 
   (* ---- undo extensions ----
@@ -77,6 +79,7 @@ type
     Modified: Boolean;
     DPI: Integer;
     IccProfile: TBytes;          (* colour management: document profile *)
+    BitDepth: Integer;       (* hibit *)
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -96,6 +99,7 @@ type
     procedure ReleaseSnapshot(Snap: TUndoSnapshot);
     function AcquireRaster(R: TRaster): TUndoBuffer;
     function AcquireMask(M: TMask): TUndoBuffer;
+    function AcquireHi(R: TRasterHi): TUndoBuffer;  (* hibit *)
     procedure ReleaseBuffer(B: TUndoBuffer);
     procedure DeleteItem(Index: Integer);
     procedure EnforceCap;
@@ -199,6 +203,7 @@ destructor TUndoBuffer.Destroy;
 begin
   Raster.Free;
   Mask.Free;
+  Hi.Free;
   inherited;
 end;
 
@@ -207,6 +212,7 @@ begin
   Result := 64;
   if Raster <> nil then Inc(Result, Int64(Width) * Height * SizeOf(TPixel));
   if Mask <> nil then Inc(Result, Int64(Width) * Height);
+  if Hi <> nil then Inc(Result, Hi.DataBytes);
 end;
 
 { TUndoStack }
@@ -296,6 +302,37 @@ begin
   Result := B;
 end;
 
+(* hibit: same sharing scheme for the 16-bit companion rasters *)
+function TUndoStack.AcquireHi(R: TRasterHi): TUndoBuffer;
+var
+  I: Integer;
+  N: Int64;
+  H: UInt64;
+  B: TUndoBuffer;
+begin
+  N := R.DataBytes;
+  H := HashMemory(R.DataPtr, Integer(N));
+  for I := 0 to FPool.Count - 1 do
+  begin
+    B := TUndoBuffer(FPool[I]);
+    if (B.Hi <> nil) and (B.Hash = H) and (B.Width = R.HiWidth) and (B.Height = R.HiHeight) and
+      ((N = 0) or CompareMem(B.Hi.DataPtr, R.DataPtr, Integer(N))) then
+    begin
+      Inc(B.RefCount);
+      Exit(B);
+    end;
+  end;
+  B := TUndoBuffer.Create;
+  B.Hi := R.CloneHi;
+  B.Width := R.HiWidth;
+  B.Height := R.HiHeight;
+  B.Hash := H;
+  B.RefCount := 1;
+  FPool.Add(B);
+  Inc(FMemory, B.Bytes);
+  Result := B;
+end;
+
 procedure TUndoStack.ReleaseBuffer(B: TUndoBuffer);
 begin
   if B = nil then Exit;
@@ -317,6 +354,7 @@ begin
   begin
     ReleaseBuffer(Snap.Objects[I].Buffer);
     Snap.Objects[I].Proto.Free; (* adjustment layers *)
+    ReleaseBuffer(Snap.Objects[I].HiBuffer); (* hibit *)
   end;
   ReleaseBuffer(Snap.MaskBuffer);
   Dec(FMemory, 256 + Length(Snap.Objects) * 64);
@@ -329,6 +367,7 @@ var
   I: Integer;
   Obj: TImgObject;
   Keep: TRaster;
+  KeepHi: TRasterHi; (* hibit: the clone must not copy the 16-bit data *)
 begin
   Result := TUndoSnapshot.Create;
   Result.Description := Desc;
@@ -339,6 +378,7 @@ begin
   Result.Modified := FDoc.Modified;
   Result.DPI := FDoc.DPI;
   Result.IccProfile := Copy(FDoc.IccProfile, 0, Length(FDoc.IccProfile)); (* colour management *)
+  Result.BitDepth := FDoc.BitDepth;
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -357,15 +397,20 @@ begin
     if Obj.ClassType <> TImgObject then
     begin
       Keep := Obj.Raster;
+      KeepHi := Obj.Hi;
       Obj.Raster := TRaster.Create(0, 0);
+      Obj.Hi := nil;
       try
         Result.Objects[I].Proto := Obj.Clone;
       finally
         Obj.Raster.Free;
         Obj.Raster := Keep;
+        Obj.Hi := KeepHi;
       end;
     end;
     (* ---- end adjustment layers ---- *)
+    if Obj.Hi <> nil then Result.Objects[I].HiBuffer := AcquireHi(Obj.Hi)
+    else Result.Objects[I].HiBuffer := nil;
   end;
   Result.MaskBuffer := AcquireMask(FDoc.Mask);
   Inc(FMemory, 256 + Length(Result.Objects) * 64);
@@ -410,6 +455,7 @@ begin
       end;
       Obj.Raster.Free;
       Obj.Raster := Snap.Objects[I].Buffer.Raster;
+      if Snap.Objects[I].HiBuffer <> nil then Obj.Hi := Snap.Objects[I].HiBuffer.Hi; (* hibit *)
       Borrowed[I] := Obj;
       Obj.Name := Snap.Objects[I].Name;
       Obj.Left := Snap.Objects[I].Left;
@@ -425,10 +471,17 @@ begin
     Tmp.Modified := Snap.Modified;
     Tmp.DPI := Snap.DPI;
     Tmp.IccProfile := Snap.IccProfile; (* colour management *)
+    Tmp.BitDepth := Snap.BitDepth;
+    Tmp.HiWarned := FDoc.HiWarned;
+    Tmp.HiPrecisionLost := FDoc.HiPrecisionLost;
     FDoc.AssignFrom(Tmp);
   finally
     for I := 0 to High(Borrowed) do
-      if Borrowed[I] <> nil then Borrowed[I].Raster := nil;
+      if Borrowed[I] <> nil then
+      begin
+        Borrowed[I].Raster := nil;
+        Borrowed[I].Hi := nil;
+      end;
     Tmp.Free;
   end;
   for I := 0 to High(GUndoExt) do

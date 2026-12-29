@@ -14,9 +14,14 @@ unit ImgTiff;
     - every page becomes one object named 'Page N'; pages after the first
       are hidden (like GIF frames). Reduced-resolution pages (thumbnails)
       are skipped. Resolution tags set the document DPI.
+    - 16-bit and 32-bit floating point samples (float: 0..1, clipped;
+      predictor 3 too) keep 16 bits per channel through LoadTiffDoc (the
+      registered loader): the document opens at 16 bits per channel
+      (ImgHiBit). LoadTiff itself returns an 8-bit document (high byte).
   Write:
     - 8 bit RGB, or RGBA with unassociated alpha when the image has any
-      transparency; uncompressed, LZW or Deflate (+ horizontal predictor),
+      transparency (16 bits per channel for a 16-bit document unless
+      TiffSave8 is set); uncompressed, LZW or Deflate (+ horizontal predictor),
       or PackBits
     - one flattened page (default), or one page per object raster
 
@@ -29,7 +34,7 @@ unit ImgTiff;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFile;
+  SysUtils, Classes, Math, ImgCore, ImgFile, ImgHiBit;
 
 const
   TiffCompNone = 1;
@@ -39,6 +44,13 @@ const
 
 (* Reads a whole TIFF (all pages) from the current position of S. *)
 function LoadTiff(S: TStream): TImgDocument;
+(* hibit: the same, but pages with more than 8 bits per sample keep 16 bits
+   (the document is 16-bit when any page has them) *)
+function LoadTiff16(S: TStream): TImgDocument;
+
+var
+  (* True: SaveTiff writes 8 bits per channel even for a 16-bit document *)
+  TiffSave8: Boolean = False;
 
 (* MultiPage = False: one flattened page (the composite).
    MultiPage = True: every object's own raster becomes a page, bottom object
@@ -665,8 +677,29 @@ end;
 procedure ApplyPredictor(var B: TBytes; const P: TTiffPage; RowBytes, Rows, SamplesPerRow,
   Stride: Integer; FileBE: Boolean);
 var
-  R, I, Base, V, Prev: Integer;
+  R, I, Base, V, Prev, Bps, K: Integer;
+  Tmp: TBytes;
 begin
+  if P.Predictor = 3 then
+  begin
+    (* hibit: floating point predictor: byte-wise horizontal differencing
+       over the row, then the bytes of each sample come from Bps planes
+       (most significant first); rebuilt in the file's byte order *)
+    Bps := P.BPS div 8;
+    SetLength(Tmp, SamplesPerRow * Bps);
+    for R := 0 to Rows - 1 do
+    begin
+      Base := R * RowBytes;
+      for I := Stride to SamplesPerRow * Bps - 1 do
+        B[Base + I] := (B[Base + I] + B[Base + I - Stride]) and $FF;
+      Move(B[Base], Tmp[0], SamplesPerRow * Bps);
+      for I := 0 to SamplesPerRow - 1 do
+        for K := 0 to Bps - 1 do
+          if FileBE then B[Base + I * Bps + K] := Tmp[K * SamplesPerRow + I]
+          else B[Base + I * Bps + K] := Tmp[(Bps - 1 - K) * SamplesPerRow + I];
+    end;
+    Exit;
+  end;
   for R := 0 to Rows - 1 do
   begin
     Base := R * RowBytes;
@@ -700,7 +733,20 @@ begin
   end;
 end;
 
+function DecodePageEx(const F: TTiffFile; const P: TTiffPage; Want16: Boolean;
+  out Hi: TRaster16): TRaster; forward;
+
 function DecodePage(const F: TTiffFile; const P: TTiffPage): TRaster;
+var
+  Hi: TRaster16;
+begin
+  Result := DecodePageEx(F, P, False, Hi);
+end;
+
+(* Hi: the 16-bit page when Want16 and the page has 16-bit or float
+   samples (and is not a palette image), else nil *)
+function DecodePageEx(const F: TTiffFile; const P: TTiffPage; Want16: Boolean;
+  out Hi: TRaster16): TRaster;
 var
   Planes, SppPl, BaseSamples, AlphaIdx: Integer;
   RowBytes, Total, Factor: Int64;
@@ -717,6 +763,10 @@ var
   C, M, Ye, K, G, A: Integer;
   Line: PPixelArray;
   Cmyk: TBytes; (* colour management *)
+  IsFloat: Boolean;
+  S16: array[0..15] of Integer;
+  A16, G16, C16, M16, Y16, K16: Integer;
+  Line16: PPixel16Array;
 
   function RawSample(Plane, Row, SampleIdx: Integer): Integer;
   var
@@ -725,6 +775,16 @@ var
   begin
     case P.BPS of
       8: Result := Bufs[Plane][Int64(Row) * RowBytes + SampleIdx];
+      32:
+        begin
+          BitPos := Int64(Row) * RowBytes + SampleIdx * 4;
+          if F.BE then
+            Result := Integer((Cardinal(Bufs[Plane][BitPos]) shl 24) or (Cardinal(Bufs[Plane][BitPos + 1]) shl 16) or
+              (Cardinal(Bufs[Plane][BitPos + 2]) shl 8) or Cardinal(Bufs[Plane][BitPos + 3]))
+          else
+            Result := Integer(Cardinal(Bufs[Plane][BitPos]) or (Cardinal(Bufs[Plane][BitPos + 1]) shl 8) or
+              (Cardinal(Bufs[Plane][BitPos + 2]) shl 16) or (Cardinal(Bufs[Plane][BitPos + 3]) shl 24));
+        end;
       16:
         begin
           BitPos := Int64(Row) * RowBytes + SampleIdx * 2;
@@ -742,8 +802,43 @@ var
     end;
   end;
 
+  (* hibit: any sample to 16 bits; 32-bit samples are IEEE floats 0..1 *)
+  function Scale16(V: Integer): Integer;
+  var
+    Bits: Cardinal;
+    Fl: Single;
+  begin
+    case P.BPS of
+      1: Scale16 := V * 65535;
+      2: Scale16 := V * 21845;
+      4: Scale16 := V * 4369;
+      8: Scale16 := V * 257;
+      32:
+        begin
+          Bits := Cardinal(V);
+          Move(Bits, Fl, 4);
+          if not (Fl > 0) then Scale16 := 0 (* also NaN *)
+          else if Fl >= 1 then Scale16 := 65535
+          else Scale16 := Trunc(Fl * 65535 + 0.5);
+        end;
+    else
+      Scale16 := V;
+    end;
+  end;
+
+  function Unmul16(Cc, Aa: Integer): Integer;
+  begin
+    if Aa = 0 then Unmul16 := 0
+    else Unmul16 := Min(65535, (Int64(Cc) * 65535 + Aa div 2) div Aa);
+  end;
+
   function Scale8(V: Integer): Integer;
   begin
+    if P.BPS = 32 then
+    begin
+      Scale8 := To8(Scale16(V));
+      Exit;
+    end;
     case P.BPS of
       1: Result := V * 255;
       2: Result := V * 85;
@@ -764,10 +859,14 @@ begin
   if (P.W <= 0) or (P.H <= 0) then Fail('invalid image size');
   if (P.W > MaxImageDim) or (P.H > MaxImageDim) then
     Fail(Format('image too large (%d x %d)', [P.W, P.H]));
-  if not ((P.BPS = 1) or (P.BPS = 2) or (P.BPS = 4) or (P.BPS = 8) or (P.BPS = 16)) then Fail(Format('%d bits per sample is not supported', [P.BPS]));
+  Hi := nil;
+  IsFloat := P.SampleFormat = 3;
+  if IsFloat and (P.BPS <> 32) then Fail('only 32-bit floating point samples are supported');
+  if (not IsFloat) and (P.BPS = 32) then Fail('32-bit integer samples are not supported');
+  if not ((P.BPS = 1) or (P.BPS = 2) or (P.BPS = 4) or (P.BPS = 8) or (P.BPS = 16) or (P.BPS = 32)) then Fail(Format('%d bits per sample is not supported', [P.BPS]));
   if (P.SPP < 1) or (P.SPP > 16) then Fail('invalid samples per pixel');
-  if (P.SampleFormat <> 1) and (P.SampleFormat <> 4) then
-    Fail('only unsigned integer samples are supported');
+  if (P.SampleFormat <> 1) and (P.SampleFormat <> 4) and not IsFloat then
+    Fail('only unsigned integer and floating point samples are supported');
   case P.Comp of
     1, 5, 8, 32773, 32946: ;
     6, 7: Fail('JPEG-compressed TIFF is not supported');
@@ -775,7 +874,8 @@ begin
   else
     Fail(Format('compression %d is not supported', [P.Comp]));
   end;
-  if (P.Predictor <> 1) and (P.Predictor <> 2) then Fail('only the horizontal predictor is supported');
+  if (P.Predictor <> 1) and (P.Predictor <> 2) and not ((P.Predictor = 3) and IsFloat) then
+    Fail('only the horizontal predictor is supported');
   if (P.Predictor = 2) and (P.BPS <> 8) and (P.BPS <> 16) then Fail('predictor needs 8 or 16 bit samples');
   if (P.Planar <> 1) and (P.Planar <> 2) then Fail('invalid planar configuration');
 
@@ -862,7 +962,7 @@ begin
           Idx := Pl * PerPlane + TY * Across + TX;
           if Idx >= Length(P.Offsets) then Continue;
           Chunk := DecodeChunk(F, P, Idx, Expected);
-          if P.Predictor = 2 then
+          if P.Predictor >= 2 then
             ApplyPredictor(Chunk, P, ChunkRowBytes, ChunkRows, ChunkW * SppPl, SppPl, F.BE);
           DestOfs := (TX * P.TileW * SppPl * P.BPS) div 8;
           CopyLen := Min(Int64(ChunkRowBytes), RowBytes - DestOfs);
@@ -887,7 +987,7 @@ begin
         RowsHere := Min(ChunkRows, P.H - Idx * ChunkRows);
         Expected := RowBytes * RowsHere;
         Chunk := DecodeChunk(F, P, Pl * PerPlane + Idx, Expected);
-        if P.Predictor = 2 then
+        if P.Predictor >= 2 then
           ApplyPredictor(Chunk, P, RowBytes, RowsHere, P.W * SppPl, SppPl, F.BE);
         Move(Chunk[0], Bufs[Pl][Int64(Idx) * ChunkRows * RowBytes], Expected);
       end;
@@ -898,9 +998,11 @@ begin
   if (P.Photo = 5) and (Length(TiffLastCmyk) = 0) then SetLength(Cmyk, Int64(P.W) * P.H * 4);
   Result := TRaster.Create(P.W, P.H);
   try
+    if Want16 and (P.BPS >= 16) and (P.Photo <> 3) then Hi := TRaster16.Create(P.W, P.H);
     for Y := 0 to P.H - 1 do
     begin
       Line := Result.Scanline(Y);
+      if Hi <> nil then Line16 := Hi.Scanline(Y) else Line16 := nil;
       for X := 0 to P.W - 1 do
       begin
         for S := 0 to Min(P.SPP, 16) - 1 do
@@ -941,11 +1043,41 @@ begin
           end;
         end;
         Line^[X] := Px;
+        (* ---- hibit: the same pixel at 16 bits ---- *)
+        if Line16 <> nil then
+        begin
+          for S := 0 to Min(P.SPP, 16) - 1 do S16[S] := Scale16(Smp[S]);
+          if HasAlpha then A16 := S16[AlphaIdx] else A16 := 65535;
+          case P.Photo of
+            0, 1:
+              begin
+                G16 := S16[0];
+                if P.Photo = 0 then G16 := 65535 - G16;
+                if Assoc then G16 := Unmul16(G16, A16);
+                Line16^[X] := MakePixel16(G16, G16, G16, A16);
+              end;
+            2:
+              if Assoc then
+                Line16^[X] := MakePixel16(Unmul16(S16[0], A16), Unmul16(S16[1], A16),
+                  Unmul16(S16[2], A16), A16)
+              else
+                Line16^[X] := MakePixel16(S16[0], S16[1], S16[2], A16);
+          else (* 5: CMYK *)
+            begin
+              C16 := S16[0]; M16 := S16[1]; Y16 := S16[2]; K16 := S16[3];
+              Line16^[X] := MakePixel16(
+                (Int64(65535 - C16) * (65535 - K16) + 32767) div 65535,
+                (Int64(65535 - M16) * (65535 - K16) + 32767) div 65535,
+                (Int64(65535 - Y16) * (65535 - K16) + 32767) div 65535, A16);
+            end;
+          end;
+        end;
       end;
     end;
     if Cmyk <> nil then TiffLastCmyk := Cmyk;
   except
     Result.Free;
+    FreeAndNil(Hi);
     raise;
   end;
 end;
@@ -957,7 +1089,19 @@ begin
      ((Header[0] = Ord('M')) and (Header[1] = Ord('M')) and (Header[2] = 0) and (Header[3] = 42)));
 end;
 
+function LoadTiffImpl(S: TStream; Want16: Boolean): TImgDocument; forward;
+
 function LoadTiff(S: TStream): TImgDocument;
+begin
+  Result := LoadTiffImpl(S, False);
+end;
+
+function LoadTiff16(S: TStream): TImgDocument;
+begin
+  Result := LoadTiffImpl(S, True);
+end;
+
+function LoadTiffImpl(S: TStream; Want16: Boolean): TImgDocument;
 var
   F: TTiffFile;
   N: Int64;
@@ -969,8 +1113,13 @@ var
   R: TRaster;
   Obj: TImgObject;
   DPI: Double;
+  Hi: TRaster16;
+  His: array of TRaster16;  (* hibit: per object, nil = 8-bit page *)
+  Any16: Boolean;
 begin
   TiffLastCmyk := nil; (* colour management *)
+  His := nil;
+  Hi := nil;
   N := S.Size - S.Position;
   if N < 8 then Fail('file too short');
   if N > MaxInt - 16 then Fail('file too large');
@@ -1024,16 +1173,19 @@ begin
     begin
       if (Full > 0) and ((Pages[I].SubfileType and 1) <> 0) then Continue;
       if Result = nil then
-        R := DecodePage(F, Pages[I])
+        R := DecodePageEx(F, Pages[I], Want16, Hi)
       else
       begin
         try
-          R := DecodePage(F, Pages[I]);
+          R := DecodePageEx(F, Pages[I], Want16, Hi);
         except
           on EImgFormat do Break; (* keep the pages read so far *)
         end;
       end;
       Inc(PageNo);
+      SetLength(His, Length(His) + 1);
+      His[High(His)] := Hi;
+      Hi := nil;
       try
         if Result = nil then
         begin
@@ -1058,9 +1210,27 @@ begin
       end;
     end;
     if Result = nil then Fail('no readable page');
+    (* ---- hibit: any 16-bit page makes a 16-bit document ---- *)
+    Any16 := False;
+    for I := 0 to High(His) do
+      if His[I] <> nil then Any16 := True;
+    if Any16 then
+    begin
+      Result.BitDepth := 16;
+      for I := 0 to Min(High(His), Result.Count - 1) do
+        if His[I] <> nil then
+        begin
+          Result[I].Hi := His[I];
+          His[I] := nil;
+          HiUpdateProxy(Result[I]);
+        end;
+      Result.SyncHi; (* widens the 8-bit pages *)
+    end;
+    for I := 0 to High(His) do FreeAndNil(His[I]);
     Result.ActiveIndex := 0;
     Result.Modified := False;
   except
+    for I := 0 to High(His) do FreeAndNil(His[I]);
     Result.Free;
     raise;
   end;
@@ -1068,7 +1238,11 @@ end;
 
 function LoadTiffDoc(S: TStream): TImgDocument;
 begin
-  Result := LoadTiff(S);
+  try
+    Result := LoadTiff16(S);
+  except
+    on E: EOutOfMemory do raise EImgFormat.Create('TIFF: image too large for memory');
+  end;
 end;
 
 (* ====================================================================== *)
@@ -1132,8 +1306,10 @@ begin
   Result := False;
 end;
 
+(* R16 <> nil: write that 16-bit raster instead of R (hibit) *)
 procedure WritePage(M: TMemoryStream; R: TRaster; Compression, DPI: Integer;
-  const PageName: string; PageNo, PageTotal: Integer; var NextPtrPos: Int64);
+  const PageName: string; PageNo, PageTotal: Integer; var NextPtrPos: Int64;
+  R16: TRaster16 = nil);
 var
   SPP, RowBytes, RPS, NStrips, St, Y, X, Y0, Rows, I, Base: Integer;
   Buf, Enc: TBytes;
@@ -1145,23 +1321,72 @@ var
   Save: Int64;
   J, K: Integer;
   T: TTagOut;
+  Bits, PW, PH, V: Integer;
+  Line16: PPixel16Array;
 begin
-  if (R.Width <= 0) or (R.Height <= 0) then Fail('cannot save an empty image');
-  if HasTransparency(R) then SPP := 4 else SPP := 3;
-  RowBytes := R.Width * SPP;
-  RPS := Max(1, Min(R.Height, 65536 div RowBytes));
-  NStrips := (R.Height + RPS - 1) div RPS;
+  (* ---- hibit: 16-bit pages ---- *)
+  if R16 <> nil then
+  begin
+    PW := R16.Width;
+    PH := R16.Height;
+    Bits := 16;
+    SPP := 3;
+    for I := 0 to PW * PH - 1 do
+      if R16.Data[I].A <> 65535 then
+      begin
+        SPP := 4;
+        Break;
+      end;
+  end
+  else
+  begin
+    PW := R.Width;
+    PH := R.Height;
+    Bits := 8;
+    if HasTransparency(R) then SPP := 4 else SPP := 3;
+  end;
+  if (PW <= 0) or (PH <= 0) then Fail('cannot save an empty image');
+  RowBytes := PW * SPP * (Bits div 8);
+  RPS := Max(1, Min(PH, 65536 div RowBytes));
+  NStrips := (PH + RPS - 1) div RPS;
   SetLength(Offs, NStrips);
   SetLength(Counts, NStrips);
   for St := 0 to NStrips - 1 do
   begin
     Y0 := St * RPS;
-    Rows := Min(RPS, R.Height - Y0);
+    Rows := Min(RPS, PH - Y0);
     SetLength(Buf, Rows * RowBytes);
     for Y := 0 to Rows - 1 do
     begin
-      Line := R.Scanline(Y0 + Y);
       Base := Y * RowBytes;
+      if R16 <> nil then
+      begin
+        (* little-endian 16-bit samples, predictor on whole samples *)
+        Line16 := R16.Scanline(Y0 + Y);
+        for X := PW - 1 downto 0 do
+          for J := 0 to SPP - 1 do
+          begin
+            case J of
+              0: V := Line16^[X].R;
+              1: V := Line16^[X].G;
+              2: V := Line16^[X].B;
+            else
+              V := Line16^[X].A;
+            end;
+            if ((Compression = TiffCompLZW) or (Compression = TiffCompDeflate)) and (X > 0) then
+              case J of
+                0: V := (V - Line16^[X - 1].R) and $FFFF;
+                1: V := (V - Line16^[X - 1].G) and $FFFF;
+                2: V := (V - Line16^[X - 1].B) and $FFFF;
+              else
+                V := (V - Line16^[X - 1].A) and $FFFF;
+              end;
+            Buf[Base + (X * SPP + J) * 2] := V and $FF;
+            Buf[Base + (X * SPP + J) * 2 + 1] := V shr 8;
+          end;
+        Continue;
+      end;
+      Line := R.Scanline(Y0 + Y);
       for X := 0 to R.Width - 1 do
       begin
         Buf[Base + X * SPP] := Line^[X].R;
@@ -1197,7 +1422,7 @@ begin
   (* out-of-line tag data *)
   Align2(M);
   BpsOfs := M.Position;
-  for I := 1 to SPP do MW16(M, 8);
+  for I := 1 to SPP do MW16(M, Bits);
   OffsOfs := 0;
   CountsOfs := 0;
   if NStrips > 1 then
@@ -1229,8 +1454,8 @@ begin
 
   SetLength(Tags, 0);
   if PageTotal > 1 then AddTag(Tags, 254, 4, 1, 2) else AddTag(Tags, 254, 4, 1, 0);
-  AddTag(Tags, 256, 4, 1, R.Width);
-  AddTag(Tags, 257, 4, 1, R.Height);
+  AddTag(Tags, 256, 4, 1, PW);
+  AddTag(Tags, 257, 4, 1, PH);
   AddTag(Tags, 258, 3, SPP, BpsOfs);
   AddTag(Tags, 259, 3, 1, Compression);
   AddTag(Tags, 262, 3, 1, 2);
@@ -1317,6 +1542,8 @@ var
   NextPtr: Int64;
   Flat: TRaster;
   I, Total, PageNo: Integer;
+  Flat16: TRaster16;
+  Use16: Boolean;
 begin
   if (Compression <> TiffCompNone) and (Compression <> TiffCompLZW) and
     (Compression <> TiffCompPackBits) and (Compression <> TiffCompDeflate) then
@@ -1332,7 +1559,17 @@ begin
     MW16(M, 42);
     NextPtr := 4;
     MW32(M, 0);
-    if not MultiPage then
+    if (not MultiPage) and HiDocIs16(Doc) and not TiffSave8 then
+    begin
+      (* hibit: one flattened 16-bit page *)
+      Flat16 := HiFlattenDocument(Doc);
+      try
+        WritePage(M, nil, Compression, Doc.DPI, '', 0, 1, NextPtr, Flat16);
+      finally
+        Flat16.Free;
+      end;
+    end
+    else if not MultiPage then
     begin
       Flat := TRaster.Create(0, 0);
       try
@@ -1353,20 +1590,38 @@ begin
       Total := Doc.Count;
       if FlattenedFirstPage then Inc(Total);
       PageNo := 0;
+      Use16 := HiDocIs16(Doc) and not TiffSave8;
+      if Use16 then Doc.SyncHi;
       if FlattenedFirstPage then
       begin
-        Flat := TRaster.Create(0, 0);
-        try
-          Doc.Composite(Flat, False);
-          WritePage(M, Flat, Compression, Doc.DPI, 'Composite', PageNo, Total, NextPtr);
-        finally
-          Flat.Free;
+        if Use16 then
+        begin
+          Flat16 := TRaster16.Create(0, 0);
+          try
+            HiComposite(Doc, Flat16);
+            WritePage(M, nil, Compression, Doc.DPI, 'Composite', PageNo, Total, NextPtr, Flat16);
+          finally
+            Flat16.Free;
+          end;
+        end
+        else
+        begin
+          Flat := TRaster.Create(0, 0);
+          try
+            Doc.Composite(Flat, False);
+            WritePage(M, Flat, Compression, Doc.DPI, 'Composite', PageNo, Total, NextPtr);
+          finally
+            Flat.Free;
+          end;
         end;
         Inc(PageNo);
       end;
       for I := 0 to Doc.Count - 1 do
       begin
-        WritePage(M, Doc[I].Raster, Compression, Doc.DPI, Doc[I].Name, PageNo, Total, NextPtr);
+        if Use16 then
+          WritePage(M, nil, Compression, Doc.DPI, Doc[I].Name, PageNo, Total, NextPtr, ObjHi(Doc[I]))
+        else
+          WritePage(M, Doc[I].Raster, Compression, Doc.DPI, Doc[I].Name, PageNo, Total, NextPtr);
         Inc(PageNo);
       end;
     end;
