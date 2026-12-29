@@ -69,7 +69,8 @@ procedure HiLayersFlushCaches;
 implementation
 
 uses
-  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar;
+  ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar,
+  ImgWorkSpace, ImgWorkSpaceAdj; (* labmix *)
 
 type
   TIntArr = array of Integer;
@@ -240,13 +241,14 @@ begin
 end;
 
 procedure MixAt(const C: TCtx; var D: TPixel16; const S: TPixel16; Mode: TBlendMode;
-  Cov, X, Y, Special: Integer; Gamma: Single);
+  Cov, X, Y, Special: Integer; Gamma: Single; Ws: TWsBlender = nil);
 var
   P: TPixel16;
 begin
   case Special of
     1: GammaMix16(D, S, Cov, Gamma);
     2: PsdLabMix16(D.R, D.G, D.B, D.A, S.R, S.G, S.B, S.A, Cov);
+    3: Ws.Blend16(D.R, D.G, D.B, D.A, S.R, S.G, S.B, S.A, Mode, Cov); (* labmix *)
   else
     if Mode = bmDissolve then
     begin
@@ -286,6 +288,7 @@ var
   MV: TByteArr;
   CT: TIntRow;
   Plain: Boolean;
+  Ws: TWsBlender; (* labmix *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -294,6 +297,14 @@ begin
     if (Gamma > 0) and (Abs(Gamma - 1) > 0.001) then Special := 1
     else if C.Doc.LabBlend then Special := 2;
   end;
+  (* ---- labmix ---- the document's working space (ImgWorkSpace) *)
+  Ws := nil;
+  if Special = 0 then
+  begin
+    Ws := WsBlenderFor(C.Doc, Mode);
+    if Ws <> nil then Special := 3;
+  end;
+  (* ---- end labmix ---- *)
   R := IntersectIntRect(C.CR, IntRect(Src.L, Src.T, Src.L + Src.W, Src.T + Src.H));
   if RectIsEmpty(R) then Exit;
   N := RectWidth(R);
@@ -322,7 +333,7 @@ begin
         if Cov > 0 then
         begin
           if Plain and (Cov = 65535) and (S^.A = 65535) then D^ := S^
-          else MixAt(C, D^, S^, Mode, Cov, R.Left + X, Y, Special, Gamma);
+          else MixAt(C, D^, S^, Mode, Cov, R.Left + X, Y, Special, Gamma, Ws);
         end;
       end;
       Inc(D);
@@ -339,6 +350,7 @@ var
   Mf, Wb, Wt: Double;
   MV: TByteArr;
   CT: TIntRow;
+  Ws: TWsBlender; (* labmix *)
 begin
   if (Opacity = 255) and (M = nil) then
   begin
@@ -347,6 +359,26 @@ begin
   end;
   MV := nil;
   if M <> nil then CovTable(Opacity, CT);
+  (* ---- labmix ---- mixed in the document's working space *)
+  Ws := WsMixerFor(C.Doc);
+  if Ws <> nil then
+  begin
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      P := T.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if M = nil then K := Opacity * 257
+        else K := Cov16(Opacity, M.ValueAt(X + C.CR.Left, Y + C.CR.Top));
+        Ws.Mix16(B^.R, B^.G, B^.B, B^.A, P^.R, P^.G, P^.B, P^.A, K / 65535);
+        Inc(B);
+        Inc(P);
+      end;
+    end;
+    Exit;
+  end;
+  (* ---- end labmix ---- *)
   for Y := 0 to Buf.Height - 1 do
   begin
     B := Buf.PixelPtr(0, Y);
@@ -891,6 +923,9 @@ var
   NoClips: TIntArr;
 begin
   if A.Opacity = 0 then Exit;
+  (* ---- labmix ---- in the document's working space *)
+  if (NClips = 0) and WsApplyAdjustment16(C.Doc, A, Buf, C.CR.Left, C.CR.Top) then Exit;
+  (* ---- end labmix ---- *)
   T := Buf.Clone;
   try
     AdjustKernel(A, T);

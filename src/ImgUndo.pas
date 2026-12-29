@@ -91,6 +91,8 @@ type
     BitDepth: Integer;       (* hibit *)
     TextGamma: Single;       (* layers: how the document mixes *)
     LabBlend: Boolean;
+    CmykBlend: Boolean;      (* labmix *)
+    CmykBlendIcc: TBytes;    (* labmix: shared with the document *)
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -395,6 +397,8 @@ begin
   Result.BitDepth := FDoc.BitDepth;
   Result.TextGamma := FDoc.TextGamma; (* layers *)
   Result.LabBlend := FDoc.LabBlend;
+  Result.CmykBlend := FDoc.CmykBlend; (* labmix *)
+  Result.CmykBlendIcc := FDoc.CmykBlendIcc; (* labmix *)
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -528,6 +532,8 @@ begin
     Tmp.BitDepth := Snap.BitDepth;
     Tmp.TextGamma := Snap.TextGamma; (* layers *)
     Tmp.LabBlend := Snap.LabBlend;
+    Tmp.CmykBlend := Snap.CmykBlend; (* labmix *)
+    Tmp.CmykBlendIcc := Snap.CmykBlendIcc; (* labmix *)
     Tmp.HiWarned := FDoc.HiWarned;
     Tmp.HiPrecisionLost := FDoc.HiPrecisionLost;
     FDoc.AssignFrom(Tmp);

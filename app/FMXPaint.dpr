@@ -35,6 +35,9 @@ uses
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
   ImgHealMacro in '..\src\ImgHealMacro.pas',  (* hiperf: Content-Aware Fill macro command *)
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
+  ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
+  ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
+  ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',

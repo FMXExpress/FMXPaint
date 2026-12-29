@@ -63,6 +63,7 @@ const
   PsdDefaultTextGamma = 1.45;
   (* the image resource FMXPaint keeps its mixing options in *)
   PsdDocOptionsResource = 4800;
+  PsdCmykSpaceResource = 4801; (* labmix: 'FXPC' + the CMYK working space's ICC profile *)
 
 (* the text gamma that makes Doc's composite closest to Merged (a picture
    the size of the document, straight alpha) at the anti-aliased edges of
@@ -85,7 +86,8 @@ function PsdKnownBlendKey(const Key: string): Boolean;
 implementation
 
 uses
-  ImgAdjust, ImgLayers, ImgPsdLayers;
+  ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgWorkSpace, ImgWorkSpaceAdj; (* labmix *)
 
 type
   TIntArray = array of Integer;
@@ -122,6 +124,7 @@ type
     IsFill: Boolean;  (* solid colour / gradient / pattern / shape: pixels drawn by Photoshop *)
     AdjKey: string;
     AdjData: TBytes;
+    WsAdj: TBytes;    (* labmix: 'fxWS', the adjustment's working-space data *)
     Reasons: string;
   end;
   TPsdLayerArray = array of TPsdLayer;
@@ -716,6 +719,13 @@ begin
       Result.AdjKey := Key;
       Result.AdjData := Copy(R.D, R.P, BlkLen);
     end
+    (* ---- labmix ---- written by FMXPaint (ImgWorkSpaceAdj) *)
+    else if Key = 'fxWS' then
+    begin
+      Result.WsAdj := Copy(R.D, R.P, BlkLen);
+      Keep := False;
+    end
+    (* ---- end labmix ---- *)
     else if Key = 'TySh' then Result.Kind := PsdKindText
     else if (Key = 'SoLd') or (Key = 'PlLd') or (Key = 'SoLE') then
     begin
@@ -1375,6 +1385,9 @@ end;
 function LoadPsdBytes(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
+  FileCmyk: Boolean;     (* labmix *)
+  FileCmykIcc: TBytes;   (* labmix *)
+  Flags: Integer;        (* labmix *)
   FileGamma: Single;
   Merged: TImgObject;
   FitG: Single;
@@ -1457,6 +1470,8 @@ begin
   SoftText := False;
   Merged := nil;
   FileLab := False;
+  FileCmyk := False; (* labmix *)
+  FileCmykIcc := nil; (* labmix *)
   FileGamma := 0;
   PsdLastUsedPreview := False;
   PsdLastModeNote := '';
@@ -1531,10 +1546,16 @@ begin
       (* written by FMXPaint: the document's mixing options *)
       if U8(Sub) >= 1 then
       begin
-        FileLab := (U8(Sub) and 1) <> 0;
+        Flags := U8(Sub);
+        FileLab := (Flags and 1) <> 0;
+        FileCmyk := (Flags and 2) <> 0; (* labmix: CMYK working space *)
         FileGamma := U16(Sub) / 100;
       end;
     end
+    (* ---- labmix ---- the CMYK working space's profile *)
+    else if (RId = PsdCmykSpaceResource) and (RSize > 4 + 128) and (Key4(Sub) = 'FXPC') then
+      FileCmykIcc := Copy(Sub.D, Sub.P, RSize - 4)
+    (* ---- end labmix ---- *)
     else if (RId = 1039) and (RSize > 128) then
       Icc := Copy(Sub.D, Sub.P, RSize)
     else if (RId = 1057) and (RSize >= 5) then
@@ -1669,8 +1690,16 @@ begin
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
-          if Mode <> 3 then
-            PsdAddReason(Reasons, 'adjustment layers work in the file''s own colour mode');
+          (* ---- labmix ---- CMYK / Lab files: the file's own per-channel
+             data, applied in its colour space (ImgWorkSpaceAdj) *)
+          if (Mode = 4) or (Mode = 9) then
+            Why := WsKeepPsdAdjustment(Obj, Mode, Layers[I].AdjKey, Layers[I].AdjData)
+          else
+            Why := 'adjustment layers work in the file''s own colour mode';
+          (* ---- end labmix ---- *)
+          if (Mode <> 3) and (Why <> '') then
+            PsdAddReason(Reasons, Why);
+          if Length(Layers[I].WsAdj) > 0 then Obj.WsAdjust := Layers[I].WsAdj; (* labmix *)
           if (Obj is TAdjustmentObject) and not PsdAdjustmentMatchesPhotoshop(TAdjustmentObject(Obj).Params) then
             PsdAddReason(Reasons, AdjustKindNames[TAdjustmentObject(Obj).Kind] + ' is computed differently');
         end
@@ -1680,13 +1709,12 @@ begin
           Obj := LayerToObject(Layers[I], NOut = 3, I);
           if Obj.PsdKind = 0 then Obj.PsdKind := Layers[I].Kind;
         end;
-        if (Mode <> 3) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
+        (* ---- labmix ---- CMYK and Lab files composite in their own space
+           (Doc.CmykBlend / LabBlend, ImgWorkSpace), grey values blend as
+           RGB does; the other modes (duotone, multichannel...) do not *)
+        if not (Mode in [1, 3, 4, 9]) and (Obj.BlendMode <> bmNormal) and (Obj.BlendMode <> bmPassThrough) then
           PsdAddReason(Reasons, 'blend modes work in the file''s own colour mode');
-        (* even Normal: Photoshop mixes semi-transparent pixels in CMYK, the
-           image here is mixed after conversion to RGB (a Lab file mixes in
-           Lab here too: Doc.LabBlend) *)
-        if (Mode = 4) and (I > 0) and HasSoftEdges(Obj.Raster) then
-          PsdAddReason(Reasons, 'semi-transparent pixels mix in the file''s own colour mode, not RGB');
+        (* ---- end labmix ---- *)
         (* text layers: Photoshop's colour setting "Blend Text Colors Using
            Gamma" (Doc.TextGamma, set below) *)
         if Obj.PsdKind = PsdKindText then
@@ -1744,6 +1772,10 @@ begin
     begin
       (* a Lab file: Normal pixels mix in Lab, as in Photoshop *)
       Doc.LabBlend := (Mode = 9) or FileLab;
+      (* ---- labmix ---- a CMYK file: blending and mixing in CMYK *)
+      if (Mode = 4) and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, Icc)
+      else if FileCmyk and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, FileCmykIcc);
+      (* ---- end labmix ---- *)
       (* text gamma: the setting's value is not in the file; the one that
          matches the file's flattened image (the Photoshop that saved it),
          else the default *)
@@ -2134,6 +2166,8 @@ var
   MaskDef, MaskFlags, Flags: Byte;
   AdjKey: string;
   Lim: Integer;
+  CmykRes: Boolean; (* labmix *)
+  ResLen: Integer;  (* labmix *)
 begin
   if NeedsBaking(Doc) then
   begin
@@ -2159,8 +2193,13 @@ begin
   W16(S, 3);
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info; FMXPaint's mixing options *)
-  DocOpts := Doc.LabBlend or (Abs(Doc.TextGamma - 1) > 0.001);
-  if DocOpts then W32(S, 28 + 20) else W32(S, 28);
+  DocOpts := Doc.LabBlend or Doc.CmykBlend or (Abs(Doc.TextGamma - 1) > 0.001); (* labmix: CmykBlend *)
+  (* ---- labmix ---- *)
+  CmykRes := Doc.CmykBlend and (Length(Doc.CmykBlendIcc) > 0);
+  if DocOpts then ResLen := 28 + 20 else ResLen := 28;
+  if CmykRes then ResLen := ResLen + 12 + 4 + Length(Doc.CmykBlendIcc) + (Length(Doc.CmykBlendIcc) and 1);
+  W32(S, ResLen);
+  (* ---- end labmix ---- *)
   WKey(S, '8BIM');
   W16(S, $03ED);
   W16(S, 0); (* empty name, padded *)
@@ -2179,9 +2218,21 @@ begin
     W32(S, 8);
     WKey(S, 'FXPD');
     W8(S, 1);
-    W8(S, Ord(Doc.LabBlend));
+    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1)); (* labmix: 2 = CMYK working space *)
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
+  (* ---- labmix ---- the CMYK working space's profile *)
+  if CmykRes then
+  begin
+    WKey(S, '8BIM');
+    W16(S, PsdCmykSpaceResource);
+    W16(S, 0);
+    W32(S, 4 + Length(Doc.CmykBlendIcc));
+    WKey(S, 'FXPC');
+    S.WriteBuffer(Doc.CmykBlendIcc[0], Length(Doc.CmykBlendIcc));
+    if Odd(Length(Doc.CmykBlendIcc)) then W8(S, 0);
+  end;
+  (* ---- end labmix ---- *)
 
   LI := TMemoryStream.Create;
   Extra := TMemoryStream.Create;
@@ -2349,6 +2400,9 @@ begin
         OwnAdj := not KeptAdjustmentValid(A);
         if OwnAdj and PsdWriteAdjustment(A.Params, AdjKey, AdjData) then
           WriteBlock(Extra, AdjKey, AdjData, Big);
+        (* ---- labmix ---- the working-space data (private block) *)
+        if Length(A.WsAdjust) > 0 then WriteBlock(Extra, 'fxWS', A.WsAdjust, Big);
+        (* ---- end labmix ---- *)
       end;
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
       W32(LI, Extra.Size);
