@@ -155,6 +155,9 @@ function KindToFPTool(K: TToolKind): TFPTool;
 
 implementation
 
+uses
+  ImgHiBit; (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
+
 function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
 begin
   Result := True;
@@ -1332,7 +1335,7 @@ begin
     FUndo.Push('Transform Object');
     FBusy := True;
     try
-      TransformObject(Obj, T, rqBicubic);
+      HiTransformObject(FDoc, Obj, T, rqBicubic); (* hifx: 8-bit objects: TransformObject *)
     finally
       FBusy := False;
     end;

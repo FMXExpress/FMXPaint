@@ -35,7 +35,11 @@ unit FP8bf;
   the object's transparency as a fourth plane when the plug-in says it can
   filter layers with editable transparency (otherwise only RGB is passed
   and alpha is kept). The result is blended with the selection mask unless
-  the plug-in turns automatic masking off. Parameters are kept per filter
+  the plug-in turns automatic masking off. In a 16-bit image a plug-in
+  still gets (and returns) the 8-bit proxy: the pixels it changes lose
+  their extra precision when the 16-bit data is next synchronised, with the
+  usual one-time notice (the built-in effects run at 16 bits, see ImgHiFx).
+  Parameters are kept per filter
   for the session and in <settings>\PlugInParams\*.bin between sessions.
 
   Windows only: on other platforms this unit registers nothing.
