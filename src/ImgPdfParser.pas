@@ -132,6 +132,8 @@ type
     procedure SetupEncryption;
     function DecryptBytes(const D: TBytes; ObjNum, ObjGen: Integer): TBytes;
     function MergeTrailer(T: TPdfObj): Boolean;
+    (* GetObj that gives nil for damaged objects (encryption errors still raise) *)
+    function GetObjOrNil(Num: Integer): TPdfObj;
   public
     constructor Create(const AData: TBytes);
     destructor Destroy; override;
@@ -808,7 +810,6 @@ begin
   CodeLen := 9;
   NextCode := 258;
   Old := -1;
-  FirstCh := 0;
   while True do
   begin
     Code := ReadCode;
@@ -825,7 +826,6 @@ begin
       if Code > 255 then Break; (* corrupt *)
       BufAdd(Buf, Code);
       Old := Code;
-      FirstCh := Code;
       Continue;
     end;
     if Code < NextCode then
@@ -918,7 +918,7 @@ begin
       Continue;
     end;
     if (C < 33) or (C > 117) then Continue;
-    Acc := Acc * 85 + (C - 33);
+    Acc := Acc * 85 + UInt64(C - 33);
     Inc(N);
     if N = 5 then
     begin
@@ -1598,12 +1598,7 @@ begin
   for I := High(FXref) downto 0 do
   begin
     if FXref[I].Kind <> 1 then Continue;
-    try
-      O := GetObj(I);
-    except
-      on E: EPdfEncrypted do raise;
-      on E: Exception do O := nil;
-    end;
+    O := GetObjOrNil(I);
     if (O = nil) or (O.Kind <> pkStream) then Continue;
     Typ := O.Get('Type');
     if Typ.IsName('XRef') then
@@ -1638,12 +1633,7 @@ begin
     for I := 0 to High(FXref) do
     begin
       if FXref[I].Kind = 0 then Continue;
-      try
-        O := GetObj(I);
-      except
-        on E: EPdfEncrypted do raise;
-        on E: Exception do O := nil;
-      end;
+      O := GetObjOrNil(I);
       if (O <> nil) and (O.Kind = pkDict) and O.Get('Type').IsName('Catalog') then
       begin
         T := TPdfObj.Create(pkRef);
@@ -1830,6 +1820,16 @@ begin
       end;
     2:
       Result := LoadFromObjStm(E.Ofs, E.Gen, Num);
+  end;
+end;
+
+function TPdfFile.GetObjOrNil(Num: Integer): TPdfObj;
+begin
+  try
+    Result := GetObj(Num);
+  except
+    on E: EPdfEncrypted do raise;
+    on E: Exception do Result := nil;
   end;
 end;
 

@@ -433,6 +433,19 @@ begin
   finally
     Doc.Free;
   end;
+  Doc := LoadImageFile(FN);
+  try
+    SaveImageFile(Doc, WorkDir + 'reg.svgz');
+  finally
+    Doc.Free;
+  end;
+  Check(Sh('gzip -t "' + WorkDir + 'reg.svgz"') = 0, 'svgz is valid gzip');
+  Doc := LoadImageFile(WorkDir + 'reg.svgz');
+  try
+    Check((Doc.Width = 30) and (Doc.Height = 20) and (Doc[0].Raster.PixelPtr(10, 10)^.B = 255), 'svgz round trip');
+  finally
+    Doc.Free;
+  end;
   Doc := LoadSvgScaled(SvgStr('<rect width="30" height="20" fill="blue"/>', 30, 20), 2.5);
   try
     Check((Doc.Width = 75) and (Doc.Height = 50) and (Doc.DPI = 240), 'scaled import');

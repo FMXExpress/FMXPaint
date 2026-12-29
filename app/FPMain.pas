@@ -278,6 +278,12 @@ type
     procedure CmdSaveAs(Sender: TObject);
     procedure CmdRevert(Sender: TObject);
     procedure CmdExportWeb(Sender: TObject);
+    (* ---- PDF / SVG import and export (FPPdfSvg) ---- *)
+    procedure CmdExportPdf(Sender: TObject);
+    procedure CmdExportSvg(Sender: TObject);
+    procedure ExportPdfSvgCopy(const Ext, Filter: string);
+    function OpenPdfSvgFile(const FN: string): Boolean;
+    (* ---- end PDF / SVG ---- *)
     procedure CmdClose(Sender: TObject);
     procedure CmdExit(Sender: TObject);
     procedure CmdRecent(Sender: TObject);
@@ -352,6 +358,11 @@ var
   MainForm: TMainForm;
 
 implementation
+
+(* ---- PDF / SVG import and export (FPPdfSvg) ---- *)
+uses
+  FPPdfSvg;
+(* ---- end PDF / SVG ---- *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -676,6 +687,10 @@ begin
   NeedItem(AddMenu(M, 'Re&vert', CmdRevert), cnRevert);
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, 'Export for &Web...', CmdExportWeb, scCtrl or scAlt or Ord('S')), cnDoc);
+  (* ---- PDF / SVG export (FPPdfSvg) ---- *)
+  NeedItem(AddMenu(M, 'Export as P&DF...', CmdExportPdf), cnDoc);
+  NeedItem(AddMenu(M, 'Export as S&VG...', CmdExportSvg), cnDoc);
+  (* ---- end PDF / SVG ---- *)
   AddPluginItems(M, 'File');
   AddMenu(M, '-', nil);
   NeedItem(AddMenu(M, '&Close', CmdClose, scCtrl or Ord('W')), cnDoc);
@@ -1610,7 +1625,8 @@ begin
   Ext := LowerCase(ExtractFileExt(FN));
   (* .fxp and .psd keep objects; GIF, WebP and TIFF keep them as frames/pages
      only through their own export commands *)
-  if (T.Doc.Count > 1) and (Ext <> '.fxp') and (Ext <> '.psd') and SaveAs then
+  if (T.Doc.Count > 1) and (Ext <> '.fxp') and (Ext <> '.psd') and SaveAs and
+    not IsPdfSvgExt(Ext) (* PDF / SVG: their options dialog offers objects as pages / images *) then
   begin
     R := mrNo;
     TDialogService.MessageDialog('This format does not keep objects. The saved file will be flattened ' +
@@ -1637,8 +1653,20 @@ begin
     if SaveAs and not DlgNumber('AVIF Quality', 'Quality (1-100, 100 = lossless)', 1, 100, Q) then Exit;
     FAvifQuality := Q;
   end;
+  (* ---- PDF / SVG options (FPPdfSvg) ---- *)
+  if IsPdfSvgExt(Ext) and SaveAs and not AskPdfSvgExportOptions(T.Doc, Ext) then Exit;
+  (* ---- end PDF / SVG ---- *)
   BeginBusy('Saving ' + ExtractFileName(FN) + '...');
   try
+    (* ---- PDF / SVG (FPPdfSvg) ---- *)
+    if IsPdfSvgExt(Ext) then
+    begin
+      SavePdfSvgFile(T.Doc, FN);
+      T.Doc.FileName := FN;
+      T.Doc.Modified := False;
+    end
+    else
+    (* ---- end PDF / SVG ---- *)
     if Ext = '.webp' then
       SaveWebPFile(T.Doc, FN, Q)
     else if Ext = '.avif' then
@@ -1660,6 +1688,13 @@ procedure TMainForm.OpenFile(const FN: string);
 var
   D: TImgDocument;
 begin
+  (* ---- PDF / SVG import: own dialog, may give several documents (FPPdfSvg) ---- *)
+  if IsPdfSvgExt(ExtractFileExt(FN)) then
+  begin
+    OpenPdfSvgFile(FN);
+    Exit;
+  end;
+  (* ---- end PDF / SVG ---- *)
   BeginBusy('Opening ' + ExtractFileName(FN) + '...');
   try
     D := LoadDocument(FN);
@@ -3027,6 +3062,68 @@ procedure TMainForm.CmdExportWeb(Sender: TObject);
 begin
   if RequireDoc then DlgExportWeb(CurDoc);
 end;
+
+(* ---- PDF / SVG import and export (FPPdfSvg) ---- *)
+
+function TMainForm.OpenPdfSvgFile(const FN: string): Boolean;
+var
+  Docs: TDocumentArray;
+  Titles: TTitleArray;
+  I: Integer;
+begin
+  Result := ImportPdfSvgFile(FN, Docs, Titles);
+  if not Result then Exit;
+  for I := 0 to High(Docs) do AddDocument(Docs[I], Titles[I]);
+  AddRecent(FN);
+  if Length(Docs) = 1 then
+    Msg(Format('Opened %s (%d x %d)', [FN, Docs[0].Width, Docs[0].Height]))
+  else
+    Msg(Format('Opened %d pages of %s', [Length(Docs), FN]));
+end;
+
+(* saves a copy: the open image keeps its own file name *)
+procedure TMainForm.ExportPdfSvgCopy(const Ext, Filter: string);
+var
+  SD: TSaveDialog;
+  FN: string;
+begin
+  if not RequireDoc then Exit;
+  SD := TSaveDialog.Create(nil);
+  try
+    SD.Title := 'Export as ' + UpperCase(Copy(Ext, 2, MaxInt));
+    SD.Filter := Filter;
+    SD.DefaultExt := Copy(Ext, 2, MaxInt);
+    if CurDoc.FileName <> '' then SD.FileName := ChangeFileExt(ExtractFileName(CurDoc.FileName), Ext)
+    else SD.FileName := Current.Title + Ext;
+    SD.FileName := ChangeFileExt(SD.FileName, Ext);
+    SD.Options := SD.Options + [TOpenOption.ofOverwritePrompt];
+    if not SD.Execute then Exit;
+    FN := SD.FileName;
+  finally
+    SD.Free;
+  end;
+  if not IsPdfSvgExt(ExtractFileExt(FN)) then FN := FN + Ext;
+  if not AskPdfSvgExportOptions(CurDoc, ExtractFileExt(FN)) then Exit;
+  BeginBusy('Exporting ' + ExtractFileName(FN) + '...');
+  try
+    SavePdfSvgFile(CurDoc, FN);
+  finally
+    EndBusy;
+  end;
+  Msg('Exported ' + FN);
+end;
+
+procedure TMainForm.CmdExportPdf(Sender: TObject);
+begin
+  ExportPdfSvgCopy('.pdf', 'PDF document (*.pdf)|*.pdf');
+end;
+
+procedure TMainForm.CmdExportSvg(Sender: TObject);
+begin
+  ExportPdfSvgCopy('.svg', 'SVG drawing (*.svg)|*.svg|SVG drawing, compressed (*.svgz)|*.svgz');
+end;
+
+(* ---- end PDF / SVG ---- *)
 
 procedure TMainForm.CmdClose(Sender: TObject);
 begin

@@ -185,7 +185,7 @@ function FmtNum(V: Double): string;
 var
   FS: TFormatSettings;
 begin
-  FS := DefaultFormatSettings;
+  FS := FormatSettings;
   FS.DecimalSeparator := '.';
   if Abs(V - Round(V)) < 1E-6 then Result := IntToStr(Round(V))
   else Result := FormatFloat('0.####', V, FS);

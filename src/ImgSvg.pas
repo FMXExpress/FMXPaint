@@ -76,6 +76,9 @@ function LoadSvgScaled(const Data: TBytes; Scale: Double; const BaseDir: string 
 function DefaultSvgExportOptions: TSvgExportOptions;
 procedure SaveSvg(Doc: TImgDocument; S: TStream; const Opts: TSvgExportOptions);
 procedure SaveSvgDoc(Doc: TImgDocument; S: TStream);
+(* gzip-compressed SVG (.svgz) *)
+procedure SaveSvgz(Doc: TImgDocument; S: TStream; const Opts: TSvgExportOptions);
+procedure SaveSvgzDoc(Doc: TImgDocument; S: TStream);
 function SvgBlendModeName(M: TBlendMode): string;
 function Base64Encode(const B: TBytes): string;
 function Base64Decode(const S: string): TBytes;
@@ -2947,7 +2950,7 @@ begin
         for K := 0 to High(Result) do Result[K] := (Result[K] * Inner[K] + 127) div 255;
     end;
   finally
-    FUseStack.Remove(CP);
+    FUseStack.Delete(FUseStack.IndexOf(CP));
   end;
 end;
 
@@ -2991,7 +2994,7 @@ begin
     end;
   finally
     Layer.Free;
-    FUseStack.Remove(MN);
+    FUseStack.Delete(FUseStack.IndexOf(MN));
   end;
 end;
 
@@ -3206,7 +3209,7 @@ begin
           RenderNode(Target, C, M, St, Clip);
         end;
       finally
-        FUseStack.Remove(Target);
+        FUseStack.Delete(FUseStack.IndexOf(Target));
       end;
     end
     else if Nm = 'svg' then
@@ -3600,7 +3603,7 @@ function NumStr(V: Double): string;
 var
   FS: TFormatSettings;
 begin
-  FS := DefaultFormatSettings;
+  FS := FormatSettings;
   FS.DecimalSeparator := '.';
   Result := FormatFloat('0.###', V, FS);
 end;
@@ -3706,8 +3709,43 @@ begin
   SaveSvg(Doc, S, DefaultSvgExportOptions);
 end;
 
+procedure SaveSvgz(Doc: TImgDocument; S: TStream; const Opts: TSvgExportOptions);
+var
+  MS: TMemoryStream;
+  Plain, Deflated: TBytes;
+  Hdr: array[0..9] of Byte;
+  Tail: array[0..7] of Byte;
+  Crc: Cardinal;
+  N: Integer;
+begin
+  MS := TMemoryStream.Create;
+  try
+    SaveSvg(Doc, MS, Opts);
+    SetLength(Plain, MS.Size);
+    if MS.Size > 0 then Move(MS.Memory^, Plain[0], MS.Size);
+  finally
+    MS.Free;
+  end;
+  Deflated := DeflateRaw(Plain, 9);
+  FillChar(Hdr, SizeOf(Hdr), 0);
+  Hdr[0] := $1F; Hdr[1] := $8B; Hdr[2] := 8; Hdr[9] := 255;
+  S.WriteBuffer(Hdr, 10);
+  if Length(Deflated) > 0 then S.WriteBuffer(Deflated[0], Length(Deflated));
+  Crc := Crc32Update($FFFFFFFF, Plain, 0, Length(Plain)) xor $FFFFFFFF;
+  N := Length(Plain);
+  Tail[0] := Crc and $FF; Tail[1] := (Crc shr 8) and $FF; Tail[2] := (Crc shr 16) and $FF; Tail[3] := Crc shr 24;
+  Tail[4] := N and $FF; Tail[5] := (N shr 8) and $FF; Tail[6] := (N shr 16) and $FF; Tail[7] := (N shr 24) and $FF;
+  S.WriteBuffer(Tail, 8);
+end;
+
+procedure SaveSvgzDoc(Doc: TImgDocument; S: TStream);
+begin
+  SaveSvgz(Doc, S, DefaultSvgExportOptions);
+end;
+
 initialization
-  RegisterImageFormat('.svg;.svgz', 'SVG drawing', LoadSvgDoc, SaveSvgDoc, IsSvgHeader);
+  RegisterImageFormat('.svg', 'SVG drawing', LoadSvgDoc, SaveSvgDoc, IsSvgHeader);
+  RegisterImageFormat('.svgz', 'SVG drawing, compressed', LoadSvgDoc, SaveSvgzDoc, nil);
 finalization
   ColorTable.Free;
 end.
