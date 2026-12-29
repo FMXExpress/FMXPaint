@@ -50,6 +50,20 @@ procedure SaveRasterToStream(R: TRaster; S: TStream; const Ext: string; DPI: Int
    first bytes; TGA has no magic and is never detected. Position is kept. *)
 function DetectImageFormat(S: TStream): string;
 
+(* --- colour management hooks (installed by ImgIccIO) ---
+   ImgLoadedHook runs after a document was read from S (StartPos = where
+   reading began) and may set Doc.IccProfile from the file's bytes.
+   ImgSaveHook may write the file itself (embedding Doc.IccProfile) and
+   return True; it calls SaveImageToStream again with ImgSaveHookBusy set. *)
+type
+  TImgLoadedHook = procedure(Doc: TImgDocument; S: TStream; StartPos: Int64; const Ext: string);
+  TImgSaveHook = function(Doc: TImgDocument; S: TStream; const Ext: string): Boolean;
+var
+  ImgLoadedHook: TImgLoadedHook = nil;
+  ImgSaveHook: TImgSaveHook = nil;
+  ImgSaveHookBusy: Boolean = False;
+(* --- end colour management hooks --- *)
+
 (* ---- Format registry ----
    Extra format units register themselves from their initialization section,
    so ImgFile never has to change when a format is added. Exts is a ';'
@@ -351,6 +365,7 @@ end;
              then 4 planes in order B, G, R, A: u32 len + data
              (one OBJ chunk per object, bottom to top)
       'MASK' i32 width, i32 height, u8 compression, u32 len, data
+      'ICCP' the document's ICC profile bytes (absent = sRGB)
       'END '  (length 0)
     Unknown chunks are skipped; a file with a newer major version is refused.
 *)
@@ -481,6 +496,15 @@ begin
       WritePlane(M, Plane, N);
       WriteChunk(S, 'MASK', M);
     end;
+
+    (* --- colour management: document profile --- *)
+    if Length(Doc.IccProfile) > 0 then
+    begin
+      M.Clear;
+      M.WriteBuffer(Doc.IccProfile[0], Length(Doc.IccProfile));
+      WriteChunk(S, 'ICCP', M);
+    end;
+    (* --- end colour management --- *)
 
     M.Clear;
     WriteChunk(S, 'END ', M);
@@ -645,6 +669,13 @@ begin
         end;
         (* a mask of another size is ignored *)
       end
+      (* --- colour management: document profile --- *)
+      else if Id = 'ICCP' then
+      begin
+        if HaveHead and (ChunkLen > 0) then
+          Result.IccProfile := Copy(B.Data, B.Pos, Integer(ChunkLen));
+      end
+      (* --- end colour management --- *)
       else if Id = 'END ' then
         Done := True;
       (* anything else: unknown chunk, skipped *)
@@ -1891,7 +1922,9 @@ function LoadImageFromStream(S: TStream; const Ext: string): TImgDocument;
 var
   E: string;
   DPI: Integer;
+  StartPos: Int64;
 begin
+  StartPos := S.Position; (* colour management hook *)
   E := NormExt(Ext);
   if not CanLoadExt(E) then E := DetectImageFormat(S);
   if E = '' then raise EImgFormat.Create('Unsupported or unrecognised file format');
@@ -1910,6 +1943,13 @@ begin
     else if E = '.pcx' then Result := DocFromRaster(ReadPCX(S, DPI), DPI)
     else if E = '.tga' then Result := DocFromRaster(ReadTGA(S), 0)
     else Result := DocFromRaster(ReadPNM(S), 0);
+    (* --- colour management hook --- *)
+    if Assigned(ImgLoadedHook) and (E <> '.fxp') then
+    try
+      ImgLoadedHook(Result, S, StartPos, E);
+    except
+      (* a damaged profile never stops a file from opening *)
+    end;
   except
     on X: EImgFormat do raise;
     on X: EReadError do begin Reraise(X); Result := nil; end;
@@ -2022,6 +2062,9 @@ procedure SaveImageToStream(Doc: TImgDocument; S: TStream; const Ext: string);
 var
   Flat: TRaster;
 begin
+  (* --- colour management hook --- *)
+  if Assigned(ImgSaveHook) and not ImgSaveHookBusy and (NormExt(Ext) <> '.fxp') then
+    if ImgSaveHook(Doc, S, NormExt(Ext)) then Exit;
   if NormExt(Ext) = '.fxp' then
   begin
     SaveNativeToStream(Doc, S);

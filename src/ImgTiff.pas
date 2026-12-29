@@ -53,6 +53,13 @@ function LoadTiffDoc(S: TStream): TImgDocument;
 procedure SaveTiffDoc(Doc: TImgDocument; S: TStream);
 function IsTiffHeader(const Header: TBytes): Boolean;
 
+(* --- colour management: the 8-bit C,M,Y,K samples (0 = no ink) of the
+   first CMYK page read by the last LoadTiff on this thread, so ImgIccIO can
+   convert them with the file's CMYK profile instead of the naive formula.
+   The consumer clears it. --- *)
+threadvar
+  TiffLastCmyk: TBytes;
+
 (* True when the Deflate codec (ImgZlib) is compiled in (always, currently) *)
 function TiffDeflateSupported: Boolean;
 
@@ -709,6 +716,7 @@ var
   Px: TPixel;
   C, M, Ye, K, G, A: Integer;
   Line: PPixelArray;
+  Cmyk: TBytes; (* colour management *)
 
   function RawSample(Plane, Row, SampleIdx: Integer): Integer;
   var
@@ -885,6 +893,9 @@ begin
       end;
   end;
 
+  (* colour management: keep the raw CMYK of the first CMYK page *)
+  Cmyk := nil;
+  if (P.Photo = 5) and (Length(TiffLastCmyk) = 0) then SetLength(Cmyk, Int64(P.W) * P.H * 4);
   Result := TRaster.Create(P.W, P.H);
   try
     for Y := 0 to P.H - 1 do
@@ -919,6 +930,11 @@ begin
         else (* 5: CMYK *)
           begin
             C := Scale8(Smp[0]); M := Scale8(Smp[1]); Ye := Scale8(Smp[2]); K := Scale8(Smp[3]);
+            if Cmyk <> nil then
+            begin
+              Cmyk[(Int64(Y) * P.W + X) * 4] := C; Cmyk[(Int64(Y) * P.W + X) * 4 + 1] := M;
+              Cmyk[(Int64(Y) * P.W + X) * 4 + 2] := Ye; Cmyk[(Int64(Y) * P.W + X) * 4 + 3] := K;
+            end;
             Px := MakePixel(((255 - C) * (255 - K) + 127) div 255,
               ((255 - M) * (255 - K) + 127) div 255,
               ((255 - Ye) * (255 - K) + 127) div 255, A);
@@ -927,6 +943,7 @@ begin
         Line^[X] := Px;
       end;
     end;
+    if Cmyk <> nil then TiffLastCmyk := Cmyk;
   except
     Result.Free;
     raise;
@@ -953,6 +970,7 @@ var
   Obj: TImgObject;
   DPI: Double;
 begin
+  TiffLastCmyk := nil; (* colour management *)
   N := S.Size - S.Position;
   if N < 8 then Fail('file too short');
   if N > MaxInt - 16 then Fail('file too large');

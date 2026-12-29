@@ -156,6 +156,10 @@ type
     FileName: string;
     Modified: Boolean;
     DPI: Integer;
+    (* --- colour management (ImgIcc): the document's ICC profile; empty =
+       sRGB. Pixels are in this space. Copied by Clone/AssignFrom. --- *)
+    IccProfile: TBytes;
+    (* --- end colour management --- *)
     constructor Create(AWidth, AHeight: Integer; const Background: TPixel);
     destructor Destroy; override;
     function Clone: TImgDocument;
@@ -963,6 +967,7 @@ begin
   FileName := Source.FileName;
   Modified := Source.Modified;
   DPI := Source.DPI;
+  IccProfile := Copy(Source.IccProfile, 0, Length(Source.IccProfile)); (* colour management *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
