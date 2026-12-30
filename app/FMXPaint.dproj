@@ -184,8 +184,11 @@
         <DCCReference Include="..\src\ImgLayerFx.pas"/>
         <DCCReference Include="..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\src\ImgPsdVector.pas"/>
+        <DCCReference Include="..\src\ImgVecMask.pas"/>
+        <DCCReference Include="..\src\ImgVecFill.pas"/>
         <DCCReference Include="..\src\ImgLayerFxCmd.pas"/>
         <DCCReference Include="..\src\ImgAdjustCmd.pas"/>
+        <DCCReference Include="..\src\ImgMaskCmd.pas"/>
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
         <DCCReference Include="FPAiNet.pas"/>

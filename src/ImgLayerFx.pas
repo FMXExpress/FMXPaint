@@ -291,6 +291,19 @@ procedure FxDistance(const Feature: array of Boolean; W, H: Integer; out Dist: T
 procedure FxBlur(var P: TFxSingleArray; W, H: Integer; Radius: Double; Outside: Single);
 (* signed distance to the edge of a coverage plane (negative inside) *)
 procedure FxSignedDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
+(* ---- vecshape ---- the colour planes of a gradient (laid out on Box) and
+   of a pattern (tiled from AX, AY) over WR, as the overlays paint them:
+   Col R, G, B and Alpha 0..1 per pixel (ImgVecFill draws fill layers) *)
+procedure FxGradientPlane(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+procedure FxPatternPlane(E: TLayerEffect; AX, AY: Double; const WR: TIntRect; out Col, Alpha: TFxSingleArray);
+(* a shape's own stroke, drawn over its overlays (set by ImgVecFill):
+   coverage and colour (R, G, B per pixel) over WR, or False *)
+type
+  TFxOwnStrokeHook = function(O: TImgObject; const WR: TIntRect; const Shape: TFxSingleArray;
+    out Cov, Col: TFxSingleArray): Boolean;
+var
+  FxOwnStrokeHook: TFxOwnStrokeHook = nil;
+(* ---- end vecshape ---- *)
 
 implementation
 
@@ -2911,6 +2924,7 @@ var
   GK: Integer;
   Cut: TFxSingleArray;
   CutDone: Boolean;
+  OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
 begin
   Cut := nil;
   CutDone := False;
@@ -2920,9 +2934,24 @@ begin
   (* bottom to top *)
   SetLength(Order, 10);
   for I := 0 to 9 do Order[I] := FxPanelOrder[9 - I];
+  OwnDone := False; (* vecshape *)
   for Pass := 0 to 9 do
   begin
     K := Order[Pass];
+    (* ---- vecshape ---- the shape's own stroke, over the overlays below *)
+    if not OwnDone and (Pass > 0) and (Order[Pass - 1] = fxColorOverlay) then
+    begin
+      OwnDone := True;
+      if Assigned(FxOwnStrokeHook) and FxOwnStrokeHook(O, Rd.WR, Rd.Shape, OwnCov, OwnCol) then
+      begin
+        L := NewLayer(False, bmNormal, 100, MakePixel(0, 0, 0, 255));
+        L.Solid := False;
+        L.Col := OwnCol;
+        L.Cov := OwnCov;
+        Rd.Layers.Add(L);
+      end;
+    end;
+    (* ---- end vecshape ---- *)
     (* the first of a kind in the list is the top one *)
     for J := Fx.Count - 1 downto 0 do
     begin
@@ -3998,6 +4027,19 @@ begin
     if (I < U.List.Count) and (U.List[I] <> nil) then Doc[I].LayerFx := TLayerFx(U.List[I]).Clone;
   end;
 end;
+
+
+(* ---- vecshape ---- *)
+procedure FxGradientPlane(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+begin
+  GradientFill(E, Box, WR, Col, Alpha);
+end;
+
+procedure FxPatternPlane(E: TLayerEffect; AX, AY: Double; const WR: TIntRect; out Col, Alpha: TFxSingleArray);
+begin
+  PatternFill(E, AX, AY, WR, Col, Alpha);
+end;
+(* ---- end vecshape ---- *)
 
 initialization
   RegisterFxpChunk('LYFX', SaveFxChunk, LoadFxChunk);

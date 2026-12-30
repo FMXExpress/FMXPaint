@@ -1479,6 +1479,7 @@ begin
     if (O.LayerMask <> nil) and O.LayerMask.Enabled then Exit;
     if O.TextGammaBlend and (Abs(TextGamma - 1) > 0.001) then Exit;
     if (O.LayerFx <> nil) and O.LayerFx.IsActive then Exit; (* fxpsd *)
+    if (O.VecShape <> nil) and O.VecShape.IsActive then Exit; (* vecshape: vector masks *)
   end;
   if LabBlend and (FObjects.Count > 1) then Exit;
   if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)

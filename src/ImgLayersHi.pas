@@ -72,7 +72,8 @@ uses
   ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar,
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgAdjustMore, (* smartadj *)
-  ImgLayerFx; (* fxpsd: layer effects *)
+  ImgLayerFx, (* fxpsd: layer effects *)
+  ImgVecMask; (* vecshape: vector masks *)
 
 type
   TIntArr = array of Integer;
@@ -270,6 +271,9 @@ begin
   if (Result <> nil) and not Result.Enabled then Result := nil;
   if (Result <> nil) and O.IsAdjustment then Result := nil;
   if Result <> nil then Result.SyncToOwner(O);
+  (* ---- vecshape ---- the vector mask multiplies in *)
+  if O.VecShape <> nil then Result := VecMaskOn(O, Result);
+  (* ---- end vecshape ---- *)
 end;
 
 function ObjGamma(const C: TCtx; O: TImgObject): Single;
@@ -1131,6 +1135,9 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- vecshape ---- the base's own stroke over its clipped layers *)
+    if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
+    (* ---- end vecshape ---- *)
     if N > 0 then
     begin
       P := Seed.PixelPtr(0, 0);
@@ -1404,6 +1411,7 @@ begin
   J.Dest16 := Dest16;
   J.Dest8 := Dest8;
   Doc.SyncLayerMasks;
+  VecMasksPrepare(Doc); (* vecshape *)
   PrepareLuts(Doc);
   (* a filter adjustment (blur, ...) needs its whole input: one band *)
   if J.C.Bounded then J.Bands := HiBandCount(RectHeight(CR), Int64(RectWidth(CR)) * RectHeight(CR))
@@ -1447,6 +1455,7 @@ begin
   C.Doc := Doc;
   C.CR := R;
   C.Bounded := not NeedsWholeImage(Doc); (* hiperf *)
+  VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
 end;

@@ -1505,6 +1505,13 @@ begin
       'adjustment layer (adjust_add); read its settings with adjust_get and change them with ' +
       'adjust_set.';
   (* ---- end adjmacro ---- *)
+  (* ---- maskcmd ---- *)
+  if FindMacroQuery('object.mask-get') <> nil then
+    Result := Result + #10 + '- The mask_* tools change the selection. A layer mask (it hides ' +
+      'parts of one object, group or adjustment layer) is changed with the object_mask-* ' +
+      'tools, e.g. object_mask-from-selection then object_mask-invert; read it with ' +
+      'object_mask-get.';
+  (* ---- end maskcmd ---- *)
 end;
 
 { TAgentSession }

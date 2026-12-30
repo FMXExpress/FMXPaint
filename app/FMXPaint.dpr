@@ -142,8 +142,11 @@ uses
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
   ImgPsdVector in '..\src\ImgPsdVector.pas',
+  ImgVecMask in '..\src\ImgVecMask.pas', (* vecshape *)
+  ImgVecFill in '..\src\ImgVecFill.pas', (* vecshape *)
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
+  ImgMaskCmd in '..\src\ImgMaskCmd.pas', (* maskcmd *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';

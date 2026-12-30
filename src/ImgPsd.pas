@@ -101,7 +101,8 @@ uses
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgSmartObj, (* smartadj *)
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
-  ImgPsdVector; (* vecstroke: vector paths of shape layers *)
+  ImgPsdVector, (* vecstroke: vector paths of shape layers *)
+  ImgVecMask, ImgVecFill; (* vecshape: vector masks, fill layers drawn from their path *)
 
 type
   TIntArray = array of Integer;
@@ -145,6 +146,17 @@ type
     FxBlocks: TBytes;
     FxFill: Integer;
     (* ---- end fxpsd ---- *)
+    (* ---- vecshape ---- the mask parameters (flags byte, then density
+       0..255 / feather pixels of the user and the vector mask; 255 / 0 when
+       absent), the layer has a vector mask that masks it (not a fill or
+       shape, not an adjustment), a fill or shape layer stored without
+       pixels *)
+    MParams: Byte;
+    UDens, VDens: Integer;
+    UFeat, VFeat: Double;
+    VecMasked: Boolean;
+    NoPixFill: Boolean;
+    (* ---- end vecshape ---- *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -215,6 +227,20 @@ function I32(var R: TRd): Integer;
 begin
   Result := Integer(U32(R));
 end;
+
+(* ---- vecshape ---- a big-endian double *)
+function PsdF64(var R: TRd): Double;
+var
+  B: array[0..7] of Byte;
+  I: Integer;
+begin
+  Need(R, 8);
+  for I := 0 to 7 do B[7 - I] := R.D[R.P + I];
+  Move(B, Result, 8);
+  Inc(R.P, 8);
+  if IsNan(Result) or IsInfinite(Result) then Result := 0;
+end;
+(* ---- end vecshape ---- *)
 
 (* a length field: must fit in what is left *)
 function Len32(var R: TRd): Integer;
@@ -651,6 +677,15 @@ begin
   Result.AdjKey := '';
   Result.AdjData := nil;
   Result.Reasons := '';
+  (* ---- vecshape ---- *)
+  Result.MParams := 0;
+  Result.UDens := 255;
+  Result.VDens := 255;
+  Result.UFeat := 0;
+  Result.VFeat := 0;
+  Result.VecMasked := False;
+  Result.NoPixFill := False;
+  (* ---- end vecshape ---- *)
   (* layer mask data: rect, default colour, flags; with a real user mask
      (channel -3) its flags, default and rect follow; then the mask
      parameters when flag bit 4 is set *)
@@ -676,8 +711,17 @@ begin
       Result.RRight := I32(R);
       Result.HasReal := True;
     end;
-    if (Result.MFlags and 16) <> 0 then
-      PsdAddReason(Result.Reasons, 'mask density or feather');
+    (* ---- vecshape ---- the mask parameters, named below unless the
+       vector mask draws them (ImgVecMask) *)
+    if ((Result.MFlags and 16) <> 0) and (R.P < MEnd) then
+    begin
+      Result.MParams := U8(R);
+      if ((Result.MParams and 1) <> 0) and (R.P + 1 <= MEnd) then Result.UDens := U8(R);
+      if ((Result.MParams and 2) <> 0) and (R.P + 8 <= MEnd) then Result.UFeat := PsdF64(R);
+      if ((Result.MParams and 4) <> 0) and (R.P + 1 <= MEnd) then Result.VDens := U8(R);
+      if ((Result.MParams and 8) <> 0) and (R.P + 8 <= MEnd) then Result.VFeat := PsdF64(R);
+    end;
+    (* ---- end vecshape ---- *)
   end;
   R.P := MEnd;
   (* blending ranges *)
@@ -827,11 +871,20 @@ begin
     if FOpLen >= 0 then PsdKeepAdd(Result.Keep, FOpSig, 'iOpa', R.D, FOpOfs, FOpLen);
   end;
   Result.IsFill := IsFill;
-  if HasVector and not IsFill and not Result.HasReal and not Result.HasMask then
+  (* ---- vecshape ---- vector masks are drawn (ImgVecMask), with their
+     density and feather and the user mask's beside them; adjustments keep
+     Photoshop's rendering of theirs. Fill and shape layers stored without
+     pixels are drawn from their path and fill (ImgVecFill); the reason is
+     named when that cannot be done. *)
+  Result.VecMasked := HasVector and not IsFill and (Result.AdjKey = '') and (Result.Section <> 3);
+  if HasVector and not IsFill and not Result.VecMasked and not Result.HasReal and not Result.HasMask then
     PsdAddReason(Result.Reasons, 'vector masks');
+  if (Result.MParams <> 0) and not Result.VecMasked then
+    PsdAddReason(Result.Reasons, 'mask density or feather');
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
-    PsdAddReason(Result.Reasons, 'fill or shape layers stored without pixels');
+    Result.NoPixFill := True;
+  (* ---- end vecshape ---- *)
   if Result.Blend = 'diss' then PsdAddReason(Result.Reasons, 'Dissolve (its pattern differs)');
   if (Result.Section = 0) and (Result.AdjKey = '') and not PsdKnownBlendKey(Result.Blend) then
     PsdAddReason(Result.Reasons, 'blend mode ' + Result.Blend);
@@ -949,6 +1002,10 @@ begin
   (* a mask Photoshop rendered from the vector mask of a fill or shape
      layer: its pixels already have that shape *)
   if (PM >= 0) and ((L.MFlags and 8) <> 0) and (L.HasReal or L.IsFill) then PM := -1;
+  (* ---- vecshape ---- the vector mask is drawn itself: its rendering is
+     not the user mask *)
+  if (PM >= 0) and ((L.MFlags and 8) <> 0) and L.VecMasked then PM := -1;
+  (* ---- end vecshape ---- *)
   if PM >= 0 then
   begin
     R := IntRect(L.MLeft, L.MTop, L.MRight, L.MBottom);
@@ -1786,6 +1843,20 @@ begin
         (* ---- vecstroke ---- the shape's vector path (ImgPsdVector) *)
         if not Obj.IsGroup and not Obj.IsAdjustment then PsdVecAttach(Obj, Layers[I].Keep, W, H);
         (* ---- end vecstroke ---- *)
+        (* ---- vecshape ---- the path masks an ordinary layer or a group
+           (ImgVecMask), with the mask parameters *)
+        if Layers[I].VecMasked and not Obj.IsAdjustment then
+        begin
+          if Obj.IsGroup then PsdVecAttach(Obj, Layers[I].Keep, W, H);
+          VecMaskSetup(Obj, Layers[I].VDens, Layers[I].VFeat, Layers[I].UDens, Layers[I].UFeat);
+        end;
+        (* ---- end vecshape ---- *)
+        (* ---- vecshape ---- a fill or shape layer stored without pixels:
+           drawn from its path and fill (ImgVecFill) *)
+        if Layers[I].NoPixFill and not PsdVecFillDraw(Doc, Obj, Layers[I].Keep, GlobalKeep,
+          Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
+          PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
+        (* ---- end vecshape ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -2238,6 +2309,7 @@ var
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
   FxRes, FxB: TBytes; (* fxpsd *)
+  VParams: TBytes; (* vecshape *)
   Flat16: TRaster16;
   Q: TPixel16;
   MaskPlane, AdjData: TBytes;
@@ -2428,6 +2500,26 @@ begin
       W8(LI, 0);
       (* extra data *)
       Extra.Clear;
+      (* ---- vecshape ---- the vector mask's density and feather (and the
+         user mask's beside it): mask data with the parameters *)
+      VParams := nil;
+      if not Recs[I].Divider then VParams := VecMaskParamBytes(O);
+      if Length(VParams) > 0 then
+      begin
+        K := 18 + Length(VParams);
+        Pad := (4 - K mod 4) mod 4;
+        W32(Extra, K + Pad);
+        W32(Extra, Cardinal(MaskRect.Top));
+        W32(Extra, Cardinal(MaskRect.Left));
+        W32(Extra, Cardinal(MaskRect.Bottom));
+        W32(Extra, Cardinal(MaskRect.Right));
+        W8(Extra, MaskDef);
+        W8(Extra, MaskFlags or 16);
+        WBuf(Extra, VParams);
+        for K := 1 to Pad do W8(Extra, 0);
+      end
+      else
+      (* ---- end vecshape ---- *)
       if MaskPlane <> nil then
       begin
         W32(Extra, 20);
@@ -2492,10 +2584,17 @@ begin
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
       (* ---- vecstroke ---- a moved or re-kept shape keeps its path as a
          vector mask (not when its own stroke reaches past the path) *)
-      if not KeepOk and not Recs[I].Divider and (ObjVecShape(O) <> nil) and
+      if not KeepOk and not Recs[I].Divider and (ObjVecMask(O) = nil) and (ObjVecShape(O) <> nil) and
         not (VecHasStroke(ObjVecShape(O)) and (ObjVecShape(O).Stroke.Align <> 0)) then
         WriteBlock(Extra, 'vmsk', PsdVecBlock(ObjVecShape(O), Doc.Width, Doc.Height, O.Left, O.Top), Big);
       (* ---- end vecstroke ---- *)
+      (* ---- vecshape ---- a changed object keeps its vector mask *)
+      if not KeepOk and not Recs[I].Divider and (ObjVecMask(O) <> nil) then
+      begin
+        VecMaskOrigin(O, ObjVecMask(O), X, N);
+        WriteBlock(Extra, ObjVecMask(O).Key, PsdVecBlock(ObjVecMask(O), Doc.Width, Doc.Height, X, N), Big);
+      end;
+      (* ---- end vecshape ---- *)
       (* ---- fxpsd ---- layer effects, fill opacity *)
       if not Recs[I].Divider then
       begin
