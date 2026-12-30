@@ -1508,6 +1508,7 @@ var
     Result.Parent := B;
     Result.SetBounds(CX, 9, W, 22);
     Result.Text := T;
+    Result.WordWrap := False; (* round9: keep short labels on one line *)
     CX := CX + W + 2;
   end;
 
@@ -1606,7 +1607,7 @@ begin
   B.FAlign.OnChange := B.AlignChange;
   CX := CX + 146;
   Lbl('Tracking', 52);
-  B.FTrack := Spin(-1000, 10000, 10, 0, 64, B.TrackChange);
+  B.FTrack := Spin(-1000, 10000, 10, 0, 72, B.TrackChange);
   (* textplus: kerning (optical is drawn with the font's pairs, as metrics) *)
   B.FKern := TComboBox.Create(B);
   B.FKern.Parent := B;
@@ -1624,11 +1625,11 @@ begin
   B.FLead.ShowHint := True;
   (* text3: horizontal / vertical scale *)
   Lbl('H', 12);
-  B.FHScale := Spin(1, 1000, 5, 0, 72, B.ScaleChange);
+  B.FHScale := Spin(1, 1000, 5, 0, 84, B.ScaleChange);
   B.FHScale.Hint := 'Horizontal scale (%)';
   B.FHScale.ShowHint := True;
   Lbl('V', 12);
-  B.FVScale := Spin(1, 1000, 5, 0, 72, B.ScaleChange);
+  B.FVScale := Spin(1, 1000, 5, 0, 84, B.ScaleChange);
   B.FVScale.Hint := 'Vertical scale (%)';
   B.FVScale.ShowHint := True;
   Lbl('Anti-alias', 58);
