@@ -539,7 +539,7 @@ begin
       if Length(S2.Curve[I]) < 4 then Ok := False;
     Check(Ok and (S2.Curve[0][3] = 150), 'Camera Raw: written and read back, every setting the same');
     Check((N.GetInt('zzzz', 0) = 5) and (Pos('crs:Exposure2012="-0.50"', N.GetStr('xmpS', '')) > 0) and
-      (N.GetInt('Vibr', 0) = 33) and (N.GetInt('Txtr', 0) = 20) and (N.Find('PCVM') = nil),
+      (N.GetInt('Vibr', 0) = 33) and (N.GetInt('CrTx', 0) = 20) and (N.Find('PCVH') = nil), (* smartui: CrTx is Photoshop's key *)
       'Camera Raw: unknown members kept, XMP updated, guessed keys only when set');
     N.Free;
     B := CrsToBytes(S);
@@ -686,7 +686,8 @@ begin
   V[lcDistort] := -10;
   V[lcAngle] := 3;
   LensToDesc(V, N);
-  Check((N.GetDbl('RmvD', 0) = -10) and (N.Find('removeDistortion') = nil) and (N.GetDbl('Angl', 0) = 3) and
+  (* smartui: a new setting gets Photoshop's spelling ('LnRa') *)
+  Check((N.GetDbl('RmvD', 0) = -10) and (N.Find('removeDistortion') = nil) and (N.GetDbl('LnRa', 0) = 3) and
     (N.GetInt('zzzz', 0) = 1), 'Lens Correction: written back in the spelling found, unknown members kept');
   Check(ParseItem(FilterItemFor(N, 'Lens Correction...'), F) and (F.FilterName = 'PS:Lens Correction') and
     (SmartFilterValue(F, lcDistort) = -10), 'Lens Correction: a filterFX item is drawn by FMXPaint');
@@ -795,8 +796,9 @@ begin
     Ok := True;
     for Y := 2 to 21 do
       for X := 8 to 30 do
-        if Abs(T[X, Y].R - Ph[X - 5, Y].R) > 2 then Ok := False;
-    Check(Ok and (T[1, 10].A = 0), 'Liquify: every point moved 5 right moves the picture 5 right (a forward mesh)');
+        if Abs(T[X - 6, Y].R - Ph[X - 1, Y].R) > 2 then Ok := False;
+    (* smartui: a backward map, as Photoshop's (ImgLiquify): each pixel shows the picture 5 to its right *)
+    Check(Ok and (T[30, 10].A = 0), 'Liquify: every point displaced 5 right shows the picture 5 further right (a backward map)');
     T.Free;
     (* a coarse mesh (5 x 4 points) spans the picture *)
     Check(LiquifyDecodeMesh(MeshRaw(2, 5, 4, 0.5, 0, False), D, Why), 'Liquify: a coarse mesh decodes');
@@ -805,7 +807,7 @@ begin
     Check(MaxDiff(T, Ph) > 0, 'Liquify: a coarse mesh is scaled to the picture');
     T.Free;
     Check(LiquifyDecodeMesh(MeshRaw(3, 32, 24, 5, 0, True), D2, Why), 'Liquify: a run-length coded mesh decodes');
-    Check(Length(D2) = 12 + 32 * 24 * 8, 'Liquify: the run-length mesh has every point');
+    Check(Length(D2) = 12 + 32 * 24 * 8 + 16, 'Liquify: the run-length mesh has every point'); (* smartui: + the 'LQG1' geometry *)
     Check(LiquifyDecodeMesh(MeshRaw(4, 32, 24, 5, 0, False), D, Why), 'Liquify: a version 4 mesh with plain data still decodes');
     D := MeshRaw(4, 32, 24, 5, 0, False);
     SetLength(D, 20 + 500); (* compressed: much shorter than the points *)

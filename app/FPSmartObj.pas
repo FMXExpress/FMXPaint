@@ -21,7 +21,8 @@ uses
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Dialogs,
   ImgCore, ImgMacro, ImgSmartObj, FPPlugins, FPDialogs,
   FPTools, (* smartplus: the painting tools' prompt for smart objects *)
-  ImgSmartFx2; (* smartfx2: why a filter is kept *)
+  ImgSmartFx2, (* smartfx2: why a filter is kept *)
+  FPLiquify; (* smartui: the Liquify editor *)
 
 (* the dialog for the active smart object *)
 procedure ShowSmartFilters(Host: TFPHost);
@@ -68,6 +69,7 @@ type
     procedure SpinChange(Sender: TObject);
     procedure OpacityChange(Sender: TObject);
     procedure BlendChange(Sender: TObject);
+    procedure EditMeshClick(Sender: TObject); (* smartui *)
   public
     constructor CreateFor(AHost: TFPHost);
   end;
@@ -115,6 +117,8 @@ begin
   FAddCombo.ItemIndex := 0;
   B := AddButton('Add Filter', 300, 252, 110);
   B.OnClick := AddClick;
+  B := AddButton('Edit Mesh...', 420, 252, 110); (* smartui: the Liquify editor *)
+  B.OnClick := EditMeshClick;
   Y := 296;
   for I := 0 to RowCount - 1 do
   begin
@@ -341,6 +345,15 @@ var
   S: TSmartObject;
 begin
   Commit;
+  (* ---- smartui: Liquify is added from its editor, with its mesh ---- *)
+  if (FAddCombo.ItemIndex >= 0) and SameText(FAddCombo.Items[FAddCombo.ItemIndex], 'Liquify') then
+  begin
+    ShowLiquifySmart(FHost, -1);
+    S := Smart;
+    if S <> nil then FillList(High(S.Filters)) else FillList(0);
+    Exit;
+  end;
+  (* ---- end smartui ---- *)
   P := TMacroParams.Create;
   try
     if FAddCombo.ItemIndex < 0 then Exit;
@@ -484,6 +497,25 @@ begin
   if FUpdating then Exit;
   EditChanged;
 end;
+
+(* ---- smartui: the selected Liquify filter in the Liquify editor ---- *)
+procedure TSmartDlg.EditMeshClick(Sender: TObject);
+var
+  S: TSmartObject;
+  K: Integer;
+begin
+  Commit;
+  S := Smart;
+  K := FList.ItemIndex;
+  if (S = nil) or (K < 0) or (K >= Length(S.Filters)) or (S.Filters[K].FilterName <> 'PS:Liquify') then
+  begin
+    FHost.SetStatus('Edit Mesh: pick a Liquify filter in the list');
+    Exit;
+  end;
+  ShowLiquifySmart(FHost, K);
+  FillList(K);
+end;
+(* ---- end smartui ---- *)
 
 procedure ShowSmartFilters(Host: TFPHost);
 var

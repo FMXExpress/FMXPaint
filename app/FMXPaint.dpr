@@ -201,6 +201,12 @@ uses
   (* ---- end shapeedit ---- *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
+  (* ---- smartui ---- *)
+  ImgLiquify in '..\src\ImgLiquify.pas',
+  ImgSmartUiCmd in '..\src\ImgSmartUiCmd.pas',
+  FPLiquify in 'FPLiquify.pas',
+  FPArtboard in 'FPArtboard.pas',
+  (* ---- end smartui ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

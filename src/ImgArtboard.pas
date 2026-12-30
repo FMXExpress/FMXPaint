@@ -30,6 +30,8 @@ unit ImgArtboard;
       while unchanged, else the descriptor with the new rectangle and
       background (keys this unit does not model stay). An artboard made
       here gets a new 'artb' block.
+    .fxp chunk 'ARTC' (smartui; only for artboards that do not clip):
+      u32 index, u8 0.
     .fxp chunk 'ARTB' (only when some object is an artboard): per artboard
       u32 index, i32 left, top, right, bottom, u8 background type, u8 R,
       G, B, u32 n + n bytes of the PSD blocks (keep list; may be 0).
@@ -80,6 +82,11 @@ type
     (* the effective mask (ArtboardMaskOn) and what it was built from *)
     MaskCache: TObject;
     MaskKey: string;
+    (* ---- smartui: False shows the layers outside the rectangle too
+       (the background stays inside it). FMXPaint only: saved in the
+       .fxp chunk 'ARTC'; a PSD keeps Photoshop's artboard blocks, and
+       Photoshop always clips. ---- *)
+    Clip: Boolean;
     constructor Create;
     destructor Destroy; override;
     function CloneExtra: TImgObjectExtra; override;
@@ -141,6 +148,7 @@ begin
   BgType := ArtBgWhite;
   Color := MakePixel(255, 255, 255, 255);
   ReadBg := -1;
+  Clip := True; (* smartui *)
 end;
 
 destructor TArtboard.Destroy;
@@ -163,6 +171,7 @@ begin
   A.ReadRect := ReadRect;
   A.ReadBg := ReadBg;
   A.ReadColor := ReadColor;
+  A.Clip := Clip; (* smartui *)
   Result := A;
 end;
 
@@ -351,7 +360,7 @@ var
 begin
   Result := M;
   A := ObjArtboard(O);
-  if A = nil then Exit;
+  if (A = nil) or not A.Clip then Exit; (* smartui: not clipped: the group's own mask *)
   Key := MaskKeyOf(ArtRect(O), M);
   Result := nil;
   GLock.BeginRead;
@@ -646,9 +655,47 @@ begin
   end;
 end;
 
+(* ---- smartui: 'ARTC' - per artboard that does not clip: u32 index,
+   u8 clip (0). Loaded after 'ARTB' (registered after it). ---- *)
+procedure SaveArtClipChunk(Doc: TImgDocument; Data: TStream);
+var
+  I: Integer;
+  A: TArtboard;
+  B: Byte;
+begin
+  for I := 0 to Doc.Count - 1 do
+  begin
+    A := ObjArtboard(Doc[I]);
+    if (A = nil) or A.Clip or not Doc[I].IsGroup then Continue;
+    WrU32(Data, Cardinal(I));
+    B := 0;
+    Data.WriteBuffer(B, 1);
+  end;
+end;
+
+procedure LoadArtClipChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  P, Idx: Integer;
+  A: TArtboard;
+begin
+  P := Ofs;
+  while P + 5 <= Ofs + Len do
+  begin
+    Idx := Integer(RdU32(Data, P));
+    if (Idx >= 0) and (Idx < Doc.Count) then
+    begin
+      A := ObjArtboard(Doc[Idx]);
+      if A <> nil then A.Clip := Data[P + 4] <> 0;
+    end;
+    Inc(P, 5);
+  end;
+end;
+(* ---- end smartui ---- *)
+
 initialization
   GLock := TMultiReadExclusiveWriteSynchronizer.Create;
   RegisterFxpLateChunk('ARTB', SaveArtboardChunk, LoadArtboardChunk); (* after the groups exist *)
+  RegisterFxpLateChunk('ARTC', SaveArtClipChunk, LoadArtClipChunk); (* smartui: after 'ARTB' *)
 
 finalization
   FreeAndNil(GLock);

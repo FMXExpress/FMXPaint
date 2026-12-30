@@ -130,6 +130,7 @@
         <DCCReference Include="..\..\src\ImgPsdText.pas"/>
         <DCCReference Include="..\..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\..\src\ImgShadowHigh.pas"/>
+        <DCCReference Include="..\..\src\ImgLiquify.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\..\src\ImgSmartObj.pas"/>

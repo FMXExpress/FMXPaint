@@ -426,6 +426,7 @@ begin
   N.SetInt('vOrder', 4);
   C := N.AddObj('customEnvelopeWarp', 'customEnvelopeWarp');
   MP := C.AddObj('meshPoints', 'rationalPoint');
+  MP.Typ := 'ObAr'; (* smartui: Photoshop writes an object array *)
   for I := 0 to 15 do
   begin
     HX[I] := W.Mesh[I].X;
