@@ -1217,6 +1217,10 @@ begin
     A := TAdjustmentObject.CreateAdjust(L.Name, 0, 0, P);
     Result := A;
     M := LayerMaskOf(L);
+    (* ---- adj11 ---- a disabled mask (Shift-click in Photoshop) hides
+       nothing: the adjustment covers the whole image *)
+    if (M <> nil) and not M.Enabled then FreeAndNil(M);
+    (* ---- end adj11 ---- *)
     if M <> nil then
     begin
       (* the adjustment's own raster is its mask (white outside it): a mask
