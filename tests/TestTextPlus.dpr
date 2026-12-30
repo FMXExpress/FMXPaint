@@ -15,12 +15,19 @@ program TestTextPlus;
      half angle, vertical orientation, the inverse for every style),
      warped rendering, editing warped text, the PSD warp descriptor and
      warp box round trip (also read by psd-tools when installed);
-  4. bidi: a subset of the Unicode conformance file BidiTest.txt (the
-     cases without explicit embeddings, isolates and paragraph separators
-     inside; the whole file when FMX_BIDI_TEST names it), right-to-left
+  4. bidi: a subset of the Unicode conformance file BidiTest.txt (text3:
+     also cases with explicit embeddings, isolates and paragraph
+     separators inside; the whole file when FMX_BIDI_TEST names it), right-to-left
      layout, caret positions and visual caret moves, Arabic shaping;
   5. the commands (text.transform, text.warp, text.set kerning), undo /
-     redo, macro record / replay and the edit-session diff.
+     redo, macro record / replay and the edit-session diff;
+  6. text3: horizontal / vertical scale (layout, drawing, text.set, undo,
+     .fxp and PSD round trips, also read by psd-tools); the full bidi
+     algorithm (explicit embeddings, overrides, isolates, brackets,
+     separators inside; BidiTest.txt with FMX_BIDI_TEST and
+     BidiCharacterTest.txt with FMX_BIDI_CHAR_TEST); OpenType GPOS and
+     kern table kerning (ImgOtKern) against HarfBuzz's values for fonts
+     installed here (skipped when they are missing).
 
   Working files go to FMX_TEST_OUT (default /tmp/fxt_textplus/).
 *)
@@ -33,7 +40,7 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgMacro, ImgPsd, ImgPsdLayers,
   ImgHiBit, ImgLayers, ImgTransform, ImgEngineData, ImgTextLayer, ImgPsdText, ImgTextCmds,
-  ImgTextWarp, ImgTextBidi, ImgTextGeom;
+  ImgTextWarp, ImgTextBidi, ImgTextGeom, ImgOtKern;
 
 var
   Passed, Failed: Integer;
@@ -697,6 +704,16 @@ begin
   else if C = 'S' then Result := #9
   else if C = 'WS' then Result := ' '
   else if C = 'ON' then Result := '!'
+  (* text3: the explicit formatting characters *)
+  else if C = 'LRE' then Result := WideChar($202A)
+  else if C = 'RLE' then Result := WideChar($202B)
+  else if C = 'PDF' then Result := WideChar($202C)
+  else if C = 'LRO' then Result := WideChar($202D)
+  else if C = 'RLO' then Result := WideChar($202E)
+  else if C = 'LRI' then Result := WideChar($2066)
+  else if C = 'RLI' then Result := WideChar($2067)
+  else if C = 'FSI' then Result := WideChar($2068)
+  else if C = 'PDI' then Result := WideChar($2069)
   else Result := #0;
 end;
 
@@ -706,7 +723,7 @@ var
   L: TStringList;
   S: UnicodeString;
   I, NV, PL: Integer;
-  Lv, Lv2: TBidiLevelArray;
+  Lv, Lv2, PLv: TBidiLevelArray;
   Vis, Keep: TBidiIntArray;
   Cls: TBidiClassArray;
   Got, GotOrd: string;
@@ -732,8 +749,8 @@ begin
   else
     PL := 1;
   end;
-  BidiResolve(S, PL, Lv, PL);
-  BidiLineLevels(S, Lv, 0, Length(S), PL);
+  BidiResolve(S, PL, Lv, PLv);
+  BidiLineLevels(S, Lv, 0, Length(S), PLv);
   BidiClasses(S, Cls);
   Got := '';
   NV := 0;
@@ -742,7 +759,7 @@ begin
   for I := 0 to High(Lv) do
   begin
     if I > 0 then Got := Got + ' ';
-    if Cls[I] = bcBN then Got := Got + 'x'
+    if BidiRemovedByX9(Cls[I]) then Got := Got + 'x'
     else
     begin
       Got := Got + IntToStr(Lv[I]);
@@ -768,7 +785,6 @@ var
   L, F: TStringList;
   I, D, Bits, Ok, Bad: Integer;
   Ln, ExpLv, ExpOrd, Cls: string;
-  Skip: Boolean;
 begin
   L := TStringList.Create;
   F := TStringList.Create;
@@ -795,11 +811,6 @@ begin
       F.DelimitedText := Ln;
       if F.Count < 2 then Continue;
       Cls := ' ' + Trim(F[0]) + ' ';
-      Skip := (Pos(' LRE ', Cls) > 0) or (Pos(' RLE ', Cls) > 0) or (Pos(' LRO ', Cls) > 0) or
-        (Pos(' RLO ', Cls) > 0) or (Pos(' PDF ', Cls) > 0) or (Pos(' LRI ', Cls) > 0) or
-        (Pos(' RLI ', Cls) > 0) or (Pos(' FSI ', Cls) > 0) or (Pos(' PDI ', Cls) > 0) or
-        (Pos(' B ', Copy(Cls, 1, Length(Cls) - 2)) > 0);
-      if Skip then Continue;
       Bits := StrToIntDef(Trim(F[1]), 0);
       for D := 0 to 2 do
         if (Bits and (1 shl D)) <> 0 then
@@ -808,10 +819,170 @@ begin
         end;
     end;
     WriteLn('  BidiTest.txt: ', Ok, ' cases pass, ', Bad, ' fail');
-    Check((Bad = 0) and (Ok > 1000), 'bidi: every case of BidiTest.txt without explicit formatting passes');
+    Check((Bad = 0) and (Ok > 400000), 'bidi: every case of BidiTest.txt passes (text3: explicit formatting, separators inside)');
   finally
     L.Free;
     F.Free;
+  end;
+end;
+
+(* text3: explicit embeddings, isolates, brackets and separators in the
+   text-layer API *)
+procedure TestBidiExplicit;
+var
+  Lv, PLv: TBidiLevelArray;
+  PL: Integer;
+  S: UnicodeString;
+  Box: TTxBoxRasterizer;
+  M: TTxModel;
+  Fl: TTxFlow;
+begin
+  (* RLE a b PDF c: a, b at level 1 *)
+  BidiResolve(W([$202B]) + U('ab') + W([$202C]) + U('c'), 0, Lv, PL);
+  Check((Lv[1] = 2) and (Lv[2] = 2) and (Lv[4] = 0), 'bidi X2: RLE raises Latin to level 2');
+  (* RLO a b PDF: overridden to R (level 1) *)
+  BidiResolve(W([$202E]) + U('ab') + W([$202C]), 0, Lv, PL);
+  Check((Lv[1] = 1) and (Lv[2] = 1), 'bidi X4: RLO makes Latin right to left');
+  (* alef RLI? no: a LRI alef PDI b: the isolate does not affect a / b *)
+  S := U('a ') + W([$2067, $05D0, $2069]) + U(' b');
+  BidiResolve(S, -1, Lv, PL);
+  Check((PL = 0) and (Lv[3] = 1) and (Lv[0] = 0) and (Lv[6] = 0), 'bidi X5a: RLI isolates its Hebrew');
+  (* FSI then Hebrew: the paragraph level skips the isolate (P2) *)
+  S := W([$2068, $05D0, $2069]) + U('abc');
+  Check(BidiParagraphLevel(S) = 0, 'bidi P2: the first strong character outside isolates');
+  (* N0: alef ( b ) in a RTL paragraph: the brackets take R *)
+  S := W([$05D0]) + U('(b)') + W([$05D1]);
+  BidiResolve(S, 1, Lv, PL);
+  Check((Lv[1] = 1) and (Lv[3] = 1) and (Lv[2] = 2), 'bidi N0: brackets around Latin in Hebrew take R');
+  (* N0: a ( alef ) b in LTR: brackets L since e = L is not inside but the context is L *)
+  S := U('a(') + W([$05D0]) + U(')b');
+  BidiResolve(S, 0, Lv, PL);
+  Check((Lv[1] = 0) and (Lv[3] = 0) and (Lv[2] = 1), 'bidi N0: brackets around Hebrew in Latin text stay L');
+  (* paragraph separator inside: each paragraph its own level *)
+  S := W([$05D0]) + W([$2029]) + U('a');
+  BidiResolve(S, -1, Lv, PLv);
+  Check((PLv[0] = 1) and (PLv[2] = 0) and (Lv[1] = 1), 'bidi P1: a separator inside starts a new paragraph');
+  Check(BidiMirror($2039) = $203A, 'bidi L4: mirroring table');
+  Check(BidiMirror($2208) = $220B, 'bidi L4: mirroring table (Unicode data, not only brackets)');
+  (* layout: alef ( b c ) bet in a right-to-left paragraph: the brackets
+     stay around "bc" and are mirrored; controls take no room *)
+  Box := TTxBoxRasterizer.Create;
+  M := NewPointTextModel(W([$05D0]) + U('(bc)') + W([$05D1, $202B, $202C]), Style(10), 0, 0);
+  Fl := LayoutText(M, Box, 1);
+  try
+    (* visual, left to right: bet ( b c ) alef: "(" logical 1 is drawn as ")" at the right *)
+    Check((Fl.Lines[0].ParaLevel = 1) and (Fl.Glyphs[5].X < Fl.Glyphs[4].X) and (Fl.Glyphs[4].X < Fl.Glyphs[2].X) and
+      (Fl.Glyphs[2].X < Fl.Glyphs[3].X) and (Fl.Glyphs[3].X < Fl.Glyphs[1].X) and (Fl.Glyphs[1].X < Fl.Glyphs[0].X),
+      'bidi layout: brackets around Latin in Hebrew (N0) keep their pair');
+    Check((Fl.Glyphs[1].Ch = ')') and (Fl.Glyphs[4].Ch = '('), 'bidi layout: the paired brackets are mirrored');
+    Check(Near(Fl.Glyphs[6].Adv, 0) and (Fl.Glyphs[6].Ch = ''), 'bidi layout: embedding controls are invisible');
+  finally
+    Fl.Free;
+    M.Free;
+    Box.Free;
+  end;
+  Check(BidiDataVersion = '18.0.0', 'bidi: Unicode 18 tables');
+end;
+
+(* the code point index of UTF-16 unit U *)
+function UnitToCp(const S: UnicodeString; U: Integer): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  I := 0;
+  while I < U do
+  begin
+    if (Ord(S[I + 1]) >= $D800) and (Ord(S[I + 1]) <= $DBFF) then Inc(I, 2) else Inc(I);
+    Inc(Result);
+  end;
+end;
+
+(* text3: BidiCharacterTest.txt: code points; paragraph direction (0 LTR,
+   1 RTL, 2 auto); resolved paragraph level; levels; visual order *)
+procedure BidiCharFile(const FileName: string);
+var
+  L, F, Cs: TStringList;
+  I, J, Ok, Bad, Dir, PL, NV: Integer;
+  S: UnicodeString;
+  C: Cardinal;
+  Lv, Lv2, PLv: TBidiLevelArray;
+  Vis, Keep: TBidiIntArray;
+  Cls: TBidiClassArray;
+  Got, GotOrd: string;
+begin
+  L := TStringList.Create;
+  F := TStringList.Create;
+  Cs := TStringList.Create;
+  try
+    L.LoadFromFile(FileName);
+    F.Delimiter := ';';
+    F.StrictDelimiter := True;
+    Cs.Delimiter := ' ';
+    Cs.StrictDelimiter := True;
+    Ok := 0;
+    Bad := 0;
+    for I := 0 to L.Count - 1 do
+    begin
+      if (L[I] = '') or (L[I][1] = '#') then Continue;
+      F.DelimitedText := L[I];
+      if F.Count < 5 then Continue;
+      Cs.DelimitedText := Trim(F[0]);
+      S := '';
+      for J := 0 to Cs.Count - 1 do
+      begin
+        C := StrToInt('$' + Cs[J]);
+        if C > $FFFF then
+          S := S + WideChar($D800 + ((C - $10000) shr 10)) + WideChar($DC00 + ((C - $10000) and $3FF))
+        else S := S + WideChar(C);
+      end;
+      Dir := StrToInt(Trim(F[1]));
+      if Dir = 2 then Dir := -1;
+      BidiResolve(S, Dir, Lv, PLv);
+      BidiLineLevels(S, Lv, 0, Length(S), PLv);
+      BidiClasses(S, Cls);
+      Got := '';
+      NV := 0;
+      SetLength(Lv2, Length(Lv));
+      SetLength(Keep, Length(Lv));
+      J := 0;
+      PL := -1;
+      while J < Length(S) do
+      begin
+        if PL < 0 then PL := PLv[J];
+        if Got <> '' then Got := Got + ' ';
+        if BidiRemovedByX9(Cls[J]) then Got := Got + 'x'
+        else
+        begin
+          Got := Got + IntToStr(Lv[J]);
+          Lv2[NV] := Lv[J];
+          Keep[NV] := J;
+          Inc(NV);
+        end;
+        if (Ord(S[J + 1]) >= $D800) and (Ord(S[J + 1]) <= $DBFF) then Inc(J, 2) else Inc(J);
+      end;
+      SetLength(Lv2, NV);
+      BidiVisualOrder(Lv2, Vis);
+      GotOrd := '';
+      for J := 0 to NV - 1 do
+      begin
+        if J > 0 then GotOrd := GotOrd + ' ';
+        GotOrd := GotOrd + IntToStr(UnitToCp(S, Keep[Vis[J]]));
+      end;
+      if (Got = Trim(F[3])) and (GotOrd = Trim(F[4])) and (IntToStr(PL) = Trim(F[2])) then Inc(Ok)
+      else
+      begin
+        Inc(Bad);
+        if Bad < 20 then WriteLn('  bidi char: line ', I + 1, ' expected ', Trim(F[2]), ' / ', Trim(F[3]), ' / ',
+          Trim(F[4]), ' got ', PL, ' / ', Got, ' / ', GotOrd);
+      end;
+    end;
+    WriteLn('  BidiCharacterTest.txt: ', Ok, ' cases pass, ', Bad, ' fail');
+    Check((Bad = 0) and (Ok > 90000), 'bidi: every case of BidiCharacterTest.txt passes');
+  finally
+    L.Free;
+    F.Free;
+    Cs.Free;
   end;
 end;
 
@@ -841,6 +1012,16 @@ begin
       if BidiCase(F[0], StrToInt(F[1]), F[2], F[3]) then Inc(Ok) else Inc(Bad);
     end;
     Check((Bad = 0) and (Ok = Length(BidiCases)), 'bidi: ' + IntToStr(Ok) + ' BidiTest.txt cases (levels and order)');
+    (* text3 *)
+    Ok := 0;
+    Bad := 0;
+    for I := 0 to High(BidiCasesX) do
+    begin
+      F.DelimitedText := BidiCasesX[I];
+      if BidiCase(F[0], StrToInt(F[1]), F[2], F[3]) then Inc(Ok) else Inc(Bad);
+    end;
+    Check((Bad = 0) and (Ok = Length(BidiCasesX)), 'bidi: ' + IntToStr(Ok) +
+      ' BidiTest.txt cases with embeddings, overrides, isolates or separators');
   finally
     F.Free;
   end;
@@ -848,6 +1029,11 @@ begin
     BidiFullFile(GetEnvironmentVariable('FMX_BIDI_TEST'))
   else
     WriteLn('SKIP: the whole of BidiTest.txt (set FMX_BIDI_TEST)');
+  if (GetEnvironmentVariable('FMX_BIDI_CHAR_TEST') <> '') and FileExists(GetEnvironmentVariable('FMX_BIDI_CHAR_TEST')) then
+    BidiCharFile(GetEnvironmentVariable('FMX_BIDI_CHAR_TEST'))
+  else
+    WriteLn('SKIP: the whole of BidiCharacterTest.txt (set FMX_BIDI_CHAR_TEST)');
+  TestBidiExplicit;
   (* paragraph level *)
   Check((BidiParagraphLevel(U('abc ') + W([$05D0])) = 0) and (BidiParagraphLevel(U('12 ') + W([$05D0]) + U('b')) = 1) and
     (BidiParagraphLevel(U('123'), 1) = 1), 'bidi: paragraph level from the first strong character');
@@ -1022,6 +1208,275 @@ begin
   end;
 end;
 
+(* ====================================================================== *)
+(* 6. text3: scale, OpenType kerning                                       *)
+(* ====================================================================== *)
+
+{$I TestTextPlus_kern.inc}
+
+type
+  (* the box rasterizer with a real font's tables *)
+  TFileFontRasterizer = class(TTxBoxRasterizer)
+  public
+    FontFile: TBytes;
+    function FontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean; override;
+  end;
+
+function TFileFontRasterizer.FontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean;
+begin
+  Result := SfntTable(FontFile, Tag, 0, Data);
+end;
+
+function ReadBytes(const F: string): TBytes;
+var
+  S: TFileStream;
+begin
+  SetLength(Result, 0);
+  if not FileExists(F) then Exit;
+  S := TFileStream.Create(F, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, S.Size);
+    if S.Size > 0 then S.ReadBuffer(Result[0], S.Size);
+  finally
+    S.Free;
+  end;
+end;
+
+function TableOf(const B: TBytes; const Tag: string): TBytes;
+begin
+  SfntTable(B, Tag, 0, Result);
+end;
+
+procedure TestOtKern;
+var
+  K: TOtKern;
+  Fi, I, J, Bad, Ok, NZ, V: Integer;
+  L: TStringList;
+  B: TBytes;
+  R: TFileFontRasterizer;
+  M: TTxModel;
+  Fl, F0: TTxFlow;
+  Box: TTxBoxRasterizer;
+  Kv: Single;
+  Tf: TTxFont;
+begin
+  L := TStringList.Create;
+  try
+    L.Delimiter := ' ';
+    L.StrictDelimiter := True;
+    for Fi := 0 to High(KernFonts) do
+    begin
+      B := ReadBytes(KernFonts[Fi]);
+      if Length(B) = 0 then
+      begin
+        WriteLn('SKIP: kerning of ', KernFonts[Fi], ' (not installed)');
+        Continue;
+      end;
+      K := TOtKern.Create;
+      try
+        Check(K.LoadFont(B), 'opentype kern: loads ' + ExtractFileName(KernFonts[Fi]));
+        Bad := 0;
+        Ok := 0;
+        NZ := 0;
+        for I := 0 to High(KernChars) do
+        begin
+          L.DelimitedText := KernRows[Fi, I];
+          for J := 0 to High(KernChars) do
+          begin
+            V := K.CharKern(KernChars[I], KernChars[J]);
+            if V = StrToInt(L[J]) then Inc(Ok)
+            else
+            begin
+              Inc(Bad);
+              if Bad < 6 then WriteLn('  kern ', ExtractFileName(KernFonts[Fi]), ' ', IntToHex(KernChars[I], 4), ' ',
+                IntToHex(KernChars[J], 4), ' expected ', L[J], ' got ', V);
+            end;
+            if StrToInt(L[J]) <> 0 then Inc(NZ);
+          end;
+        end;
+        Check((Bad = 0) and (NZ > 20), 'opentype kern: ' + IntToStr(Ok) + ' pairs of ' + ExtractFileName(KernFonts[Fi]) +
+          ' as HarfBuzz (' + IntToStr(NZ) + ' kerned)');
+      finally
+        K.Free;
+      end;
+    end;
+  finally
+    L.Free;
+  end;
+  (* the legacy kern table: DejaVu Sans has both; without GPOS it uses kern *)
+  B := ReadBytes(KernFonts[0]);
+  if Length(B) > 0 then
+  begin
+    K := TOtKern.Create;
+    try
+      Check(K.LoadTables(TableOf(B, 'cmap'), TableOf(B, 'head'), nil, TableOf(B, 'kern')) and not K.HasGposKern,
+        'kern table: loads without GPOS');
+      Check(K.CharKern(Ord('A'), Ord('V')) < 0, 'kern table: A V is kerned (' + IntToStr(K.CharKern(Ord('A'), Ord('V'))) + ')');
+      V := K.CharKern(Ord('A'), Ord('V'));
+      K.LoadFont(B);
+      Check(V = K.CharKern(Ord('A'), Ord('V')), 'kern table: the same value as GPOS for A V in DejaVu Sans');
+    finally
+      K.Free;
+    end;
+    (* through the rasterizer callback: layout kerned in pixels *)
+    R := TFileFontRasterizer.Create;
+    Box := TTxBoxRasterizer.Create;
+    R.FontFile := B;
+    M := NewPointTextModel(U('AVA'), Style(100), 0, 0);
+    try
+      Tf.Family := 'Arial';
+      Tf.Bold := False;
+      Tf.Italic := False;
+      Tf.Size := 100;
+      Check(R.FontKerning(Tf, 'A', 'V', Kv) and Near(Kv, -131 * 100 / 2048, 1e-3),
+        'rasterizer: FontKerning from the font tables, pixels at the size');
+      Check(not Box.FontKerning(Tf, 'A', 'V', Kv), 'rasterizer: no tables, no font kerning');
+      F0 := LayoutText(M, Box, 1);
+      Fl := LayoutText(M, R, 1);
+      try
+        Check(Near(Fl.Glyphs[1].X, F0.Glyphs[1].X - 131 * 100 / 2048, 1e-3), 'layout: GPOS kerning moves V');
+      finally
+        Fl.Free;
+        F0.Free;
+      end;
+    finally
+      M.Free;
+      R.Free;
+      Box.Free;
+    end;
+  end;
+end;
+
+procedure TestScale;
+var
+  Box: TTxBoxRasterizer;
+  M: TTxModel;
+  Fl: TTxFlow;
+  S: TTxStyle;
+  D, D2: TImgDocument;
+  Un: TUndoStack;
+  T, T2: TImgTextObject;
+  R0, R1: TRaster;
+  L, Tp, W0, H0, W1, H1: Integer;
+  F: string;
+  M2: TTxModel;
+
+  procedure InkSize(R: TRaster; out IW, IH: Integer);
+  var
+    X, Y, X0, Y0, X1, Y1: Integer;
+  begin
+    X0 := MaxInt; Y0 := MaxInt; X1 := -1; Y1 := -1;
+    for Y := 0 to R.Height - 1 do
+      for X := 0 to R.Width - 1 do
+        if R.PixelPtr(X, Y)^.A >= 128 then
+        begin
+          X0 := Min(X0, X); X1 := Max(X1, X); Y0 := Min(Y0, Y); Y1 := Max(Y1, Y);
+        end;
+    IW := X1 - X0 + 1;
+    IH := Y1 - Y0 + 1;
+  end;
+
+begin
+  Box := TTxBoxRasterizer.Create;
+  S := Style(10);
+  S.HScale := 2;
+  M := NewPointTextModel(U('ab'), S, 0, 0);
+  Fl := LayoutText(M, Box, 1);
+  try
+    Check(Near(Fl.Glyphs[1].X, 12) and Near(Fl.Glyphs[1].Adv, 12), 'scale: horizontal 200 % doubles the advances');
+  finally
+    Fl.Free;
+    M.Free;
+  end;
+  S := Style(10);
+  S.VScale := 2;
+  S.Tracking := 100;
+  M := NewPointTextModel(U('ab'), S, 0, 0);
+  Fl := LayoutText(M, Box, 1);
+  try
+    Check(Near(Fl.Glyphs[1].X, 7) and Near(Fl.Lines[0].Ascent, 15), 'scale: vertical 200 % raises the ascent, tracking unscaled');
+  finally
+    Fl.Free;
+    M.Free;
+  end;
+  (* drawn: the ink of "Live" at 30 px, 150 % wide and 50 % high *)
+  S := Style(30);
+  M := NewPointTextModel(U('Live'), S, 40, 80);
+  R0 := RenderTextModel(M, Box, L, Tp);
+  S.HScale := 1.5;
+  S.VScale := 0.5;
+  M.SetStyle(0, 4, S, [sfHScale, sfVScale]);
+  R1 := RenderTextModel(M, Box, L, Tp);
+  try
+    InkSize(R0, W0, H0);
+    InkSize(R1, W1, H1);
+    Check((Abs(W1 - W0 * 1.5) <= 2) and (Abs(H1 - H0 * 0.5) <= 1),
+      'scale: drawn ink ' + IntToStr(W0) + 'x' + IntToStr(H0) + ' -> ' + IntToStr(W1) + 'x' + IntToStr(H1));
+    Check(Tp + R1.Height <= 80 + 2, 'scale: glyphs stand on the baseline');
+  finally
+    R0.Free;
+    R1.Free;
+    M.Free;
+  end;
+  Box.Free;
+  (* text.set, undo, .fxp and PSD *)
+  D := MakeDoc;
+  Un := TUndoStack.Create(D);
+  try
+    T := ActiveText(D);
+    W0 := T.Raster.Width;
+    Run(D, Un, 'text.set', 'start=0 length=2 hscale=1.5 vscale=0.8');
+    T := ActiveText(D);
+    Check(Near(T.Model.StyleAt(0).HScale, 1.5) and Near(T.Model.StyleAt(1).VScale, 0.8) and
+      Near(T.Model.StyleAt(2).HScale, 1) and (T.Raster.Width > W0) and MatchesFresh(T), 'text.set: hscale / vscale on a range');
+    Un.Undo;
+    T := ActiveText(D);
+    Check(Near(T.Model.StyleAt(0).HScale, 1) and (T.Raster.Width = W0), 'text.set scale: undo');
+    Un.Redo;
+    T := ActiveText(D);
+    F := OutDir + 'scaled.fxp';
+    SaveImageFile(D, F);
+    D2 := LoadImageFile(F);
+    try
+      T2 := TextObjectAt(D2, FirstText(D2));
+      Check((T2 <> nil) and T2.Model.SameAs(T.Model) and SameRaster(T2.Raster, T.Raster), 'fxp: scale round trip');
+    finally
+      D2.Free;
+    end;
+    F := OutDir + 'scaled.psd';
+    SaveImageFile(D, F);
+    D2 := LoadImageFile(F);
+    try
+      T2 := TextObjectAt(D2, FirstText(D2));
+      Check((T2 <> nil) and Near(T2.Model.StyleAt(0).HScale, 1.5) and Near(T2.Model.StyleAt(1).VScale, 0.8) and
+        Near(T2.Model.StyleAt(3).HScale, 1), 'psd: HorizontalScale / VerticalScale round trip');
+      if T2 <> nil then
+      begin
+        M2 := T2.Model.Clone;
+        try
+          T2.Render;
+          Check(SameRaster(T2.Raster, T.Raster), 'psd: the read scaled text draws the same');
+        finally
+          M2.Free;
+        end;
+      end;
+    finally
+      D2.Free;
+    end;
+    if (Python <> '') and (ExecuteProcess(Python, ['-c', 'import psd_tools']) = 0) then
+      Check(ExecuteProcess(Python, ['-c', 'import sys;from psd_tools import PSDImage;' +
+        'l=[x for x in PSDImage.open(sys.argv[1]).descendants() if x.kind=="type"][0];' +
+        'r=l.engine_dict["StyleRun"]["RunArray"];' +
+        's=[x["StyleSheet"]["StyleSheetData"] for x in r];' +
+        'sys.exit(0 if abs(s[0]["HorizontalScale"]-1.5)<1e-3 and abs(s[0]["VerticalScale"]-0.8)<1e-3 and ' +
+        'abs(s[-1].get("HorizontalScale",1)-1)<1e-3 else 1)', F]) = 0, 'psd-tools reads the scales in the EngineData')
+    else WriteLn('SKIP: psd-tools check of the scales');
+  finally
+    Un.Free;
+    D.Free;
+  end;
+end;
+
 begin
   Passed := 0;
   Failed := 0;
@@ -1037,6 +1492,8 @@ begin
     TestWarp;
     TestBidi;
     TestCommands;
+    TestScale;
+    TestOtKern;
   except
     on E: Exception do
     begin
