@@ -386,6 +386,7 @@ uses
   ImgFxEdge, (* fxedge: the edges of strokes, shadows and glows *)
   ImgFxGlow, (* fxglow: inner glows, gradient glows, contours *)
   ImgFxBevel, (* fxbevel *)
+  ImgFxStroke, (* shapestroke *)
   ImgWorkSpace, ImgLinear32; (* compose2: effects in linear light *)
 
 const
@@ -1637,6 +1638,11 @@ begin
   X0 := G.Stops[K].Loc / 4096;
   X1 := G.Stops[K + 1].Loc / 4096;
   if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
+  (* ---- shapestroke ---- *)
+  if (Space = 0) and (BendK > 0) and (FxClassicTurn(G, K) or FxClassicTurn(G, K + 1)) then
+    U := FxClassicBend(Bend(U, G.Stops[K + 1].Mid, 0), BendK, FxClassicTurn(G, K), FxClassicTurn(G, K + 1))
+  else
+  (* ---- end shapestroke ---- *)
   U := Bend(U, G.Stops[K + 1].Mid, BendK);
   C0 := G.Stops[K].Color;
   C1 := G.Stops[K + 1].Color;
@@ -2234,6 +2240,10 @@ type
        its neutral colour (ImgFxBevel.FxNeutralMix) *)
     Neutral: Boolean;
     (* ---- end fxbevel ---- *)
+    (* ---- shapestroke ---- an interior layer that cuts the object away by
+       Cov (no colour): under an inside or centred stroke (ImgFxStroke) *)
+    Cut: Boolean;
+    (* ---- end shapestroke ---- *)
   end;
 
   TFxRender = class
@@ -2787,6 +2797,10 @@ begin
     end;
     Exit;
   end;
+  (* ---- shapestroke ---- a half turn scaled up: the tile resampled on
+     its own, then turned (ImgFxStroke) *)
+  if FxPatternHalfTurn(E.Pattern, Sc, E.PatAngle, AX, AY, WR, Col, Alpha) then Exit;
+  (* ---- end shapestroke ---- *)
   (* rotated: pixel centres into the tile about the anchor (counter-clockwise
      by the angle), bilinear *)
   Ca := Cos(E.PatAngle * Pi / 180);
@@ -3191,6 +3205,17 @@ begin
 end;
 (* ---- end fxglow ---- *)
 
+(* ---- shapestroke ---- an enabled effect of the kind *)
+function FxKindOn(Fx: TLayerFx; K: TFxKind): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to Fx.Count - 1 do
+    if (Fx[I].Kind = K) and Fx[I].Enabled then Result := True;
+end;
+(* ---- end shapestroke ---- *)
+
 procedure BuildLayers(Doc: TImgDocument; O: TImgObject; Fx: TLayerFx; Rd: TFxRender);
 var
   W, H, I, J, Pass: Integer;
@@ -3206,6 +3231,7 @@ var
   OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
   TAX, TAY: Double; (* shapeedit *)
   OHi, OSh: TFxSingleArray; (* fxbevel *)
+  KD, KCut: TFxSingleArray; (* shapestroke *)
 begin
   Cut := nil;
   CutDone := False;
@@ -3280,6 +3306,31 @@ begin
             Rd.Layers.Add(L);
           end;
         fxStroke:
+          (* ---- shapestroke ---- an inside or centred stroke replaces the
+             object under it (ImgFxStroke). An opaque Normal inside stroke
+             of a raster shape gives the same drawn over the object, which
+             keeps the interior in floating point. *)
+          if ((E.Position = 2) or ((E.Position = 1) and ((E.Opacity < 100) or (E.Mode <> bmNormal) or
+            (Length(Rd.VecD) > 0)))) and
+            not FxKindOn(Fx, fxBevel) then
+          begin
+            if Length(Rd.VecD) > 0 then KD := Rd.VecD
+            else FxStrokeDistance(Rd.Shape, W, H, KD);
+            FxStrokeKnock(KD, W * H, E.Size * S, E.Position, Cov, KCut);
+            L := NewLayer(True, E.Mode, E.Opacity, E.Color);
+            L.Band := True;
+            PaintOf(E, Fx, O, Doc, Rd, L, Cov);
+            L2 := NewLayer(False, bmNormal, 100, E.Color);
+            L2.Cut := True;
+            if not L.Solid then PaintOf(E, Fx, O, Doc, Rd, L2, KCut);
+            FxStrokeKnockBand(Cov, KCut, Rd.Shape);
+            L.Cov := Cov;
+            L2.Cov := KCut;
+            Rd.Layers.Add(L);
+            Rd.Layers.Add(L2);
+          end
+          else
+          (* ---- end shapestroke ---- *)
           begin
             (* ---- vecstroke ---- a shape's stroke follows its path; its
                inside is a share of the pixel, not of the shape's pixels *)
@@ -3433,6 +3484,11 @@ begin
           if Mask <> nil then Cv[J] := Cv[J] * Mask.ValueAt(X, Y) / 255;
           if ((Cv[J] >= 0.999) and (Shape[J] < 0.9)) or (Cv[J] > Shape[J] + 0.5) then Inc(NBad);
           if Shape[J] > Cv[J] then Cv[J] := Shape[J];
+          (* ---- shapestroke ---- Photoshop measures the stroke from the
+             shape's 8-bit coverage: a cell 0.999 covered is whole
+             (effects/stroke-effects "Effect OutsetFrame": 93 -> 13) *)
+          Cv[J] := Round(Cv[J] * 255) / 255;
+          (* ---- end shapestroke ---- *)
           Inc(J);
         end;
       if NBad > 0 then FxStrokeDistance(Cv, RectWidth(WR), RectHeight(WR), Result.VecD); (* fxedge *)
@@ -3539,6 +3595,13 @@ begin
     if L.Outer then Continue;
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
+    (* ---- shapestroke ---- *)
+    if L.Cut then
+    begin
+      ARel := ARel * (1 - Min(W, 1));
+      Continue;
+    end;
+    (* ---- end shapestroke ---- *)
     if L.Solid then
     begin
       ER := L.Color.R / 255;
@@ -3621,6 +3684,13 @@ begin
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
     if W > 1 then W := 1;
+    (* ---- shapestroke ---- *)
+    if L.Cut then
+    begin
+      A := A * (1 - W);
+      Continue;
+    end;
+    (* ---- end shapestroke ---- *)
     if L.AbsCov then
     begin
       Wa := W;
@@ -3870,6 +3940,16 @@ begin
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
     if W > 1 then W := 1;
+    (* ---- shapestroke ---- *)
+    if L.Cut then
+    begin
+      Alpha := Alpha * (1 - W);
+      Delta.R := (1 - W) * Delta.R;
+      Delta.G := (1 - W) * Delta.G;
+      Delta.B := (1 - W) * Delta.B;
+      Continue;
+    end;
+    (* ---- end shapestroke ---- *)
     if L.Solid then
     begin
       E.R := L.Color.R / 255;

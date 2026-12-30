@@ -87,6 +87,7 @@
         <DCCReference Include="..\src\ImgHiPar.pas"/>
         <DCCReference Include="..\src\ImgFxEdge.pas"/>
         <DCCReference Include="..\src\ImgFxGlow.pas"/>
+        <DCCReference Include="..\src\ImgFxStroke.pas"/>
         <DCCReference Include="..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\src\ImgBatchHi.pas"/>
         <DCCReference Include="..\src\Img8bfHi.pas"/>

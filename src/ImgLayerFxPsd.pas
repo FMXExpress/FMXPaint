@@ -1206,8 +1206,8 @@ begin
        gradient strokes on shapes still differ a little *)
     if IsShape and (E.Kind = fxStroke) and (E.Size <= 2) then
       PsdAddReason(Reasons, 'layer effects: 1-2 px strokes on vector shapes are antialiased slightly differently');
-    if IsShape and (E.Kind = fxStroke) and (E.FillType = 1) then
-      PsdAddReason(Reasons, 'layer effects: gradient strokes on vector shapes are interpolated slightly differently');
+    (* ---- shapestroke ---- gradient strokes on shapes follow Photoshop now
+       (Classic stops the colour turns back at: ImgFxStroke) *)
     (* ---- end fxedge ---- *)
   end;
 end;

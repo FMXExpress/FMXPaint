@@ -357,6 +357,8 @@
         <Item>
           <Filename Value="../../src/ImgFxGlow.pas"/>
           <UnitName Value="ImgFxGlow"/>
+          <Filename Value="../../src/ImgFxStroke.pas"/>
+          <UnitName Value="ImgFxStroke"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
