@@ -1270,12 +1270,13 @@ begin
   NFail := 0;
   HiBandMinPixels := 1;
   try
-    for I := 0 to 4 do
+    for I := 0 to 5 do
     begin
       if I mod 2 = 0 then Bits := 16 else Bits := 8;
       if I < 2 then Space := wsRGB else Space := wsLab;
       if I = 3 then Space := wsCmyk;
       if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
+      (* I = 5: lab12: an 8-bit Lab document (Lab buffers, ImgLabStore) *)
       TestPlain;
       TestBevelModes; (* fxbevel *)
       TestGlows; (* fxglow *)

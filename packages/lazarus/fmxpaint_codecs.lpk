@@ -311,6 +311,10 @@
           <UnitName Value="ImgWorkSpaceAdj"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabStore.pas"/>
+          <UnitName Value="ImgLabStore"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>

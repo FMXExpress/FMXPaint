@@ -83,7 +83,8 @@ uses
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp, (* cmykdata: CMYK documents from their inks *)
   ImgFxPrep, (* hifx16: effects prepared before the bands *)
-  ImgArtboard; (* shapemask: artboards *)
+  ImgArtboard, (* shapemask: artboards *)
+  ImgLabStore; (* lab12: Lab pixel storage *)
 
 type
   TIntArr = array of Integer;
@@ -113,6 +114,7 @@ type
        backdrop-less half of a special fill, ImgChanBlend), or -1 *)
     NormalK: Integer;
     (* ---- end compose2 ---- *)
+    LabBuf: Boolean; (* lab12: the buffers hold Lab (ImgLabStore) *)
   end;
   PCtx = ^TCtx;
 
@@ -1078,6 +1080,7 @@ begin
   C.FxPre := nil; (* hifx16 *)
   C.FxCap := -1; (* hifx16 *)
   C.NormalK := -1; (* compose2 *)
+  C.LabBuf := False; (* lab12 *)
 end;
 
 function ChildCtx(const C: TCtx; S, K: Integer; Isolated: Boolean; Buf: TRaster16;
@@ -1592,6 +1595,185 @@ begin
 end;
 (* ---- end compose2 ---- *)
 
+(* ---- lab12 ---- a Lab document composited with Lab buffers
+   (ImgLabStore), as in ImgLayers: Buf holds Lab *)
+function LabPlainObj(const C: TCtx; K: Integer; O: TImgObject): Boolean;
+begin
+  Result := (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
+    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
+    ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(UnitMode(C, K)));
+end;
+
+procedure LabDetour16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster16);
+var
+  R, B0: TRaster16;
+  C2: TCtx;
+begin
+  R := Buf.Clone;
+  B0 := nil;
+  try
+    LabRasterToRgb16(R);
+    B0 := R.Clone;
+    C2 := C;
+    C2.LabBuf := False;
+    DrawUnit(C2, S, K, ClipS, ClipK, NClips, R);
+    LabWriteBack16(Buf, B0, R);
+  finally
+    R.Free;
+    B0.Free;
+  end;
+end;
+
+procedure SetAlpha16(T: TRaster16; From: TRaster16);
+var
+  I: Integer;
+  P, Q: PPixel16;
+begin
+  if T.Width * T.Height = 0 then Exit;
+  P := T.PixelPtr(0, 0);
+  if From <> nil then Q := From.PixelPtr(0, 0) else Q := nil;
+  for I := 0 to T.Width * T.Height - 1 do
+  begin
+    if Q = nil then P^.A := 65535
+    else
+    begin
+      P^.A := Q^.A;
+      Inc(Q);
+    end;
+    Inc(P);
+  end;
+end;
+
+(* Src (Lab when SrcLab, else RGB) onto Buf *)
+procedure LabBlend16(const C: TCtx; Buf: TRaster16; const Src: TSrc; SrcLab: Boolean;
+  Mode: TBlendMode; Opacity: Byte; M: TLayerMask);
+var
+  R: TIntRect;
+  X, Y, N, Cov: Integer;
+  S, D: PPixel16;
+  Row: TPx16Arr;
+begin
+  if Opacity = 0 then Exit;
+  R := IntersectIntRect(C.CR, IntRect(Src.L, Src.T, Src.L + Src.W, Src.T + Src.H));
+  if RectIsEmpty(R) then Exit;
+  N := RectWidth(R);
+  Row := nil;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    D := Buf.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top);
+    if Src.P8 = nil then S := Src.Hi.PixelPtr(R.Left - Src.L, Y - Src.T)
+    else
+    begin
+      SrcRow(Src, R.Left - Src.L, Y - Src.T, N, Row);
+      S := @Row[0];
+    end;
+    for X := 0 to N - 1 do
+    begin
+      if S^.A <> 0 then
+      begin
+        if M = nil then Cov := Opacity * 257
+        else Cov := Cov16(Opacity, M.ValueAt(R.Left + X, Y));
+        if Cov > 0 then LabMixPixel16(D^, S^, SrcLab, Mode, Cov, R.Left + X, Y);
+      end;
+      Inc(D);
+      Inc(S);
+    end;
+  end;
+end;
+
+procedure LabDrawUnit16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster16);
+var
+  O: TImgObject;
+  T, Seed: TRaster16;
+  Kn: Pointer;
+  Mode: TBlendMode;
+  I: Integer;
+  NoClips: TIntArr;
+begin
+  O := C.Doc[K];
+  if not O.Visible then Exit;
+  NoClips := nil;
+  if O.IsAdjustment and not O.IsGroup then
+  begin
+    Kn := LabAdjustNew(C.Doc, O);
+    if Kn = nil then
+    begin
+      LabDetour16(C, S, K, ClipS, ClipK, NClips, Buf);
+      Exit;
+    end;
+    try
+      if NClips = 0 then LabAdjust16(Kn, O, Buf, C.CR.Left, C.CR.Top)
+      else if O.Opacity > 0 then
+      begin
+        T := Buf.Clone;
+        try
+          LabAdjustRaw16(Kn, T);
+          SetAlpha16(T, nil);
+          for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, T);
+          SetAlpha16(T, Buf);
+          LabAdjustBack16(O, Buf, T, C.CR.Left, C.CR.Top);
+        finally
+          T.Free;
+        end;
+      end;
+    finally
+      LabAdjustFree(Kn);
+    end;
+    Exit;
+  end;
+  Mode := UnitMode(C, K);
+  if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
+    (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
+  begin
+    LabDetour16(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  if NClips = 0 then
+  begin
+    if not O.IsGroup then
+      LabBlend16(C, Buf, ObjSrc(O), False, Mode, FillTimes(O, O.Opacity), MaskOn(O))
+    else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
+    begin
+      T := Buf.Clone;
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabMixPass16(Buf, T, C.CR, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end
+    else
+    begin
+      T := NewBuf(C);
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabBlend16(C, Buf, BufSrc(T, C.CR.Left, C.CR.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end;
+    Exit;
+  end;
+  if Mode = bmPassThrough then Mode := bmNormal;
+  T := UnitLayer(C, S, K);
+  Seed := nil;
+  try
+    if not O.IsGroup then LabRasterFromRgb16(T);
+    Seed := T.Clone;
+    SetAlpha16(Seed, nil);
+    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    SetAlpha16(Seed, T);
+    LabBlend16(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+  finally
+    T.Free;
+    Seed.Free;
+  end;
+end;
+(* ---- end lab12 ---- *)
+
 (* ---- compose2 ---- the channels the unit's top object leaves out of the
    blend (Advanced Blending's channel checkboxes, ImgChanBlend): drawn as
    usual, then taken back from the backdrop *)
@@ -1601,6 +1783,13 @@ var
   Off: Cardinal;
   Snap: TRaster16;
 begin
+  (* ---- lab12 ---- *)
+  if C.LabBuf and (Buf <> nil) then
+  begin
+    LabDrawUnit16(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  (* ---- end lab12 ---- *)
   Off := ObjChanOff(C.Doc[K]);
   if (Off = 0) or (Buf = nil) or not C.Doc[K].Visible or FxCapturing(C, C.Doc[K]) then
   begin
@@ -1881,7 +2070,9 @@ begin
   if (J^.Dest16 <> nil) and (J^.Bands = 1) then Buf := J^.Dest16
   else Buf := TRaster16.Create(RectWidth(C.CR), Y1 - Y0);
   try
+    C.LabBuf := LabStoreFor(C.Doc); (* lab12 *)
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
+    if C.LabBuf then LabRasterToRgb16(Buf); (* lab12 *)
     if (J^.Dest8 <> nil) and (J^.Show <> nil) then (* compose2: HDR, clipped *)
       for Y := 0 to Buf.Height - 1 do
       begin
@@ -2024,7 +2215,9 @@ begin
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
+  C.LabBuf := LabStoreFor(Doc); (* lab12 *)
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+  if C.LabBuf then LabRasterToRgb16(Result); (* lab12 *)
 end;
 
 procedure InitHiperf;

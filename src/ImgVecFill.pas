@@ -931,7 +931,7 @@ begin
   Result := False;
   (* colours of other modes would be converted differently from the
      file's pixels *)
-  if not (Mode in [1, 3]) then Exit;
+  if not (Mode in [1, 3, 9]) then Exit; (* lab12: Lab too *)
   Fill := PsdFillContentEffect(Doc, Keep, GlobalKeep);
   if Fill = nil then Exit;
   Stroke := nil;
@@ -1013,6 +1013,11 @@ begin
     end;
     if (Mode = 1) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
       PsdAddReason(Reasons, 'gradient fill layers in greyscale files: Photoshop mixes the colours between stops differently');
+    (* ---- lab12 ---- a Lab file: Photoshop mixes the stops in Lab, this
+       program in RGB (the stops are RGB colours) *)
+    if (Mode = 9) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
+      PsdAddReason(Reasons, 'gradient fill layers in Lab files: Photoshop mixes the colours between stops in Lab');
+    (* ---- end lab12 ---- *)
     Result := True;
   finally
     Fill.Free;
