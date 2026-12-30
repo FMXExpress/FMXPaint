@@ -36,7 +36,8 @@ program TestHiBit;
 uses
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgTone, ImgFilters, ImgTransform,
   ImgHiBit, ImgPng, ImgTiff, ImgPsd, ImgAvif, ImgAv1Image,
-  ImgLayers, ImgLayersHi; (* layers at 16 bits *)
+  ImgLayers, ImgLayersHi, (* layers at 16 bits *)
+  ImgLevelsPs; (* greyadj *)
 
 var
   Passed, Failed, Skipped: Integer;
@@ -582,7 +583,8 @@ begin
   T := (V / 257 - B) / (W - B);
   if T < 0 then T := 0;
   if T > 1 then T := 1;
-  if (T > 0) and (T < 1) and (G <> 1) then T := Power(T, 1 / G);
+  (* greyadj: Photoshop's midtone curve (ImgLevelsPs: a straight toe for G > 1) *)
+  if (T > 0) and (T < 1) and (G <> 1) then T := PsLevelsGamma(T, G);
   Result := (OB + T * (OW - OB)) * 257;
   if Result < 0 then Result := 0;
   if Result > 65535 then Result := 65535;

@@ -402,6 +402,14 @@ begin
   if Pos('CMYK', IccLastSource) > 0 then Result := IccLastSource;
   Work := ColourWorkingProfile;
   if IccSameProfile(Doc.IccProfile, Work) then Exit;
+  (* ---- greyadj: a greyscale document keeps its grey values and profile
+     (its Exposure layers and its greyscale PSD use that profile) ---- *)
+  if Doc.GreyMode then
+  begin
+    Result := 'greyscale, profile kept: ' + ColourProfileName(Doc.IccProfile);
+    Exit;
+  end;
+  (* ---- end greyadj ---- *)
   case ColourSettings.OpenPolicy of
     copKeep:
       begin

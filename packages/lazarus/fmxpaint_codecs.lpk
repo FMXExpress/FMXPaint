@@ -339,6 +339,14 @@
           <UnitName Value="ImgExposure"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLevelsPs.pas"/>
+          <UnitName Value="ImgLevelsPs"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGreyMode.pas"/>
+          <UnitName Value="ImgGreyMode"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxEdge.pas"/>
           <UnitName Value="ImgFxEdge"/>
         </Item>

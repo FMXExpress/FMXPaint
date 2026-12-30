@@ -118,6 +118,8 @@
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>
         <DCCReference Include="..\src\ImgShadowHigh.pas"/>
         <DCCReference Include="..\src\ImgExposure.pas"/>
+        <DCCReference Include="..\src\ImgLevelsPs.pas"/>
+        <DCCReference Include="..\src\ImgGreyMode.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <!-- smartplus -->

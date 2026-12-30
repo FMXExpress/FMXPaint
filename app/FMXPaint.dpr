@@ -65,6 +65,8 @@ uses
   ImgGradMapFx in '..\src\ImgGradMapFx.pas',
   ImgShadowHigh in '..\src\ImgShadowHigh.pas',
   ImgExposure in '..\src\ImgExposure.pas',
+  ImgLevelsPs in '..\src\ImgLevelsPs.pas', (* greyadj *)
+  ImgGreyMode in '..\src\ImgGreyMode.pas', (* greyadj *)
   (* ---- end adjmore ---- *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)

@@ -114,7 +114,8 @@ uses
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
   ImgLinear32, (* compose32 *)
-  ImgShapeMask, ImgArtboard; (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
+  ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
+  ImgGreyMode; (* greyadj: greyscale documents *)
 
 type
   TIntArray = array of Integer;
@@ -1917,6 +1918,12 @@ begin
              data, applied in its colour space (ImgWorkSpaceAdj) *)
           if (Mode = 4) or (Mode = 9) then
             Why := WsKeepPsdAdjustment(Obj, Mode, Layers[I].AdjKey, Layers[I].AdjData)
+          (* ---- greyadj ---- greyscale: the grey channel's own settings
+             (above), Exposure through the grey profile (ImgGreyMode); the
+             value maps give Photoshop's grey values *)
+          else if (Mode = 1) and (Obj is TAdjustmentObject) and GreyKindMatches(TAdjustmentObject(Obj).Kind) then
+            Why := ''
+          (* ---- end greyadj ---- *)
           else
             Why := 'adjustment layers work in the file''s own colour mode';
           (* ---- end labmix ---- *)
@@ -2180,6 +2187,10 @@ begin
       Doc.SyncHi;
     end;
     CmykPlanesSealNew(Doc, True); (* cmykdata *)
+    (* ---- greyadj: a greyscale document (a 32-bit file's linear profile
+       does not describe the encoded values it is read as) ---- *)
+    if (Mode = 1) and (Bps = 4) then PsdGreyLoaded(Doc, nil)
+    else if Mode = 1 then PsdGreyLoaded(Doc, Icc);
     (* ---- livetext ---- *)
     if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
     (* ---- end livetext ---- *)
@@ -2479,6 +2490,8 @@ begin
       if PsdReadAdjustment(Key, A.PsdKeep, Ofs, Len, P, Exact) then
       begin
         P.ExpLinear := A.Params.ExpLinear; (* adjmore: not in the block (the file's depth) *)
+        P.ExpGrey := A.Params.ExpGrey; (* greyadj: nor the document's mode *)
+        P.ExpTrc := A.Params.ExpTrc;
         Result := AdjustParamsEqual(P, A.Params);
       end
       else
@@ -2974,14 +2987,38 @@ begin
   end;
 end;
 
+(* ---- greyadj: a greyscale document is saved as a greyscale file ---- *)
+procedure WritePsdMode(Doc: TImgDocument; S: TStream; Big: Boolean);
+var
+  M: TMemoryStream;
+  B: TBytes;
+begin
+  if not Doc.GreyMode then
+  begin
+    WritePsd(Doc, S, Big);
+    Exit;
+  end;
+  M := TMemoryStream.Create;
+  try
+    WritePsd(Doc, M, Big);
+    SetLength(B, M.Size);
+    if M.Size > 0 then Move(M.Memory^, B[0], M.Size);
+  finally
+    M.Free;
+  end;
+  B := PsdRgbToGrey(B, Doc.GreyIcc);
+  if Length(B) > 0 then S.WriteBuffer(B[0], Length(B));
+end;
+(* ---- end greyadj ---- *)
+
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
 begin
-  WritePsd(Doc, S, False);
+  WritePsdMode(Doc, S, False); (* greyadj *)
 end;
 
 procedure SavePsbToStream(Doc: TImgDocument; S: TStream);
 begin
-  WritePsd(Doc, S, True);
+  WritePsdMode(Doc, S, True); (* greyadj *)
 end;
 
 function LoadPsbFromStream(S: TStream): TImgDocument;
