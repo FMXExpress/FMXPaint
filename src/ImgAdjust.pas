@@ -34,9 +34,11 @@ unit ImgAdjust;
   Mixer (with Monochrome = Black & White), Photo Filter, and Filter: any
   effect of ImgFilters applied live (blur, sharpen, ...).
   Levels and Curves use ImgTone's lookup tables; Brightness/Contrast,
-  Hue/Saturation, Invert, Threshold, Posterize and the Filter type run
-  the ImgFilters effect itself, so a layer looks exactly like the same
-  command applied destructively.
+  Invert, Threshold, Posterize and the Filter type run the ImgFilters
+  effect itself, so a layer looks exactly like the same command applied
+  destructively. Hue/Saturation runs ImgHueSat (Photoshop's formula, with
+  colorize and the colour ranges), as the destructive Hue/Saturation
+  effect does.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -48,7 +50,8 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgBlend,
-  ImgAdjustMore; (* smartadj: Black & White, Selective Color, Vibrance, Color Lookup *)
+  ImgAdjustMore, (* smartadj: Black & White, Selective Color, Vibrance, Color Lookup *)
+  ImgHueSat; (* huesat: Photoshop's Hue/Saturation (colorize, ranges) *)
 
 type
   TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
@@ -107,6 +110,10 @@ type
        formula (exact; FMXPaint's own), True = Photoshop's modern form
        (approximated, ImgAdjustPs) ---- *)
     BcModern: Boolean;
+    (* ---- huesat: akHueSat beyond the master Hue, Saturation, Lightness:
+       colorize and the six colour ranges (ImgHueSat) ---- *)
+    HueSatX: THueSatExtra;
+    (* ---- end huesat ---- *)
   end;
 
   { TAdjustmentObject }
@@ -297,6 +304,7 @@ begin
   Result.FilterColor := clBlackPx;
   Result.More := AdjustMoreDefaults; (* smartadj *)
   Result.BcModern := False; (* curvesbc *)
+  Result.HueSatX := HueSatExtraDefaults; (* huesat *)
 end;
 
 function AdjustBlackWhiteDefaults: TAdjustParams;
@@ -425,14 +433,7 @@ begin
   end;
   FN := '';
   case P.Kind of
-    akHueSat:
-      begin
-        FN := 'Hue/Saturation/Lightness';
-        SetLength(FFilterP, 3);
-        FFilterP[0] := P.Hue;
-        FFilterP[1] := P.Saturation;
-        FFilterP[2] := P.Lightness;
-      end;
+    (* huesat: akHueSat runs ImgHueSat (ApplyKernel) *)
     akInvert: FN := 'Invert';
     akThreshold:
       begin
@@ -594,6 +595,8 @@ begin
       KernelMixer(R, FParams);
     akPhotoFilter:
       KernelPhotoFilter(R, FParams);
+    akHueSat: (* huesat *)
+      HueSatApply8(R, FParams.Hue, FParams.Saturation, FParams.Lightness, FParams.HueSatX);
   else
     if FFilterIndex >= 0 then
       ApplyFilter(FFilterIndex, R, nil, 0, 0, FFilterP, FParams.FilterColor, nil);
@@ -1325,6 +1328,17 @@ begin
     WB(W, 1);
   end;
   (* ---- end curvesbc ---- *)
+  (* ---- huesat: extension 'HSX2', u32 length, ImgHueSat payload: colorize
+     and the colour ranges (written only when they do something or carry
+     Photoshop data; absent = defaults) ---- *)
+  if (P0.Kind = akHueSat) and not HueSatExtraIsDefault(P0.HueSatX) then
+  begin
+    WB(W, Ord('H')); WB(W, Ord('S')); WB(W, Ord('X')); WB(W, Ord('2'));
+    XB := HueSatExtraToBytes(P0.HueSatX);
+    W32(W, Length(XB));
+    for I := 0 to High(XB) do WB(W, XB[I]);
+  end;
+  (* ---- end huesat ---- *)
   SetLength(W.B, W.N);
   Result := W.B;
 end;
@@ -1517,6 +1531,18 @@ begin
   else
     P.Contrast := EnsureRange(P.Contrast, PsContrastMinModern, PsContrastMaxModern);
   (* ---- end curvesbc ---- *)
+  (* ---- huesat ---- *)
+  if R.Ok and (R.P + 8 <= R.Lim) and (R.B[R.P] = Ord('H')) and (R.B[R.P + 1] = Ord('S')) and
+    (R.B[R.P + 2] = Ord('X')) and (R.B[R.P + 3] = Ord('2')) then
+  begin
+    Inc(R.P, 4);
+    N := R32(R);
+    if (N < 0) or (N > R.Lim - R.P) then Exit;
+    if not HueSatExtraFromBytes(R.B, R.P, N, P.HueSatX) then Exit;
+    Inc(R.P, N);
+  end;
+  if P.Kind <> akHueSat then P.HueSatX := HueSatExtraDefaults;
+  (* ---- end huesat ---- *)
   (* later versions may append fields: they are ignored here *)
   Result := R.Ok;
 end;

@@ -144,7 +144,8 @@ implementation
 uses
   ImgFile, ImgIcc, ImgCmyk,
   ImgPsdAdjMore, (* smartadj *)
-  ImgAdjustPs; (* curvesbc *)
+  ImgAdjustPs, (* curvesbc *)
+  ImgHueSat; (* huesat *)
 
 (* ====================================================================== *)
 (* byte helpers                                                            *)
@@ -982,19 +983,11 @@ begin
   end
   else if (Key = 'hue2') or (Key = 'hue ') then
   begin
-    if Len < 4 + 6 + 6 then Exit;
+    (* ---- huesat: every setting (colorize, the six ranges, Photoshop's
+       trailing bytes) through ImgHueSat ---- *)
     P := AdjustDefaults(akHueSat);
-    if D[Q + 2] <> 0 then Exact := False; (* colorize *)
-    P.Hue := ClampI(BI16(D, Q + 10), -180, 180);
-    P.Saturation := ClampI(BI16(D, Q + 12), -100, 100);
-    P.Lightness := ClampI(BI16(D, Q + 14), -100, 100);
-    Q := Q + 16;
-    for I := 0 to 5 do
-    begin
-      if Q + 14 > E then Break;
-      if (BI16(D, Q + 8) <> 0) or (BI16(D, Q + 10) <> 0) or (BI16(D, Q + 12) <> 0) then Exact := False;
-      Inc(Q, 14);
-    end;
+    if not HsPsdRead(D, Q, Len, P.Hue, P.Saturation, P.Lightness, P.HueSatX) then Exit;
+    (* ---- end huesat ---- *)
     Result := True;
   end
   else if Key = 'blnc' then
@@ -1175,6 +1168,7 @@ var
   C: TToneChannel;
   Pts: TCurvePoints;
   Mask: Integer;
+  XB: TBytes; (* huesat *)
 begin
   Result := True;
   (* ---- smartadj ---- *)
@@ -1275,26 +1269,15 @@ begin
         O8(O, 0);
         O8(O, 0);
       end;
+    (* ---- huesat: every setting (ImgHueSat); a block read from a file is
+       written back byte for byte ---- *)
     akHueSat:
       begin
-        Key := 'hue2';
-        O16(O, 2);
-        O8(O, 0);
-        O8(O, 0);
-        O16(O, 0); O16(O, 25); O16(O, 0);  (* colorize values (off) *)
-        O16(O, P.Hue and $FFFF);
-        O16(O, P.Saturation and $FFFF);
-        O16(O, P.Lightness and $FFFF);
-        for I := 0 to 5 do
-        begin
-          (* the six colour ranges, centred on 0, 60, ... 300 degrees *)
-          O16(O, (I * 60 - 45 + 360) mod 360);
-          O16(O, (I * 60 - 15 + 360) mod 360);
-          O16(O, (I * 60 + 15) mod 360);
-          O16(O, (I * 60 + 45) mod 360);
-          O16(O, 0); O16(O, 0); O16(O, 0);
-        end;
+        Key := HsPsdKey(P.HueSatX);
+        XB := HsPsdWrite(P.Hue, P.Saturation, P.Lightness, P.HueSatX);
+        for I := 0 to High(XB) do O8(O, XB[I]);
       end;
+    (* ---- end huesat ---- *)
     akColorBalance:
       begin
         Key := 'blnc';

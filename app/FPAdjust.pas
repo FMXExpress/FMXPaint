@@ -46,7 +46,8 @@ uses
   ImgMacro, ImgAdjustCmd, (* adjmacro *)
   ImgMaskCmd, (* maskcmd *)
   FPAdjustMore, (* smartadj *)
-  ImgAdjustPs; (* curvesbc *)
+  ImgAdjustPs, (* curvesbc *)
+  FPHueSat; (* huesat *)
 
 (* the plain commands (no dialog): for macros and scripts *)
 procedure AdjustNewLayer(Host: TFPHost; const P: TAdjustParams);
@@ -814,6 +815,10 @@ begin
         akBlackWhite, akSelectiveColor, akVibrance, akColorLookup:
           Result := EditMoreAdjustment(P, Sess.Preview);
       (* ---- end smartadj ---- *)
+      (* ---- huesat: master, colorize and the colour ranges ---- *)
+        akHueSat:
+          Result := EditHueSat(P, Sess.Preview);
+      (* ---- end huesat ---- *)
       else
         Dlg := TAdjParamDlg.CreateFor(P, Sess.Preview);
         try

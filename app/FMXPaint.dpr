@@ -55,6 +55,7 @@ uses
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
+  ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',
@@ -114,6 +115,7 @@ uses
   FPTone in 'FPTone.pas',
   FPAdjust in 'FPAdjust.pas',
   FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
+  FPHueSat in 'FPHueSat.pas', (* huesat *)
   FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
