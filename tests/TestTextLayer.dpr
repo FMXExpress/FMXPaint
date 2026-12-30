@@ -34,7 +34,7 @@ program TestTextLayer;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgMacro, ImgPsd, ImgPsdLayers,
-  ImgHiBit, ImgLayers, ImgEngineData, ImgTextLayer, ImgPsdText, ImgTextCmds;
+  ImgHiBit, ImgLayers, ImgEngineData, ImgTextLayer, ImgPsdText, ImgTextCmds, ImgTextWarp;
 
 var
   Passed, Failed: Integer;
@@ -607,14 +607,16 @@ begin
     end;
     Check(Raised, 'cmd: refuses a non-text object');
     D.ActiveIndex := 1;
-    ActiveText(D).Model.Warped := True;
+    (* textplus: warped text is drawn here now, so it can be edited *)
+    ActiveText(D).Model.SetWarp(twArc, 30, 0, 0, False);
     Raised := False;
     try
       Run(D, nil, 'text.replace', 'text=x');
     except
       on EMacroError do Raised := True;
     end;
-    Check(Raised, 'cmd: refuses warped text');
+    Check(not Raised and (ActiveText(D).Model.Text = 'x') and not ActiveText(D).IsStale,
+      'cmd: edits warped text and draws it again');
     ActiveText(D).Model.Warped := False;
     (* edit-session diff *)
     Before := ActiveText(D).Model.Clone;

@@ -12,6 +12,12 @@ unit FPTextRender;
 
   Installed families come from the system (Windows: EnumFontFamiliesEx);
   where they cannot be listed every family counts as installed.
+
+  textplus: kerning pairs come from the font's kern table through GDI
+  (GetKerningPairsW, Windows only; fonts with only OpenType GPOS kerning
+  report none). A whole cluster of a complex script (Devanagari, Thai,
+  ...) is drawn and measured as one string, so FMX's text output
+  (DirectWrite, Core Text) shapes it.
 *)
 
 interface
@@ -28,6 +34,7 @@ type
     FMetrics: TStringList;    (* key -> TMetricBox *)
     FAdv: TStringList;        (* key + char -> advance at 100 px (as Objects) *)
     FBmp: TBitmap;
+    FKern: TStringList;       (* textplus: key -> TStringList of pairs *)
     function FontKey(const F: TTxFont): string;
     procedure SetupFont(C: TCanvas; const F: TTxFont; Size: Single);
     function Measure(const F: TTxFont): TObject;
@@ -38,6 +45,8 @@ type
     procedure Metrics(const F: TTxFont; out Ascent, Descent: Single); override;
     function Advance(const F: TTxFont; const Ch: UnicodeString): Single; override;
     procedure DrawGlyphs(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster); override;
+    function Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single; override;
+    function ShapesClusters: Boolean; override;
     (* installed families, sorted (empty when they cannot be listed) *)
     procedure ListFamilies(L: TStrings);
   end;
@@ -69,6 +78,19 @@ var
   GRasterizer: TFmxTextRasterizer = nil;
 
 {$IFDEF MSWINDOWS}
+(* textplus: the kern table pairs of the selected font *)
+type
+  TGdiKernPair = record
+    wFirst, wSecond: Word;
+    iKernAmount: Integer;
+  end;
+  PGdiKernPair = ^TGdiKernPair;
+
+function GdiKerningPairs(DC: HDC; Count: DWORD; Pairs: PGdiKernPair): DWORD; stdcall;
+  external gdi32 name 'GetKerningPairsW';
+{$ENDIF}
+
+{$IFDEF MSWINDOWS}
 function EnumFamProc(const LogFont: TLogFont; const TextMetric: TTextMetric; FontType: DWORD;
   Data: LPARAM): Integer; stdcall;
 var
@@ -96,6 +118,9 @@ begin
   FAdv.CaseSensitive := True;
   FAdv.OwnsObjects := True;
   FBmp := FMX.Graphics.TBitmap.Create(8, 8);
+  FKern := TStringList.Create;
+  FKern.Sorted := True;
+  FKern.OwnsObjects := True;
 {$IFDEF MSWINDOWS}
   FFamilies := TStringList.Create;
   FFamilies.Sorted := True;
@@ -118,6 +143,7 @@ begin
   FFamilies.Free;
   FMetrics.Free;
   FAdv.Free;
+  FKern.Free;
   FBmp.Free;
   inherited;
 end;
@@ -248,13 +274,14 @@ begin
   LineH := (M.Ascent + M.Descent) * F.Size / RefSize;
   (* the glyphs' area (with a margin for overhangs) *)
   MinX := G[0].X;
-  MaxX := G[0].X;
+  MaxX := G[0].X + F.Size * 1.2 * (Length(G[0].Ch) - 1);
   MinY := G[0].Y;
   MaxY := G[0].Y;
   for I := 1 to High(G) do
   begin
     MinX := Min(MinX, G[I].X);
-    MaxX := Max(MaxX, G[I].X);
+    (* textplus: a shaped cluster is several characters wide *)
+    MaxX := Max(MaxX, G[I].X + F.Size * 1.2 * (Length(G[I].Ch) - 1));
     MinY := Min(MinY, G[I].Y);
     MaxY := Max(MaxY, G[I].Y);
   end;
@@ -275,7 +302,7 @@ begin
       Bmp.Canvas.Fill.Color := TAlphaColors.White;
       for I := 0 to High(G) do
         if (G[I].Ch <> '') and (G[I].Ch <> ' ') and (G[I].Ch <> #13) then
-          Bmp.Canvas.FillText(RectF(G[I].X - X0, G[I].Y - Asc - Y0, G[I].X - X0 + F.Size * 4,
+          Bmp.Canvas.FillText(RectF(G[I].X - X0, G[I].Y - Asc - Y0, G[I].X - X0 + F.Size * (4 + 1.2 * Length(G[I].Ch)),
             G[I].Y - Asc - Y0 + LineH + 2), G[I].Ch, False, 1, [], TTextAlign.Leading,
             TTextAlign.Leading);
     finally
@@ -297,6 +324,81 @@ begin
   finally
     Bmp.Free;
   end;
+end;
+
+(* textplus: the kern table's pairs of a font at RefSize, as "LR" keys
+   (two UTF-16 units) with the amount in a TAdvBox; read once per font *)
+function TFmxTextRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
+var
+  K: Integer;
+  L: TStringList;
+  B: TAdvBox;
+{$IFDEF MSWINDOWS}
+  DC: HDC;
+  LF: TLogFont;
+  Fnt, Old: HFONT;
+  N, I: Integer;
+  Pairs: array of TGdiKernPair;
+  S: string;
+{$ENDIF}
+begin
+  Result := 0;
+  if (Length(Left) <> 1) or (Length(Right) <> 1) or (F.Size <= 0) then Exit;
+  K := FKern.IndexOf(FontKey(F));
+  if K < 0 then
+  begin
+    L := TStringList.Create;
+    L.Sorted := True;
+    L.CaseSensitive := True;
+    L.Duplicates := dupIgnore;
+    L.OwnsObjects := True;
+{$IFDEF MSWINDOWS}
+    FillChar(LF, SizeOf(LF), 0);
+    LF.lfHeight := -RefSize;
+    if F.Bold then LF.lfWeight := FW_BOLD else LF.lfWeight := FW_NORMAL;
+    LF.lfItalic := Ord(F.Italic);
+    LF.lfCharSet := DEFAULT_CHARSET;
+    LF.lfOutPrecision := OUT_TT_PRECIS;
+    LF.lfQuality := ANTIALIASED_QUALITY;
+    S := Copy(F.Family, 1, LF_FACESIZE - 1);
+    if S <> '' then Move(S[1], LF.lfFaceName[0], Length(S) * SizeOf(Char));
+    Fnt := CreateFontIndirect(LF);
+    if Fnt <> 0 then
+    begin
+      DC := CreateCompatibleDC(0);
+      try
+        Old := SelectObject(DC, Fnt);
+        N := Integer(GdiKerningPairs(DC, 0, nil));
+        if N > 0 then
+        begin
+          SetLength(Pairs, N);
+          N := Integer(GdiKerningPairs(DC, DWORD(N), @Pairs[0]));
+          for I := 0 to N - 1 do
+            if Pairs[I].iKernAmount <> 0 then
+            begin
+              B := TAdvBox.Create;
+              B.Adv := Pairs[I].iKernAmount;
+              L.AddObject(WideChar(Pairs[I].wFirst) + WideChar(Pairs[I].wSecond), B);
+            end;
+        end;
+        SelectObject(DC, Old);
+      finally
+        DeleteDC(DC);
+        DeleteObject(Fnt);
+      end;
+    end;
+{$ENDIF}
+    K := FKern.AddObject(FontKey(F), L);
+  end;
+  L := TStringList(FKern.Objects[K]);
+  if L.Count = 0 then Exit;
+  K := L.IndexOf(Left + Right);
+  if K >= 0 then Result := TAdvBox(L.Objects[K]).Adv * F.Size / RefSize;
+end;
+
+function TFmxTextRasterizer.ShapesClusters: Boolean;
+begin
+  Result := True;
 end;
 
 function FmxTextRasterizer: TFmxTextRasterizer;

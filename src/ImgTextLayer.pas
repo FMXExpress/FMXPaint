@@ -49,10 +49,13 @@ unit ImgTextLayer;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore;
+  SysUtils, Classes, Math, ImgCore, ImgTextWarp;
 
 type
   TTxAntiAlias = (taNone, taSharp, taCrisp, taStrong, taSmooth);
+  (* textplus: kerning of a run: the font's pairs (Metrics), Optical (drawn
+     with the font's pairs too: an approximation) or none ('0') *)
+  TTxKernMode = (tkMetrics, tkOptical, tkNone);
   (* Photoshop's Justification values 0..6 *)
   TTxJustify = (tjLeft, tjRight, tjCenter, tjJustifyLeft, tjJustifyRight,
     tjJustifyCenter, tjJustifyAll);
@@ -71,6 +74,8 @@ type
     Underline, Strike: Boolean;
     Caps: TTxCaps;
     HScale, VScale: Single;(* kept for PSD files; drawn at 1 *)
+    KernMode: TTxKernMode; (* textplus *)
+    Kern: Integer;         (* textplus: manual kerning after each character, 1/1000 em *)
   end;
 
   TTxRun = record
@@ -88,7 +93,7 @@ type
   TTxParaArray = array of TTxPara;
 
   TTxStyleField = (sfFamily, sfBold, sfItalic, sfSize, sfColor, sfTracking, sfLeading,
-    sfBaseline, sfUnderline, sfStrike, sfCaps, sfHScale, sfVScale);
+    sfBaseline, sfUnderline, sfStrike, sfCaps, sfHScale, sfVScale, sfKernMode, sfKern);
   TTxStyleFields = set of TTxStyleField;
   TTxParaField = (pfAlign, pfFirstIndent, pfStartIndent, pfEndIndent, pfSpaceBefore,
     pfSpaceAfter, pfAutoLead);
@@ -107,6 +112,10 @@ type
     AntiAlias: TTxAntiAlias;
     Warped: Boolean;
     WarpStyle: string;
+    (* textplus: the warp's bend and distortions (-100 .. 100, as Photoshop
+       stores them) and its orientation *)
+    WarpBend, WarpHDist, WarpVDist: Double;
+    WarpVertical: Boolean;
     constructor Create;
     procedure Assign(Src: TTxModel);
     function Clone: TTxModel;
@@ -139,6 +148,9 @@ type
     function FromText(const S: string): Boolean;
     function IdentityTransform: Boolean;
     function Scale: Double;
+    (* textplus: sets the warp (twNone removes it) *)
+    procedure SetWarp(Style: TTxWarpStyle; Bend, HDist, VDist: Double; Vertical: Boolean);
+    function WarpStyleId: TTxWarpStyle;
   end;
 
   { rasterizer }
@@ -162,6 +174,12 @@ type
     function Advance(const F: TTxFont; const Ch: UnicodeString): Single; virtual; abstract;
     (* raises Cov[x, y].A to the glyphs' coverage (0..255) *)
     procedure DrawGlyphs(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster); virtual; abstract;
+    (* textplus: the font's kerning between Left and Right (in visual order,
+       Left drawn first), pixels at F.Size; 0 = none (the default) *)
+    function Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single; virtual;
+    (* textplus: True when DrawGlyphs / Advance shape a whole cluster (a
+       word of an Indic or South-East Asian script) passed as one glyph *)
+    function ShapesClusters: Boolean; virtual;
   end;
 
   (* the test rasterizer: every glyph is a box of its advance (narrow ones
@@ -186,6 +204,7 @@ type
     Font: TTxFont;
     Shift: Single;         (* baseline shift, pixels, positive up *)
     Space, Brk: Boolean;   (* white space / paragraph end *)
+    Level: Byte;           (* textplus: bidi level (odd = right to left) *)
   end;
   TTxGlyphArray = array of TTxGlyph;
 
@@ -195,6 +214,7 @@ type
     Para: Integer;
     X0, Width: Single;     (* Width without hanging spaces *)
     Baseline, Ascent, Descent: Single;
+    ParaLevel: Byte;       (* textplus: the paragraph's bidi level *)
   end;
   TTxLineArray = array of TTxLine;
 
@@ -216,6 +236,12 @@ type
     function LineEndIndex(L: Integer): Integer;
     (* union of the line boxes; False when there are no lines *)
     function Bounds(out L, T, R, B: Single): Boolean;
+    (* textplus: the caret one position to the right (Dir 1) or left (-1)
+       on the screen, which in right-to-left text is the logical
+       opposite; it continues on the next / previous line *)
+    function VisualMove(Index, Dir: Integer): Integer;
+    (* textplus: the glyph that holds character Index, -1 = none *)
+    function GlyphOfIndex(Index: Integer): Integer;
   end;
 
   { the layer }
@@ -280,6 +306,16 @@ function RenderTextModel(M: TTxModel; R: TTxRasterizer; out ALeft, ATop: Integer
 (* text space <-> document space *)
 procedure TxToDoc(M: TTxModel; X, Y: Double; out DX, DY: Double);
 procedure TxFromDoc(M: TTxModel; DX, DY: Double; out X, Y: Double);
+(* textplus: the model's warp with its box from the layout Flow (text
+   space times Flow.Scale); Style twNone when the text is not warped *)
+function TxModelWarp(M: TTxModel; Flow: TTxFlow): TTxWarp;
+(* textplus: text space <-> document space through the warp too (Flow: a
+   layout at scale 1 of the model, nil = laid out here) *)
+procedure TxToDocWarped(M: TTxModel; Flow: TTxFlow; X, Y: Double; out DX, DY: Double);
+procedure TxFromDocWarped(M: TTxModel; Flow: TTxFlow; DX, DY: Double; out X, Y: Double);
+(* textplus: X' = G X for the document map G = (g11 g12 g13; g21 g22 g23):
+   the model's transform becomes G o transform *)
+procedure TxComposeTransform(M: TTxModel; G11, G12, G13, G21, G22, G23: Double);
 
 function IsTextObject(Obj: TImgObject): Boolean;
 function TextObjectAt(Doc: TImgDocument; Index: Integer): TImgTextObject;
@@ -302,16 +338,18 @@ const
     'justify-left', 'justify-right', 'justify-center', 'justify-all');
   TxAntiAliasNames: array[TTxAntiAlias] of string = ('none', 'sharp', 'crisp', 'strong', 'smooth');
   TxCapsNames: array[TTxCaps] of string = ('normal', 'small-caps', 'all-caps');
+  TxKernNames: array[TTxKernMode] of string = ('metrics', 'optical', 'none');
   FxpChunkText = 'TEXT';
 
 function TxJustifyFromName(const S: string; Def: TTxJustify): TTxJustify;
 function TxAntiAliasFromName(const S: string; Def: TTxAntiAlias): TTxAntiAlias;
 function TxCapsFromName(const S: string; Def: TTxCaps): TTxCaps;
+function TxKernFromName(const S: string; Def: TTxKernMode): TTxKernMode;
 
 implementation
 
 uses
-  ImgFile;
+  ImgFile, ImgTextBidi;
 
 function TxStr(const U: UnicodeString): string;
 begin
@@ -395,6 +433,20 @@ begin
   Result := Def;
 end;
 
+function TxKernFromName(const S: string; Def: TTxKernMode): TTxKernMode;
+var
+  K: TTxKernMode;
+begin
+  for K := Low(TTxKernMode) to High(TTxKernMode) do
+    if SameText(TxKernNames[K], S) then
+    begin
+      Result := K;
+      Exit;
+    end;
+  if S = '0' then Result := tkNone
+  else Result := Def;
+end;
+
 function TxCapsFromName(const S: string; Def: TTxCaps): TTxCaps;
 var
   C: TTxCaps;
@@ -429,6 +481,8 @@ begin
   Result.Caps := tcNormal;
   Result.HScale := 1;
   Result.VScale := 1;
+  Result.KernMode := tkMetrics;
+  Result.Kern := 0;
 end;
 
 function DefaultTxPara: TTxPara;
@@ -469,6 +523,8 @@ begin
   if A.Caps <> B.Caps then Include(Result, sfCaps);
   if not FEq(A.HScale, B.HScale) then Include(Result, sfHScale);
   if not FEq(A.VScale, B.VScale) then Include(Result, sfVScale);
+  if A.KernMode <> B.KernMode then Include(Result, sfKernMode);
+  if A.Kern <> B.Kern then Include(Result, sfKern);
 end;
 
 function TxStyleEqual(const A, B: TTxStyle): Boolean;
@@ -518,6 +574,8 @@ begin
   if sfCaps in Fields then Dest.Caps := Src.Caps;
   if sfHScale in Fields then Dest.HScale := Src.HScale;
   if sfVScale in Fields then Dest.VScale := Src.VScale;
+  if sfKernMode in Fields then Dest.KernMode := Src.KernMode;
+  if sfKern in Fields then Dest.Kern := Src.Kern;
 end;
 
 procedure TxParaCopyFields(var Dest: TTxPara; const Src: TTxPara; Fields: TTxParaFields);
@@ -567,6 +625,10 @@ begin
   AntiAlias := Src.AntiAlias;
   Warped := Src.Warped;
   WarpStyle := Src.WarpStyle;
+  WarpBend := Src.WarpBend;
+  WarpHDist := Src.WarpHDist;
+  WarpVDist := Src.WarpVDist;
+  WarpVertical := Src.WarpVertical;
 end;
 
 function TTxModel.Clone: TTxModel;
@@ -603,6 +665,9 @@ begin
     if not (DEq(A.XX, B.XX) and DEq(A.XY, B.XY) and DEq(A.YX, B.YX) and DEq(A.YY, B.YY) and
       DEq(A.TX, B.TX) and DEq(A.TY, B.TY)) then Exit;
     if (A.AntiAlias <> B.AntiAlias) or (A.Warped <> B.Warped) then Exit;
+    if A.Warped and ((A.WarpStyleId <> B.WarpStyleId) or not DEq(A.WarpBend, B.WarpBend) or
+      not DEq(A.WarpHDist, B.WarpHDist) or not DEq(A.WarpVDist, B.WarpVDist) or
+      (A.WarpVertical <> B.WarpVertical)) then Exit;
     Result := True;
   finally
     A.Free;
@@ -945,6 +1010,32 @@ begin
   if Result < 1e-9 then Result := 1;
 end;
 
+procedure TTxModel.SetWarp(Style: TTxWarpStyle; Bend, HDist, VDist: Double; Vertical: Boolean);
+begin
+  WarpStyle := TxWarpPsdNames[Style];
+  Warped := Style <> twNone;
+  if Warped then
+  begin
+    WarpBend := EnsureRange(Bend, -100, 100);
+    WarpHDist := EnsureRange(HDist, -100, 100);
+    WarpVDist := EnsureRange(VDist, -100, 100);
+    WarpVertical := Vertical;
+  end
+  else
+  begin
+    WarpBend := 0;
+    WarpHDist := 0;
+    WarpVDist := 0;
+    WarpVertical := False;
+  end;
+end;
+
+function TTxModel.WarpStyleId: TTxWarpStyle;
+begin
+  if not Warped then Result := twNone
+  else Result := TxWarpStyleFromName(WarpStyle);
+end;
+
 (* ---- serialisation ---- *)
 
 function FStr(V: Double): string;
@@ -1048,7 +1139,8 @@ begin
     L.Add('xf=' + FStr(XX) + ';' + FStr(XY) + ';' + FStr(YX) + ';' + FStr(YY) + ';' +
       FStr(TX) + ';' + FStr(TY));
     L.Add('aa=' + TxAntiAliasNames[AntiAlias]);
-    L.Add('warp=' + B01(Warped) + ';' + EscU(TxUni(WarpStyle)));
+    L.Add('warp=' + B01(Warped) + ';' + EscU(TxUni(WarpStyle)) + ';' + FStr(WarpBend) + ';' +
+      FStr(WarpHDist) + ';' + FStr(WarpVDist) + ';' + B01(WarpVertical));
     L.Add('text=' + EscU(Text));
     for I := 0 to High(Runs) do
     begin
@@ -1057,7 +1149,8 @@ begin
         B01(S.Bold) + ';' + B01(S.Italic) + ';' + FStr(S.Size) + ';' + ColorHex(S.Color) + ';' +
         IntToStr(S.Tracking) + ';' + B01(S.AutoLeading) + ';' + FStr(S.Leading) + ';' +
         FStr(S.BaselineShift) + ';' + B01(S.Underline) + ';' + B01(S.Strike) + ';' +
-        IntToStr(Ord(S.Caps)) + ';' + FStr(S.HScale) + ';' + FStr(S.VScale));
+        IntToStr(Ord(S.Caps)) + ';' + FStr(S.HScale) + ';' + FStr(S.VScale) + ';' +
+        IntToStr(Ord(S.KernMode)) + ';' + IntToStr(S.Kern));
     end;
     for I := 0 to High(Paras) do
     begin
@@ -1141,6 +1234,13 @@ begin
         SplitSemi(Val, F);
         Warped := (F.Count > 0) and (F[0] = '1');
         if F.Count > 1 then WarpStyle := TxStr(UnescU(F[1]));
+        if F.Count > 5 then
+        begin
+          WarpBend := FVal(F[2], 0);
+          WarpHDist := FVal(F[3], 0);
+          WarpVDist := FVal(F[4], 0);
+          WarpVertical := F[5] = '1';
+        end;
       end
       else if Key = 'text' then Text := UnescU(Val)
       else if Key = 'run' then
@@ -1163,6 +1263,11 @@ begin
         St.Caps := TTxCaps(EnsureRange(StrToIntDef(F[13], 0), 0, Ord(High(TTxCaps))));
         St.HScale := FVal(F[14], 1);
         St.VScale := FVal(F[15], 1);
+        if F.Count > 17 then
+        begin
+          St.KernMode := TTxKernMode(EnsureRange(StrToIntDef(F[16], 0), 0, Ord(High(TTxKernMode))));
+          St.Kern := StrToIntDef(F[17], 0);
+        end;
         SetLength(Runs, Length(Runs) + 1);
         Runs[High(Runs)].Len := StrToIntDef(F[0], 0);
         Runs[High(Runs)].Style := St;
@@ -1225,6 +1330,16 @@ end;
 function TTxRasterizer.HasFont(const Family: string): Boolean;
 begin
   Result := True;
+end;
+
+function TTxRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
+begin
+  Result := 0;
+end;
+
+function TTxRasterizer.ShapesClusters: Boolean;
+begin
+  Result := False;
 end;
 
 function TTxBoxRasterizer.HasFont(const Family: string): Boolean;
@@ -1385,6 +1500,18 @@ var
   Cache: TTxMetricCache;
   NSpaces, J, Fam: Integer;
   BoxW: Single;
+  (* textplus: bidi, shaping, clusters, kerning *)
+  Shaped: UnicodeString;
+  CharLevel, LineLv: TBidiLevelArray;
+  ParaLv: TBidiLevelArray;
+  PLv, PSt, PSp, Q, QK, NV: Integer;
+  Order: TBidiIntArray;
+  ParaText: UnicodeString;
+  PLevels: TBidiLevelArray;
+  AnyRtl, Clusters: Boolean;
+  Cp: Cardinal;
+  KernV: Single;
+  ContentLast: Integer;
 
   procedure GetMetrics(const AF: TTxFont; out AA, AD: Single);
   begin
@@ -1423,6 +1550,32 @@ begin
   N := Length(M.Text);
   Flow.TextLen := N;
   Cache.Family := #0;
+  (* 0. textplus: bidi levels and Arabic shaping, per paragraph *)
+  SetLength(CharLevel, N);
+  SetLength(ParaLv, M.ParaCount);
+  Shaped := M.Text;
+  AnyRtl := BidiNeeded(M.Text);
+  Clusters := R.ShapesClusters;
+  for P := 0 to M.ParaCount - 1 do
+  begin
+    M.ParaRange(P, PSt, PSp);
+    ParaLv[P] := 0;
+    if not AnyRtl then
+    begin
+      for Q := PSt to PSp - 1 do CharLevel[Q] := 0;
+      Continue;
+    end;
+    PLv := PSp;
+    if (PLv > PSt) and (M.Text[PLv] = #13) then Dec(PLv);
+    ParaText := Copy(M.Text, PSt + 1, PLv - PSt);
+    BidiResolve(ParaText, -1, PLevels, PLv);
+    ParaLv[P] := PLv;
+    for Q := PSt to PSp - 1 do
+      if Q - PSt < Length(PLevels) then CharLevel[Q] := PLevels[Q - PSt]
+      else CharLevel[Q] := PLv;
+    ParaText := ArabicShape(ParaText);
+    for Q := 1 to Length(ParaText) do Shaped[PSt + Q] := ParaText[Q];
+  end;
   (* 1. glyphs *)
   SetLength(Glyphs, N);
   NG := 0;
@@ -1446,6 +1599,34 @@ begin
       if IsLowerCh(Ch) then Sz := Sz * 0.7;
       Disp := UpperCh(Ch);
     end;
+    (* textplus: the shaped form, lam-alef ligatures, mirrored brackets,
+       combining marks and shaped clusters *)
+    if (K = 1) and (Shaped[I] <> M.Text[I]) and (Shaped[I] <> #0) then Disp := Shaped[I];
+    while (I + K <= N) and (Shaped[I + K] = #0) do
+    begin
+      Ch := Ch + M.Text[I + K];
+      Inc(K);
+    end;
+    if (K = 1) and Odd(CharLevel[I - 1]) then
+    begin
+      Cp := BidiMirror(Ord(Disp[1]));
+      if Cp <> Cardinal(Ord(Disp[1])) then Disp := WideChar(Cp);
+    end;
+    if Clusters and (Ch <> #13) and IsComplexScript(Ord(M.Text[I])) then
+      while (I + K <= N) and (M.Text[I + K] <> #13) and (M.RunIndexAt(I + K - 1) = M.RunIndexAt(I - 1)) and
+        (IsComplexScript(Ord(M.Text[I + K])) or IsCombiningMark(Ord(M.Text[I + K]))) do
+      begin
+        Ch := Ch + M.Text[I + K];
+        Disp := Disp + M.Text[I + K];
+        Inc(K);
+      end;
+    if Ch <> #13 then
+      while (I + K <= N) and IsCombiningMark(Ord(M.Text[I + K])) do
+      begin
+        Ch := Ch + M.Text[I + K];
+        Disp := Disp + M.Text[I + K];
+        Inc(K);
+      end;
     F.Family := ResolveFamily(R, St.Family);
     F.Bold := St.Bold;
     F.Italic := St.Italic;
@@ -1458,14 +1639,38 @@ begin
     Glyphs[NG].Shift := St.BaselineShift * Scale;
     Glyphs[NG].Brk := Ch = #13;
     Glyphs[NG].Space := (Ch = ' ') or (Ch = #9) or (Ch = #$3000) or (Ch = #$A0);
+    Glyphs[NG].Level := CharLevel[I - 1];
     if Glyphs[NG].Brk then Glyphs[NG].Adv := 0
     else if Ch = #9 then Glyphs[NG].Adv := R.Advance(F, ' ') * 4
-    else Glyphs[NG].Adv := R.Advance(F, Disp) + St.Tracking / 1000 * St.Size * Scale;
+    else Glyphs[NG].Adv := R.Advance(F, Disp) + (St.Tracking + St.Kern) / 1000 * St.Size * Scale;
     Glyphs[NG].X := 0;
     Inc(NG);
     Inc(I, K);
   end;
   SetLength(Glyphs, NG);
+  (* 1b. textplus: the font's kerning between neighbours of one font and
+     direction; the pair is in visual order and changes the advance of
+     the glyph on the left *)
+  for J := 0 to NG - 2 do
+  begin
+    if Glyphs[J].Brk or Glyphs[J + 1].Brk or (Glyphs[J].Ch = #9) or (Glyphs[J + 1].Ch = #9) then Continue;
+    St := M.Runs[Glyphs[J].Run].Style;
+    if St.KernMode = tkNone then Continue;
+    if M.Runs[Glyphs[J + 1].Run].Style.KernMode = tkNone then Continue;
+    if (Glyphs[J].Font.Family <> Glyphs[J + 1].Font.Family) or (Glyphs[J].Font.Bold <> Glyphs[J + 1].Font.Bold) or
+      (Glyphs[J].Font.Italic <> Glyphs[J + 1].Font.Italic) or (Glyphs[J].Font.Size <> Glyphs[J + 1].Font.Size) or
+      (Odd(Glyphs[J].Level) <> Odd(Glyphs[J + 1].Level)) then Continue;
+    if Odd(Glyphs[J].Level) then
+    begin
+      KernV := R.Kerning(Glyphs[J].Font, Glyphs[J + 1].Ch, Glyphs[J].Ch);
+      Glyphs[J + 1].Adv := Glyphs[J + 1].Adv + KernV;
+    end
+    else
+    begin
+      KernV := R.Kerning(Glyphs[J].Font, Glyphs[J].Ch, Glyphs[J + 1].Ch);
+      Glyphs[J].Adv := Glyphs[J].Adv + KernV;
+    end;
+  end;
   (* 2. lines *)
   LineCount := 0;
   if M.IsBox then BoxW := (M.BoxR - M.BoxL) * Scale else BoxW := 0;
@@ -1558,6 +1763,7 @@ begin
     end;
     Flow.Lines[I].Ascent := Asc;
     Flow.Lines[I].Descent := Desc;
+    Flow.Lines[I].ParaLevel := ParaLv[Min(Flow.Lines[I].Para, High(ParaLv))];
     Gap := 0;
     if (I > 0) and (Flow.Lines[I].Para <> Flow.Lines[I - 1].Para) then
       Gap := (M.Paras[Min(Flow.Lines[I - 1].Para, High(M.Paras))].SpaceAfter + Para.SpaceBefore) * Scale;
@@ -1626,13 +1832,52 @@ begin
     Flow.Lines[I].X0 := X;
     for J := Flow.Lines[I].FirstGlyph to Flow.Lines[I].FirstGlyph + Flow.Lines[I].GlyphCount - 1 do
     begin
-      Glyphs[J].X := X;
       Glyphs[J].Line := I;
       if Glyphs[J].Space and (J <= K) then
       begin
         Glyphs[J].Adv := Glyphs[J].Adv + Extra;
       end;
-      X := X + Glyphs[J].Adv;
+    end;
+    (* textplus: the content (up to K) in visual order (L1, L2); hanging
+       spaces and the break follow it in the paragraph's direction *)
+    ContentLast := K;
+    NV := ContentLast - Flow.Lines[I].FirstGlyph + 1;
+    if NV < 0 then NV := 0;
+    SetLength(LineLv, NV);
+    for J := 0 to NV - 1 do
+    begin
+      LineLv[J] := Glyphs[Flow.Lines[I].FirstGlyph + J].Level;
+      if Glyphs[Flow.Lines[I].FirstGlyph + J].Ch = #9 then LineLv[J] := Flow.Lines[I].ParaLevel;
+    end;
+    (* trailing white space of the content keeps the paragraph level (L1) *)
+    J := NV - 1;
+    while (J >= 0) and Glyphs[Flow.Lines[I].FirstGlyph + J].Space do
+    begin
+      LineLv[J] := Flow.Lines[I].ParaLevel;
+      Glyphs[Flow.Lines[I].FirstGlyph + J].Level := LineLv[J];
+      Dec(J);
+    end;
+    BidiVisualOrder(LineLv, Order);
+    for Q := 0 to NV - 1 do
+    begin
+      QK := Flow.Lines[I].FirstGlyph + Order[Q];
+      Glyphs[QK].X := X;
+      X := X + Glyphs[QK].Adv;
+    end;
+    if Odd(Flow.Lines[I].ParaLevel) then X := Flow.Lines[I].X0;
+    for J := ContentLast + 1 to Flow.Lines[I].FirstGlyph + Flow.Lines[I].GlyphCount - 1 do
+    begin
+      Glyphs[J].Level := Flow.Lines[I].ParaLevel;
+      if Odd(Flow.Lines[I].ParaLevel) then
+      begin
+        X := X - Glyphs[J].Adv;
+        Glyphs[J].X := X;
+      end
+      else
+      begin
+        Glyphs[J].X := X;
+        X := X + Glyphs[J].Adv;
+      end;
     end;
     if Extra > 0 then Flow.Lines[I].Width := W + Extra * NSpaces;
   end;
@@ -1662,9 +1907,25 @@ begin
   if Result < 0 then Result := 0;
 end;
 
+function TTxFlow.GlyphOfIndex(Index: Integer): Integer;
+var
+  J: Integer;
+begin
+  for J := 0 to High(Glyphs) do
+    if (Index >= Glyphs[J].Index) and (Index < Glyphs[J].Index + Glyphs[J].Count) then
+    begin
+      Result := J;
+      Exit;
+    end;
+  Result := -1;
+end;
+
+(* textplus: the caret is at the leading edge of the glyph after it: the
+   left edge in left-to-right text, the right edge in right-to-left text;
+   at the end of a line, at the trailing edge of the glyph before it *)
 function TTxFlow.CaretPos(Index: Integer; out X, Top, Bottom: Single): Integer;
 var
-  L, J: Integer;
+  L, J, JPrev: Integer;
 begin
   X := 0;
   Top := 0;
@@ -1674,16 +1935,24 @@ begin
   L := LineOfIndex(Index);
   Result := L;
   X := Lines[L].X0;
+  if Odd(Lines[L].ParaLevel) then X := Lines[L].X0 + Lines[L].Width;
   Top := Lines[L].Baseline - Lines[L].Ascent;
   Bottom := Lines[L].Baseline + Lines[L].Descent;
+  JPrev := -1;
   for J := Lines[L].FirstGlyph to Lines[L].FirstGlyph + Lines[L].GlyphCount - 1 do
   begin
     if Glyphs[J].Index >= Index then
     begin
-      X := Glyphs[J].X;
+      if Glyphs[J].Brk and (JPrev >= 0) then Break; (* the line's end: after the glyph before *)
+      if Odd(Glyphs[J].Level) then X := Glyphs[J].X + Glyphs[J].Adv else X := Glyphs[J].X;
       Exit;
     end;
-    X := Glyphs[J].X + Glyphs[J].Adv;
+    JPrev := J;
+  end;
+  if JPrev >= 0 then
+  begin
+    if Odd(Glyphs[JPrev].Level) then X := Glyphs[JPrev].X
+    else X := Glyphs[JPrev].X + Glyphs[JPrev].Adv;
   end;
 end;
 
@@ -1711,8 +1980,8 @@ end;
 
 function TTxFlow.HitTest(X, Y: Single): Integer;
 var
-  I, L, J: Integer;
-  Best, D, Mid: Single;
+  I, L, J, Idx, LEnd: Integer;
+  Best, D, Mid, CX, T, B: Single;
 begin
   Result := 0;
   if Length(Lines) = 0 then Exit;
@@ -1733,20 +2002,86 @@ begin
       L := I;
     end;
   end;
-  for J := Lines[L].FirstGlyph to Lines[L].FirstGlyph + Lines[L].GlyphCount - 1 do
+  (* textplus: the caret position of the line nearest to X (works for
+     mixed directions) *)
+  LEnd := LineEndIndex(L);
+  Result := Lines[L].Start;
+  Best := 1E30;
+  Idx := Lines[L].Start;
+  while Idx <= LEnd do
   begin
-    if Glyphs[J].Brk then
+    CaretPos(Idx, CX, T, B);
+    D := Abs(CX - X);
+    if D < Best - 1e-4 then
     begin
-      Result := Glyphs[J].Index;
-      Exit;
+      Best := D;
+      Result := Idx;
     end;
-    if X < Glyphs[J].X + Glyphs[J].Adv / 2 then
-    begin
-      Result := Glyphs[J].Index;
-      Exit;
-    end;
+    J := GlyphOfIndex(Idx);
+    if (J >= 0) and (Glyphs[J].Count > 1) then Inc(Idx, Glyphs[J].Count) else Inc(Idx);
   end;
-  Result := LineEndIndex(L);
+end;
+
+function TTxFlow.VisualMove(Index, Dir: Integer): Integer;
+var
+  L, Idx, J, LEnd, Best: Integer;
+  CX, X, T, B, BestX: Single;
+  Found: Boolean;
+begin
+  Result := Index;
+  if Length(Lines) = 0 then Exit;
+  L := LineOfIndex(Index);
+  (* plain left-to-right line: the logical neighbour *)
+  Found := Odd(Lines[L].ParaLevel);
+  for J := Lines[L].FirstGlyph to Lines[L].FirstGlyph + Lines[L].GlyphCount - 1 do
+    if Odd(Glyphs[J].Level) then Found := True;
+  if not Found then
+  begin
+    if Dir > 0 then J := GlyphOfIndex(Index) else J := GlyphOfIndex(Index - 1);
+    if (J >= 0) and (Glyphs[J].Count > 1) then
+    begin
+      if Dir > 0 then Result := Glyphs[J].Index + Glyphs[J].Count else Result := Glyphs[J].Index;
+    end
+    else Result := Index + Dir;
+    if Result < 0 then Result := 0;
+    if Result > TextLen then Result := TextLen;
+    Exit;
+  end;
+  CaretPos(Index, X, T, B);
+  LEnd := LineEndIndex(L);
+  Best := -1;
+  BestX := 0;
+  Idx := Lines[L].Start;
+  while Idx <= LEnd do
+  begin
+    if Idx <> Index then
+    begin
+      CaretPos(Idx, CX, T, B);
+      if ((Dir > 0) and (CX > X + 1e-3)) or ((Dir < 0) and (CX < X - 1e-3)) then
+        if (Best < 0) or (Abs(CX - X) < Abs(BestX - X) - 1e-4) then
+        begin
+          Best := Idx;
+          BestX := CX;
+        end;
+    end;
+    J := GlyphOfIndex(Idx);
+    if (J >= 0) and (Glyphs[J].Count > 1) then Inc(Idx, Glyphs[J].Count) else Inc(Idx);
+  end;
+  if Best >= 0 then
+  begin
+    Result := Best;
+    Exit;
+  end;
+  (* off the end of the line: the next / previous line, at its visual
+     start / end *)
+  if (Dir > 0) = not Odd(Lines[L].ParaLevel) then
+  begin
+    if L < High(Lines) then Result := Lines[L + 1].Start else Result := LEnd;
+  end
+  else
+  begin
+    if L > 0 then Result := LineEndIndex(L - 1) else Result := Lines[L].Start;
+  end;
 end;
 
 function TTxFlow.LineMove(Index, Dir: Integer; X: Single): Integer;
@@ -1822,6 +2157,96 @@ begin
   Y := (-M.XY * A + M.XX * B) / Det;
 end;
 
+function TxModelWarp(M: TTxModel; Flow: TTxFlow): TTxWarp;
+var
+  L, T, R, B: Single;
+  Sc: Double;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  Result.Style := M.WarpStyleId;
+  if Result.Style = twNone then Exit;
+  Result.Bend := M.WarpBend / 100;
+  Result.HDist := M.WarpHDist / 100;
+  Result.VDist := M.WarpVDist / 100;
+  Result.Vertical := M.WarpVertical;
+  if Flow <> nil then Sc := Flow.Scale else Sc := 1;
+  if M.IsBox then
+  begin
+    Result.L := M.BoxL * Sc;
+    Result.T := M.BoxT * Sc;
+    Result.R := M.BoxR * Sc;
+    Result.B := M.BoxB * Sc;
+  end
+  else if (Flow <> nil) and Flow.Bounds(L, T, R, B) then
+  begin
+    Result.L := L;
+    Result.T := T;
+    Result.R := R;
+    Result.B := B;
+  end
+  else Result.Style := twNone;
+end;
+
+procedure TxToDocWarped(M: TTxModel; Flow: TTxFlow; X, Y: Double; out DX, DY: Double);
+var
+  F: TTxFlow;
+  W: TTxWarp;
+  WX, WY: Double;
+begin
+  if not M.Warped then
+  begin
+    TxToDoc(M, X, Y, DX, DY);
+    Exit;
+  end;
+  F := Flow;
+  if F = nil then F := LayoutText(M, ActiveRasterizer, 1);
+  try
+    W := TxModelWarp(M, F);
+    TxWarpPoint(W, X, Y, WX, WY);
+    TxToDoc(M, WX, WY, DX, DY);
+  finally
+    if Flow = nil then F.Free;
+  end;
+end;
+
+procedure TxFromDocWarped(M: TTxModel; Flow: TTxFlow; DX, DY: Double; out X, Y: Double);
+var
+  F: TTxFlow;
+  W: TTxWarp;
+  WX, WY: Double;
+begin
+  TxFromDoc(M, DX, DY, X, Y);
+  if not M.Warped then Exit;
+  F := Flow;
+  if F = nil then F := LayoutText(M, ActiveRasterizer, 1);
+  try
+    W := TxModelWarp(M, F);
+    WX := X;
+    WY := Y;
+    TxUnwarpPoint(W, WX, WY, X, Y);
+  finally
+    if Flow = nil then F.Free;
+  end;
+end;
+
+procedure TxComposeTransform(M: TTxModel; G11, G12, G13, G21, G22, G23: Double);
+var
+  NXX, NXY, NYX, NYY, NTX, NTY: Double;
+begin
+  NXX := G11 * M.XX + G12 * M.XY;
+  NXY := G21 * M.XX + G22 * M.XY;
+  NYX := G11 * M.YX + G12 * M.YY;
+  NYY := G21 * M.YX + G22 * M.YY;
+  NTX := G11 * M.TX + G12 * M.TY + G13;
+  NTY := G21 * M.TX + G22 * M.TY + G23;
+  M.XX := NXX;
+  M.XY := NXY;
+  M.YX := NYX;
+  M.YY := NYY;
+  M.TX := NTX;
+  M.TY := NTY;
+end;
+
 (* paints Color with coverage Cov (at BX, BY in Dest) over Dest *)
 procedure CompositeCoverage(Dest, Cov: TRaster; BX, BY: Integer; const Color: TPixel; Mono: Boolean);
 var
@@ -1893,8 +2318,14 @@ begin
       St := M.Runs[Flow.Glyphs[J0].Run].Style;
       R.Metrics(F, Asc, Desc);
       Pad := F.Size * 0.35 + 2;
+      (* textplus: right-to-left glyphs run the other way *)
       X0 := Flow.Glyphs[J0].X;
-      X1 := Flow.Glyphs[J - 1].X + Flow.Glyphs[J - 1].Adv;
+      X1 := Flow.Glyphs[J0].X + Flow.Glyphs[J0].Adv;
+      for K := J0 + 1 to J - 1 do
+      begin
+        X0 := Min(X0, Flow.Glyphs[K].X);
+        X1 := Max(X1, Flow.Glyphs[K].X + Flow.Glyphs[K].Adv);
+      end;
       Base := Flow.Lines[L].Baseline - Flow.Glyphs[J0].Shift;
       BX0 := Floor(X0 + OX - Pad);
       BX1 := Ceil(X1 + OX + Pad);
@@ -2030,6 +2461,10 @@ var
   Sx, Sy: array[0..3] of Double;
   P00, P10, P01, P11: TPixel;
   WX, WY, W00, W10, W01, W11, SumA, SR, SG, SB: Double;
+  Warp: TTxWarp;
+  Warped: Boolean;
+  UX, UY: Double;
+  RowOk: Boolean;
 
   function Px4(XI, YI: Integer): TPixel;
   begin
@@ -2049,6 +2484,10 @@ begin
   Flow := LayoutText(M, R, S);
   try
     FlowInkBox(M, R, Flow, L, T, Rt, Bt);
+    (* textplus: warped text is drawn through the warp (render space) *)
+    Warp := TxModelWarp(M, Flow);
+    Warped := TxWarpActive(Warp);
+    if Warped then Direct := False;
     if (Rt <= L) or (Bt <= T) then
     begin
       Result := TRaster.Create(1, 1);
@@ -2076,10 +2515,19 @@ begin
         I.Clear(MakePixel(0, 0, 0, 0));
         DrawFlow(M, R, Flow, I, -IL, -IT);
         (* corners in the document *)
+        if Warped then TxWarpBounds(Warp, IL, IT, IL + I.Width, IT + I.Height, WX, WY, UX, UY);
         for K := 0 to 3 do
         begin
-          if (K and 1) = 0 then Cx := IL else Cx := IL + I.Width;
-          if (K and 2) = 0 then Cy := IT else Cy := IT + I.Height;
+          if Warped then
+          begin
+            if (K and 1) = 0 then Cx := WX - 2 else Cx := UX + 2;
+            if (K and 2) = 0 then Cy := WY - 2 else Cy := UY + 2;
+          end
+          else
+          begin
+            if (K and 1) = 0 then Cx := IL else Cx := IL + I.Width;
+            if (K and 2) = 0 then Cy := IT else Cy := IT + I.Height;
+          end;
           Sx[K] := A * Cx + C * Cy + M.TX;
           Sy[K] := B * Cx + D * Cy + M.TY;
         end;
@@ -2098,6 +2546,8 @@ begin
         IC := -C / Det;
         ID := A / Det;
         for Y := 0 to Result.Height - 1 do
+        begin
+          RowOk := False;
           for X := 0 to Result.Width - 1 do
           begin
             Px := X0 + X + 0.5 - M.TX;
@@ -2105,6 +2555,19 @@ begin
             (* q = Rinv p *)
             Qx := IA * Px + IC * Py;
             Qy := IB * Px + ID * Py;
+            if Warped then
+            begin
+              (* the unwarped point, starting from the last one found *)
+              if not RowOk then
+              begin
+                UX := Qx;
+                UY := Qy;
+              end;
+              RowOk := TxUnwarpPoint(Warp, Qx, Qy, UX, UY);
+              if not RowOk then Continue;
+              Qx := UX;
+              Qy := UY;
+            end;
             FX := Qx - IL - 0.5;
             FY := Qy - IT - 0.5;
             DX := Floor(FX);
@@ -2131,6 +2594,7 @@ begin
             Q.A := Min(255, Round(SumA));
             Result.PixelPtr(X, Y)^ := Q;
           end;
+        end;
       finally
         I.Free;
       end;

@@ -213,6 +213,10 @@
         <DCCReference Include="..\src\ImgTextCmds.pas"/>
         <DCCReference Include="FPTextRender.pas"/>
         <DCCReference Include="FPTextEdit.pas"/>
+        <DCCReference Include="..\src\ImgTextBidi.pas"/>
+        <DCCReference Include="..\src\ImgTextWarp.pas"/>
+        <DCCReference Include="..\src\ImgTextGeom.pas"/>
+        <DCCReference Include="FPTextWarp.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
