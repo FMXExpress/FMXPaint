@@ -103,13 +103,13 @@ begin
       P := AdjustDefaults(akVibrance);
       P.More.Vibrance := EnsureRange(Integer(Desc.GetInt('vibrance', 0)), -100, 100);
       P.More.VibSaturation := EnsureRange(Integer(Desc.GetInt('Strt', 0)), -100, 100);
-      (* Photoshop's vibrance formula is not published and this program's
-         differs visibly: a Vibrance layer from Photoshop that changes
-         something stays Photoshop's (kept for the round trip, its look is
-         in the merged image). Layers this program wrote carry the extra
-         key 'FMXv' (Photoshop ignores keys it does not use) and are read
-         as live layers again. *)
-      Result := MoreIsIdentity(mkVibrance, P.More) or Desc.GetBool('FMXv', False);
+      (* ---- adjexact ---- every Vibrance layer is live (ImgAdjustMore's
+         fitted formula; PsdAdjustmentMoreMatches lists the difference
+         for settings that change something). Layers this program wrote
+         carry the extra key 'FMXv' (Photoshop ignores keys it does not
+         use); it is still written but no longer needed. *)
+      Result := True;
+      (* ---- end adjexact ---- *)
     finally
       Desc.Free;
     end;
@@ -272,8 +272,10 @@ begin
   Result := True;
   if not Known then Exit;
   case P.Kind of
-    (* the formula of Photoshop is not published: only "no change" matches *)
-    akSelectiveColor, akVibrance: Result := MoreIsIdentity(MK, P.More);
+    (* ---- adjexact ---- Selective Color follows Photoshop's formula
+       (ImgAdjustMore); Vibrance's is not published: only "no change"
+       matches *)
+    akVibrance: Result := MoreIsIdentity(MK, P.More);
   end;
 end;
 

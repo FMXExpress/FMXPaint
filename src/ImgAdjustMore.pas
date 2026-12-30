@@ -20,13 +20,29 @@ unit ImgAdjustMore;
     weight from its max / mid / min channels (reds: max = R, weight max -
     mid; yellows: min = B, mid - min; ...; whites: (min - 0.5) * 2;
     blacks: (0.5 - max) * 2; neutrals: 1 - |max - 0.5| - |min - 0.5|);
-    the changes act on a plain CMYK split of the pixel (K = 1 - max).
-    Photoshop's exact formula is not published: results are close, not
-    equal.
-  - Vibrance: saturation that acts more on dull colours (amount times
-    1 - saturation), and a plain saturation slider; hue-preserving,
-    clipped at the gamut edge. Photoshop's exact formula (with its skin
-    tone protection) is not published.
+    each channel V (R for cyan, G for magenta, B for yellow) moves by
+      d = (-1 - a) * k - a      (a: the ink's change, k: black's, -1..1)
+      relative: d * (1 - V);    d clamped to -V .. 1 - V per range,
+      V' = V + sum(weight * d), clamped.
+    (adjexact: this form reproduces Photoshop's selectivecolor_rgb.psd,
+    three layers - relative, absolute, then relative with -100..100 -
+    on white: 255 -> 255 -> 70,59,49 -> 234,234,234, exactly. The
+    corpus has no other Selective Color reference with changes.)
+  - Vibrance (adjexact): in HSB, the hue and the largest channel stay
+    (as in every Photoshop result the corpus holds); the saturation
+    S = (max - min) / max becomes, for a vibrance v (-1..1),
+      S' = S + v * 0.75 * S * (1 - S) * P,
+      P = 1 - w * (1 - S^1.4)  for v > 0, P = 1 for v < 0;
+      w = 1 for hues -30..45 degrees (reds to oranges, where skin is),
+      falling to 0 over 30 more degrees each side: dull skin colours
+      move little;
+    then the Saturation slider s (-1..1): S' := S' * (1 + s), clamped.
+    The channels: c' = max - (max - c) * S' / S.
+    Photoshop's formula is not published; the constants are fitted to
+    the only Photoshop results with a known input in the corpus
+    (smart-complex-four-10.psd, vibrance +25: four reddish colours,
+    S 0.22 .. 0.58, all exact). Not verified: other hues, negative vibrance, the
+    Saturation slider.
   - Color Lookup: a 3D lookup table. Sources: an ICC device-link profile
     ('mAB ' A2B0: A curves, CLUT, M curves, matrix, B curves; what
     Photoshop stores and renders from), or the text of a .cube or .3dl
@@ -282,8 +298,8 @@ end;
 
 procedure PixSel(const M: TAdjustMore; var R, G, B: Double);
 var
-  Mx, Mn, Md, K, W: Double;
-  Ink, D: array[0..3] of Double;
+  Mx, Mn, Md, K, W, V, A, Dl, Acc: Double;
+  Out3: array[0..2] of Double;
   W9: array[0..8] of Double;
   I, J: Integer;
   Any: Boolean;
@@ -306,73 +322,51 @@ begin
   if Mn > 0.5 then W9[6] := (Mn - 0.5) * 2;
   if Mx < 0.5 then W9[8] := (0.5 - Mx) * 2;
   W9[7] := Max(0, 1 - (Abs(Mx - 0.5) + Abs(Mn - 0.5)));
-  (* plain CMYK split *)
-  K := 1 - Mx;
-  if K < 1 then
-  begin
-    Ink[0] := (1 - R - K) / (1 - K);
-    Ink[1] := (1 - G - K) / (1 - K);
-    Ink[2] := (1 - B - K) / (1 - K);
-  end
-  else
-  begin
-    Ink[0] := 0;
-    Ink[1] := 0;
-    Ink[2] := 0;
-  end;
-  Ink[3] := K;
-  for J := 0 to 3 do D[J] := 0;
+  (* ---- adjexact ---- Photoshop's changes (fitted to
+     selectivecolor_rgb.psd, see the unit header): channel V (R for cyan,
+     G for magenta, B for yellow), change a, black k (fractions):
+       d = ((-1 - a) * k - a),  relative: d * (1 - V),
+       clamped to -V .. 1 - V per range, weighted, summed *)
   Any := False;
-  for I := 0 to 8 do
+  for J := 0 to 2 do
   begin
-    W := W9[I];
-    if W <= 0 then Continue;
-    for J := 0 to 3 do
-      if M.Sel[I][J] <> 0 then
-      begin
-        Any := True;
-        if M.SelAbsolute then D[J] := D[J] + W * M.Sel[I][J] / 100
-        else D[J] := D[J] + W * Ink[J] * M.Sel[I][J] / 100;
-      end;
+    case J of
+      0: V := R;
+      1: V := G;
+    else
+      V := B;
+    end;
+    Acc := 0;
+    for I := 0 to 8 do
+    begin
+      W := W9[I];
+      if (W <= 0) or ((M.Sel[I][J] = 0) and (M.Sel[I][3] = 0)) then Continue;
+      Any := True;
+      A := M.Sel[I][J] / 100;
+      K := M.Sel[I][3] / 100;
+      Dl := (-1 - A) * K - A;
+      if not M.SelAbsolute then Dl := Dl * (1 - V);
+      if Dl < -V then Dl := -V;
+      if Dl > 1 - V then Dl := 1 - V;
+      Acc := Acc + W * Dl;
+    end;
+    Out3[J] := Cl01(V + Acc);
   end;
   if not Any then Exit;
-  for J := 0 to 3 do Ink[J] := Cl01(Ink[J] + D[J]);
-  R := (1 - Ink[0]) * (1 - Ink[3]);
-  G := (1 - Ink[1]) * (1 - Ink[3]);
-  B := (1 - Ink[2]) * (1 - Ink[3]);
+  R := Out3[0];
+  G := Out3[1];
+  B := Out3[2];
+  (* ---- end adjexact ---- *)
 end;
 
 (* ====================================================================== *)
 (* Vibrance                                                                *)
 (* ====================================================================== *)
 
-(* scales the chroma of (R, G, B) around its luminance by F, limited so
-   no channel leaves 0..1 *)
-procedure ScaleChroma(var R, G, B: Double; F: Double);
-var
-  L, Lim, C: Double;
-  I: Integer;
-  V: array[0..2] of Double;
-begin
-  L := Lum601(R, G, B);
-  V[0] := R - L;
-  V[1] := G - L;
-  V[2] := B - L;
-  if F > 1 then
-  begin
-    Lim := F;
-    for I := 0 to 2 do
-    begin
-      C := V[I];
-      if C > 1E-9 then Lim := Min(Lim, (1 - L) / C)
-      else if C < -1E-9 then Lim := Min(Lim, -L / C);
-    end;
-    F := Max(1, Lim);
-  end;
-  R := Cl01(L + V[0] * F);
-  G := Cl01(L + V[1] * F);
-  B := Cl01(L + V[2] * F);
-end;
+(* ---- adjexact ---- Vibrance constants, fitted (see the unit header) *)
+const
+  VibGain = 0.75;
+  VibSkinExp = 1.4;
 
 (* hue in degrees (0 = red) of a colour with Mx > Mn *)
 function HueDeg(R, G, B, Mx, Mn: Double): Double;
@@ -383,31 +377,42 @@ begin
   if Result < 0 then Result := Result + 360;
 end;
 
+(* ---- adjexact ---- Vibrance in HSB: the hue and the largest channel
+   stay, the saturation S = (max - min) / max moves (see the unit header) *)
 procedure PixVib(const M: TAdjustMore; var R, G, B: Double);
 var
-  Mx, Mn, S, V, H, Skin, D: Double;
+  Mx, Mn, S, S2, V, H, D, W, Prot, F: Double;
 begin
+  Mx := Max(R, Max(G, B));
+  Mn := Min(R, Min(G, B));
+  if (Mx <= 0) or (Mx <= Mn) then Exit;
+  S := (Mx - Mn) / Mx;
+  S2 := S;
   if M.Vibrance <> 0 then
   begin
-    Mx := Max(R, Max(G, B));
-    Mn := Min(R, Min(G, B));
-    if Mx > Mn then
+    V := M.Vibrance / 100;
+    Prot := 1;
+    if V > 0 then
     begin
-      S := (Mx - Mn) / Mx;
-      V := M.Vibrance / 100;
-      (* skin tones (orange, around 25 degrees) are protected when the
-         amount is positive *)
+      (* skin tones (dull reds to oranges) are protected *)
       H := HueDeg(R, G, B, Mx, Mn);
-      D := H - 25;
-      if D > 180 then D := D - 360;
-      Skin := 1 - 0.75 * Exp(-Sqr(D / 22));
-      if V > 0 then ScaleChroma(R, G, B, 1 + V * Sqr(1 - S) * Skin)
-      else ScaleChroma(R, G, B, Max(0, 1 + V * (1 - S * 0.5)));
+      if H > 180 then D := H - 360 else D := H;
+      if (D >= -30) and (D <= 45) then W := 1
+      else if D < -30 then W := Max(0, 1 - (-30 - D) / 30)
+      else W := Max(0, 1 - (D - 45) / 30);
+      Prot := 1 - W * (1 - Power(S, VibSkinExp));
     end;
+    S2 := S2 + V * VibGain * S2 * (1 - S2) * Prot;
   end;
-  if M.VibSaturation <> 0 then
-    ScaleChroma(R, G, B, Max(0, 1 + M.VibSaturation / 100));
+  if M.VibSaturation <> 0 then S2 := S2 * (1 + M.VibSaturation / 100);
+  S2 := Cl01(S2);
+  if S2 = S then Exit;
+  F := S2 / S;
+  R := Cl01(Mx - (Mx - R) * F);
+  G := Cl01(Mx - (Mx - G) * F);
+  B := Cl01(Mx - (Mx - B) * F);
 end;
+(* ---- end adjexact ---- *)
 
 (* ====================================================================== *)
 (* Color Lookup                                                            *)
