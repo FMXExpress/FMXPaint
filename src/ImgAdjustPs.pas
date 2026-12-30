@@ -57,7 +57,15 @@ unit ImgAdjustPs;
   natural spline through a few points, nor brightness and contrast as
   two such curves, nor gamma/power/logit families fit it to within the
   rounding (all tried while deriving this unit); the remaining difference is listed as
-  "Brightness/Contrast is computed differently". Ranges: Brightness
+  "Brightness/Contrast is computed differently".
+  (adjexact, checked against the corpus: the modern form is NOT image
+  dependent - the four tables of brightnesscontrast_rgb.psd are the same
+  for R, G and B, and brightnesscontrast_grayscale.psd, a different image,
+  gives the same four tables exactly; the stored 'means' is 127 in every
+  file. Also tried without an exact fit: the Lightroom-style curve of
+  psd-tools (contrast spline through 63 / 191, brightness along the
+  anti-diagonal; max 13), rational and exponential brightness curves,
+  either order, a free contrast pivot (max 9 .. 16).) Ranges: Brightness
   -150..150, Contrast -50..100 (legacy: -100..100 each).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
