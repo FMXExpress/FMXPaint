@@ -53,20 +53,42 @@ The engine (`src/`) has no UI dependencies and builds with both
   between close points); Brightness / Contrast has Photoshop's legacy
   formula (exact, the default) and its modern one (approximated).
   Hue / Saturation has Colorize and the six colour ranges (Reds … Magentas)
-  with draggable range sliders, using Photoshop's formula.
+  with draggable range sliders, using Photoshop's formula. Gradient Map has
+  any number of colour stops with midpoints, smoothness, Classic /
+  Perceptual / Linear / Smooth, reverse, dither and noise gradients, with a
+  gradient editor. Exposure in 32-bit PSD files works in linear light.
+  Effects > Adjust > Shadows / Highlights has Photoshop's ten settings, as
+  an effect or a Filter layer.
 - **Layer effects** (Object > Layer Effects, or right-click a row): drop and
   inner shadow, outer and inner glow, bevel and emboss, satin, colour /
   gradient / pattern overlay and stroke, with copy / paste between objects.
+  Contours (with presets), bevel textures and gradients with middle stops
+  are editable.
+- **Shape layers**: Object > Shape Properties edits a shape's fill (colour,
+  gradient, pattern) and stroke (width, inside / centre / outside, caps,
+  joins, dashes, opacity, colour / gradient / pattern) with live preview;
+  the Rectangle, Ellipse and Polygon tools can draw shape layers. Shapes
+  stay editable vector shape layers in PSD files.
 - **Smart objects**: Object > Smart Object keeps the original image and a
   list of smart filters you can toggle, reorder, edit and mask; convert to
-  pixels at any time.
+  pixels at any time. 45 Photoshop smart filters are redrawn, among them the
+  Distort filters, Lens Blur, Surface Blur, Smart Sharpen, Reduce Noise and
+  adjustments used as filters; smart filter masks and warped smart objects
+  from PSD files are drawn. Painting on a smart object offers Convert to
+  Pixels or Paint on New Layer Above.
 - **Editable text**: text stays live. Click it with the Text tool, or
   double-click it with the Object Picker, to retype it; fonts, size, bold /
   italic / underline, colour, alignment, tracking and leading can be set
-  per run of characters.
+  per run of characters, with kerning (Metrics / Optical / manual). Text
+  stays live when scaled, rotated, skewed or flipped, and through Image
+  Size, Canvas Size and crop. Object > Text > Warp Text has Photoshop's 15
+  warp styles and warped text stays editable. Hebrew and Arabic follow the
+  Unicode bidirectional algorithm, Arabic letters are joined, and Indic and
+  Thai text is shaped by the system.
 - **Masks / selections**: rectangle (with Fixed Ratio and Fixed Size),
   ellipse, lasso, polygon, magic wand, colour range, feather, grow, shrink,
-  saved mask channels.
+  saved mask channels. Selections drawn with the tools are recorded in
+  macros and replay exactly.
 - **Painting**: brush, airbrush, pencil, eraser, clone, smudge, blur /
   sharpen, dodge / burn, sponge, tint, colour replace, fill, gradients,
   shapes; brush presets panel.
@@ -232,26 +254,26 @@ Each `tests/Test*.dpr` builds the same way.
 - **16-bit**: `.8bf` plug-ins that only support 8 bits run at 8 bits (the
   status bar says so). Batch saves 16 bits only to PNG, TIFF, PSD and
   `.fxp`; other formats are saved at 8 bits, with a note in the results.
-  A 16-bit image with layer effects is composited on one thread, and
-  objects with effects are drawn over the whole canvas.
+  A clipping base whose effects use the clipping group's composite and is
+  a Pass Through group or has knockout layers around is drawn on one
+  thread; every other document, with or without effects, is drawn on all
+  cores at 8 and 16 bits.
 - **Working space**: in Lab, the modes Photoshop doesn't offer there
   (Darken, Lighten, Dodge, Burn, Difference, Exclusion, Subtract, Divide,
   Darker / Lighter Colour) mix in RGB; in Lab and CMYK, Dissolve and
   layer effects mix in RGB. Lab blend modes are not yet checked against
   Photoshop files. Lab images, and CMYK images with edited layers, composite
-  more slowly than RGB ones.
+  more slowly than RGB ones (16-bit Lab most).
 - **PSD**:
   - Layer effects: bevel and emboss, satin, inner shadows and glows,
     contours, noise, Precise glows, spread and rotated, scaled patterns are
     drawn approximately. Overlays on shapes follow the pixels' edges rather
-    than the path. Painting on or transforming a shape turns it into plain
-    pixels, and a shape's fill and stroke can't be edited yet. Shape
+    than the path. Painting on a shape turns it into plain pixels; fill
+    layers without a path can't get a stroke. Shape
     strokes: dash start and direction, and strokes about 1 px wide, differ
     slightly from Photoshop. Fill layers without pixels in CMYK or Lab
     16-bit files aren't drawn; gradient fills in greyscale files and soft
-    edges in 32-bit files are approximate. The dialog doesn't edit contours,
-    textures or the middle stops of a gradient (they are kept from the
-    file).
+    edges in 32-bit files are approximate.
   - Blending: fill opacity in the special modes (Colour / Linear Burn and
     Dodge, Vivid / Linear Light, Difference) is exact, except on layers with
     effects over transparency or with Transparency Shapes off, where the
@@ -261,14 +283,15 @@ Each `tests/Test*.dpr` builds the same way.
   - Masks: density and feather on a shape layer's own vector path aren't
     drawn; adjustment layers can't have density or feather; View Mask Alone
     shows the mask without them.
-  - Smart filters: Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur,
-    Median, High Pass, Invert, Box Blur, Find Edges, Mosaic, Solarize,
-    Emboss and Despeckle are redrawn. Other filters, smart filter masks and
-    warped smart objects keep Photoshop's pixels; on open, the reason is
-    listed. Re-rendering a smart object replaces painting done on it.
-  - Adjustments: Shadows / Highlights, multi-stop and noise Gradient Maps
-    and 32-bit Exposure are not supported, and Hue / Saturation is within a
-    few levels of Photoshop (rounding). Photoshop's Vibrance layers show
+  - Smart filters: Camera Raw, Liquify, Shake Reduction, Vanishing Point,
+    Lens Correction, Adaptive Wide Angle and other unmapped filters keep
+    Photoshop's pixels (the reason is listed on open). Lens Blur, Oil Paint
+    and preset warp styles are approximations, split-grid warp meshes aren't
+    drawn, and filter masks aren't written back to PSD.
+  - Adjustments: Hue / Saturation is within a few levels of Photoshop
+    (rounding); Shadows / Highlights and Smooth gradients are approximate,
+    and noise gradients use FMXPaint's own colours for a seed. 32-bit values
+    above white are clipped on open. Photoshop's Vibrance layers show
     Photoshop's pixels; Selective Colour and modern Brightness / Contrast
     are close but not exact; 16-bit Curves aren't checked against Photoshop. In
     CMYK files adjustments work on the layers' real inks (modern Brightness /
@@ -277,9 +300,11 @@ Each `tests/Test*.dpr` builds the same way.
     rebuilt from RGB.
   - Text: edited text is drawn with the installed fonts, so it may differ
     slightly from Photoshop; missing fonts are replaced, with a warning.
-    No kerning, right-to-left or complex-script shaping; horizontal and
-    vertical scale aren't drawn. Warped text can't be edited, and resizing
-    a text object turns it into pixels.
+    Horizontal and vertical scale aren't drawn. Warp styles other than Arc
+    are approximations. Right-to-left text has no explicit direction
+    controls or bracket pairing; fonts that kern only through OpenType
+    (GPOS) aren't kerned, and kerning pairs come from the font only on
+    Windows.
   - Files written by FMXPaint with edited text, smart objects or layer
     effects are checked with psd-tools, not yet in Photoshop itself.
 - PDF: text and vector pages are rendered by the Windows PDF renderer
