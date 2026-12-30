@@ -45,7 +45,8 @@ uses
   ImgCore, ImgTone, ImgFilters, ImgAdjust, FPBridge, FPPlugins, FPDialogs, FPTone,
   ImgMacro, ImgAdjustCmd, (* adjmacro *)
   ImgMaskCmd, (* maskcmd *)
-  FPAdjustMore; (* smartadj *)
+  FPAdjustMore, (* smartadj *)
+  ImgAdjustPs; (* curvesbc *)
 
 (* the plain commands (no dialog): for macros and scripts *)
 procedure AdjustNewLayer(Host: TFPHost; const P: TAdjustParams);
@@ -401,12 +402,22 @@ begin
     FRows := 0;
     FCheck.Visible := True;
     case FP.Kind of
+      (* ---- curvesbc ---- Photoshop's two forms (ImgAdjustPs) *)
       akBrightContrast:
         begin
-          Row(0, 'Brightness', -100, 100, 0);
-          Row(1, 'Contrast', -100, 100, 0);
-          FCheck.Visible := False;
+          if FP.BcModern then
+          begin
+            Row(0, 'Brightness', PsBrightMinModern, PsBrightMaxModern, 0);
+            Row(1, 'Contrast', PsContrastMinModern, PsContrastMaxModern, 0);
+          end
+          else
+          begin
+            Row(0, 'Brightness', -100, 100, 0);
+            Row(1, 'Contrast', -100, 100, 0);
+          end;
+          FCheck.Text := 'Use legacy (exact)';
         end;
+      (* ---- end curvesbc ---- *)
       akHueSat:
         begin
           Row(0, 'Hue', -180, 180, 0);
@@ -586,6 +597,7 @@ begin
       akGradientMap: FCheck.IsChecked := FP.GradReverse;
       akChannelMixer: FCheck.IsChecked := FP.Monochrome;
       akPhotoFilter: FCheck.IsChecked := FP.PhotoPreserveLum;
+      akBrightContrast: FCheck.IsChecked := not FP.BcModern; (* curvesbc *)
     end;
   finally
     FUpdating := False;
@@ -686,6 +698,17 @@ begin
         BuildRows;
       end;
     akPhotoFilter: FP.PhotoPreserveLum := FCheck.IsChecked;
+    (* ---- curvesbc ---- the legacy form's ranges are -100..100 *)
+    akBrightContrast:
+      begin
+        FP.BcModern := not FCheck.IsChecked;
+        if FP.BcModern then
+          FP.Contrast := EnsureRange(FP.Contrast, PsContrastMinModern, PsContrastMaxModern)
+        else
+          FP.Brightness := EnsureRange(FP.Brightness, -100, 100);
+        BuildRows;
+      end;
+    (* ---- end curvesbc ---- *)
   end;
   Changed;
 end;

@@ -6,8 +6,9 @@ unit ImgTone;
   - Histograms (luminance, R, G, B, alpha; 256 bins) of one object or of the
     composite, optionally restricted to the selection mask.
   - Curves: per-channel control points (RGB master, R, G, B, alpha) turned
-    into 256-entry lookup tables with a monotone (Fritsch-Carlson) cubic
-    spline, so the curve never overshoots between points.
+    into 256-entry lookup tables with Photoshop's curve: the natural cubic
+    spline through the points, clamped to 0..255 (ImgAdjustPs). It may
+    overshoot between points, as Photoshop's does.
   - Levels: input black / white / gamma and output black / white per channel.
   - Auto levels, auto contrast and auto colour from a histogram with a
     clip percentage.
@@ -198,6 +199,9 @@ function RasterToIndexed(R: TRaster; Colors: Integer; Dither: TGifDither): Integ
 function CountColors(R: TRaster): Integer;
 
 implementation
+
+uses
+  ImgAdjustPs; (* curvesbc: Photoshop's curve spline *)
 
 (* ====================================================================== *)
 (* histograms                                                              *)
@@ -585,99 +589,19 @@ begin
   SetLength(Pts, Length(Pts) - 1);
 end;
 
-type
-  TDblArr = array of Double;
-
-(* Fritsch-Carlson tangents for sorted, unique-X points *)
-procedure MonotoneTangents(const P: TCurvePoints; out M: TDblArr);
-var
-  N, K: Integer;
-  D: TDblArr;
-  A, B, S, T: Double;
-begin
-  N := Length(P);
-  SetLength(M, N);
-  if N < 2 then
-  begin
-    if N = 1 then M[0] := 0;
-    Exit;
-  end;
-  SetLength(D, N - 1);
-  for K := 0 to N - 2 do
-    D[K] := (P[K + 1].Y - P[K].Y) / (P[K + 1].X - P[K].X);
-  M[0] := D[0];
-  M[N - 1] := D[N - 2];
-  for K := 1 to N - 2 do
-    if D[K - 1] * D[K] <= 0 then M[K] := 0
-    else M[K] := (D[K - 1] + D[K]) / 2;
-  for K := 0 to N - 2 do
-  begin
-    if D[K] = 0 then
-    begin
-      M[K] := 0;
-      M[K + 1] := 0;
-      Continue;
-    end;
-    A := M[K] / D[K];
-    B := M[K + 1] / D[K];
-    (* a tangent of the wrong sign would overshoot *)
-    if A < 0 then begin M[K] := 0; A := 0; end;
-    if B < 0 then begin M[K + 1] := 0; B := 0; end;
-    S := A * A + B * B;
-    if S > 9 then
-    begin
-      T := 3 / Sqrt(S);
-      M[K] := T * A * D[K];
-      M[K + 1] := T * B * D[K];
-    end;
-  end;
-end;
-
-function EvalSorted(const P: TCurvePoints; const M: TDblArr; X: Double): Double;
-var
-  N, K: Integer;
-  H, T, T2, T3: Double;
-begin
-  N := Length(P);
-  if N = 0 then Exit(X);
-  if (N = 1) or (X <= P[0].X) then Exit(P[0].Y);
-  if X >= P[N - 1].X then Exit(P[N - 1].Y);
-  K := 0;
-  while (K < N - 2) and (X > P[K + 1].X) do Inc(K);
-  H := P[K + 1].X - P[K].X;
-  T := (X - P[K].X) / H;
-  T2 := T * T;
-  T3 := T2 * T;
-  Result := (2 * T3 - 3 * T2 + 1) * P[K].Y + (T3 - 2 * T2 + T) * H * M[K] +
-    (-2 * T3 + 3 * T2) * P[K + 1].Y + (T3 - T2) * H * M[K + 1];
-end;
-
+(* ---- curvesbc ---- Photoshop's curve: the natural cubic spline through
+   the points, flat outside them, clamped, the 8-bit table rounded through
+   the 15-bit scale (ImgAdjustPs; it replaces the monotone spline) *)
 function EvalCurve(const Pts: TCurvePoints; X: Single): Single;
-var
-  P: TCurvePoints;
-  M: TDblArr;
 begin
-  P := CurveNormalize(Pts);
-  MonotoneTangents(P, M);
-  Result := EvalSorted(P, M, X);
+  Result := PsCurveEval(Pts, X);
 end;
 
 procedure BuildCurveLut(const Pts: TCurvePoints; out Lut: TToneLut);
-var
-  P: TCurvePoints;
-  M: TDblArr;
-  I: Integer;
 begin
-  P := CurveNormalize(Pts);
-  if Length(P) = 0 then
-  begin
-    IdentityLut(Lut);
-    Exit;
-  end;
-  MonotoneTangents(P, M);
-  for I := 0 to 255 do
-    Lut[I] := ClampI(Round(EvalSorted(P, M, I)), 0, 255);
+  PsCurveLut(Pts, Lut);
 end;
+(* ---- end curvesbc ---- *)
 
 procedure CurveSetToLuts(const S: TCurveSet; out L: TToneLuts);
 var

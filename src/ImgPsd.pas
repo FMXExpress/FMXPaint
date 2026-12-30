@@ -98,6 +98,7 @@ implementation
 
 uses
   ImgAdjust, ImgLayers, ImgPsdLayers,
+  ImgAdjustPs, (* curvesbc *)
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgSmartObj, (* smartadj *)
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
@@ -1511,6 +1512,7 @@ var
   Objs: array of TImgObject;
   Depths: TIntArray;
   Pal8: TBytes; (* fxpsd *)
+  AdjP: TAdjustParams; (* curvesbc *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1794,6 +1796,19 @@ begin
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
+          (* ---- curvesbc ---- greyscale: the grey channel's curve / levels *)
+          if (Mode = 1) and (Obj is TAdjustmentObject) then
+          begin
+            AdjP := TAdjustmentObject(Obj).Params;
+            PsdGrayChannelToMaster(AdjP);
+            TAdjustmentObject(Obj).Params := AdjP;
+          end;
+          (* a curve this steep turns one level of rounding below it into
+             more than 8 levels *)
+          if (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akCurves) and
+            (PsCurveSetMaxStep(TAdjustmentObject(Obj).Params.Curves) > 8) then
+            PsdAddReason(Reasons, 'a steep curve magnifies the rounding of the layers below it');
+          (* ---- end curvesbc ---- *)
           (* ---- labmix ---- CMYK / Lab files: the file's own per-channel
              data, applied in its colour space (ImgWorkSpaceAdj) *)
           if (Mode = 4) or (Mode = 9) then
@@ -2577,6 +2592,10 @@ begin
         OwnAdj := not KeptAdjustmentValid(A);
         if OwnAdj and PsdWriteAdjustment(A.Params, AdjKey, AdjData) then
           WriteBlock(Extra, AdjKey, AdjData, Big);
+        (* ---- curvesbc ---- modern Brightness/Contrast: its descriptor too *)
+        if OwnAdj and PsdWriteAdjustmentExtra(A.Params, AdjKey, AdjData) then
+          WriteBlock(Extra, AdjKey, AdjData, Big);
+        (* ---- end curvesbc ---- *)
         (* ---- labmix ---- the working-space data (private block) *)
         if Length(A.WsAdjust) > 0 then WriteBlock(Extra, 'fxWS', A.WsAdjust, Big);
         (* ---- end labmix ---- *)

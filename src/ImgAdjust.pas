@@ -72,7 +72,8 @@ type
     Levels: TLevelsSet;
     (* akCurves *)
     Curves: TCurveSet;
-    (* akBrightContrast: -100..100 each *)
+    (* akBrightContrast: -100..100 each (BcModern: brightness -150..150,
+       contrast -50..100) *)
     Brightness, Contrast: Integer;
     (* akHueSat: -180..180, -100..100, -100..100 *)
     Hue, Saturation, Lightness: Integer;
@@ -102,6 +103,10 @@ type
     (* ---- smartadj: akBlackWhite, akSelectiveColor, akVibrance, akColorLookup ---- *)
     More: TAdjustMore;
     (* ---- end smartadj ---- *)
+    (* ---- curvesbc: Brightness/Contrast: False = Photoshop's "Use Legacy"
+       formula (exact; FMXPaint's own), True = Photoshop's modern form
+       (approximated, ImgAdjustPs) ---- *)
+    BcModern: Boolean;
   end;
 
   { TAdjustmentObject }
@@ -237,6 +242,9 @@ procedure AdjustComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; C
 
 implementation
 
+uses
+  ImgAdjustPs; (* curvesbc *)
+
 type
   TIntArray = array of Integer;
 
@@ -288,6 +296,7 @@ begin
   Result.FilterParams[2] := 0;
   Result.FilterColor := clBlackPx;
   Result.More := AdjustMoreDefaults; (* smartadj *)
+  Result.BcModern := False; (* curvesbc *)
 end;
 
 function AdjustBlackWhiteDefaults: TAdjustParams;
@@ -404,16 +413,18 @@ begin
         FLuts.B := FLuts.R;
       end;
     akColorBalance: BalanceLuts(P, FLuts);
+    (* ---- curvesbc ---- Photoshop's legacy (= the destructive command's) or
+       modern table (ImgAdjustPs) *)
+    akBrightContrast:
+      begin
+        PsBCLut(P.Brightness, P.Contrast, P.BcModern, FLuts.R);
+        FLuts.G := FLuts.R;
+        FLuts.B := FLuts.R;
+      end;
+    (* ---- end curvesbc ---- *)
   end;
   FN := '';
   case P.Kind of
-    akBrightContrast:
-      begin
-        FN := 'Brightness/Contrast';
-        SetLength(FFilterP, 2);
-        FFilterP[0] := P.Brightness;
-        FFilterP[1] := P.Contrast;
-      end;
     akHueSat:
       begin
         FN := 'Hue/Saturation/Lightness';
@@ -572,7 +583,8 @@ begin
   end;
   (* ---- end smartadj ---- *)
   case FParams.Kind of
-    akLevels, akCurves, akExposure:
+    akLevels, akCurves, akExposure,
+    akBrightContrast: (* curvesbc *)
       ApplyToneLuts(R, nil, 0, 0, FLuts);
     akColorBalance:
       KernelBalance(R, FParams, FLuts);
@@ -1305,6 +1317,14 @@ begin
     for I := 0 to High(XB) do WB(W, XB[I]);
   end;
   (* ---- end smartadj ---- *)
+  (* ---- curvesbc: extension 'BCMD', u8 1 = Photoshop's modern
+     Brightness/Contrast (written only then; absent = legacy) ---- *)
+  if (P0.Kind = akBrightContrast) and P0.BcModern then
+  begin
+    WB(W, Ord('B')); WB(W, Ord('C')); WB(W, Ord('M')); WB(W, Ord('D'));
+    WB(W, 1);
+  end;
+  (* ---- end curvesbc ---- *)
   SetLength(W.B, W.N);
   Result := W.B;
 end;
@@ -1436,7 +1456,7 @@ begin
     if N > 0 then P.Curves.Points[C] := CurveNormalize(P.Curves.Points[C])
     else CurveReset(P.Curves.Points[C]);
   end;
-  P.Brightness := EnsureRange(R32(R), -100, 100);
+  P.Brightness := EnsureRange(R32(R), -150, 150); (* curvesbc: modern range *)
   P.Contrast := EnsureRange(R32(R), -100, 100);
   P.Hue := EnsureRange(R32(R), -180, 180);
   P.Saturation := EnsureRange(R32(R), -100, 100);
@@ -1481,6 +1501,22 @@ begin
     P.Kind := Found;
   end;
   (* ---- end smartadj ---- *)
+  (* ---- curvesbc ---- *)
+  if R.Ok and (R.P + 5 <= R.Lim) and (R.B[R.P] = Ord('B')) and (R.B[R.P + 1] = Ord('C')) and
+    (R.B[R.P + 2] = Ord('M')) and (R.B[R.P + 3] = Ord('D')) then
+  begin
+    Inc(R.P, 4);
+    P.BcModern := RB(R) = 1;
+  end;
+  if P.Kind <> akBrightContrast then P.BcModern := False
+  else if not P.BcModern then
+  begin
+    P.Brightness := EnsureRange(P.Brightness, -100, 100);
+    P.Contrast := EnsureRange(P.Contrast, -100, 100);
+  end
+  else
+    P.Contrast := EnsureRange(P.Contrast, PsContrastMinModern, PsContrastMaxModern);
+  (* ---- end curvesbc ---- *)
   (* later versions may append fields: they are ignored here *)
   Result := R.Ok;
 end;
