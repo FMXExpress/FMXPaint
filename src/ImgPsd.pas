@@ -104,6 +104,7 @@ uses
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
   ImgPsdVector, (* vecstroke: vector paths of shape layers *)
   ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
+  ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts; (* blendopt: Advanced Blending *)
 
 type
@@ -878,8 +879,14 @@ begin
   Result.VecMasked := HasVector and not IsFill and (Result.AdjKey = '') and (Result.Section <> 3);
   if HasVector and not IsFill and not Result.VecMasked and not Result.HasReal and not Result.HasMask then
     PsdAddReason(Result.Reasons, 'vector masks');
-  if (Result.MParams <> 0) and not Result.VecMasked then
-    PsdAddReason(Result.Reasons, 'mask density or feather');
+  (* ---- maskfeather ---- the user mask's density and feather are the
+     raster mask's own (ImgMaskFx; named below when the layer gets no
+     mask); a vector mask's need the path drawn *)
+  if ((Result.MParams and 12) <> 0) and not Result.VecMasked then
+    PsdAddReason(Result.Reasons, 'vector mask density or feather of shape layers and adjustments');
+  if ((Result.MParams and 3) <> 0) and (Result.AdjKey <> '') then
+    PsdAddReason(Result.Reasons, 'mask density or feather of adjustment layers');
+  (* ---- end maskfeather ---- *)
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
     Result.NoPixFill := True;
@@ -989,6 +996,19 @@ begin
 end;
 
 (* the editable mask of a layer: the user mask (-2), else the real mask (-3) *)
+(* ---- maskfeather ---- the layer's user mask can hide something (a
+   mask that reveals all needs no density or feather) *)
+function PsdUserMaskHides(const L: TPsdLayer): Boolean;
+begin
+  (* with a mask rendered from the vector mask, the real user mask's
+     fields (no channel: nothing stored) *)
+  if L.HasReal or ((L.MFlags and 8) <> 0) then
+    Result := (L.RDefault = 0) or ((L.RRight > L.RLeft) and (L.RBottom > L.RTop))
+  else
+    Result := (L.MDefault = 0) or ((L.MRight > L.MLeft) and (L.MBottom > L.MTop));
+end;
+(* ---- end maskfeather ---- *)
+
 function LayerMaskOf(const L: TPsdLayer): TLayerMask;
 var
   PM, W, H: Integer;
@@ -1845,6 +1865,19 @@ begin
         Obj.Clipped := Layers[I].Clipping <> 0;
         if not Obj.IsAdjustment and (Obj.PsdKind <> PsdKindOther) then
           Obj.LayerMask := LayerMaskOf(Layers[I]);
+        (* ---- maskfeather ---- the user mask's density and feather *)
+        if ((Layers[I].MParams and 3) <> 0) and not Obj.IsAdjustment then
+        begin
+          if Obj.LayerMask <> nil then
+          begin
+            Obj.LayerMask.Density := EnsureRange(Layers[I].UDens, 0, 255);
+            if IsNan(Layers[I].UFeat) or (Layers[I].UFeat < 0) then Obj.LayerMask.Feather := 0
+            else Obj.LayerMask.Feather := Min(Layers[I].UFeat, MaxMaskFeather);
+          end
+          else if PsdUserMaskHides(Layers[I]) then
+            PsdAddReason(Reasons, 'mask density or feather');
+        end;
+        (* ---- end maskfeather ---- *)
         if Layers[I].Reasons <> '' then
         begin
           Why := Layers[I].Reasons + #10;
@@ -1871,6 +1904,22 @@ begin
           Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
           PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
         (* ---- end vecshape ---- *)
+        (* ---- maskfeather ---- a fill layer without a path fills the
+           canvas, but Photoshop stores its pixels only where its mask
+           shows before the feather: drawn again over the canvas *)
+        if Layers[I].IsFill and (Layers[I].AdjKey = '') and not Layers[I].NoPixFill and
+          (Obj.LayerMask <> nil) and (Obj.LayerMask.Feather > 0) and (ObjVecShapeRaw(Obj) = nil) and
+          ((Obj.Left > 0) or (Obj.Top > 0) or (Obj.Left + Obj.Raster.Width < W) or
+           (Obj.Top + Obj.Raster.Height < H)) then
+        begin
+          if not PsdVecFillDraw(Doc, Obj, Layers[I].Keep, GlobalKeep, Layers[I].FxBlocks, W, H,
+            Bps >= 2, Bps = 4, Mode, Reasons) then
+            PsdAddReason(Reasons, 'mask density or feather');
+          (* the mask stays where it is *)
+          Obj.LayerMask.OwnerLeft := Obj.Left;
+          Obj.LayerMask.OwnerTop := Obj.Top;
+        end;
+        (* ---- end maskfeather ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -2521,7 +2570,7 @@ begin
       (* ---- vecshape ---- the vector mask's density and feather (and the
          user mask's beside it): mask data with the parameters *)
       VParams := nil;
-      if not Recs[I].Divider then VParams := VecMaskParamBytes(O);
+      if not Recs[I].Divider then VParams := MaskParamBytes(O); (* maskfeather: raster masks too *)
       if Length(VParams) > 0 then
       begin
         K := 18 + Length(VParams);

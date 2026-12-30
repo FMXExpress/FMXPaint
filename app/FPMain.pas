@@ -413,6 +413,7 @@ type
     procedure CmdLayerItem(Sender: TObject);
     (* ---- fxpsd: layer effects ---- *)
     procedure CmdLayerFx(Sender: TObject);
+    procedure CmdMaskProperties(Sender: TObject); (* maskfeather *)
     procedure CmdLayerFxCopy(Sender: TObject);
     procedure CmdLayerFxPaste(Sender: TObject);
     procedure CmdLayerFxClear(Sender: TObject);
@@ -474,8 +475,9 @@ uses
   ImgBlendOpts, ImgBlendOptsCmd, (* blendopt: fill opacity, knockout *)
   FPTextEdit, (* ---- livetext: editing text objects ---- *)
   (* ---- fxpsd ---- *)
-  ImgLayerFx, FPLayerFx;
+  ImgLayerFx, FPLayerFx,
   (* ---- end fxpsd ---- *)
+  FPMaskProps; (* maskfeather: mask density and feather *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -963,6 +965,10 @@ begin
   AddMenu(Sub, '&Invert Mask', CmdLayerItem).TagFloat := 17;
   AddMenu(Sub, 'Rese&t Mask', CmdLayerItem).TagFloat := 19;
   (* ---- end maskcmd ---- *)
+  (* ---- maskfeather ---- *)
+  AddMenu(Sub, '-', nil);
+  AddMenu(Sub, 'Mask &Properties...', CmdMaskProperties);
+  (* ---- end maskfeather ---- *)
   AddMenu(Sub, '-', nil);
   AddMenu(Sub, '&Apply', CmdLayerItem).TagFloat := 15;
   AddMenu(Sub, '&Delete', CmdLayerItem).TagFloat := 16;
@@ -2421,6 +2427,18 @@ begin
   if not RequireDoc then Exit;
   LayerFxDialog(FHost);
 end;
+
+(* ---- maskfeather ---- Density and Feather of the active layer mask *)
+procedure TMainForm.CmdMaskProperties(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  if MaskPropertiesDialog(FHost) then
+  begin
+    FNeedObj := True;
+    FNeedHist := True;
+  end;
+end;
+(* ---- end maskfeather ---- *)
 
 procedure TMainForm.CmdLayerFxCopy(Sender: TObject);
 begin

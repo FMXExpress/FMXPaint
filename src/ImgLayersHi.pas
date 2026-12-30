@@ -75,6 +75,7 @@ uses
   ImgAdjustPs, (* curvesbc *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask, (* vecshape: vector masks *)
+  ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
 
 type
@@ -284,6 +285,7 @@ begin
   (* ---- vecshape ---- the vector mask multiplies in *)
   if O.VecShape <> nil then Result := VecMaskOn(O, Result);
   (* ---- end vecshape ---- *)
+  Result := MaskFxOn(O, Result); (* maskfeather: density and feather *)
 end;
 
 function ObjGamma(const C: TCtx; O: TImgObject): Single;
@@ -1609,6 +1611,7 @@ begin
   J.Dest16 := Dest16;
   J.Dest8 := Dest8;
   Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   PrepareLuts(Doc);
   (* a filter adjustment (blur, ...) needs its whole input: one band *)
@@ -1654,6 +1657,7 @@ begin
   C.CR := R;
   InitKnock(C); (* blendopt *)
   C.Bounded := not NeedsWholeImage(Doc); (* hiperf *)
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);

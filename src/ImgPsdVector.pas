@@ -235,6 +235,8 @@ begin
   (* ---- vecshape ---- a vector mask needs the general compositor *)
   Result := IsMask and (not Disabled or (UDensity < 255) or (UFeather > 0));
   (* ---- end vecshape ---- *)
+  (* maskfeather: UDensity / UFeather are only set while an older file
+     loads (ImgVecMask.VecMaskAdoptUser moves them to the raster mask) *)
 end;
 
 (* ---- vecshape ---- *)
@@ -1456,7 +1458,17 @@ begin
   begin
     V := ObjVecShapeRaw(Doc[I]);
     if V = nil then Continue;
+    (* ---- maskfeather ---- the raster mask's density and feather are
+       written where older builds read them (the path's tail) *)
+    if V.IsMask and (Doc[I].LayerMask <> nil) then
+    begin
+      V.UDensity := Doc[I].LayerMask.Density;
+      V.UFeather := Doc[I].LayerMask.Feather;
+    end;
     B := VecShapeToBytes(V);
+    V.UDensity := 255;
+    V.UFeather := 0;
+    (* ---- end maskfeather ---- *)
     PutU32LE(Data, I);
     PutU32LE(Data, Length(B));
     if Length(B) > 0 then Data.WriteBuffer(B[0], Length(B));
