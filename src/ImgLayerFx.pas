@@ -120,7 +120,21 @@ type
     HiColor, ShColor: TPixel;
     HiOpacity, ShOpacity: Double;
     Gloss: TFxContour;
-    UseTexture: Boolean;      (* kept, not drawn *)
+    UseTexture: Boolean;
+    (* ---- shapeedit ---- bevel: its own contour (Photoshop's "Contour"
+       item, 'useShape' / 'MpgS', its range 'Inpr') shapes the bevel's
+       profile when UseShape; the texture ('useTexture', 'Ptrn', 'Scl ',
+       'textureDepth', 'InvT', 'Algn', 'phase'): the pattern's lightness
+       raises the surface by TexDepth % (Invert: its darkness), tiled at
+       TexScale % from the layer's reference point (TexLink) or the
+       document's origin, plus the phase *)
+    UseShape: Boolean;
+    TexPattern: TRaster;      (* owned, nil = none *)
+    TexPatternId, TexPatternName: string;
+    TexScale, TexDepth: Double;
+    TexInvert, TexLink: Boolean;
+    TexPhaseX, TexPhaseY: Double;
+    (* ---- end shapeedit ---- *)
     (* satin *)
     Invert: Boolean;
     (* gradient overlay / stroke *)
@@ -244,6 +258,10 @@ procedure FxGradientAt(const G: TFxGradient; const Method: string; Z: Double;
 (* N + 1 entries of R, G, B, A (0..1) along the gradient *)
 procedure FxGradientTable(const G: TFxGradient; const Method: string; N: Integer; out T: TFxSingleArray);
 function FxContourEval(const C: TFxContour; V: Double): Double;  (* 0..1 -> 0..1 *)
+(* ---- shapeedit ---- an effect alone as JSON (one item of "effects") *)
+function FxEffectToJsonText(E: TLayerEffect): string;
+function FxEffectFromJsonText(const S: string): TLayerEffect;
+(* ---- end shapeedit ---- *)
 function FxContourIsLinear(const C: TFxContour): Boolean;
 
 (* ---- compositor hooks (ImgLayers / ImgLayersHi) ----
@@ -346,6 +364,7 @@ end;
 destructor TLayerEffect.Destroy;
 begin
   Pattern.Free;
+  TexPattern.Free; (* shapeedit *)
   inherited;
 end;
 
@@ -385,6 +404,18 @@ begin
   Gloss.Name := 'Linear';
   Gloss.Pts := nil;
   UseTexture := False;
+  (* ---- shapeedit ---- *)
+  UseShape := False;
+  FreeAndNil(TexPattern);
+  TexPatternId := '';
+  TexPatternName := '';
+  TexScale := 100;
+  TexDepth := 100;
+  TexInvert := False;
+  TexLink := True;
+  TexPhaseX := 0;
+  TexPhaseY := 0;
+  (* ---- end shapeedit ---- *)
   Invert := True;
   GradStyle := 0;
   Reverse := False;
@@ -496,6 +527,18 @@ begin
   Result.Gloss.Name := Gloss.Name;
   Result.Gloss.Pts := Copy(Gloss.Pts, 0, Length(Gloss.Pts));
   Result.UseTexture := UseTexture;
+  (* ---- shapeedit ---- *)
+  Result.UseShape := UseShape;
+  if TexPattern <> nil then Result.TexPattern := TexPattern.Clone;
+  Result.TexPatternId := TexPatternId;
+  Result.TexPatternName := TexPatternName;
+  Result.TexScale := TexScale;
+  Result.TexDepth := TexDepth;
+  Result.TexInvert := TexInvert;
+  Result.TexLink := TexLink;
+  Result.TexPhaseX := TexPhaseX;
+  Result.TexPhaseY := TexPhaseY;
+  (* ---- end shapeedit ---- *)
   Result.Invert := Invert;
   Result.GradStyle := GradStyle;
   Result.Reverse := Reverse;
@@ -1086,6 +1129,34 @@ begin
         J.AddNum('shadow-opacity', E.ShOpacity);
         J.AddStr('contour', ContourText(E.Contour));
         if E.UseTexture then J.AddBool('texture', True);
+        (* ---- shapeedit ---- the bevel's contour and texture *)
+        if E.UseShape then
+        begin
+          J.AddBool('use-contour', True);
+          J.AddNum('range', E.Range);
+        end;
+        if E.UseTexture or (E.TexPattern <> nil) then
+        begin
+          if E.TexPattern <> nil then
+          begin
+            P := J.AddObject('texture-pattern');
+            P.AddStr('id', E.TexPatternId);
+            P.AddStr('name', E.TexPatternName);
+            P.AddInt('width', E.TexPattern.Width);
+            P.AddInt('height', E.TexPattern.Height);
+            P.AddStr('data', RasterToB64(E.TexPattern));
+          end;
+          J.AddNum('texture-scale', E.TexScale);
+          J.AddNum('texture-depth', E.TexDepth);
+          J.AddBool('texture-invert', E.TexInvert);
+          J.AddBool('texture-link', E.TexLink);
+          if (E.TexPhaseX <> 0) or (E.TexPhaseY <> 0) then
+          begin
+            J.AddNum('texture-phase-x', E.TexPhaseX);
+            J.AddNum('texture-phase-y', E.TexPhaseY);
+          end;
+        end;
+        (* ---- end shapeedit ---- *)
       end;
     fxSatin:
       begin
@@ -1226,8 +1297,52 @@ begin
     PhaseX := J.GetNum('phase-x', PhaseX);
     PhaseY := J.GetNum('phase-y', PhaseY);
     if J.Has('psd') then PsdDesc := B64Decode(J.GetStr('psd'));
+    (* ---- shapeedit ---- *)
+    UseShape := J.GetBool('use-contour', False);
+    P := J.Find('texture-pattern');
+    if (P <> nil) and (P.Kind = jkObject) then
+    begin
+      TexPatternId := P.GetStr('id', '');
+      TexPatternName := P.GetStr('name', '');
+      if P.Has('data') then
+        TexPattern := B64ToRaster(P.GetStr('data'), P.GetInt('width', 0), P.GetInt('height', 0));
+    end;
+    TexScale := EnsureRange(J.GetNum('texture-scale', TexScale), 1, 1000);
+    TexDepth := EnsureRange(J.GetNum('texture-depth', TexDepth), -1000, 1000);
+    TexInvert := J.GetBool('texture-invert', TexInvert);
+    TexLink := J.GetBool('texture-link', TexLink);
+    TexPhaseX := J.GetNum('texture-phase-x', 0);
+    TexPhaseY := J.GetNum('texture-phase-y', 0);
+    (* ---- end shapeedit ---- *)
   end;
 end;
+
+(* ---- shapeedit ---- *)
+function FxEffectToJsonText(E: TLayerEffect): string;
+var
+  J: TJsonNode;
+begin
+  J := EffectToJson(E, False);
+  try
+    Result := J.ToJson(False);
+  finally
+    J.Free;
+  end;
+end;
+
+function FxEffectFromJsonText(const S: string): TLayerEffect;
+var
+  J: TJsonNode;
+begin
+  J := JsonParse(S);
+  try
+    if J.Kind <> jkObject then raise EJsonError.Create('layer effects: an object expected');
+    Result := JsonToEffect(J);
+  finally
+    J.Free;
+  end;
+end;
+(* ---- end shapeedit ---- *)
 
 function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean): string;
 var
@@ -2680,12 +2795,71 @@ begin
 end;
 
 (* bevel and emboss: highlight and shadow coverages (shares inside, absolute outside) *)
-procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
-  W, H: Integer; out HiCov, ShCov: TFxSingleArray);
+(* ---- shapeedit ---- the bevel's texture: the height (0..1, times the
+   shape) of its pattern's lightness over WR, tiled from (AX, AY) *)
+procedure BevelTexture(E: TLayerEffect; const Shape: TFxSingleArray; const WR: TIntRect;
+  AX, AY: Double; out T: TFxSingleArray);
 var
-  D, Ht: TFxSingleArray;
+  P: TLayerEffect;
+  Col, Alpha: TFxSingleArray;
+  I: Integer;
+  L: Double;
+begin
+  P := TLayerEffect.Create(fxPatternOverlay);
+  try
+    P.Pattern := E.TexPattern;
+    P.Scale := E.TexScale;
+    P.PatAngle := 0;
+    PatternFill(P, AX + E.TexPhaseX, AY + E.TexPhaseY, WR, Col, Alpha);
+  finally
+    P.Pattern := nil;
+    P.Free;
+  end;
+  SetLength(T, Length(Shape));
+  for I := 0 to High(T) do
+  begin
+    L := (0.299 * Col[I * 3] + 0.587 * Col[I * 3 + 1] + 0.114 * Col[I * 3 + 2]) * Alpha[I];
+    if E.TexInvert then L := 1 - L;
+    T[I] := L * Shape[I];
+  end;
+end;
+
+function BevelTextured(E: TLayerEffect): Boolean;
+begin
+  Result := E.UseTexture and (E.TexPattern <> nil) and (E.TexPattern.Width > 0) and
+    (E.TexPattern.Height > 0) and (Abs(E.TexDepth) > 1e-9);
+end;
+
+(* where the texture starts: the layer's reference point when linked, else
+   the document's origin; O may be nil (then the shape's box) *)
+procedure BevelTexAnchor(E: TLayerEffect; Fx: TLayerFx; O: TImgObject; const Shape: TFxSingleArray;
+  const WR: TIntRect; out AX, AY: Double);
+var
+  B: TIntRect;
+begin
+  AX := 0;
+  AY := 0;
+  if not E.TexLink then Exit;
+  if (O <> nil) and (Fx <> nil) and Fx.HasRef then
+  begin
+    AX := Fx.RefX + O.Left;
+    AY := Fx.RefY + O.Top;
+  end
+  else
+  begin
+    B := ShapeBounds(Shape, WR);
+    AX := B.Left;
+    AY := B.Top;
+  end;
+end;
+(* ---- end shapeedit ---- *)
+
+procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
+  W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double);
+var
+  D, Ht, Tx: TFxSingleArray;
   I, X, Y: Integer;
-  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V: Double;
+  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V, TK, Rg: Double;
 
   function HAt(AX, AY: Integer): Double;
   begin
@@ -2711,6 +2885,14 @@ begin
     end;
     if (E.BevelStyle = 3) and (D[I] < 0) then V := 1 - V;
     if E.Technique = 2 then V := V * V * (3 - 2 * V);
+    (* ---- shapeedit ---- the bevel's own contour shapes its profile; the
+       range sets how much of the profile it spans (50 %: all of it) *)
+    if E.UseShape and not FxContourIsLinear(E.Contour) then
+    begin
+      Rg := EnsureRange(E.Range, 1, 100) / 100;
+      V := FxContourEval(E.Contour, Min(1, V / (2 * Rg)));
+    end;
+    (* ---- end shapeedit ---- *)
     Ht[I] := V;
   end;
   if E.Technique = 0 then FxBlur(Ht, W, H, Size / 2, 0);
@@ -2723,12 +2905,29 @@ begin
   Flat := LZ;
   K := Size * E.Depth / 100;
   if not E.Up then K := -K;
+  (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
+  Tx := nil;
+  TK := 0;
+  if BevelTextured(E) and (Length(Shape) = W * H) and (RectWidth(WR) = W) and (RectHeight(WR) = H) then
+  begin
+    BevelTexture(E, Shape, WR, TexAX, TexAY, Tx);
+    TK := 4 * E.TexDepth / 100;
+    if not E.Up then TK := -TK;
+  end;
+  (* ---- end shapeedit ---- *)
   for Y := 0 to H - 1 do
     for X := 0 to W - 1 do
     begin
       I := Y * W + X;
       GX := (HAt(X + 1, Y) - HAt(X - 1, Y)) / 2 * K;
       GY := (HAt(X, Y + 1) - HAt(X, Y - 1)) / 2 * K;
+      (* ---- shapeedit ---- *)
+      if Tx <> nil then
+      begin
+        GX := GX + (Tx[Y * W + Min(X + 1, W - 1)] - Tx[Y * W + Max(X - 1, 0)]) / 2 * TK;
+        GY := GY + (Tx[Min(Y + 1, H - 1) * W + X] - Tx[Max(Y - 1, 0) * W + X]) / 2 * TK;
+      end;
+      (* ---- end shapeedit ---- *)
       NX := -GX;
       NY := -GY;
       NZ := 1;
@@ -2837,7 +3036,8 @@ begin
     fxSatin: SatinCoverage(Doc, E, S, Shape, W, H, Cov);
     fxBevel:
       begin
-        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC);
+        BevelTexAnchor(E, Fx, nil, Shape, WR, DX, DY); (* shapeedit *)
+        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC, WR, DX, DY);
         SetLength(Cov, W * H);
         for I := 0 to W * H - 1 do Cov[I] := HiC[I] - ShC[I];
       end;
@@ -2978,6 +3178,7 @@ var
   Cut: TFxSingleArray;
   CutDone: Boolean;
   OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
+  TAX, TAY: Double; (* shapeedit *)
 begin
   Cut := nil;
   CutDone := False;
@@ -3089,7 +3290,8 @@ begin
           end;
         fxBevel:
           begin
-            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC);
+            BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
+            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY);
             (* the outside of the bevel goes on the backdrop *)
             if E.BevelStyle <> 1 then
             begin

@@ -202,6 +202,12 @@
         <DCCReference Include="..\src\ImgBlendOpts.pas"/>
         <DCCReference Include="..\src\ImgBlendOptsCmd.pas"/>
         <!-- end blendopt -->
+        <!-- shapeedit -->
+        <DCCReference Include="..\src\ImgShapeEdit.pas"/>
+        <DCCReference Include="FPGradEdit.pas"/>
+        <DCCReference Include="FPContourEdit.pas"/>
+        <DCCReference Include="FPShapeProps.pas"/>
+        <!-- end shapeedit -->
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
         <DCCReference Include="FPAiNet.pas"/>

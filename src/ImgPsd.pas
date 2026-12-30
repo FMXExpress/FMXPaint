@@ -93,6 +93,12 @@ var
   PsdTextAfterReadHook: TPsdDocHook = nil;
   PsdTextBeforeWriteHook: TPsdDocHook = nil;
 (* ---- end livetext ---- *)
+(* ---- shapeedit ---- ImgShapeEdit installs this: before a file is
+   written, shape layers that were only moved get their kept blocks (path
+   at the new place) brought up to date *)
+var
+  PsdShapeBeforeWriteHook: TPsdDocHook = nil;
+(* ---- end shapeedit ---- *)
 
 implementation
 
@@ -2439,6 +2445,7 @@ begin
   (* ---- livetext ---- *)
   if Assigned(PsdTextBeforeWriteHook) then PsdTextBeforeWriteHook(Doc);
   (* ---- end livetext ---- *)
+  if Assigned(PsdShapeBeforeWriteHook) then PsdShapeBeforeWriteHook(Doc); (* shapeedit *)
   Use16 := HiDocIs16(Doc) and not PsdSave8;
   if Use16 then Doc.SyncHi;
   Doc.SyncLayerMasks;
@@ -2606,6 +2613,10 @@ begin
       if (not Recs[I].Divider) and O.Clipped then W8(LI, 1) else W8(LI, 0);
       Flags := 8;
       if Empty then Flags := Flags or 16;
+      (* ---- shapeedit ---- a shape layer: its pixels are drawn from its path *)
+      if not Recs[I].Divider and (O.PsdKind = PsdKindFill) and PsdKeepValid(O) and
+        (PsdKeepHas(O.PsdKeep, 'vmsk') or PsdKeepHas(O.PsdKeep, 'vsms')) then Flags := Flags or 16;
+      (* ---- end shapeedit ---- *)
       if (not Recs[I].Divider) and not O.Visible then Flags := Flags or 2;
       W8(LI, Flags);
       W8(LI, 0);

@@ -160,6 +160,12 @@ uses
   ImgBlendOpts in '..\src\ImgBlendOpts.pas',
   ImgBlendOptsCmd in '..\src\ImgBlendOptsCmd.pas',
   (* ---- end blendopt ---- *)
+  (* ---- shapeedit ---- *)
+  ImgShapeEdit in '..\src\ImgShapeEdit.pas',
+  FPGradEdit in 'FPGradEdit.pas',
+  FPContourEdit in 'FPContourEdit.pas',
+  FPShapeProps in 'FPShapeProps.pas',
+  (* ---- end shapeedit ---- *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';
