@@ -10,15 +10,16 @@ interface
 uses
   FxCodecs, FxPsd, FxCodecs.FPImage, ImgAdjust, ImgAdjustMore, ImgAdjustPs, 
   ImgAnim, ImgAv1Dec, ImgAv1Enc, ImgAv1Image, ImgAv1Post, ImgAv1Recon, 
-  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgCmyk, ImgCore, 
-  ImgEngineData, ImgFile, ImgFilters, ImgFormatsExtra, ImgGif, ImgGuides, 
-  ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgIcc, ImgIccIO, ImgIco, ImgJpegCmyk, 
-  ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgLayerFxPsd, ImgLayers, 
-  ImgLayersHi, ImgMacro, ImgMask, ImgPdf, ImgPdfCrypt, ImgPdfParser, ImgPng, 
-  ImgPsd, ImgPsdAdjMore, ImgPsdDesc, ImgPsdLayers, ImgPsdText, ImgPsdVector, 
-  ImgSmartObj, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, 
-  ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, ImgWarp, ImgWebP, 
-  ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgZlib;
+  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgCmyk, ImgCmykComp, 
+  ImgCmykPlane, ImgCore, ImgEngineData, ImgFile, ImgFilters, ImgFormatsExtra, 
+  ImgGif, ImgGuides, ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgHueSat, ImgIcc, 
+  ImgIccIO, ImgIco, ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, 
+  ImgLayerFxPsd, ImgLayers, ImgLayersHi, ImgMacro, ImgMask, ImgMaskFx, ImgPdf, 
+  ImgPdfCrypt, ImgPdfParser, ImgPng, ImgPsd, ImgPsdAdjMore, ImgPsdDesc, 
+  ImgPsdLayers, ImgPsdText, ImgPsdVector, ImgSmartObj, ImgSvg, ImgSvgFilter, 
+  ImgSvgRaster, ImgTextLayer, ImgTiff, ImgTone, ImgTransform, ImgUndo, 
+  ImgVecFill, ImgVecMask, ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, 
+  ImgWorkSpace, ImgWorkSpaceAdj, ImgZlib;
 
 implementation
 

@@ -302,6 +302,22 @@
           <Filename Value="../../src/ImgZlib.pas"/>
           <UnitName Value="ImgZlib"/>
         </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykComp.pas"/>
+          <UnitName Value="ImgCmykComp"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykPlane.pas"/>
+          <UnitName Value="ImgCmykPlane"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHueSat.pas"/>
+          <UnitName Value="ImgHueSat"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgMaskFx.pas"/>
+          <UnitName Value="ImgMaskFx"/>
+        </Item>
     </Files>
     <RequiredPkgs>
       <Item>
