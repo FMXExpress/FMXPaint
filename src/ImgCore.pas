@@ -243,6 +243,10 @@ type
        with a signature of the parameters it belongs to *)
     WsAdjust: TBytes;
     (* ---- end labmix ---- *)
+    (* ---- cmykdata ---- the CMYK channels the object was read with
+       (ImgCmykPlane.TCmykPlane), nil = none *)
+    CmykData: TImgObjectExtra;
+    (* ---- end cmykdata ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -264,6 +268,22 @@ type
     Enabled: Boolean;
     Linked: Boolean;
     OwnerLeft, OwnerTop: Integer;
+    (* ---- maskfeather ---- Photoshop's mask Density and Feather
+       (ImgMaskFx, ImgVecMask): Density 0..255 (255 = the mask as painted; a hidden
+       pixel v becomes 255 - Density * (255 - v) / 255), Feather in pixels
+       (a blur of the mask, 0 = none). FxCache: the effective mask built
+       from them (ImgMaskFx owns it; FxKey / FxHash say what it was built
+       from); freed with the mask, not cloned. *)
+    Density: Byte;
+    Feather: Double;
+    FxCache: TObject;
+    FxKey: string;
+    FxHash: UInt64;
+    (* the document's canvas while compositing (ImgMaskFx.MaskFxPrepare
+       sets it): past it the feather repeats the canvas edge *)
+    FxCanvas: TIntRect;
+    destructor Destroy; override;
+    (* ---- end maskfeather ---- *)
     constructor CreateMask(AWidth, AHeight: Integer; Fill: Byte);
     function Clone: TImgObject; override;
     function ValueAt(DocX, DocY: Integer): Byte;
@@ -1195,6 +1215,7 @@ begin
   LayerMask.Free; (* layers *)
   LayerFx.Free; (* fxpsd *)
   VecShape.Free; (* vecstroke *)
+  CmykData.Free; (* cmykdata *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1262,6 +1283,10 @@ begin
   if Source.VecShape <> nil then VecShape := Source.VecShape.CloneExtra;
   (* ---- end vecstroke ---- *)
   WsAdjust := Copy(Source.WsAdjust, 0, Length(Source.WsAdjust)); (* labmix *)
+  (* ---- cmykdata ---- *)
+  FreeAndNil(CmykData);
+  if Source.CmykData <> nil then CmykData := Source.CmykData.CloneExtra;
+  (* ---- end cmykdata ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
@@ -1271,7 +1296,16 @@ begin
   DefaultColor := Fill;
   Enabled := True;
   Linked := True;
+  Density := 255; (* maskfeather *)
 end;
+
+(* ---- maskfeather ---- *)
+destructor TLayerMask.Destroy;
+begin
+  FreeAndNil(FxCache);
+  inherited Destroy;
+end;
+(* ---- end maskfeather ---- *)
 
 function TLayerMask.Clone: TImgObject;
 var
@@ -1290,6 +1324,8 @@ begin
   M.Linked := Linked;
   M.OwnerLeft := OwnerLeft;
   M.OwnerTop := OwnerTop;
+  M.Density := Density; (* maskfeather *)
+  M.Feather := Feather; (* maskfeather *)
   Result := M;
 end;
 

@@ -46,6 +46,8 @@ unit ImgLayers;
     'LMSK' per mask: u32 index, i32 left, i32 top, u8 default, u8 flags
            (1 enabled, 2 linked), i32 ownerLeft, i32 ownerTop, i32 w,
            i32 h, u32 len, PackBits grey plane (mask values)
+    'LMDF' (maskfeather, after 'LMSK') per mask with a density or
+           feather: u32 index, u8 density, f64 feather (ImgMaskFx)
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -166,8 +168,10 @@ uses
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix: Lab / CMYK working space *)
   ImgLayersHi,  (* 16-bit documents *)
   ImgVecMask,   (* vecshape: vector masks *)
+  ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
-  ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgCmykComp;  (* cmykdata: CMYK documents from their inks *)
 
 type
   TIntArr = array of Integer;
@@ -1048,6 +1052,7 @@ begin
   (* ---- vecshape ---- the vector mask multiplies in *)
   if O.VecShape <> nil then Result := VecMaskOn(O, Result);
   (* ---- end vecshape ---- *)
+  Result := MaskFxOn(O, Result); (* maskfeather: density and feather *)
 end;
 
 (* text gamma: Src over Dst with the coverage mixed in gamma space *)
@@ -1676,6 +1681,7 @@ begin
   C.Doc := Doc;
   C.CR := R;
   InitKnock(C); (* blendopt *)
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
@@ -1696,6 +1702,7 @@ begin
   InitKnock(C); (* blendopt *)
   if RectIsEmpty(C.CR) then Exit;
   Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   if Doc.MaskView and (Doc.ActiveLayer <> nil) and
     ((Doc.ActiveLayer.LayerMask <> nil) or Doc.ActiveLayer.IsAdjustment) then
@@ -1704,6 +1711,10 @@ begin
     Exit;
   end;
   if NeedsWholeImage(Doc) then C.CR := IntRect(0, 0, Doc.Width, Doc.Height);
+  (* ---- cmykdata ---- a CMYK document from its own inks (ImgCmykComp) *)
+  if CmykCompositeTry(Doc, Dest, nil, C.CR) then
+  else
+  (* ---- end cmykdata ---- *)
   if Doc.IsHiBit then
     (* 16-bit documents: composited at 16 bits, rounded *)
     HiLayersCompositeTo8(Doc, Dest, C.CR)
@@ -2127,6 +2138,7 @@ begin
     M.Name := Doc[Idx].Name + ' mask';
     Doc[Idx].LayerMask.Free;
     Doc[Idx].LayerMask := M;
+    VecMaskAdoptUser(Doc[Idx]); (* maskfeather: an older file's density / feather *)
   end;
 end;
 
@@ -2135,6 +2147,7 @@ initialization
   LayerMergeDownProc := LayerMergeDown;
   RegisterFxpChunk('LGRP', SaveGroupsChunk, LoadGroupsChunk);
   RegisterFxpChunk('LMSK', SaveMasksChunk, LoadMasksChunk);
+  RegisterFxpChunk('LMDF', SaveMaskFxChunk, LoadMaskFxChunk); (* maskfeather: after LMSK *)
   RegisterFxpChunk('LMIX', SaveMixChunk, LoadMixChunk);
 
 end.

@@ -56,6 +56,15 @@ function WsAdjustHandles(Doc: TImgDocument; O: TImgObject): Boolean;
 function WsApplyAdjustment8(Doc: TImgDocument; O: TImgObject; Buf: TRaster; L, T: Integer): Boolean;
 function WsApplyAdjustment16(Doc: TImgDocument; O: TImgObject; Buf: TRaster16; L, T: Integer): Boolean;
 
+(* ---- cmykdata ---- the kernel of an adjustment this unit applies in
+   Doc's working space, for one colour given in the space (stored values;
+   ImgCmykComp composites a CMYK document from its inks): nil when O is not
+   one it handles; free with WsAdjustKernelFree *)
+function WsAdjustKernelNew(Doc: TImgDocument; O: TImgObject): Pointer;
+procedure WsAdjustKernelRun(K: Pointer; var C, M, Y, Bk: Double; R, G, B: Double);
+procedure WsAdjustKernelFree(K: Pointer);
+(* ---- end cmykdata ---- *)
+
 var
   (* experiment switches (tests): CMYK curves / levels on ink instead of
      the stored values; Threshold's black: 0 = K only, 1 = all four inks *)
@@ -613,6 +622,43 @@ begin
     end;
   end;
 end;
+
+(* ---- cmykdata ---- *)
+type
+  PKernel = ^TKernel;
+
+function WsAdjustKernelNew(Doc: TImgDocument; O: TImgObject): Pointer;
+var
+  K: PKernel;
+begin
+  Result := nil;
+  if not (O is TAdjustmentObject) then Exit;
+  New(K);
+  if PrepareKernel(Doc, TAdjustmentObject(O), K^) then Result := K
+  else Dispose(K);
+end;
+
+procedure WsAdjustKernelRun(K: Pointer; var C, M, Y, Bk: Double; R, G, B: Double);
+var
+  V: TWsVec;
+begin
+  if K = nil then Exit;
+  V[0] := C;
+  V[1] := M;
+  V[2] := Y;
+  V[3] := Bk;
+  RunKernel(PKernel(K)^, V, R, G, B);
+  C := V[0];
+  M := V[1];
+  Y := V[2];
+  Bk := V[3];
+end;
+
+procedure WsAdjustKernelFree(K: Pointer);
+begin
+  if K <> nil then Dispose(PKernel(K));
+end;
+(* ---- end cmykdata ---- *)
 
 (* ---------- .fxp ---------- *)
 

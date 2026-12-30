@@ -76,7 +76,8 @@ function LuminancePlane(R: TRaster): TBytePlane;
 implementation
 
 uses
-  ImgTone, ImgAdjustPs; (* curvesbc: Photoshop's Brightness/Contrast *)
+  ImgTone, ImgAdjustPs, (* curvesbc: Photoshop's Brightness/Contrast *)
+  ImgHueSat; (* huesat: Photoshop's Hue/Saturation *)
 
 type
   TFParams = array[0..2] of Single;
@@ -200,28 +201,14 @@ begin
 end;
 (* ---- end curvesbc ---- *)
 
+(* ---- huesat: Photoshop's Hue/Saturation (ImgHueSat), master settings only,
+   the same engine as a Hue/Saturation adjustment layer ---- *)
 procedure FltHSL(R: TRaster; const P: TFParams; const C: TPixel);
-var
-  X, Y: Integer;
-  Row: PPixelArray;
-  H, S, L: Single;
 begin
-  for Y := 0 to R.Height - 1 do
-  begin
-    Row := R.Scanline(Y);
-    for X := 0 to R.Width - 1 do
-    begin
-      RGBToHSL(Row^[X].R, Row^[X].G, Row^[X].B, H, S, L);
-      H := H + P[0];
-      if P[1] >= 0 then S := S + (1 - S) * P[1] / 100
-      else S := S * (1 + P[1] / 100);
-      if P[2] >= 0 then L := L + (1 - L) * P[2] / 100
-      else L := L * (1 + P[2] / 100);
-      HSLToRGB(H, ClampF(S, 0, 1), ClampF(L, 0, 1), Row^[X].R, Row^[X].G, Row^[X].B);
-    end;
-    Prog(Y, R.Height);
-  end;
+  HueSatApply8(R, Round(EnsureRange(P[0], -180, 180)), Round(EnsureRange(P[1], -100, 100)),
+    Round(EnsureRange(P[2], -100, 100)), HueSatExtraDefaults);
 end;
+(* ---- end huesat ---- *)
 
 procedure FltGamma(R: TRaster; const P: TFParams; const C: TPixel);
 var

@@ -91,6 +91,8 @@
         <DCCReference Include="..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceAdj.pas"/>
+        <DCCReference Include="..\src\ImgCmykPlane.pas"/>
+        <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
@@ -107,6 +109,7 @@
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
         <DCCReference Include="..\src\ImgAdjustPs.pas"/>
+        <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>
@@ -165,6 +168,7 @@
         <DCCReference Include="FPTone.pas"/>
         <DCCReference Include="FPAdjust.pas"/>
         <DCCReference Include="FPAdjustMore.pas"/>
+        <DCCReference Include="FPHueSat.pas"/>
         <DCCReference Include="FPSmartObj.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
@@ -190,6 +194,10 @@
         <DCCReference Include="..\src\ImgLayerFxCmd.pas"/>
         <DCCReference Include="..\src\ImgAdjustCmd.pas"/>
         <DCCReference Include="..\src\ImgMaskCmd.pas"/>
+        <!-- maskfeather -->
+        <DCCReference Include="..\src\ImgMaskFx.pas"/>
+        <DCCReference Include="FPMaskProps.pas"/>
+        <!-- end maskfeather -->
         <!-- blendopt -->
         <DCCReference Include="..\src\ImgBlendOpts.pas"/>
         <DCCReference Include="..\src\ImgBlendOptsCmd.pas"/>

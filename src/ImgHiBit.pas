@@ -238,7 +238,8 @@ implementation
 uses
   ImgBlend, (* blend modes added for Photoshop parity *)
   ImgHiFx, (* hifx: the other effects and resampling transforms at 16 bits *)
-  ImgAdjustPs; (* curvesbc: Photoshop's curves and Brightness/Contrast *)
+  ImgAdjustPs, (* curvesbc: Photoshop's curves and Brightness/Contrast *)
+  ImgHueSat; (* huesat: Photoshop's Hue/Saturation *)
 
 type
   TSingleArr = array of Single;
@@ -1623,7 +1624,7 @@ var
   Orig: TRaster16;
   Px: TPixel16;
   Q: PPixel16;
-  RF, GF, BF, H, S, LL, HC, SC, LC, NR, NG, NB, AF: Double;
+  H, S, LL, HC, SC, LC, NR, NG, NB, AF: Double;
   Lum: Word;
 begin
   Kind := FilterKind(Index);
@@ -1706,6 +1707,11 @@ begin
       end;
       HiApplyLuts(R, nil, 0, 0, L);
     end
+    (* ---- huesat: Photoshop's Hue/Saturation, master settings (ImgHueSat) ---- *)
+    else if Kind = hfHSL then
+      HueSatApply16(R.PixelPtr(0, 0), R.Width * R.Height, Round(EnsureRange(Prm[0], -180, 180)),
+        Round(EnsureRange(Prm[1], -100, 100)), Round(EnsureRange(Prm[2], -100, 100)), HueSatExtraDefaults, [])
+    (* ---- end huesat ---- *)
     else
     begin
       if Kind = hfColorize then RGBToHSLF(Color.R / 255, Color.G / 255, Color.B / 255, HC, SC, LC)
@@ -1719,19 +1725,7 @@ begin
         Q := @R.FData[I];
         Px := Q^;
         case Kind of
-          hfHSL:
-            begin
-              RGBToHSLF(Px.R / 65535, Px.G / 65535, Px.B / 65535, H, S, LL);
-              H := H + Prm[0];
-              if Prm[1] >= 0 then S := S + (1 - S) * Prm[1] / 100
-              else S := S * (1 + Prm[1] / 100);
-              if Prm[2] >= 0 then LL := LL + (1 - LL) * Prm[2] / 100
-              else LL := LL * (1 + Prm[2] / 100);
-              HSLToRGBF(H, ClampD(S, 0, 1), ClampD(LL, 0, 1), RF, GF, BF);
-              Q^.R := ClampD65535(RF * 65535);
-              Q^.G := ClampD65535(GF * 65535);
-              Q^.B := ClampD65535(BF * 65535);
-            end;
+          hfHSL: ; (* huesat: done above (ImgHueSat) *)
           hfGrayscale:
             begin
               Lum := Luminance16(Px);

@@ -37,6 +37,8 @@ uses
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
   ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
+  ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
+  ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
@@ -53,6 +55,7 @@ uses
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
+  ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',
@@ -112,6 +115,7 @@ uses
   FPTone in 'FPTone.pas',
   FPAdjust in 'FPAdjust.pas',
   FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
+  FPHueSat in 'FPHueSat.pas', (* huesat *)
   FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
@@ -148,6 +152,10 @@ uses
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
   ImgMaskCmd in '..\src\ImgMaskCmd.pas', (* maskcmd *)
+  (* ---- maskfeather ---- *)
+  ImgMaskFx in '..\src\ImgMaskFx.pas',
+  FPMaskProps in 'FPMaskProps.pas',
+  (* ---- end maskfeather ---- *)
   (* ---- blendopt ---- *)
   ImgBlendOpts in '..\src\ImgBlendOpts.pas',
   ImgBlendOptsCmd in '..\src\ImgBlendOptsCmd.pas',
