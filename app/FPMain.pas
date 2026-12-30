@@ -3251,7 +3251,9 @@ begin
     for I := 0 to High(FObjRows) do
     begin
       Obj := FObjRows[I].Obj;
-      if FObjRows[I].NameLbl.Text <> Obj.Name then FObjRows[I].NameLbl.Text := Obj.Name;
+      (* FMX labels take '&' as an accelerator marker: double it *)
+      S := StringReplace(Obj.Name, '&', '&&', [rfReplaceAll]);
+      if FObjRows[I].NameLbl.Text <> S then FObjRows[I].NameLbl.Text := S;
       S := Format('%d%%  %s', [Round(Obj.Opacity * 100 / 255), BlendModeName(Obj.BlendMode)]);
       (* layers: what the row is *)
       if Obj.Clipped then S := S + '  clipped';

@@ -18,6 +18,12 @@ unit FPAdjust;
   lies above it. One undo step is pushed on OK, with the parameters from
   before the dialog; Cancel restores them.
 
+  adjmacro: OK runs the macro commands of ImgAdjustCmd through the host
+  (adjust.add for a new layer, adjust.set for an edit), so the change is
+  one undo step, is recorded into a macro being recorded and can be
+  replayed or batched. A new layer previews on a temporary layer that is
+  taken out again before the command runs.
+
   The mask is the adjustment object's own pixels: paint, fill, gradient or
   erase on it with the normal tools while the adjustment is the active
   object (white = full effect, black or erased = none).
@@ -36,6 +42,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Menus, FMX.Dialogs,
   ImgCore, ImgTone, ImgFilters, ImgAdjust, FPBridge, FPPlugins, FPDialogs, FPTone,
+  ImgMacro, ImgAdjustCmd, (* adjmacro *)
   FPAdjustMore; (* smartadj *)
 
 (* the plain commands (no dialog): for macros and scripts *)
@@ -111,22 +118,41 @@ end;
 (* plain commands                                                          *)
 (* ====================================================================== *)
 
+(* ---- adjmacro: through the macro commands (undo, recording) ---- *)
 procedure AdjustNewLayer(Host: TFPHost; const P: TAdjustParams);
+var
+  MP: TMacroParams;
 begin
   if Host.Doc = nil then Exit;
-  Host.Undo.Push('New Adjustment Layer: ' + AdjustParamsCaption(P));
-  AddAdjustmentLayer(Host.Doc, P);
-  Host.DocChanged;
+  MP := TMacroParams.Create;
+  try
+    AdjustAddToParams(P, MP);
+    Host.RunCommand(AdjustAddId, MP, 'New Adjustment Layer: ' + AdjustParamsCaption(P));
+  finally
+    MP.Free;
+  end;
 end;
 
 procedure AdjustSetParams(Host: TFPHost; Obj: TAdjustmentObject; const P: TAdjustParams);
+var
+  MP: TMacroParams;
+  I: Integer;
 begin
   if (Host.Doc = nil) or (Obj = nil) then Exit;
-  Host.Undo.Push('Edit Adjustment: ' + AdjustParamsCaption(P));
-  Obj.Params := P;
-  Host.Doc.Changed;
-  Host.DocChanged;
+  MP := TMacroParams.Create;
+  try
+    AdjustSetToParams(P, MP);
+    (* the active layer is recorded without an index, so a replay works on
+       whatever adjustment layer is active then *)
+    if Host.Doc.Active <> Obj then
+      for I := 0 to Host.Doc.Count - 1 do
+        if Host.Doc[I] = Obj then MP.SetInt('index', I);
+    Host.RunCommand(AdjustSetId, MP, 'Edit Adjustment: ' + AdjustParamsCaption(P));
+  finally
+    MP.Free;
+  end;
 end;
+(* ---- end adjmacro ---- *)
 
 (* ====================================================================== *)
 (* live preview session                                                    *)
@@ -789,37 +815,40 @@ var
   A: TAdjustmentObject;
   OldActive, Idx: Integer;
   NP: TAdjustParams;
+  MP: TMacroParams; (* adjmacro *)
 begin
   Result := False;
   D := Host.Doc;
   if D = nil then Exit;
-  OldActive := D.ActiveIndex;
-  Host.Undo.Push('New Adjustment Layer: ' + AdjustParamsCaption(P));
-  A := AddAdjustmentLayer(D, P);
-  Host.DocChanged;
+  (* ---- adjmacro: preview on a temporary layer (no undo step), then the
+     recorded command adds the real one ---- *)
   if P.Kind = akInvert then
-  begin
-    Host.SetStatus(AdjustActiveHint);
-    Exit(True);
-  end;
-  if RunEditor(Host, A, NP) then
-  begin
-    A.Params := NP;
-    if NP.Kind = akFilter then A.Name := AdjustParamsCaption(NP);
-    D.Changed;
-    Host.DocChanged;
-    Host.SetStatus(AdjustActiveHint);
-    Result := True;
-  end
+    NP := P
   else
   begin
-    (* cancelled: the layer goes again, with its undo step *)
-    Idx := D.ActiveIndex;
-    if (Idx >= 0) and (Idx < D.Count) and (D[Idx] = A) then D.DeleteObject(Idx);
-    D.ActiveIndex := OldActive;
-    Host.Undo.DiscardLast;
+    OldActive := D.ActiveIndex;
+    A := AddAdjustmentLayer(D, P);
     Host.DocChanged;
+    try
+      Result := RunEditor(Host, A, NP);
+    finally
+      for Idx := D.Count - 1 downto 0 do
+        if D[Idx] = A then D.DeleteObject(Idx);
+      D.ActiveIndex := OldActive;
+      D.Changed;
+      Host.DocChanged;
+    end;
+    if not Result then Exit;
   end;
+  MP := TMacroParams.Create;
+  try
+    AdjustAddToParams(NP, MP);
+    Result := Host.RunCommand(AdjustAddId, MP, 'New Adjustment Layer: ' + AdjustParamsCaption(NP));
+  finally
+    MP.Free;
+  end;
+  if Result then Host.SetStatus(AdjustActiveHint);
+  (* ---- end adjmacro ---- *)
 end;
 
 function EditActiveAdjustment(Host: TFPHost): Boolean;

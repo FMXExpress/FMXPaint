@@ -253,8 +253,8 @@ begin
     Check(L.Find('get_selection') <> nil, 'tools: get_selection');
     Check(L.Find('select_object') <> nil, 'tools: select_object');
     Check(L.Find('get_snapshot') = nil, 'tools: no snapshot (the gateway drops images)');
-    Check(L.Count = MacroCommandCount + 4, Format('tools: one per command (%d tools, %d commands)',
-      [L.Count, MacroCommandCount]));
+    Check(L.Count = MacroCommandCount + MacroQueryCount + 4, Format('tools: one per command (%d tools, %d commands)',
+      [L.Count, MacroCommandCount])); (* adjmacro: + queries *)
     Bad := 0;
     BadName := 0;
     BadBack := 0;

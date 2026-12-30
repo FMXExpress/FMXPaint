@@ -234,6 +234,10 @@ type
     (* ---- fxpsd ---- layer effects (ImgLayerFx.TLayerFx), nil = none *)
     LayerFx: TImgObjectExtra;
     (* ---- end fxpsd ---- *)
+    (* ---- vecstroke ---- the vector path of a shape layer
+       (ImgPsdVector.TVecShape), nil = none *)
+    VecShape: TImgObjectExtra;
+    (* ---- end vecstroke ---- *)
     (* ---- labmix ---- an adjustment's own data for a CMYK / Lab working
        space (ImgWorkSpaceAdj; e.g. the C, M, Y, K curves of a CMYK file),
        with a signature of the parameters it belongs to *)
@@ -1190,6 +1194,7 @@ destructor TImgObject.Destroy;
 begin
   LayerMask.Free; (* layers *)
   LayerFx.Free; (* fxpsd *)
+  VecShape.Free; (* vecstroke *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1252,6 +1257,10 @@ begin
   FreeAndNil(LayerFx);
   if Source.LayerFx <> nil then LayerFx := Source.LayerFx.CloneExtra;
   (* ---- end fxpsd ---- *)
+  (* ---- vecstroke ---- *)
+  FreeAndNil(VecShape);
+  if Source.VecShape <> nil then VecShape := Source.VecShape.CloneExtra;
+  (* ---- end vecstroke ---- *)
   WsAdjust := Copy(Source.WsAdjust, 0, Length(Source.WsAdjust)); (* labmix *)
 end;
 

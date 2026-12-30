@@ -169,6 +169,8 @@ type
     Ctx: TMacroContext);
   (* shows the command's dialog over P (a copy); False = cancelled *)
   TMacroDialogFunc = function(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams): Boolean;
+  (* ---- adjmacro: a read-only query; returns JSON text, raises EMacroError ---- *)
+  TMacroQueryFunc = function(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams): string;
 
   { TMacroCommand }
 
@@ -182,6 +184,10 @@ type
     Dialog: TMacroDialogFunc;   (* optional, set by the UI *)
     Data: string;               (* free for the registrant (effects: filter name) *)
     Tag: Integer;
+    (* ---- adjmacro ---- *)
+    Query: TMacroQueryFunc;     (* queries only (RegisterMacroQuery); nil for commands *)
+    Help: string;               (* optional longer text (the agent's tool description) *)
+    (* ---- end adjmacro ---- *)
     function ParamIndex(const AName: string): Integer;
     (* 'Gaussian Blur (radius 3)' *)
     function Describe(P: TMacroParams): string;
@@ -265,6 +271,20 @@ function MacroCommandCount: Integer;
 function MacroCommandAt(Index: Integer): TMacroCommand;
 function FindMacroCommand(const Id: string): TMacroCommand;   (* nil if unknown *)
 
+(* ---- adjmacro: read-only queries ----
+   A query has an id and typed parameters like a command, but it changes
+   nothing and returns JSON text: it is never recorded, pushes no undo and
+   is not a macro step. The agent panel offers every query as a tool whose
+   result goes back to the model. *)
+function RegisterMacroQuery(const Id, Caption, Category: string;
+  const Params: array of TMacroParamDef; Query: TMacroQueryFunc): TMacroCommand;
+function MacroQueryCount: Integer;
+function MacroQueryAt(Index: Integer): TMacroCommand;
+function FindMacroQuery(const Id: string): TMacroCommand;     (* nil if unknown *)
+(* resolves P (may be nil) and runs the query; raises EMacroError *)
+function RunMacroQuery(Doc: TImgDocument; const Id: string; P: TMacroParams): string;
+(* ---- end adjmacro ---- *)
+
 (* parameter builders *)
 function MPInt(const AName, ACaption: string; Def, AMin, AMax: Integer): TMacroParamDef;
 function MPFloat(const AName, ACaption: string; Def, AMin, AMax: Double): TMacroParamDef;
@@ -337,6 +357,7 @@ uses
 
 var
   GCommands: TObjectList;   (* TMacroCommand, owned *)
+  GQueries: TObjectList;    (* adjmacro: TMacroCommand with Query set, owned *)
   GFS: TFormatSettings;
   GRecorder: TMacroRecorder;
 
@@ -961,6 +982,73 @@ begin
   else
     GCommands.Add(Result);
 end;
+
+(* ---- adjmacro: read-only queries ---- *)
+
+function MacroQueryCount: Integer;
+begin
+  Result := GQueries.Count;
+end;
+
+function MacroQueryAt(Index: Integer): TMacroCommand;
+begin
+  Result := TMacroCommand(GQueries[Index]);
+end;
+
+function FindMacroQuery(const Id: string): TMacroCommand;
+var
+  I: Integer;
+begin
+  for I := 0 to GQueries.Count - 1 do
+    if SameText(TMacroCommand(GQueries[I]).Id, Id) then
+    begin
+      Result := TMacroCommand(GQueries[I]);
+      Exit;
+    end;
+  Result := nil;
+end;
+
+function RegisterMacroQuery(const Id, Caption, Category: string;
+  const Params: array of TMacroParamDef; Query: TMacroQueryFunc): TMacroCommand;
+var
+  I: Integer;
+  Old: TMacroCommand;
+begin
+  if not ValidId(Id) then
+    raise EMacroError.CreateFmt('Invalid macro query id "%s"', [Id]);
+  Result := TMacroCommand.Create;
+  Result.Id := Id;
+  Result.Caption := Caption;
+  Result.Category := Category;
+  Result.Query := Query;
+  SetLength(Result.Params, Length(Params));
+  for I := 0 to High(Params) do
+  begin
+    Result.Params[I] := Params[I];
+    Result.Params[I].Name := LowerCase(Params[I].Name);
+    if Result.Params[I].Caption = '' then Result.Params[I].Caption := Params[I].Name;
+  end;
+  Old := FindMacroQuery(Id);
+  if Old <> nil then GQueries[GQueries.IndexOf(Old)] := Result  (* frees Old *)
+  else GQueries.Add(Result);
+end;
+
+function RunMacroQuery(Doc: TImgDocument; const Id: string; P: TMacroParams): string;
+var
+  Cmd: TMacroCommand;
+  R: TMacroParams;
+begin
+  if Doc = nil then raise EMacroError.Create('No document');
+  Cmd := FindMacroQuery(Id);
+  if Cmd = nil then raise EMacroError.CreateFmt('Unknown query "%s"', [Id]);
+  R := ResolveMacroParams(Cmd, P);
+  try
+    Result := Cmd.Query(Cmd, Doc, R);
+  finally
+    R.Free;
+  end;
+end;
+(* ---- end adjmacro ---- *)
 
 procedure SetMacroCommandDialog(const Id: string; Dialog: TMacroDialogFunc);
 var
@@ -2704,11 +2792,13 @@ initialization
   GFS.DecimalSeparator := '.';
   GFS.ThousandSeparator := ',';
   GCommands := TObjectList.Create(True);
+  GQueries := TObjectList.Create(True); (* adjmacro *)
   GRecorder := TMacroRecorder.Create;
   RegisterBuiltins;
 
 finalization
   GRecorder.Free;
+  GQueries.Free; (* adjmacro *)
   GCommands.Free;
 
 end.

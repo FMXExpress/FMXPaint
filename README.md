@@ -90,7 +90,10 @@ The engine (`src/`) has no UI dependencies and builds with both
 - **Rulers, guides and grid** with snapping; units px, in, cm, mm, pt, pica.
 - **Macros**: record, edit and play back actions (Macro menu); every
   command is recordable and macros can be run by **batch processing**
-  over folders of images.
+  over folders of images. Adjustment layers are commands too
+  (`adjust.add`, `adjust.set`, and the read-only `adjust.get`), with one
+  JSON settings format per type (documented in `src/ImgAdjustCmd.pas`);
+  the agent panel can use them to read and change adjustment layers.
 - **Scanner and camera import**: File > Acquire through WIA and TWAIN,
   multi-page feeders, and import from cameras and phones.
 - **Photoshop filter plug-ins** (`.8bf`), 32- and 64-bit, from configurable
@@ -217,8 +220,12 @@ Each `tests/Test*.dpr` builds the same way.
 - **PSD**:
   - Layer effects: bevel and emboss, satin, inner shadows and glows,
     contours, noise, Precise glows, spread and rotated, scaled patterns are
-    drawn approximately. Strokes and overlays on vector shapes follow the
-    shape's pixels, not its path. The dialog doesn't edit contours,
+    drawn approximately. On shape layers, strokes follow the vector path
+    (overlays use its box, but their edges follow the pixels); a shape's own
+    stroke on a clipping base isn't drawn over the clipped layers. Fill and
+    shape layers stored without pixels aren't drawn from their path, and
+    vector masks on pixel layers aren't applied. Painting on or transforming
+    a shape turns it into plain pixels. The dialog doesn't edit contours,
     textures or the middle stops of a gradient (they are kept from the
     file).
   - Smart filters: Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur,
