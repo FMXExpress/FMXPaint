@@ -148,6 +148,7 @@
         <DCCReference Include="..\..\src\ImgWebPLossy.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpaceAdj.pas"/>
+        <DCCReference Include="..\..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\..\src\ImgZlib.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

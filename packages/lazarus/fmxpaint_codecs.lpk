@@ -299,6 +299,10 @@
           <UnitName Value="ImgWorkSpaceAdj"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLinear32.pas"/>
+          <UnitName Value="ImgLinear32"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgZlib.pas"/>
           <UnitName Value="ImgZlib"/>
         </Item>

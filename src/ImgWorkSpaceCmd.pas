@@ -104,6 +104,6 @@ end;
 
 initialization
   RegisterMacroCommand(WorkSpaceCommandId, 'Working Space', 'Mode',
-    [MPStr('space', 'Space', 'rgb', 'rgb|lab|cmyk'),
+    [MPStr('space', 'Space', 'rgb', 'rgb|lab|cmyk|linear'),
      MPOptional(MPStr('profile', 'CMYK profile (.icc)', ''))], ExecWorkSpace);
 end.

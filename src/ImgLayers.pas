@@ -1534,7 +1534,7 @@ begin
       end
       else
       (* ---- end blendopt ---- *)
-      if O.BlendMode = bmPassThrough then
+      if (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
       begin
         T := Buf.Clone;
         GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
@@ -1646,7 +1646,7 @@ begin
     (* a Pass Through group as the base: its colour is what its contents
        make of the backdrop (Photoshop), taken back out of the backdrop by
        the group's own coverage *)
-    if O.IsGroup and (O.BlendMode = bmPassThrough) and (N > 0) then
+    if O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
     begin
       PT := Buf.Clone;
       try

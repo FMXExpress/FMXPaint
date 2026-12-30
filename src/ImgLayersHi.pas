@@ -1353,7 +1353,7 @@ begin
       end
       else
       (* ---- end blendopt ---- *)
-      if O.BlendMode = bmPassThrough then
+      if (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
       begin
         T := Buf.Clone;
         GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
@@ -1464,7 +1464,7 @@ begin
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its composite over the backdrop,
        taken back out of the backdrop by the group's own coverage *)
-    if O.IsGroup and (O.BlendMode = bmPassThrough) and (N > 0) then
+    if O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
     begin
       PT := Buf.Clone;
       try
@@ -1614,7 +1614,8 @@ begin
   end
   else
   begin
-    if (NClips = 0) and (O.BlendMode = bmPassThrough) and HasAdjustIn(C.Doc, S, K - 1) then Exit;
+    if (NClips = 0) and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (* compose32 *)
+      HasAdjustIn(C.Doc, S, K - 1) then Exit;
     UB := LayerBounds(C.Doc, S, K - 1);
   end;
   if (G > 0) and not RectIsEmpty(UB) then (* hifx16 *)

@@ -840,9 +840,11 @@ begin
       AX := AX + LB.Left;
       AY := AY + LB.Top;
     end;
-    if RenderVecFill(O, V, O.Left, O.Top, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
-      GB, AX, AY, Hi, Linear) and Linear or Linear and (O.LayerMask <> nil) then
-      PsdAddReason(Reasons, 'fill or shape layers drawn from their path in a 32-bit file (Photoshop mixes their soft edges in linear light)');
+    (* ---- compose32 ---- a 32-bit file composites in linear light
+       (ImgLinear32), soft edges included: no reason any more *)
+    RenderVecFill(O, V, O.Left, O.Top, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
+      GB, AX, AY, Hi, Linear);
+    (* ---- end compose32 ---- *)
     (* the path again, at the object's new place and for its new pixels *)
     if V <> nil then
     begin
