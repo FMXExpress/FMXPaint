@@ -113,9 +113,9 @@ begin
   Check(Abs(Ht[30 * W + 2]) < 1e-5, 'smooth height: 0 outside');
   Check(Abs(Ht[30 * W + 15] - Ht[30 * W + 14] - (Ht[30 * W + 16] - Ht[30 * W + 13]) / 3) < 0.2,
     'smooth height: a slope across the edge');
-  Check(Abs(K - 11) < 1e-9, 'slope factor (2 R + 1) x depth');
+  Check(Abs(K - 10) < 1e-9, 'slope factor (R + R2 + 1) x depth (bevel11: boxes 11 and 9 for size 10)');
   FxBevelSmoothHeight(P, W, W, 0, 10, 50, False, Ht, K);
-  Check(Abs(K + 5.5) < 1e-9, 'Down turns the slope over');
+  Check(Abs(K + 5) < 1e-9, 'Down turns the slope over');
 end;
 
 procedure TestLight;

@@ -5,36 +5,76 @@ unit ImgFxBevel;
   ImgLayerFx), and the way the effects of the "special" blend modes mix.
 
   Fitted against the merged images Photoshop stored in the psd-tools test
-  files (layer_effects.psd: inner bevel and emboss, size 41, on text;
+  files and (bevel11) in the Photoshop-made test fixtures of the
+  MIT-licensed Patchy project (used as references only, not shipped). The
+  psd-tools files: layer_effects.psd (inner bevel and emboss, size 41, on
+  text;
   layer_comps.psd: inner bevel, size 100, light at 120 degrees, in Linear
   Dodge and Linear Burn; layer_params.psd: pillow emboss, size 5). Shape =
   the layer's alpha (0..1), S = the size in pixels, d = depth / 100.
 
   Height (technique Smooth)
-  - the alpha blurred twice by a square box of width w = 2 r + 1 (a tent
-    reaching w pixels each way of the edge, so the slope lies half inside
-    and half outside the layer's edge), r = trunc(S / 2) for the inner and
-    the outer bevel, r = trunc(S / 4) for emboss and pillow emboss (they
-    take half the size each side of the edge).
-  - the surface's slope is the height's central difference times k = w d
-    (the steepest slope of the tent, times the depth: 45 degrees at 100 %).
-    Down turns it over.
-  - Chisel Hard / Chisel Soft keep the distance-based profile of ImgLayerFx
-    (the corpus has no file that shows them alone).
+  - the alpha blurred by two square boxes, of radius r1 = trunc(Se / 2)
+    and r2 = ceil(Se / 2) - 1 (bevel11: boxes 11 and 9 for size 10, 5 and
+    5 for size 5; the slope then ends Se pixels into the shape, as
+    Photoshop's does), Se = S for the inner and the outer bevel, S / 2 for
+    emboss and pillow emboss (they take half the size each side of the
+    edge).
+  - the surface's slope is the height's central difference times
+    k = (r1 + r2 + 1) d (S d for a whole size). Down turns it over.
+
+  Contour (the bevel's own, "Contour" with its Range R; bevel11)
+  - the profile q runs over the bevel from its far end: inner
+    x = 1 - (2 - 2 h) / (2 R) (1 inside, falling towards the edge), outer
+    x = 2 h / (2 R) (0 far out, 1 at the edge), emboss and pillow x = h;
+    the height is the contour at x, flat past 1, and below 0 it goes on
+    along the curve's first slope (a corner, or an inner bevel with a
+    small range, keeps rising to the edge). Range 50 % is the profile as
+    it is.
+  - photoshop-bevel-contour.psd (Patchy, MIT; size 16, nine curves and
+    ranges 25 / 55 / 100 %): mean error 0.1 - 0.4 levels per layer (it
+    was 3 - 46 with the earlier range model).
+  - a corner point of the curve ends one smooth run of the spline and
+    starts the next (ImgLayerFx.FxContourEval).
+
+  Chisel Hard / Chisel Soft (bevel11)
+  - the same height as a straight ramp of the exact distance D (> 0
+    outside): h = clamp(0.5 - (D - 0.5) / (2 (Se + 1))), half a pixel out
+    and a pixel longer than the size (half a pixel for emboss and pillow);
+    Chisel Soft smooths the ramp (not fitted: no reference file); then
+    the contour, the soften, and the smooth bevel's lighting.
+  - photoshop-bevel-contour.psd inner-chisel-cone (size 16, cone, range
+    55 %): mean 0.33 levels; photoshop-bevel-soften.psd outer-hard-s4
+    (size 7, soften 4): mean 0.30.
+
+  Soften: the height blurred by a gaussian of sigma 0.45 x soften, cut at
+  the soften (fitted on photoshop-bevel-soften.psd).
 
   Lighting (all techniques)
   - the normal N = (-k dH/dx, -k dH/dy, 1) normalised; the light L =
     (cos a cos t, -cos a sin t, sin a) for the angle t and altitude a;
-    shade = N . L (through the gloss contour), flat = sin a:
-        highlight = clamp((shade - flat) / (1 - flat), 0, 1)
-        shadow    = clamp((flat - shade) / flat, 0, 1)
-    (the shadow's scale is 1 / flat: a surface facing away from the light
-    at 90 degrees is fully dark). The chisels keep the earlier scale
-    1 / (flat + 1) (not fitted).
+    shade = N . L, flat = sin a; the gloss contour takes the shade itself
+    (clamped to 0..1; bevel11: photoshop-gloss-contour.psd, a Ring curve
+    at sizes 5 and 10 and altitudes 30 and 60: mean 0.7 - 0.8 levels, it
+    was 37 - 40 with the earlier (shade + 1) / 2 mapping):
+        shade' = gloss(clamp(shade, 0, 1))
+        highlight = clamp((shade' - flat) / (1 - flat), 0, 1)
+        shadow    = clamp((flat - shade') / flat, 0, 1)
   - pillow emboss: the part drawn on the backdrop (beside the layer) is lit
     with the surface turned over: it dips into the backdrop where emboss
     would rise from it; the part on the layer is lit as emboss.
-  - mean error over those layers' interiors: about 1 level.
+  - with a gloss contour and soften, beside the layer the bevel ends where
+    its unsoftened profile ends (photoshop-bevel-gloss.psd and the pillow
+    bar of photoshop-gloss-contour.psd; with a linear gloss the softened
+    tail stays, photoshop-bevel-soften.psd).
+
+  Texture (bevel11)
+  - the pattern's lightness L (inverted on Invert) adds its own slope,
+    -4 depth / 100 times its gradient (the light parts sink), counted on
+    the layer only (Shape times the slope: the layer's edge and the canvas
+    edge make no step); photoshop-bevel-texture-clouds.psd / -ramp.psd
+    (Photoshop's Clouds, scale 162 %, depth 95 %): mean 2.7 / 1.1 levels.
+    Beside the layer (outer bevels) the texture is not drawn.
 
   Special blend modes (Color Burn, Linear Burn, Color Dodge, Linear Dodge,
   Vivid Light, Linear Light, Difference): an effect's coverage times its
@@ -61,11 +101,27 @@ procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
 (* the box radius of a smooth bevel of Size pixels in Style (ImgLayerFx's
    BevelStyle numbers) *)
 function FxBevelRadius(Style: Integer; Size: Double): Integer;
+(* the second box's radius (bevel11) *)
+function FxBevelRadius2(Style: Integer; Size: Double): Integer;
 
 (* the smooth bevel's height over W x H from the shape, and the slope
    factor k (w x depth / 100, negative for Down) *)
 procedure FxBevelSmoothHeight(const Shape: TFxSingleArray; W, H, Style: Integer; Size, Depth: Double;
   Up: Boolean; out Ht: TFxSingleArray; out K: Double);
+
+(* ---- bevel11 ---- Soften: the height blurred (in place, W x H) *)
+procedure FxBevelSoften(var Ht: TFxSingleArray; W, H: Integer; Soften: Double);
+
+(* ---- bevel11 ---- a chisel's height over N pixels from the signed
+   distance D (ImgLayerFx.FxSignedDistance, > 0 outside): a straight ramp
+   where the smooth bevel's tent has its slope; Technique 1 hard, 2 soft *)
+procedure FxBevelChiselHeight(const D: TFxSingleArray; N, Style, Technique: Integer; Size, Depth: Double;
+  Up: Boolean; out Ht: TFxSingleArray; out K: Double);
+
+(* ---- bevel11 ---- a smooth bevel's own contour ("Contour", its range
+   RangePct) over the height Ht (N values) of Style *)
+procedure FxBevelShapeContour(var Ht: TFxSingleArray; N, Style: Integer; RangePct: Double;
+  const Contour: TFxContour; AntiAlias: Boolean);
 
 (* highlight and shadow coverages (0..1) of a height map Ht (0..1, times K
    for the slope), lit from AngleDeg / AltDeg; Tx/TK: a texture's height
@@ -80,6 +136,11 @@ procedure FxBevelLight(const Ht, Tx: TFxSingleArray; W, H: Integer; K, TK, Angle
    special mode its colour moves to the neutral colour by W and W becomes
    1 (True); otherwise nothing changes (False) *)
 function FxNeutralMix(Mode: TBlendMode; var R, G, B, W: Double): Boolean;
+
+(* ---- bevel11 ---- the same, the texture's slope weighted by TxMask
+   (per pixel; nil: 1) *)
+procedure FxBevelLightTex(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
+  const Gloss: TFxContour; Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
 
 implementation
 
@@ -120,20 +181,37 @@ begin
 end;
 
 function FxBevelRadius(Style: Integer; Size: Double): Integer;
+var
+  Se: Double;
 begin
-  if Style in [2, 3] then Result := Trunc(Size / 4 + 1e-6)
-  else Result := Trunc(Size / 2 + 1e-6);
+  (* ---- bevel11 ---- the first box: trunc(Se / 2), Se = the size (half
+     the size for emboss and pillow emboss) *)
+  if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  Result := Trunc(Se / 2 + 1e-6);
   if Result < 0 then Result := 0;
+end;
+
+(* ---- bevel11 ---- the second box: ceil(Se / 2) - 1, so that the two
+   boxes are Se wide together each side (an even size 10: boxes 11 and 9) *)
+function FxBevelRadius2(Style: Integer; Size: Double): Integer;
+var
+  Se: Double;
+begin
+  if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  Result := Ceil(Se / 2 - 1e-6) - 1;
+  if Result < 0 then Result := 0;
+  if Result > FxBevelRadius(Style, Size) then Result := FxBevelRadius(Style, Size);
 end;
 
 procedure FxBevelSmoothHeight(const Shape: TFxSingleArray; W, H, Style: Integer; Size, Depth: Double;
   Up: Boolean; out Ht: TFxSingleArray; out K: Double);
 var
-  R, M, PW, PH, X, Y: Integer;
-  P: TFxSingleArray;
+  R, R2, M, PW, PH, X, Y: Integer;
+  P, Tmp: TFxSingleArray;
 begin
   R := FxBevelRadius(Style, Size);
-  K := (2 * R + 1) * Depth / 100;
+  R2 := FxBevelRadius2(Style, Size);
+  K := (R + R2 + 1) * Depth / 100;
   if not Up then K := -K;
   SetLength(Ht, W * H);
   if R <= 0 then
@@ -141,23 +219,155 @@ begin
     for X := 0 to W * H - 1 do Ht[X] := Shape[X];
     Exit;
   end;
-  (* blurred on a plane padded by the blur's reach (2 R), so that what the
-     first pass spreads past W x H reaches the second *)
-  M := 2 * R;
+  (* blurred on a plane padded by the blur's reach (R + R2), so that what
+     the first pass spreads past W x H reaches the second *)
+  M := R + R2 + 1;
   PW := W + 2 * M;
   PH := H + 2 * M;
   SetLength(P, PW * PH);
   for X := 0 to PW * PH - 1 do P[X] := 0;
   for Y := 0 to H - 1 do
     for X := 0 to W - 1 do P[(Y + M) * PW + X + M] := Shape[Y * W + X];
-  FxBoxBlur2(P, PW, PH, R);
+  SetLength(Tmp, Max(PW, PH));
+  for Y := 0 to PH - 1 do BoxLine(P, Y * PW, 1, PW, R, Tmp);
+  for X := 0 to PW - 1 do BoxLine(P, X, PW, PH, R, Tmp);
+  if R2 > 0 then
+  begin
+    for Y := 0 to PH - 1 do BoxLine(P, Y * PW, 1, PW, R2, Tmp);
+    for X := 0 to PW - 1 do BoxLine(P, X, PW, PH, R2, Tmp);
+  end;
   for Y := 0 to H - 1 do
     for X := 0 to W - 1 do Ht[Y * W + X] := P[(Y + M) * PW + X + M];
 end;
 
+procedure FxBevelSoften(var Ht: TFxSingleArray; W, H: Integer; Soften: Double);
+var
+  K, R, X, Y, I, J: Integer;
+  Sigma, S, Sum: Double;
+  Ker, Line: array of Double;
+begin
+  if (Soften <= 0) or (W * H = 0) then Exit;
+  Sigma := Soften * 0.45;
+  R := Ceil(Soften - 1e-6);
+  if R < 1 then R := 1;
+  SetLength(Ker, 2 * R + 1);
+  Sum := 0;
+  for K := -R to R do
+  begin
+    Ker[K + R] := Exp(-0.5 * Sqr(K / Sigma));
+    Sum := Sum + Ker[K + R];
+  end;
+  for K := 0 to 2 * R do Ker[K] := Ker[K] / Sum;
+  SetLength(Line, Max(W, H));
+  for Y := 0 to H - 1 do
+  begin
+    for X := 0 to W - 1 do Line[X] := Ht[Y * W + X];
+    for X := 0 to W - 1 do
+    begin
+      S := 0;
+      for K := -R to R do
+      begin
+        J := EnsureRange(X + K, 0, W - 1);
+        S := S + Ker[K + R] * Line[J];
+      end;
+      Ht[Y * W + X] := S;
+    end;
+  end;
+  for X := 0 to W - 1 do
+  begin
+    for Y := 0 to H - 1 do Line[Y] := Ht[Y * W + X];
+    for Y := 0 to H - 1 do
+    begin
+      S := 0;
+      for K := -R to R do
+      begin
+        I := EnsureRange(Y + K, 0, H - 1);
+        S := S + Ker[K + R] * Line[I];
+      end;
+      Ht[Y * W + X] := S;
+    end;
+  end;
+end;
+
+procedure FxBevelChiselHeight(const D: TFxSingleArray; N, Style, Technique: Integer; Size, Depth: Double;
+  Up: Boolean; out Ht: TFxSingleArray; out K: Double);
+var
+  I: Integer;
+  Se, V: Double;
+begin
+  if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  if Se < 0.5 then Se := 0.5;
+  K := Se * Depth / 100;
+  (* the ramp is a pixel longer (half a pixel for emboss and pillow
+     emboss) and starts half a pixel out: Photoshop measures from the
+     centres of the pixels beyond the edge *)
+  if Style in [2, 3] then Se := Se + 0.5 else Se := Se + 1;
+  if not Up then K := -K;
+  SetLength(Ht, N);
+  for I := 0 to N - 1 do
+  begin
+    V := EnsureRange(0.5 - (D[I] - 0.5) / (2 * Se), 0, 1);
+    if Technique = 2 then V := V * V * (3 - 2 * V);
+    Ht[I] := V;
+  end;
+end;
+
+procedure FxContourTable(const Contour: TFxContour; AntiAlias: Boolean; out Tab: TFxSingleArray);
+var
+  I: Integer;
+begin
+  SetLength(Tab, 256);
+  for I := 0 to 255 do Tab[I] := FxContourEval(Contour, I / 255);
+  (* AntiAlias: kept, not told apart (the corpus shows it only on curves
+     too small to fit) *)
+end;
+
+function TabEval(const Tab: TFxSingleArray; X: Double): Double;
+var
+  I: Integer;
+  F: Double;
+begin
+  X := EnsureRange(X, 0, 1) * 255;
+  I := Trunc(X);
+  if I >= 255 then begin Result := Tab[255]; Exit; end;
+  F := X - I;
+  Result := Tab[I] + (Tab[I + 1] - Tab[I]) * F;
+end;
+
+procedure FxBevelShapeContour(var Ht: TFxSingleArray; N, Style: Integer; RangePct: Double;
+  const Contour: TFxContour; AntiAlias: Boolean);
+var
+  I: Integer;
+  Q, Rg, C0, D0: Double;
+  Tab: TFxSingleArray;
+begin
+  FxContourTable(Contour, AntiAlias, Tab);
+  Rg := 2 * EnsureRange(RangePct, 1, 100) / 100;
+  C0 := Tab[0];
+  D0 := (Tab[1] - C0) * 255;
+  for I := 0 to N - 1 do
+  begin
+    case Style of
+      0: Q := 2 * Ht[I] / Rg;           (* outer: 0 far out .. 1 at the edge *)
+      1: Q := 1 - (2 - 2 * Ht[I]) / Rg; (* inner: 1 inside .. 0 at the edge *)
+    else
+      Q := Ht[I];
+    end;
+    if Q >= 0 then Ht[I] := TabEval(Tab, Q)
+    else Ht[I] := C0 + Q * D0; (* below the contour: on along its first slope *)
+  end;
+end;
+
 procedure FxBevelLight(const Ht, Tx: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
   const Gloss: TFxContour; Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
+begin
+  FxBevelLightTex(Ht, Tx, nil, W, H, K, TK, AngleDeg, AltDeg, Gloss, Fitted, Flip, HiCov, ShCov);
+end;
+
+procedure FxBevelLightTex(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
+  const Gloss: TFxContour; Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
 var
+  M: Double;
   X, Y, I, XL, XR, YT, YB: Integer;
   Th, Ph, LX, LY, LZ, GX, GY, Len, Shade: Double;
   Lin: Boolean;
@@ -183,8 +393,9 @@ begin
       GY := (Ht[YB * W + X] - Ht[YT * W + X]) / 2 * K;
       if Tx <> nil then
       begin
-        GX := GX + (Tx[Y * W + XR] - Tx[Y * W + XL]) / 2 * TK;
-        GY := GY + (Tx[YB * W + X] - Tx[YT * W + X]) / 2 * TK;
+        if Length(TxMask) = W * H then M := TK * TxMask[I] else M := TK;
+        GX := GX + (Tx[Y * W + XR] - Tx[Y * W + XL]) / 2 * M;
+        GY := GY + (Tx[YB * W + X] - Tx[YT * W + X]) / 2 * M;
       end;
       if Flip then
       begin
@@ -193,7 +404,7 @@ begin
       end;
       Len := Sqrt(GX * GX + GY * GY + 1);
       Shade := (-GX * LX - GY * LY + LZ) / Len;
-      if not Lin then Shade := FxContourEval(Gloss, (Shade + 1) / 2) * 2 - 1;
+      if not Lin then Shade := FxContourEval(Gloss, EnsureRange(Shade, 0, 1)); (* bevel11 *)
       HiCov[I] := 0;
       ShCov[I] := 0;
       if Shade > LZ then

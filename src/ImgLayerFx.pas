@@ -1503,7 +1503,7 @@ end;
 
 function FxContourEval(const C: TFxContour; V: Double): Double;
 var
-  N, I: Integer;
+  N, I, A, B: Integer; (* bevel11: A, B *)
   AllCorner: Boolean;
   Pts: TCurvePoints;
   X, T: Double;
@@ -1536,13 +1536,25 @@ begin
     Result := C.Pts[N - 1].Y / 255;
     Exit;
   end;
-  SetLength(Pts, N);
-  for I := 0 to N - 1 do
+  (* ---- bevel11 ---- a corner point ends one smooth run and starts the
+     next (Photoshop's contour editor): the spline runs between corners *)
+  A := 0;
+  B := N - 1;
+  for I := 1 to N - 2 do
+    if C.Pts[I].Corner then
+    begin
+      if X >= C.Pts[I].X then A := I
+      else if B = N - 1 then B := I;
+    end;
+  SetLength(Pts, B - A + 1);
+  for I := A to B do
   begin
-    Pts[I].X := Round(C.Pts[I].X);
-    Pts[I].Y := Round(C.Pts[I].Y);
+    Pts[I - A].X := Round(C.Pts[I].X);
+    Pts[I - A].Y := Round(C.Pts[I].Y);
   end;
-  Result := EnsureRange(EvalCurve(Pts, X) / 255, 0, 1);
+  if (A > 0) and (X <= C.Pts[A].X) then Result := C.Pts[A].Y / 255
+  else Result := EnsureRange(EvalCurve(Pts, X) / 255, 0, 1);
+  (* ---- end bevel11 ---- *)
 end;
 
 function SrgbToLin(C: Double): Double;
@@ -2316,7 +2328,7 @@ begin
       fxDropShadow: R := Max(R, (E.Size + E.Distance) * S);
       fxOuterGlow: R := Max(R, E.Size * S);
       fxStroke: if E.Position <> 1 then R := Max(R, E.Size * S);
-      fxBevel: if E.BevelStyle <> 1 then R := Max(R, E.Size * S);
+      fxBevel: if E.BevelStyle <> 1 then R := Max(R, (E.Size + E.Soften + 2) * S); (* bevel11: the chisel's ramp, soften *)
     end;
   end;
   Result := Ceil(R) + 3;
@@ -2858,7 +2870,7 @@ begin
   begin
     L := (0.299 * Col[I * 3] + 0.587 * Col[I * 3 + 1] + 0.114 * Col[I * 3 + 2]) * Alpha[I];
     if E.TexInvert then L := 1 - L;
-    T[I] := L * Shape[I];
+    T[I] := L; (* bevel11: the shape weights its slope (BevelCoverage) *)
   end;
 end;
 
@@ -2897,67 +2909,53 @@ procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Sha
   out OutHi, OutSh: TFxSingleArray); (* fxbevel: OutHi, OutSh *)
 var
   D, Ht, Tx: TFxSingleArray;
+  Ht0: TFxSingleArray; (* bevel11 *)
   I: Integer;
-  Size, K, V, TK, Rg: Double;
+  Size, K, TK: Double;
 begin
   Size := Max(E.Size * S, 1);
   (* ---- fxbevel ---- Smooth: Photoshop's blurred alpha (ImgFxBevel) *)
   if E.Technique = 0 then
   begin
     FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
-    if E.UseShape and not FxContourIsLinear(E.Contour) then
-    begin
-      Rg := EnsureRange(E.Range, 1, 100) / 100;
-      for I := 0 to W * H - 1 do Ht[I] := FxContourEval(E.Contour, Min(1, Ht[I] / (2 * Rg)));
-    end;
+    if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
   end
   else
   (* ---- end fxbevel ---- *)
+  (* ---- bevel11 ---- the chisels: the same height from the exact
+     distance (ImgFxBevel.FxBevelChiselHeight) *)
   begin
-  FxSignedDistance(Shape, W, H, D);
-  SetLength(Ht, W * H);
-  for I := 0 to W * H - 1 do
-  begin
-    case E.BevelStyle of
-      0: V := 1 - EnsureRange(D[I] / Size, 0, 1);                  (* outer *)
-      2: V := EnsureRange((Size / 2 - D[I]) / Size, 0, 1);         (* emboss *)
-      3: V := 1 - EnsureRange(Abs(D[I]) / (Size / 2), 0, 1);       (* pillow *)
-    else
-      V := EnsureRange(-D[I] / Size, 0, 1);                        (* inner *)
-    end;
-    if (E.BevelStyle = 3) and (D[I] < 0) then V := 1 - V;
-    if E.Technique = 2 then V := V * V * (3 - 2 * V);
-    (* ---- shapeedit ---- the bevel's own contour shapes its profile; the
-       range sets how much of the profile it spans (50 %: all of it) *)
-    if E.UseShape and not FxContourIsLinear(E.Contour) then
-    begin
-      Rg := EnsureRange(E.Range, 1, 100) / 100;
-      V := FxContourEval(E.Contour, Min(1, V / (2 * Rg)));
-    end;
-    (* ---- end shapeedit ---- *)
-    Ht[I] := V;
-  end;
-  K := Size * E.Depth / 100;
-  if not E.Up then K := -K;
+    FxSignedDistance(Shape, W, H, D);
+    FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
+    if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
   end; (* fxbevel *)
-  if E.Soften > 0 then FxBlur(Ht, W, H, E.Soften * S, 0);
+  (* ---- bevel11 ---- softened (the unsoftened height kept, see below) *)
+  Ht0 := nil;
+  if E.Soften > 0 then
+  begin
+    if E.BevelStyle <> 1 then Ht0 := Copy(Ht, 0, W * H);
+    FxBevelSoften(Ht, W, H, E.Soften * S);
+  end;
+  (* ---- end bevel11 ---- *)
   (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
   Tx := nil;
   TK := 0;
   if BevelTextured(E) and (Length(Shape) = W * H) and (RectWidth(WR) = W) and (RectHeight(WR) = H) then
   begin
     BevelTexture(E, Shape, WR, TexAX, TexAY, Tx);
-    TK := 4 * E.TexDepth / 100;
+    TK := -4 * E.TexDepth / 100; (* bevel11: light parts of the pattern sink (Photoshop) *)
     if not E.Up then TK := -TK;
   end;
   (* ---- end shapeedit ---- *)
   (* ---- fxbevel ---- Photoshop's lighting (ImgFxBevel); OutHi / OutSh go
      beside the layer: the same, but for a smooth pillow emboss, lit turned
      over (the chisels' profile already turns over) *)
-  FxBevelLight(Ht, Tx, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
-    E.Technique = 0, False, HiCov, ShCov);
-  if (E.BevelStyle = 3) and (E.Technique = 0) then
-    FxBevelLight(Ht, Tx, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+  (* ---- bevel11 ---- the texture's slope only on the layer (its edge
+     makes no step); the chisels lit as the smooth bevel *)
+  FxBevelLightTex(Ht, Tx, Shape, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+    True, False, HiCov, ShCov);
+  if E.BevelStyle = 3 then (* every technique *)
+    FxBevelLightTex(Ht, Tx, Shape, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
       True, True, OutHi, OutSh)
   else
   begin
@@ -2965,6 +2963,22 @@ begin
     OutSh := ShCov;
   end;
   (* ---- end fxbevel ---- *)
+  (* ---- bevel11 ---- with a gloss contour, beside the layer the softened
+     bevel ends where the unsoftened one does (fitted on two files) *)
+  if (Length(Ht0) = W * H) and not FxContourIsLinear(E.Gloss) then
+  begin
+    if E.BevelStyle <> 3 then
+    begin
+      OutHi := Copy(HiCov, 0, W * H);
+      OutSh := Copy(ShCov, 0, W * H);
+    end;
+    for I := 0 to W * H - 1 do
+      if (Shape[I] < 1) and (Ht0[I] <= 1e-6) then
+      begin
+        OutHi[I] := 0;
+        OutSh[I] := 0;
+      end;
+  end;
 end;
 
 (* what is left of a shadow or glow under a layer that knocks it out: the

@@ -682,6 +682,14 @@ begin
   else
     NColor := 3;
   end;
+  (* ---- bevel11 ---- a multichannel pattern (Photoshop's Clouds) with
+     one channel written reads as grey *)
+  if (Mode = 7) and (NCh >= 1) and (Planes[0] <> nil) and ((NCh < 3) or (Planes[1] = nil) or (Planes[2] = nil)) then
+  begin
+    Mode := 1;
+    NColor := 1;
+  end;
+  (* ---- end bevel11 ---- *)
   for K := 0 to Min(NColor, NCh) - 1 do
     if Planes[K] = nil then Exit;
   Result := TRaster.Create(W, H);
