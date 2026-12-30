@@ -2468,6 +2468,9 @@ var
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
   FxRes, FxB: TBytes; (* fxpsd *)
+  MaskRepl: Boolean; (* smartfx2 *)
+  MaskKey: string;
+  MaskData: TBytes;
   VParams: TBytes; (* vecshape *)
   Flat16: TRaster16;
   Q: TPixel16;
@@ -2808,10 +2811,12 @@ begin
     Body.CopyFrom(LI, 0);
     W32(Body, 0); (* global layer mask info *)
     (* document-level blocks kept from the file read (smart object data...) *)
+    MaskRepl := SmartPsdFilterMaskBlock(Doc, MaskKey, MaskData); (* smartfx2: filter masks *)
     K := 0;
     while PsdKeepBlock(Doc.PsdGlobalKeep, K, Name, AdjKey, X, N) do
     begin
       Inc(K);
+      if MaskRepl and ((AdjKey = 'FXid') or (AdjKey = 'FEid')) then Continue; (* smartfx2 *)
       WKey(Body, Name);
       WKey(Body, AdjKey);
       WLen(Body, N, Big and PsdIsBigKey(AdjKey));
@@ -2829,9 +2834,21 @@ begin
       WKey(Body, AdjKey);
       WLen(Body, Length(AdjData), Big and PsdIsBigKey(AdjKey));
       WBuf(Body, AdjData);
-      while Body.Size mod 4 <> 0 do W8(Body, 0);
+      (* smartfx2: padded by the length (as livetext), not by the position:
+         a block after it was misread *)
+      for C := 1 to (4 - Length(AdjData) mod 4) mod 4 do W8(Body, 0);
     end;
     (* ---- end smartadj ---- *)
+    (* ---- smartfx2: the smart filter masks ('FEid', ImgSmartObj) ---- *)
+    if MaskRepl and (Length(MaskData) > 0) then
+    begin
+      WKey(Body, '8BIM');
+      WKey(Body, MaskKey);
+      WLen(Body, Length(MaskData), Big and PsdIsBigKey(MaskKey));
+      WBuf(Body, MaskData);
+      for C := 1 to (4 - Length(MaskData) mod 4) mod 4 do W8(Body, 0);
+    end;
+    (* ---- end smartfx2 ---- *)
     (* ---- fxpsd ---- patterns the effects use that the file did not hold *)
     FxB := PsdFxGlobalBlocks(Doc);
     K := 0;

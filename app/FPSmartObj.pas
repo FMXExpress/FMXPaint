@@ -20,7 +20,8 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Dialogs,
   ImgCore, ImgMacro, ImgSmartObj, FPPlugins, FPDialogs,
-  FPTools; (* smartplus: the painting tools' prompt for smart objects *)
+  FPTools, (* smartplus: the painting tools' prompt for smart objects *)
+  ImgSmartFx2; (* smartfx2: why a filter is kept *)
 
 (* the dialog for the active smart object *)
 procedure ShowSmartFilters(Host: TFPHost);
@@ -28,8 +29,8 @@ procedure ShowSmartFilters(Host: TFPHost);
 implementation
 
 const
-  RowCount = 10; (* smartplus: up to ten settings (ImgSmartFx.SmartFxMaxParams) *)
-  RowStep = 28;
+  RowCount = 14; (* smartfx2: up to fourteen settings (ImgSmartFx.SmartFxMaxParams) *)
+  RowStep = 26;
 
 type
   TSmartDlg = class(TFPDialog)
@@ -236,6 +237,7 @@ end;
 procedure TSmartDlg.ShowSettings;
 var
   S: TSmartObject;
+  Why: string; (* smartfx2 *)
   I, K, N: Integer;
   F: TSmartFilter;
   Lo, Hi: Single;
@@ -258,6 +260,15 @@ begin
     end;
     F := S.Filters[K];
     N := SmartFilterParamCount(F);
+    (* ---- smartfx2: what the selected filter is ---- *)
+    Why := SmartFx2KeptWhy(F.PsClass, F.PsDesc);
+    if (F.FilterName = '') and (Why <> '') then
+      FInfo.Text := F.Name + ' is not drawn here: ' + Why + '. Photoshop''s pixels stay.'
+    else if (F.FilterName = 'PS:Camera Raw Filter') or (F.FilterName = 'PS:Lens Correction') or
+      (F.FilterName = 'PS:Liquify') then
+      FInfo.Text := F.Name + ': an approximation of Photoshop''s filter (Adobe''s formulas are not ' +
+        'published). Settings without a slider are kept from the file.';
+    (* ---- end smartfx2 ---- *)
     for I := 0 to RowCount - 1 do
     begin
       FLbl[I].Visible := I < N;
