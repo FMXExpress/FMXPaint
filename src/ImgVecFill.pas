@@ -70,6 +70,25 @@ procedure VecStrokePlane(V: TVecShape; OX, OY: Double; const WR: TIntRect;
 function RenderVecFill(O: TImgObject; V: TVecShape; OX, OY: Integer; Fill, Stroke: TLayerEffect;
   const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect;
   PatAX, PatAY: Double; Hi, Linear: Boolean): Boolean;
+(* ---- a clipping base's own stroke ----
+   Photoshop draws a shape's own stroke over the layers clipped to it. The
+   stroke's colour and share of every pixel are kept with the path (built
+   by VecClipStrokesPrepare, before rendering starts); the compositors
+   paint it over the clipped layers. Seed / Base: the clipping group's
+   colour and the base's own pixels (the same place, SL / ST in the
+   document). *)
+function VecClipStrokeOf(O: TImgObject): TObject;
+procedure VecClipStrokesPrepare(Doc: TImgDocument);
+procedure VecClipStroke8(O: TImgObject; Seed, Base: TRaster; SL, ST: Integer);
+procedure VecClipStroke16(O: TImgObject; Seed, Base: TRaster16; SL, ST: Integer);
+procedure ClipStroke16Obj(O: TImgObject; Seed, Base: TObject; SL, ST: Integer);
+(* the same stroke for the layer effects: colour / gradient / pattern
+   overlays cover the fill, not the shape's own stroke (Photoshop). Its
+   share of the object's pixels over WR (Shape: their alpha 0..1) and its
+   colour (R G B interleaved); False when the object has none *)
+function VecOwnStrokeShare(O: TImgObject; const WR: TIntRect; const Shape: TFxSingleArray;
+  out Cov, Col: TFxSingleArray): Boolean;
+
 (* ImgPsd: a fill or shape layer read without pixels; False when it cannot
    be drawn (the reason is named then) *)
 function PsdVecFillDraw(Doc: TImgDocument; O: TImgObject; const Keep, GlobalKeep, FxBlocks: TBytes;
@@ -78,7 +97,7 @@ function PsdVecFillDraw(Doc: TImgDocument; O: TImgObject; const Keep, GlobalKeep
 implementation
 
 uses
-  ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers;
+  ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers, ImgVecMask;
 
 procedure VecContentPlane(E: TLayerEffect; const Box, WR: TIntRect; AX, AY: Double;
   out P: TVecFillPlane);
@@ -471,6 +490,269 @@ begin
   end;
 end;
 
+{ ---- a clipping base's own stroke ---- }
+
+type
+  TClipStroke = class
+  public
+    Area: TIntRect;      (* document *)
+    Px: TRaster;         (* the stroke's colour; alpha: its share 0..255 *)
+    destructor Destroy; override;
+  end;
+
+destructor TClipStroke.Destroy;
+begin
+  Px.Free;
+  inherited;
+end;
+
+var
+  CSLock: TMultiReadExclusiveWriteSynchronizer;
+
+function ClipStrokeKey(O: TImgObject; V: TVecShape): string;
+begin
+  Result := Format('%d,%d,%d,%d,%s,%d', [O.Left, O.Top, O.Raster.Width, O.Raster.Height,
+    IntToHex(Int64(VecPixelSig(O)), 16), Length(O.PsdKeep)]);
+end;
+
+function BuildClipStroke(Doc: TImgDocument; O: TImgObject; V: TVecShape): TClipStroke;
+var
+  E: TLayerEffect;
+  Dashes: TFxSingleArray;
+  DashOfs, Op, Ac: Double;
+  WR, PB, SB: TIntRect;
+  SC: TFxSingleArray;
+  SP: TVecFillPlane;
+  W, H, I: Integer;
+  P: PPixel;
+begin
+  Result := nil;
+  E := PsdStrokeContentEffect(Doc, O.PsdKeep, Doc.PsdGlobalKeep);
+  if E = nil then Exit;
+  try
+    PsdStrokeDashes(O.PsdKeep, Dashes, DashOfs);
+    WR := O.DocRect;
+    W := RectWidth(WR);
+    H := RectHeight(WR);
+    if (W <= 0) or (H <= 0) then Exit;
+    VecStrokePlane(V, O.Left, O.Top, WR, Dashes, DashOfs, SC);
+    if not PathBox(V, O.Left, O.Top, PB) then PB := WR;
+    SB := PB;
+    if V.Stroke.Align = 2 then
+      SB := IntRect(PB.Left - Round(V.Stroke.Width), PB.Top - Round(V.Stroke.Width),
+        PB.Right + Round(V.Stroke.Width), PB.Bottom + Round(V.Stroke.Width))
+    else if V.Stroke.Align = 1 then
+      SB := IntRect(PB.Left - Round(V.Stroke.Width / 2), PB.Top - Round(V.Stroke.Width / 2),
+        PB.Right + Round(V.Stroke.Width / 2), PB.Bottom + Round(V.Stroke.Width / 2));
+    VecContentPlane(E, SB, WR, 0, 0, SP);
+    Op := EnsureRange(E.Opacity / 100, 0, 1);
+    Result := TClipStroke.Create;
+    Result.Area := WR;
+    Result.Px := TRaster.Create(W, H);
+    P := Result.Px.PixelPtr(0, 0);
+    for I := 0 to W * H - 1 do
+    begin
+      Ac := SC[I] * SP.Alpha[I] * Op;
+      P^.R := ClampF255(SP.Col[I * 3] * 255);
+      P^.G := ClampF255(SP.Col[I * 3 + 1] * 255);
+      P^.B := ClampF255(SP.Col[I * 3 + 2] * 255);
+      P^.A := ClampF255(Ac * 255);
+      Inc(P);
+    end;
+  finally
+    E.Free;
+  end;
+end;
+
+function HasOverlay(O: TImgObject): Boolean;
+var
+  Fx: TLayerFx;
+  J: Integer;
+begin
+  Result := False;
+  Fx := ObjFx(O);
+  if Fx = nil then Exit;
+  for J := 0 to Fx.Count - 1 do
+    if Fx[J].Enabled and (Fx[J].Kind in [fxColorOverlay, fxGradientOverlay, fxPatternOverlay]) then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+(* the object is a clipping base, or has overlays, and its own stroke *)
+function ClipStrokeBase(Doc: TImgDocument; I: Integer; out V: TVecShape): Boolean;
+var
+  J: Integer;
+begin
+  Result := False;
+  V := ObjVecShape(Doc[I]);
+  if (V = nil) or V.IsMask or not VecHasStroke(V) or (Length(Doc[I].PsdKeep) = 0) or
+    not Doc[I].Visible then Exit;
+  J := I + 1;
+  Result := ((J < Doc.Count) and Doc[J].Clipped) or HasOverlay(Doc[I]);
+end;
+
+procedure VecClipStrokesPrepare(Doc: TImgDocument);
+var
+  I: Integer;
+  V: TVecShape;
+  Key: string;
+begin
+  for I := 0 to Doc.Count - 1 do
+  begin
+    if not ClipStrokeBase(Doc, I, V) then Continue;
+    Key := ClipStrokeKey(Doc[I], V);
+    CSLock.BeginWrite;
+    try
+      if (V.StrokeKey <> Key) then
+      begin
+        FreeAndNil(V.StrokeCache);
+        V.StrokeCache := BuildClipStroke(Doc, Doc[I], V);
+        V.StrokeKey := Key;
+      end;
+    finally
+      CSLock.EndWrite;
+    end;
+  end;
+end;
+
+function VecClipStrokeOf(O: TImgObject): TObject;
+var
+  V: TVecShape;
+begin
+  Result := nil;
+  V := ObjVecShape(O);
+  if (V = nil) or (V.StrokeCache = nil) then Exit;
+  if V.StrokeKey <> ClipStrokeKey(O, V) then Exit;
+  Result := V.StrokeCache;
+end;
+
+procedure VecClipStroke8(O: TImgObject; Seed, Base: TRaster; SL, ST: Integer);
+var
+  CS: TClipStroke;
+  R: TIntRect;
+  X, Y: Integer;
+  S, D, B: PPixel;
+  K: Double;
+begin
+  CSLock.BeginRead;
+  try
+    CS := TClipStroke(VecClipStrokeOf(O));
+    if CS = nil then Exit;
+    R := IntersectIntRect(CS.Area, IntRect(SL, ST, SL + Seed.Width, ST + Seed.Height));
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      S := CS.Px.PixelPtr(R.Left - CS.Area.Left, Y - CS.Area.Top);
+      D := Seed.PixelPtr(R.Left - SL, Y - ST);
+      B := Base.PixelPtr(R.Left - SL, Y - ST);
+      for X := R.Left to R.Right - 1 do
+      begin
+        if (S^.A > 0) and (B^.A > 0) then
+        begin
+          (* the stroke's share of the base's colour *)
+          K := Min(1, S^.A / B^.A);
+          D^.R := Round(D^.R + (S^.R - D^.R) * K);
+          D^.G := Round(D^.G + (S^.G - D^.G) * K);
+          D^.B := Round(D^.B + (S^.B - D^.B) * K);
+        end;
+        Inc(S);
+        Inc(D);
+        Inc(B);
+      end;
+    end;
+  finally
+    CSLock.EndRead;
+  end;
+end;
+
+procedure VecClipStroke16(O: TImgObject; Seed, Base: TRaster16; SL, ST: Integer);
+var
+  CS: TClipStroke;
+  R: TIntRect;
+  X, Y: Integer;
+  S: PPixel;
+  D, B: PPixel16;
+  K: Double;
+begin
+  CSLock.BeginRead;
+  try
+    CS := TClipStroke(VecClipStrokeOf(O));
+    if CS = nil then Exit;
+    R := IntersectIntRect(CS.Area, IntRect(SL, ST, SL + Seed.Width, ST + Seed.Height));
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      S := CS.Px.PixelPtr(R.Left - CS.Area.Left, Y - CS.Area.Top);
+      D := Seed.PixelPtr(R.Left - SL, Y - ST);
+      B := Base.PixelPtr(R.Left - SL, Y - ST);
+      for X := R.Left to R.Right - 1 do
+      begin
+        if (S^.A > 0) and (B^.A > 0) then
+        begin
+          K := Min(1, S^.A * 257.0 / B^.A);
+          D^.R := Round(D^.R + (S^.R * 257 - D^.R) * K);
+          D^.G := Round(D^.G + (S^.G * 257 - D^.G) * K);
+          D^.B := Round(D^.B + (S^.B * 257 - D^.B) * K);
+        end;
+        Inc(S);
+        Inc(D);
+        Inc(B);
+      end;
+    end;
+  finally
+    CSLock.EndRead;
+  end;
+end;
+
+function VecOwnStrokeShare(O: TImgObject; const WR: TIntRect; const Shape: TFxSingleArray;
+  out Cov, Col: TFxSingleArray): Boolean;
+var
+  CS: TClipStroke;
+  R: TIntRect;
+  W, X, Y, I: Integer;
+  S: PPixel;
+begin
+  Result := False;
+  Cov := nil;
+  Col := nil;
+  CSLock.BeginRead;
+  try
+    CS := TClipStroke(VecClipStrokeOf(O));
+    if CS = nil then Exit;
+    W := RectWidth(WR);
+    if Length(Shape) <> W * RectHeight(WR) then Exit;
+    SetLength(Cov, Length(Shape));
+    SetLength(Col, Length(Shape) * 3);
+    for I := 0 to High(Cov) do Cov[I] := 0;
+    for I := 0 to High(Col) do Col[I] := 0;
+    R := IntersectIntRect(CS.Area, WR);
+    for Y := R.Top to R.Bottom - 1 do
+    begin
+      S := CS.Px.PixelPtr(R.Left - CS.Area.Left, Y - CS.Area.Top);
+      for X := R.Left to R.Right - 1 do
+      begin
+        I := (Y - WR.Top) * W + X - WR.Left;
+        if (S^.A > 0) and (Shape[I] > 0) then
+        begin
+          Cov[I] := Min(1, S^.A / 255 / Shape[I]);
+          Col[I * 3] := S^.R / 255;
+          Col[I * 3 + 1] := S^.G / 255;
+          Col[I * 3 + 2] := S^.B / 255;
+          Result := True;
+        end;
+        Inc(S);
+      end;
+    end;
+  finally
+    CSLock.EndRead;
+  end;
+end;
+
+procedure ClipStroke16Obj(O: TImgObject; Seed, Base: TObject; SL, ST: Integer);
+begin
+  VecClipStroke16(O, TRaster16(Seed), TRaster16(Base), SL, ST);
+end;
+
 { ---- PSD ---- }
 
 function BF64(const D: TBytes; P: Integer): Double;
@@ -478,6 +760,7 @@ var
   T: array[0..7] of Byte;
   I: Integer;
 begin
+  Result := 0;
   for I := 0 to 7 do T[7 - I] := D[P + I];
   Move(T, Result, 8);
   if IsNan(Result) or IsInfinite(Result) then Result := 0;
@@ -502,6 +785,8 @@ begin
   Fill := PsdFillContentEffect(Doc, Keep, GlobalKeep);
   if Fill = nil then Exit;
   Stroke := nil;
+  Dashes := nil;
+  DashOfs := 0;
   try
     V := ObjVecShapeRaw(O);
     if (V <> nil) and V.Stroke.Present and not V.Stroke.FillEnabled then FreeAndNil(Fill);
@@ -572,5 +857,15 @@ begin
     Stroke.Free;
   end;
 end;
+
+initialization
+  CSLock := TMultiReadExclusiveWriteSynchronizer.Create;
+  FxOwnStrokeHook := VecOwnStrokeShare;
+  VecClipPrepareHook := VecClipStrokesPrepare;
+  VecClipStroke8Hook := VecClipStroke8;
+  VecClipStroke16Hook := ClipStroke16Obj;
+
+finalization
+  FreeAndNil(CSLock);
 
 end.

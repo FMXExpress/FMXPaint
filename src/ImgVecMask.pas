@@ -73,6 +73,20 @@ procedure VecMaskSetup(O: TImgObject; VDensity: Integer; VFeather: Double; UDens
    (empty when there are none) *)
 function VecMaskParamBytes(O: TImgObject): TBytes;
 
+(* clipping bases' own strokes over their clipped layers (ImgVecFill sets
+   these in its initialization; nil when it is not linked in): prepare
+   before rendering, then draw onto the clipping group's Seed (Base: the
+   base's own pixels; SL, ST: where Seed sits). The 16-bit form takes
+   TRaster16s. *)
+type
+  TVecClipPrepare = procedure(Doc: TImgDocument);
+  TVecClipStroke8 = procedure(O: TImgObject; Seed, Base: TRaster; SL, ST: Integer);
+  TVecClipStroke16 = procedure(O: TImgObject; Seed, Base: TObject; SL, ST: Integer);
+var
+  VecClipPrepareHook: TVecClipPrepare = nil;
+  VecClipStroke8Hook: TVecClipStroke8 = nil;
+  VecClipStroke16Hook: TVecClipStroke16 = nil;
+
 implementation
 
 uses
@@ -219,7 +233,7 @@ end;
 
 function VecMaskBuild(O: TImgObject; V: TVecShape; Raster: TLayerMask; const Domain: TIntRect): TLayerMask;
 var
-  OX, OY, X, Y, W, H, I, VW, VH, UW, UH: Integer;
+  OX, OY, X, Y, W, H, VW, VH, UW, UH: Integer;
   UseVec, VecConst: Boolean;
   Cv0, U0, VD, UD, Val, A, B: Double;
   X0, Y0, X1, Y1: Double;
@@ -280,9 +294,7 @@ begin
   if not VecConst and (VW > 0) and (VH > 0) then
   begin
     SetLength(VP, VW * VH);
-    VecCoverage(V, OX, OY, VR, VP);
-    if V.Invert then
-      for I := 0 to VW * VH - 1 do VP[I] := 1 - VP[I];
+    VecCoverage(V, OX, OY, VR, VP); (* inverted there when the path is *)
     if V.VFeather > 0 then
     begin
       if V.Invert then VecFeather(VP, VW, VH, V.VFeather, 1) else VecFeather(VP, VW, VH, V.VFeather, 0);
@@ -435,7 +447,8 @@ begin
     finally
       GLock.EndWrite;
     end;
-  end;
+  end;  (* clipping bases' own strokes (ImgVecFill) *)
+  if Assigned(VecClipPrepareHook) then VecClipPrepareHook(Doc);
 end;
 
 { ---- PSD ---- }

@@ -1135,6 +1135,9 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- vecshape ---- the base's own stroke over its clipped layers *)
+    if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
+    (* ---- end vecshape ---- *)
     if N > 0 then
     begin
       P := Seed.PixelPtr(0, 0);

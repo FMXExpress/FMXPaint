@@ -34,6 +34,10 @@ unit ImgPsdVector;
   .fxp chunk 'VSHP' (see SaveVecChunk): per object u32 index, u32 length,
   then version byte 1, the flags, the stroke style, the signature and the
   subpaths (little-endian doubles). Unknown versions are skipped.
+  [vecshape] After the subpaths, an optional extension that
+  version-1 readers ignore: u32 length (27), flags (bit 0: the path is a
+  vector mask), i32 anchor x, y, u8 vector density, f64 vector feather,
+  u8 user-mask density, f64 user-mask feather (the PSD mask parameters).
 
   Geometry (document pixels; a pixel (x, y) spans x..x+1, y..y+1)
   - Flattening: cubics to polylines within VecFlatTol pixels.
@@ -141,6 +145,10 @@ type
     MaskCache: TObject;
     MaskKey: string;
     MaskHash: UInt64;
+    (* the shape's own stroke as a clipping base draws it over its clipped
+       layers (ImgVecFill; not cloned) *)
+    StrokeCache: TObject;
+    StrokeKey: string;
     constructor Create;
     destructor Destroy; override;
     (* ---- end vecshape ---- *)
@@ -240,6 +248,7 @@ end;
 destructor TVecShape.Destroy;
 begin
   FreeAndNil(MaskCache);
+  FreeAndNil(StrokeCache);
   inherited;
 end;
 (* ---- end vecshape ---- *)
@@ -288,6 +297,8 @@ begin
   (* ---- vecshape ---- *)
   FreeAndNil(MaskCache);
   MaskKey := '';
+  FreeAndNil(StrokeCache);
+  StrokeKey := '';
   (* ---- end vecshape ---- *)
 end;
 
