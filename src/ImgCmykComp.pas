@@ -99,6 +99,7 @@ uses
   ImgBlend, ImgTone, ImgAdjust, ImgAdjustPs, ImgWorkSpace, ImgWorkSpaceAdj, ImgCmyk, ImgCmykPlane,
   ImgLayerFx, ImgBlendOpts, ImgVecMask, ImgPsdVector, ImgHiPar, ImgAdjustMore,
   ImgMaskFx, (* maskfeather *)
+  ImgChanBlend, ImgArtboard, (* compose2: channels left out of the blend; artboards *)
   ImgFxPrep; (* hifx16: WarmAdjustments *)
 
 type
@@ -753,6 +754,38 @@ end;
 
 procedure RenderLevel(const J: TJob; First, Last, Depth: Integer; Buf: TCBuf); forward;
 
+(* ---- compose2 ---- an artboard's background, painted into the group's
+   buffer inside its rectangle before its layers (as ImgArtboard's
+   ArtboardPaintBg8 / 16 in RGB): white is no ink, other colours their
+   inks rebuilt from RGB, carried as that exact RGB colour *)
+procedure ArtboardPaintInks(const J: TJob; O: TImgObject; Buf: TCBuf);
+var
+  P: TPixel;
+  R: TIntRect;
+  X, Y, I: Integer;
+  V: TWsVec;
+  Q: TCPx;
+begin
+  if (ObjArtboard(O) = nil) or not ObjArtboard(O).Background(P) then Exit;
+  R := IntersectIntRect(ArtRect(O), Buf.Rect);
+  if RectIsEmpty(R) then Exit;
+  if (P.R = 255) and (P.G = 255) and (P.B = 255) then
+    for I := 0 to 3 do V[I] := 1
+  else
+    J.Ws.ToSpace8(P.R, P.G, P.B, V);
+  for I := 0 to 3 do Q.V[I] := V[I];
+  Q.A := 1;
+  QzPx(J, Q);
+  Q.Ex := 1;
+  Q.R := P.R * 257;
+  Q.G := P.G * 257;
+  Q.B := P.B * 257;
+  for Y := R.Top to R.Bottom - 1 do
+    for X := R.Left to R.Right - 1 do
+      Buf.At(X, Y)^ := Q;
+end;
+(* ---- end compose2 ---- *)
+
 (* the base's own colour and alpha, isolated *)
 function UnitLayer(const J: TJob; S, K: Integer): TCBuf;
 var
@@ -778,6 +811,9 @@ begin
 end;
 
 procedure DrawUnit(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf); forward; (* compose2 *)
+
+procedure DrawUnitBody(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
   Buf: TCBuf);
 var
   O: TImgObject;
@@ -798,7 +834,8 @@ begin
   begin
     if O.IsGroup then
     begin
-      if (O.BlendMode = bmPassThrough) and (FillTimes(O, O.Opacity) = 255) and (J.Masks[K] = nil) then
+      if (O.BlendMode = bmPassThrough) and (FillTimes(O, O.Opacity) = 255) and (J.Masks[K] = nil) and
+        (ObjArtboard(O) = nil) then (* compose2: an artboard paints its background *)
         (* the group's layers straight onto the backdrop: what mixing a
            copy back at full strength gives *)
         RenderLevel(J, S, K - 1, O.Depth + 1, Buf)
@@ -806,6 +843,7 @@ begin
       begin
         T := Buf.Clone;
         try
+          ArtboardPaintInks(J, O, T); (* compose2 *)
           RenderLevel(J, S, K - 1, O.Depth + 1, T);
           MixPassThrough(J, Buf, T, FillTimes(O, O.Opacity), J.Masks[K]);
         finally
@@ -816,6 +854,7 @@ begin
       begin
         T := TCBuf.CreateRect(J.CR);
         try
+          ArtboardPaintInks(J, O, T); (* compose2 *)
           RenderLevel(J, S, K - 1, O.Depth + 1, T);
           DrawFilled(J, K, Buf, T, O.BlendMode, O.Opacity, J.Masks[K]);
         finally
@@ -850,6 +889,43 @@ begin
     Seed.Free;
   end;
 end;
+
+(* ---- compose2 ---- the inks the unit's top object leaves out of the
+   blend (ImgChanBlend): drawn as usual, then taken back from the
+   backdrop *)
+procedure DrawUnit(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf);
+var
+  Off: Cardinal;
+  Snap: TCBuf;
+  I: Integer;
+  P, Q: PCPx;
+begin
+  Off := ObjChanOff(J.Doc[K]);
+  if (Off = 0) or not J.Doc[K].Visible then
+  begin
+    DrawUnitBody(J, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  Snap := Buf.Clone;
+  try
+    DrawUnitBody(J, S, K, ClipS, ClipK, NClips, Buf);
+    for I := 0 to High(Buf.Px) do
+    begin
+      P := @Buf.Px[I];
+      Q := @Snap.Px[I];
+      if (P^.A <= 0) or (Q^.A <= 0) then Continue;
+      if (P^.A = Q^.A) and (P^.V[0] = Q^.V[0]) and (P^.V[1] = Q^.V[1]) and (P^.V[2] = Q^.V[2]) and
+        (P^.V[3] = Q^.V[3]) then Continue;
+      ChanRestoreVec(P^.V, P^.A, Q^.V, Q^.A, Off);
+      if J.Q8 then QzPx(J, P^);
+      P^.Ex := 0; (* the inks changed: no exact RGB copy any more *)
+    end;
+  finally
+    Snap.Free;
+  end;
+end;
+(* ---- end compose2 ---- *)
 
 procedure RenderLevel(const J: TJob; First, Last, Depth: Integer; Buf: TCBuf);
 var

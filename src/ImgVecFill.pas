@@ -101,6 +101,13 @@ function ShapePathHasFx(V: TVecShape): Boolean;
 function PsdVecFillDraw(Doc: TImgDocument; O: TImgObject; const Keep, GlobalKeep, FxBlocks: TBytes;
   DocW, DocH: Integer; Hi, Linear: Boolean; Mode: Integer; var Reasons: string): Boolean;
 
+(* ---- pat11 ---- tests: draw every fill and shape layer read from a PSD
+   from its path and fill, even when Photoshop stored its pixels (to
+   compare our drawing with Photoshop's) *)
+var
+  PsdVecFillRedrawAll: Boolean = False;
+(* ---- end pat11 ---- *)
+
 implementation
 
 uses
@@ -372,6 +379,45 @@ begin
 end;
 (* ---- end shapemask ---- *)
 
+(* ---- shapestroke ---- the path's density and feather with a stroke:
+   they are the layer's vector mask parameters, so they act on what the
+   layer draws, the stroke too. The mask is the shape the layer covers
+   (its fill's path and its stroke, U = F + S - overlap) feathered as a
+   vector mask is, then d * v + (1 - d) *)
+procedure ShapeStrokeMask(V: TVecShape; OX, OY: Integer; const WR: TIntRect;
+  const Dashes: TFxSingleArray; DashOffset: Double; HasFill: Boolean; var M: TVecSingleArray);
+var
+  N, GW, GH, X, Y, I: Integer;
+  GR: TIntRect;
+  G: TVecSingleArray;
+  SC: TFxSingleArray;
+  Fc, Sk, Ov, D: Double;
+begin
+  if V.VFeather > 0 then N := 3 * Ceil(V.VFeather) + 1 else N := 0;
+  GR := IntRect(WR.Left - N, WR.Top - N, WR.Right + N, WR.Bottom + N);
+  GW := RectWidth(GR);
+  GH := RectHeight(GR);
+  SetLength(G, GW * GH);
+  VecCoverage(V, OX, OY, GR, G);
+  VecStrokePlane(V, OX, OY, GR, Dashes, DashOffset, SC);
+  for I := 0 to GW * GH - 1 do
+  begin
+    if HasFill then Fc := EnsureRange(G[I], 0, 1) else Fc := 0;
+    Sk := SC[I];
+    if V.Stroke.Align = 2 then Ov := Max(0, Fc + Sk - 1)
+    else if V.Stroke.Align = 0 then Ov := Min(Fc, Sk)
+    else Ov := Fc * Sk;
+    G[I] := EnsureRange(Fc + Sk - Ov, 0, 1);
+  end;
+  if V.VFeather > 0 then VecFeather(G, GW, GH, V.VFeather, 0);
+  D := V.VDensity / 255;
+  SetLength(M, RectWidth(WR) * RectHeight(WR));
+  for Y := 0 to RectHeight(WR) - 1 do
+    for X := 0 to RectWidth(WR) - 1 do
+      M[Y * RectWidth(WR) + X] := D * EnsureRange(G[(Y + N) * GW + X + N], 0, 1) + (1 - D);
+end;
+(* ---- end shapestroke ---- *)
+
 function RenderVecFill(O: TImgObject; V: TVecShape; OX, OY: Integer; Fill, Stroke: TLayerEffect;
   const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect;
   PatAX, PatAY: Double; Hi, Linear: Boolean): Boolean;
@@ -384,6 +430,10 @@ var
   HasPath: Boolean;
   ShFx: Boolean; (* shapemask *)
   ShReach: Integer; (* shapemask *)
+  SkMask: TVecSingleArray; (* shapestroke *)
+  SkFx: Boolean; (* shapestroke *)
+  SkDens: Boolean; (* pat11 *)
+  Ug: Double; (* shapestroke *)
   Af, As_, A, R, G, B, Fc, Sk, Ov: Double;
   Px: PPixel;
   H16: TRaster16;
@@ -420,6 +470,25 @@ begin
   end;
   (* the area *)
   SetLength(Cov, W * H);
+  (* ---- shapestroke ---- with a stroke (not inverted) the mask covers
+     both: the path's own coverage here, the mask over the result *)
+  SkFx := ShFx and (Stroke <> nil) and not V.Invert and (V.Stroke.Width > 0);
+  (* ---- pat11 ---- *)
+  SkDens := SkFx and (V.VFeather <= 0);
+  if SkDens then
+  begin
+    SkFx := False;
+    VecCoverage(V, OX, OY, WR, Cov);
+  end
+  else
+  (* ---- end pat11 ---- *)
+  if SkFx then
+  begin
+    VecCoverage(V, OX, OY, WR, Cov);
+    ShapeStrokeMask(V, OX, OY, WR, Dashes, DashOffset, Fill <> nil, SkMask);
+  end
+  else
+  (* ---- end shapestroke ---- *)
   if ShFx then ShapePathCoverage(V, OX, OY, WR, Cov) (* shapemask *)
   else if HasPath then VecCoverage(V, OX, OY, WR, Cov)
   else
@@ -469,6 +538,11 @@ begin
            beside the fill are taken as independent there *)
         if Fill <> nil then Fc := Cov[I] else Fc := 0;
         if Stroke <> nil then Sk := SC[I] else Sk := 0;
+        (* ---- pat11 ---- density without feather, with a stroke: the stroke's
+           paint shows past it at 1 - d, over the fill's own path
+           (Patchy photoshop-shape-density-stroke) *)
+        if SkDens then Sk := Sk + (1 - Sk) * (1 - V.VDensity / 255);
+        (* ---- end pat11 ---- *)
         if Stroke = nil then Ov := 0
         else if V.Stroke.Align = 2 then Ov := Max(0, Fc + Sk - 1)
         else if V.Stroke.Align = 0 then Ov := Min(Fc, Sk)
@@ -499,6 +573,31 @@ begin
           B := B + SP.Col[I * 3 + 2] * As_;
           A := A + As_;
         end;
+        (* ---- shapestroke ---- through the mask: what the layer draws
+           where its shape covers, its fill's paint past it *)
+        if SkFx then
+        begin
+          Ug := Fc + Sk - Ov;
+          if Ug > 1e-6 then
+          begin
+            R := R / Ug;
+            G := G / Ug;
+            B := B / Ug;
+            A := A / Ug;
+          end
+          else if Fill <> nil then
+          begin
+            A := FP.Alpha[I];
+            R := FP.Col[I * 3] * A;
+            G := FP.Col[I * 3 + 1] * A;
+            B := FP.Col[I * 3 + 2] * A;
+          end;
+          R := R * SkMask[I];
+          G := G * SkMask[I];
+          B := B * SkMask[I];
+          A := A * SkMask[I];
+        end;
+        (* ---- end shapestroke ---- *)
         if A > 1e-9 then
         begin
           R := R / A;

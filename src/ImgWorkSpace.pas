@@ -1419,6 +1419,7 @@ begin
   if Mode = bmDissolve then Exit; (* all or nothing: no mixing *)
   if not WsModeAvailable(WS, Mode) then Exit;
   if (WS = wsLab) and ((Mode = bmNormal) or (Mode = bmPassThrough)) then Exit;
+  if WS = wsLinear then Result := Lin32BlenderFor(Doc) else (* compose2: HDR scale *)
   Result := WsBlenderOf(WS, Doc.CmykBlendIcc);
 end;
 

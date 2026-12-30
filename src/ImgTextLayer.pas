@@ -5,7 +5,9 @@ unit ImgTextLayer;
 
   A text object (TImgTextObject) is a layer whose pixels are drawn from a
   text model (TTxModel):
-    - the text (UTF-16; paragraphs end with #13, as in Photoshop),
+    - the text (UTF-16; paragraphs end with #13, as in Photoshop; text4:
+      U+2029 and line feeds become #13, U+2028 (TxLineBreak; Photoshop's
+      U+0003) starts a new line in the same paragraph),
     - character runs: font family (and the PostScript name a PSD gave),
       bold, italic, size, colour, tracking (1/1000 em), leading (auto or
       a value), baseline shift, underline, strikethrough, caps, horizontal
@@ -29,7 +31,12 @@ unit ImgTextLayer;
   built-in TTxBoxRasterizer draws boxes and is what the engine tests use.
   text3: the rasterizer may hand out the font's OpenType tables
   (FontTable); kerning then comes from the font's GPOS 'kern' feature or
-  kern table, parsed by ImgOtKern (FontKerning).
+  kern table, parsed by ImgOtKern (FontKerning). text4: runs of one font,
+  direction and script are positioned as HarfBuzz positions them
+  (FontPositions: single, pair, contextual and chained adjustments, the
+  advances and the placements, which DrawFlow applies); the default
+  FontTable reads the tables from the font's file (FontFile, through
+  TextFontFileHook, e.g. ImgFontFiles.TxFindFontFile).
 
   Pixels are always 8-bit; a 16-bit document's companion data is widened
   from them.
@@ -56,6 +63,11 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgTextWarp;
+
+const
+  (* text4: a line break inside a paragraph (Shift+Enter; Photoshop's
+     U+0003); paragraphs end with #13 *)
+  TxLineBreak = #$2028;
 
 type
   TTxAntiAlias = (taNone, taSharp, taCrisp, taStrong, taSmooth);
@@ -173,9 +185,25 @@ type
   end;
   TTxDrawGlyphs = array of TTxDrawGlyph;
 
+  (* ---- text4: GPOS positioning ---- *)
+  TTxStrArray = array of UnicodeString;
+  (* a glyph's change from the font's positioning, pixels at the size: the
+     advance, and where it is drawn (DY up) *)
+  TTxGlyphAdj = record
+    DAdv, DX, DY: Single;
+  end;
+  TTxGlyphAdjArray = array of TTxGlyphAdj;
+  (* the font file of a font, for TTxRasterizer.FontFile (Index: the font
+     in a collection) *)
+  TTxFontFileHook = function(const Family: string; Bold, Italic: Boolean; out Path: string;
+    out Index: Integer): Boolean;
+  (* ---- end text4 ---- *)
+
   TTxRasterizer = class
   private
     FOtFonts: TStringList; (* text3: font key -> TOtKern (nil = no tables) *)
+    FFontFiles: TStringList; (* text4: font file path -> its bytes (TTxFileBytes) *)
+    function OtFont(const F: TTxFont): TObject;
   public
     destructor Destroy; override;
     function HasFont(const Family: string): Boolean; virtual;
@@ -197,6 +225,18 @@ type
        from the font's GPOS 'kern' feature or kern table (ImgOtKern),
        pixels at F.Size; False when the font's tables are not available *)
     function FontKerning(const F: TTxFont; const First, Second: UnicodeString; out Value: Single): Boolean;
+    (* text4: the font's positioning of a run of glyphs in logical order
+       (one character, or a surrogate pair, each; one script and
+       direction) from its GPOS 'kern' feature (single, pair, contextual
+       and chained contextual adjustments, both glyphs' value records) or
+       kern table; Lang: an OpenType language tag ('' = the script's
+       default); False when the font's tables are not available *)
+    function FontPositions(const F: TTxFont; const Chars: TTxStrArray; const Lang: string;
+      out Adj: TTxGlyphAdjArray): Boolean;
+    (* text4: the file that holds the font (and its index in a
+       collection), for the default FontTable; the default asks
+       TextFontFileHook (none installed: False) *)
+    function FontFile(const F: TTxFont; out Path: string; out Index: Integer): Boolean; virtual;
   end;
 
   (* the test rasterizer: every glyph is a box of its advance (narrow ones
@@ -220,9 +260,10 @@ type
     Run: Integer;
     Font: TTxFont;
     Shift: Single;         (* baseline shift, pixels, positive up *)
-    Space, Brk: Boolean;   (* white space / paragraph end *)
+    Space, Brk: Boolean;   (* white space / paragraph end (text4: or line break) *)
     Level: Byte;           (* textplus: bidi level (odd = right to left) *)
     SX, SY: Single;        (* text3: the run's horizontal / vertical scale *)
+    OffX, OffY: Single;    (* text4: the font's placement (GPOS), pixels, OffY up *)
   end;
   TTxGlyphArray = array of TTxGlyph;
 
@@ -296,6 +337,10 @@ var
   TextMissingFonts: string = '';
   (* ImgPsdText: keeps the PSD data in step after a redraw *)
   TextRenderedHook: TTxRenderedHook = nil;
+  (* text4: finds a font's file for TTxRasterizer.FontFile (the app installs
+     one where the platform's font data cannot be read directly; nil =
+     none) *)
+  TextFontFileHook: TTxFontFileHook = nil;
 
 function DefaultTxStyle: TTxStyle;
 function DefaultTxPara: TTxPara;
@@ -704,10 +749,14 @@ var
   Last: TTxStyle;
   Out: TTxRunArray;
 begin
-  (* line feeds are paragraph ends *)
+  (* line feeds are paragraph ends; text4: so is U+2029 (paragraph
+     separator); U+0003 (Photoshop's forced line break) is kept as U+2028
+     (line separator: a new line in the same paragraph) *)
   I := 1;
   while I <= Length(Text) do
   begin
+    if Text[I] = #$2029 then Text[I] := #13
+    else if Text[I] = #3 then Text[I] := TxLineBreak;
     if Text[I] = #10 then
     begin
       if (I > 1) and (Text[I - 1] = #13) then
@@ -901,6 +950,9 @@ begin
   I := 1;
   while I <= Length(Ins) do
   begin
+    (* text4 *)
+    if Ins[I] = #$2029 then Ins[I] := #13
+    else if Ins[I] = #3 then Ins[I] := TxLineBreak;
     if Ins[I] = #10 then
     begin
       if (I > 1) and (Ins[I - 1] = #13) then
@@ -1352,16 +1404,64 @@ end;
 
 (* ---- text3: kerning from the font's tables ---- *)
 
+type
+  (* text4: a font file's bytes *)
+  TTxFileBytes = class
+    B: TBytes;
+  end;
+
 destructor TTxRasterizer.Destroy;
 begin
   FOtFonts.Free;
+  FFontFiles.Free;
   inherited;
 end;
 
+function TTxRasterizer.FontFile(const F: TTxFont; out Path: string; out Index: Integer): Boolean;
+begin
+  Path := '';
+  Index := 0;
+  Result := Assigned(TextFontFileHook) and TextFontFileHook(F.Family, F.Bold, F.Italic, Path, Index) and
+    (Path <> '');
+end;
+
+(* text4: the default reads the table from the font's file (FontFile) *)
 function TTxRasterizer.FontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean;
+var
+  Path: string;
+  Index, K: Integer;
+  FB: TTxFileBytes;
+  S: TFileStream;
 begin
   SetLength(Data, 0);
   Result := False;
+  if not FontFile(F, Path, Index) then Exit;
+  if FFontFiles = nil then
+  begin
+    FFontFiles := TStringList.Create;
+    FFontFiles.Sorted := True;
+    FFontFiles.CaseSensitive := True;
+    FFontFiles.OwnsObjects := True;
+  end;
+  K := FFontFiles.IndexOf(Path);
+  if K < 0 then
+  begin
+    FB := TTxFileBytes.Create;
+    try
+      S := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+      try
+        SetLength(FB.B, S.Size);
+        if S.Size > 0 then S.ReadBuffer(FB.B[0], S.Size);
+      finally
+        S.Free;
+      end;
+    except
+      SetLength(FB.B, 0);
+    end;
+    K := FFontFiles.AddObject(Path, FB);
+  end;
+  FB := TTxFileBytes(FFontFiles.Objects[K]);
+  Result := SfntTable(FB.B, Tag, Index, Data);
 end;
 
 function FirstCode(const S: UnicodeString): Cardinal;
@@ -1385,16 +1485,14 @@ begin
     Result := $10000 + ((Cardinal(Ord(S[N - 1])) - $D800) shl 10) + (Result - $DC00);
 end;
 
-function TTxRasterizer.FontKerning(const F: TTxFont; const First, Second: UnicodeString; out Value: Single): Boolean;
+(* the parsed tables of a font (a TOtKern), nil when not available *)
+function TTxRasterizer.OtFont(const F: TTxFont): TObject;
 var
   Key: string;
   K: Integer;
   Ot: TOtKern;
-  C, H, G, Kt: TBytes;
+  C, H, G, Kt, D: TBytes;
 begin
-  Value := 0;
-  Result := False;
-  if (First = '') or (Second = '') or (F.Size <= 0) then Exit;
   if FOtFonts = nil then
   begin
     FOtFonts := TStringList.Create;
@@ -1410,13 +1508,59 @@ begin
     FontTable(F, 'head', H);
     FontTable(F, 'GPOS', G);
     FontTable(F, 'kern', Kt);
-    if not Ot.LoadTables(C, H, G, Kt) then FreeAndNil(Ot);
+    FontTable(F, 'GDEF', D);
+    if not Ot.LoadTables(C, H, G, Kt, D) then FreeAndNil(Ot);
     K := FOtFonts.AddObject(Key, Ot);
   end;
-  Ot := TOtKern(FOtFonts.Objects[K]);
+  Result := FOtFonts.Objects[K];
+end;
+
+function TTxRasterizer.FontKerning(const F: TTxFont; const First, Second: UnicodeString; out Value: Single): Boolean;
+var
+  Ot: TOtKern;
+begin
+  Value := 0;
+  Result := False;
+  if (First = '') or (Second = '') or (F.Size <= 0) then Exit;
+  Ot := TOtKern(OtFont(F));
   if Ot = nil then Exit;
   Value := Ot.CharKern(LastCode(First), FirstCode(Second)) * F.Size / Ot.UnitsPerEm;
   Result := True;
+end;
+
+function TTxRasterizer.FontPositions(const F: TTxFont; const Chars: TTxStrArray; const Lang: string;
+  out Adj: TTxGlyphAdjArray): Boolean;
+var
+  Ot: TOtKern;
+  Codes: TOtCardArray;
+  P: TOtPosArray;
+  I: Integer;
+  Sc: Single;
+begin
+  SetLength(Adj, Length(Chars));
+  for I := 0 to High(Adj) do
+  begin
+    Adj[I].DAdv := 0;
+    Adj[I].DX := 0;
+    Adj[I].DY := 0;
+  end;
+  Result := False;
+  if F.Size <= 0 then Exit;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  Result := True;
+  if Length(Chars) < 1 then Exit;
+  SetLength(Codes, Length(Chars));
+  for I := 0 to High(Chars) do Codes[I] := FirstCode(Chars[I]);
+  if not Ot.PositionChars(Codes, Lang, P) then Exit;
+  Sc := F.Size / Ot.UnitsPerEm;
+  for I := 0 to High(Adj) do
+    if I <= High(P) then
+    begin
+      Adj[I].DAdv := P[I].XAdv * Sc;
+      Adj[I].DX := P[I].XPlace * Sc;
+      Adj[I].DY := P[I].YPlace * Sc;
+    end;
 end;
 
 function TTxRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
@@ -1503,7 +1647,7 @@ var
 begin
   for I := 0 to High(G) do
   begin
-    if (G[I].Ch = '') or (G[I].Ch = ' ') or (G[I].Ch = #13) or (G[I].Ch = #9) then Continue;
+    if (G[I].Ch = '') or (G[I].Ch = ' ') or (G[I].Ch = #13) or (G[I].Ch = TxLineBreak) or (G[I].Ch = #9) then Continue;
     W := Advance(F, G[I].Ch);
     Inset := 0.05 * F.Size;
     if F.Italic then
@@ -1596,6 +1740,30 @@ begin
     ((C >= $2066) and (C <= $2069));
 end;
 
+(* text4: a glyph the font's kerning may move: one character (or a
+   surrogate pair) of a run with kerning, not a break, tab or bidi control *)
+function KernableGlyph(M: TTxModel; const G: TTxGlyphArray; J: Integer): Boolean;
+var
+  C: Integer;
+begin
+  Result := False;
+  if G[J].Brk or (G[J].Ch = '') or (G[J].Ch = #9) then Exit;
+  if M.Runs[G[J].Run].Style.KernMode = tkNone then Exit;
+  if Length(G[J].Ch) > 2 then Exit;
+  if Length(G[J].Ch) = 2 then
+  begin
+    C := Ord(G[J].Ch[1]);
+    if (C < $D800) or (C > $DBFF) then Exit;
+  end;
+  Result := True;
+end;
+
+function SameKernFont(const A, B: TTxGlyph): Boolean;
+begin
+  Result := (A.Font.Family = B.Font.Family) and (A.Font.Bold = B.Font.Bold) and (A.Font.Italic = B.Font.Italic) and
+    (A.Font.Size = B.Font.Size) and (A.SX = B.SX) and (Odd(A.Level) = Odd(B.Level));
+end;
+
 function LayoutText(M: TTxModel; R: TTxRasterizer; Scale: Single): TTxFlow;
 var
   Flow: TTxFlow;
@@ -1623,6 +1791,10 @@ var
   Cp: Cardinal;
   KernV: Single;
   ContentLast: Integer;
+  (* text4 *)
+  SegScript, Sc2: string;
+  SegChars: TTxStrArray;
+  SegAdj: TTxGlyphAdjArray;
 
   procedure GetMetrics(const AF: TTxFont; out AA, AD: Single);
   begin
@@ -1723,7 +1895,7 @@ begin
       Cp := BidiMirror(Ord(Disp[1]));
       if Cp <> Cardinal(Ord(Disp[1])) then Disp := WideChar(Cp);
     end;
-    if Clusters and (Ch <> #13) and IsComplexScript(Ord(M.Text[I])) then
+    if Clusters and (Ch <> #13) and (Ch <> TxLineBreak) and IsComplexScript(Ord(M.Text[I])) then
       while (I + K <= N) and (M.Text[I + K] <> #13) and (M.RunIndexAt(I + K - 1) = M.RunIndexAt(I - 1)) and
         (IsComplexScript(Ord(M.Text[I + K])) or IsCombiningMark(Ord(M.Text[I + K]))) do
       begin
@@ -1731,7 +1903,7 @@ begin
         Disp := Disp + M.Text[I + K];
         Inc(K);
       end;
-    if Ch <> #13 then
+    if (Ch <> #13) and (Ch <> TxLineBreak) then
       while (I + K <= N) and IsCombiningMark(Ord(M.Text[I + K])) do
       begin
         Ch := Ch + M.Text[I + K];
@@ -1748,7 +1920,7 @@ begin
     Glyphs[NG].Font := F;
     Glyphs[NG].Run := M.RunIndexAt(I - 1);
     Glyphs[NG].Shift := St.BaselineShift * Scale;
-    Glyphs[NG].Brk := Ch = #13;
+    Glyphs[NG].Brk := (Ch = #13) or (Ch = TxLineBreak); (* text4: a line break too *)
     Glyphs[NG].Space := (Ch = ' ') or (Ch = #9) or (Ch = #$3000) or (Ch = #$A0);
     Glyphs[NG].Level := CharLevel[I - 1];
     (* text3: horizontal / vertical scale *)
@@ -1764,33 +1936,60 @@ begin
     end
     else Glyphs[NG].Adv := R.Advance(F, Disp) * Glyphs[NG].SX + (St.Tracking + St.Kern) / 1000 * St.Size * Scale;
     Glyphs[NG].X := 0;
+    Glyphs[NG].OffX := 0;
+    Glyphs[NG].OffY := 0;
     Inc(NG);
     Inc(I, K);
   end;
   SetLength(Glyphs, NG);
   (* 1b. textplus: the font's kerning between neighbours of one font and
-     direction; the pair is in visual order and changes the advance of
-     the glyph on the left *)
-  for J := 0 to NG - 2 do
+     direction. text4: runs of glyphs of one font, scale, direction and
+     script are positioned by the font's tables as HarfBuzz positions
+     them (FontPositions: advances and placements); where the tables
+     are not available, the rasterizer's pair kerning (the pair is in
+     visual order and changes the advance of the glyph on the left) *)
+  J := 0;
+  while J < NG do
   begin
-    if Glyphs[J].Brk or Glyphs[J + 1].Brk or (Glyphs[J].Ch = #9) or (Glyphs[J + 1].Ch = #9) then Continue;
-    St := M.Runs[Glyphs[J].Run].Style;
-    if St.KernMode = tkNone then Continue;
-    if M.Runs[Glyphs[J + 1].Run].Style.KernMode = tkNone then Continue;
-    if (Glyphs[J].Ch = '') or (Glyphs[J + 1].Ch = '') or (Glyphs[J].SX <> Glyphs[J + 1].SX) then Continue;
-    if (Glyphs[J].Font.Family <> Glyphs[J + 1].Font.Family) or (Glyphs[J].Font.Bold <> Glyphs[J + 1].Font.Bold) or
-      (Glyphs[J].Font.Italic <> Glyphs[J + 1].Font.Italic) or (Glyphs[J].Font.Size <> Glyphs[J + 1].Font.Size) or
-      (Odd(Glyphs[J].Level) <> Odd(Glyphs[J + 1].Level)) then Continue;
-    if Odd(Glyphs[J].Level) then
+    if not KernableGlyph(M, Glyphs, J) then
     begin
-      KernV := R.Kerning(Glyphs[J].Font, Glyphs[J + 1].Ch, Glyphs[J].Ch) * Glyphs[J].SX;
-      Glyphs[J + 1].Adv := Glyphs[J + 1].Adv + KernV;
-    end
-    else
-    begin
-      KernV := R.Kerning(Glyphs[J].Font, Glyphs[J].Ch, Glyphs[J + 1].Ch) * Glyphs[J].SX;
-      Glyphs[J].Adv := Glyphs[J].Adv + KernV;
+      Inc(J);
+      Continue;
     end;
+    (* the segment J .. Q - 1 *)
+    SegScript := OtScriptOf(FirstCode(Glyphs[J].Ch));
+    Q := J + 1;
+    while (Q < NG) and KernableGlyph(M, Glyphs, Q) and SameKernFont(Glyphs[J], Glyphs[Q]) do
+    begin
+      Sc2 := OtScriptOf(FirstCode(Glyphs[Q].Ch));
+      if (Sc2 <> 'DFLT') and (SegScript <> 'DFLT') and (Sc2 <> SegScript) then Break;
+      if SegScript = 'DFLT' then SegScript := Sc2;
+      Inc(Q);
+    end;
+    SetLength(SegChars, Q - J);
+    for QK := J to Q - 1 do SegChars[QK - J] := Glyphs[QK].Ch;
+    if R.FontPositions(Glyphs[J].Font, SegChars, '', SegAdj) then
+    begin
+      for QK := J to Q - 1 do
+      begin
+        Glyphs[QK].Adv := Glyphs[QK].Adv + SegAdj[QK - J].DAdv * Glyphs[QK].SX;
+        Glyphs[QK].OffX := SegAdj[QK - J].DX * Glyphs[QK].SX;
+        Glyphs[QK].OffY := SegAdj[QK - J].DY * Glyphs[QK].SY;
+      end;
+    end
+    else if Q - J > 1 then
+      for QK := J to Q - 2 do
+        if Odd(Glyphs[QK].Level) then
+        begin
+          KernV := R.Kerning(Glyphs[QK].Font, Glyphs[QK + 1].Ch, Glyphs[QK].Ch) * Glyphs[QK].SX;
+          Glyphs[QK + 1].Adv := Glyphs[QK + 1].Adv + KernV;
+        end
+        else
+        begin
+          KernV := R.Kerning(Glyphs[QK].Font, Glyphs[QK].Ch, Glyphs[QK + 1].Ch) * Glyphs[QK].SX;
+          Glyphs[QK].Adv := Glyphs[QK].Adv + KernV;
+        end;
+    J := Q;
   end;
   (* 2. lines *)
   LineCount := 0;
@@ -2443,7 +2642,8 @@ begin
   begin
     TG[I].Ch := G[I].Ch;
     TG[I].X := (G[I].X - AX) / SX + Pad;
-    TG[I].Y := Pad + Asc;
+    (* text4: the glyph's own baseline (a placement moves it) *)
+    TG[I].Y := Pad + Asc + (G[I].Y - ABase) / SY;
     MaxX := Max(MaxX, TG[I].X + F.Size * 1.2 * Max(1, Length(G[I].Ch)));
   end;
   T := TRaster.Create(Max(1, Ceil(MaxX + Pad)), Max(1, Ceil(Asc + Desc + 2 * Pad)));
@@ -2497,6 +2697,7 @@ var
   F: TTxFont;
   Mono: Boolean;
   SX, SY: Single;
+  OffX0, OffX1, OffUp, OffDn: Single;
 begin
   Mono := M.AntiAlias = taNone;
   for L := 0 to High(Flow.Lines) do
@@ -2524,16 +2725,25 @@ begin
       (* textplus: right-to-left glyphs run the other way *)
       X0 := Flow.Glyphs[J0].X;
       X1 := Flow.Glyphs[J0].X + Flow.Glyphs[J0].Adv;
-      for K := J0 + 1 to J - 1 do
+      (* text4: and the placements *)
+      OffX0 := 0;
+      OffX1 := 0;
+      OffUp := 0;
+      OffDn := 0;
+      for K := J0 to J - 1 do
       begin
         X0 := Min(X0, Flow.Glyphs[K].X);
         X1 := Max(X1, Flow.Glyphs[K].X + Flow.Glyphs[K].Adv);
+        OffX0 := Min(OffX0, Flow.Glyphs[K].OffX);
+        OffX1 := Max(OffX1, Flow.Glyphs[K].OffX);
+        OffUp := Max(OffUp, Flow.Glyphs[K].OffY);
+        OffDn := Max(OffDn, -Flow.Glyphs[K].OffY);
       end;
       Base := Flow.Lines[L].Baseline - Flow.Glyphs[J0].Shift;
-      BX0 := Floor(X0 + OX - Pad);
-      BX1 := Ceil(X1 + OX + Pad);
-      BY0 := Floor(Base + OY - Asc * SY - Pad);
-      BY1 := Ceil(Base + OY + Desc * SY + Pad);
+      BX0 := Floor(X0 + OX - Pad + OffX0);
+      BX1 := Ceil(X1 + OX + Pad + OffX1);
+      BY0 := Floor(Base + OY - Asc * SY - Pad - OffUp);
+      BY1 := Ceil(Base + OY + Desc * SY + Pad + OffDn);
       if BX0 < 0 then BX0 := 0;
       if BY0 < 0 then BY0 := 0;
       if BX1 > Dest.Width then BX1 := Dest.Width;
@@ -2548,8 +2758,8 @@ begin
           if Flow.Glyphs[K].Brk then Continue;
           SetLength(G, Length(G) + 1);
           G[High(G)].Ch := Flow.Glyphs[K].Ch;
-          G[High(G)].X := Flow.Glyphs[K].X + OX - BX0;
-          G[High(G)].Y := Base + OY - BY0;
+          G[High(G)].X := Flow.Glyphs[K].X + Flow.Glyphs[K].OffX + OX - BX0;
+          G[High(G)].Y := Base - Flow.Glyphs[K].OffY + OY - BY0;
         end;
         if Length(G) > 0 then
         begin
@@ -2597,8 +2807,10 @@ begin
     begin
       if (Flow.Glyphs[J].Font.Size * 0.35 + 2) * Max(1, Max(Flow.Glyphs[J].SX, Flow.Glyphs[J].SY)) > Pad then
         Pad := (Flow.Glyphs[J].Font.Size * 0.35 + 2) * Max(1, Max(Flow.Glyphs[J].SX, Flow.Glyphs[J].SY));
-      X0 := Min(X0, Flow.Glyphs[J].X);
-      X1 := Max(X1, Flow.Glyphs[J].X + Flow.Glyphs[J].Adv);
+      X0 := Min(X0, Flow.Glyphs[J].X + Min(0, Flow.Glyphs[J].OffX));
+      X1 := Max(X1, Flow.Glyphs[J].X + Flow.Glyphs[J].Adv + Max(0, Flow.Glyphs[J].OffX));
+      (* text4: placements up and down *)
+      Pad := Max(Pad, (Flow.Glyphs[J].Font.Size * 0.35 + 2) + Abs(Flow.Glyphs[J].OffY));
     end;
     if not Any then
     begin

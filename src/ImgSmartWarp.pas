@@ -38,6 +38,9 @@ unit ImgSmartWarp;
   in the file is drawn from the mesh too; a preset without one is drawn
   from this unit's own formula for the style, which is close in kind but
   not Photoshop's (Photoshop's preset formulas are not published).
+  warp11: a preset without a mesh now uses ImgTextWarp's envelopes, fitted
+  to Photoshop-made warped text (the same presets); the unit-square
+  formulas below (PresetMap) are only the fallback.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -48,7 +51,8 @@ unit ImgSmartWarp;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgPsdDesc;
+  SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgPsdDesc,
+  ImgTextWarp; (* warp11 *)
 
 type
   TSmartWarpMesh = array[0..15] of TFPoint;
@@ -244,6 +248,7 @@ function SmartWarpEval(const W: TSmartWarp; U, V: Double): TFPoint;
 var
   I, J: Integer;
   X, Y, Bu, Bv, PU, PV, BW, BH: Double;
+  TW: TTxWarp; (* warp11 *)
 begin
   BW := W.BoundsR - W.BoundsL;
   BH := W.BoundsB - W.BoundsT;
@@ -263,6 +268,23 @@ begin
     end;
     Exit(FPoint(X, Y));
   end;
+  (* ---- warp11: presets are Photoshop's envelopes (ImgTextWarp) ---- *)
+  if (BW > 0) and (BH > 0) and (TxWarpStyleFromName(W.Style) <> twNone) then
+  begin
+    FillChar(TW, SizeOf(TW), 0);
+    TW.Style := TxWarpStyleFromName(W.Style);
+    TW.Bend := W.Value / 100;
+    TW.HDist := W.PerspH / 100;
+    TW.VDist := W.PerspV / 100;
+    TW.Vertical := W.Vertical;
+    TW.L := W.BoundsL;
+    TW.T := W.BoundsT;
+    TW.R := W.BoundsR;
+    TW.B := W.BoundsB;
+    TxWarpPoint(TW, W.BoundsL + U * BW, W.BoundsT + V * BH, X, Y);
+    Exit(FPoint(X, Y));
+  end;
+  (* ---- end warp11 ---- *)
   (* a preset in the unit square, turned for the vertical orientation *)
   if W.Vertical then
   begin
@@ -426,6 +448,7 @@ begin
   N.SetInt('vOrder', 4);
   C := N.AddObj('customEnvelopeWarp', 'customEnvelopeWarp');
   MP := C.AddObj('meshPoints', 'rationalPoint');
+  MP.Typ := 'ObAr'; (* smartui: Photoshop writes an object array *)
   for I := 0 to 15 do
   begin
     HX[I] := W.Mesh[I].X;

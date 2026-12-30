@@ -56,10 +56,14 @@ contains
   ImgCore in '..\..\src\ImgCore.pas',
   ImgEngineData in '..\..\src\ImgEngineData.pas',
   ImgExposure in '..\..\src\ImgExposure.pas',
+  ImgLevelsPs in '..\..\src\ImgLevelsPs.pas',
+  ImgGreyMode in '..\..\src\ImgGreyMode.pas',
   ImgFile in '..\..\src\ImgFile.pas',
   ImgFilters in '..\..\src\ImgFilters.pas',
   ImgFormatsExtra in '..\..\src\ImgFormatsExtra.pas',
   ImgFxEdge in '..\..\src\ImgFxEdge.pas',
+  ImgFxGlow in '..\..\src\ImgFxGlow.pas',
+  ImgFxStroke in '..\..\src\ImgFxStroke.pas',
   ImgFxPrep in '..\..\src\ImgFxPrep.pas',
   ImgGif in '..\..\src\ImgGif.pas',
   ImgGradMap in '..\..\src\ImgGradMap.pas',
@@ -98,6 +102,7 @@ contains
   ImgPsdText in '..\..\src\ImgPsdText.pas',
   ImgPsdVector in '..\..\src\ImgPsdVector.pas',
   ImgShadowHigh in '..\..\src\ImgShadowHigh.pas',
+  ImgLiquify in '..\..\src\ImgLiquify.pas',
   ImgSmartFx in '..\..\src\ImgSmartFx.pas',
   ImgSmartFx2 in '..\..\src\ImgSmartFx2.pas',
   ImgSmartObj in '..\..\src\ImgSmartObj.pas',
@@ -122,6 +127,7 @@ contains
   ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
   ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
+  ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';
 
 end.

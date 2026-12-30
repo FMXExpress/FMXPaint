@@ -315,6 +315,10 @@
           <UnitName Value="ImgLinear32"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgChanBlend.pas"/>
+          <UnitName Value="ImgChanBlend"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgZlib.pas"/>
           <UnitName Value="ImgZlib"/>
         </Item>
@@ -339,8 +343,22 @@
           <UnitName Value="ImgExposure"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLevelsPs.pas"/>
+          <UnitName Value="ImgLevelsPs"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGreyMode.pas"/>
+          <UnitName Value="ImgGreyMode"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxEdge.pas"/>
           <UnitName Value="ImgFxEdge"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFxGlow.pas"/>
+          <UnitName Value="ImgFxGlow"/>
+          <Filename Value="../../src/ImgFxStroke.pas"/>
+          <UnitName Value="ImgFxStroke"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
@@ -365,6 +383,10 @@
         <Item>
           <Filename Value="../../src/ImgSmartFx2.pas"/>
           <UnitName Value="ImgSmartFx2"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLiquify.pas"/>
+          <UnitName Value="ImgLiquify"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgSmartWarp.pas"/>

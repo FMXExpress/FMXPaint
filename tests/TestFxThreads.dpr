@@ -30,6 +30,17 @@ program TestFxThreads;
   effects, fill opacity and "Transparency shapes layer" off.
   Bevels lit in special modes (the neutral mix), pillow and outer bevels,
   inner shadows and satin near the canvas edge (fxbevel).
+  Gradient glows with jitter and contours, Precise / Center inner glows
+  with a choke, inner glows and shadows in special modes, satin with a
+  curved contour (fxglow).
+  (compose2) Per-channel blending (Advanced Blending's channel boxes) on
+  layers with effects, an adjustment and a group; a special-mode fill with
+  effects over a half-transparent backdrop (drawn in two halves, so in one
+  band); an HDR document (LinearScale) in the linear space.
+  (shapestroke) Strokes that knock the layer out under them, a Classic
+  gradient stroke with a turning stop, a half-turn pattern scaled up.
+  (bevel11) Chisel hard and soft bevels with a contour and its range, a
+  corner point, a gloss contour, a bevel texture, soften, past the edge.
 
   Exit code 1 when a check fails.
 *)
@@ -464,6 +475,132 @@ begin
 end;
 (* ---- end fxbevel ---- *)
 
+(* ---- bevel11 ---- chisel hard and soft bevels with their own contour
+   and range, a gloss contour, a texture, soften, at the canvas edge *)
+procedure Curve3(var C: TFxContour; X1, Y1: Double; Corner: Boolean);
+begin
+  SetLength(C.Pts, 3);
+  C.Pts[0].X := 0; C.Pts[0].Y := 0; C.Pts[0].Corner := False;
+  C.Pts[1].X := X1; C.Pts[1].Y := Y1; C.Pts[1].Corner := Corner;
+  C.Pts[2].X := 255; C.Pts[2].Y := 255; C.Pts[2].Corner := False;
+end;
+
+procedure TestBevel11Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Chisel cone', 100, 80, -15, 10, MakePixel(200, 170, 60));
+    E := AddFx(O, fxBevel);
+    E.Technique := 1;
+    E.BevelStyle := 1;
+    E.Size := 16;
+    E.UseShape := True;
+    E.Range := 55;
+    SetLength(E.Contour.Pts, 3);
+    E.Contour.Pts[0].X := 0; E.Contour.Pts[0].Y := 0;
+    E.Contour.Pts[1].X := 128; E.Contour.Pts[1].Y := 255;
+    E.Contour.Pts[2].X := 255; E.Contour.Pts[2].Y := 0;
+    O := Blob(D, 'Chisel soft outer', 70, 60, 120, 15, MakePixel(60, 120, 200));
+    E := AddFx(O, fxBevel);
+    E.Technique := 2;
+    E.BevelStyle := 0;
+    E.Size := 7;
+    E.Soften := 4;
+    E.UseShape := True;
+    E.Range := 25;
+    Curve3(E.Contour, 159, 129, True);
+    O := Blob(D, 'Ring gloss pillow', 80, 70, 200, 120, MakePixel(150, 90, 60));
+    E := AddFx(O, fxBevel);
+    E.Technique := 1;
+    E.BevelStyle := 3;
+    E.Size := 10;
+    E.Depth := 282;
+    E.Up := False;
+    Curve3(E.Gloss, 128, 30, False);
+    O := Blob(D, 'Texture', 120, 70, 30, 125, MakePixel(220, 220, 200));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 5;
+    E.UseTexture := True;
+    E.TexDepth := 95;
+    E.TexScale := 162;
+    E.TexPattern := TRaster.Create(9, 7);
+    for Y := 0 to 6 do
+      for X := 0 to 8 do
+        E.TexPattern[X, Y] := MakePixel((X * 29 + Y * 61) mod 256, (X * 29 + Y * 61) mod 256, 128, 255);
+    O := Blob(D, 'Emboss contour', 70, 60, 160, 20, MakePixel(90, 200, 120));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 2;
+    E.Size := 16;
+    E.UseShape := True;
+    E.Range := 100;
+    Curve3(E.Contour, 80, 190, False);
+    E.Soften := 2;
+    Finish(D);
+    CheckDoc(D, 'bevel11 chisels, contours, gloss, texture');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end bevel11 ---- *)
+
+(* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
+   contour), Precise and Center inner glows with a choke, inner glows and
+   shadows in special modes, satin with a curved contour, at the edge *)
+procedure TestGlows;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Gradient glow', 90, 80, -15, 15, MakePixel(250, 190, 30));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 30;
+    E.Range := 43;
+    E.Jitter := 20;
+    E.Mode := bmHardLight;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 200, 40), MakePixel(250, 250, 130));
+    E.Contour := FxTextToContour('0,0 164,104 255,255');
+    O := Blob(D, 'Inner gradient', 90, 70, 110, 20, MakePixel(40, 120, 220));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 12;
+    E.Spread := 30;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 255, 255), MakePixel(255, 0, 0));
+    O := Blob(D, 'Precise centre', 80, 80, 200, 120, MakePixel(200, 60, 160));
+    E := AddFx(O, fxInnerGlow);
+    E.Technique := 1;
+    E.Source := 1;
+    E.Size := 15;
+    E.Spread := 20;
+    E.Mode := bmColorDodge;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 25;
+    E.Size := 12;
+    E.Spread := 25;
+    E.Mode := bmLinearLight;
+    O := Blob(D, 'Satin curve', 120, 60, 40, 130, MakePixel(90, 200, 90));
+    E := AddFx(O, fxSatin);
+    E.Size := 14;
+    E.Distance := 11;
+    E.Angle := 19;
+    E.Contour := FxTextToContour('0,0 32,7 64,38 96,101 128,166 159,209 191,235 223,248 255,255');
+    Finish(D);
+    CheckDoc(D, 'glows');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end fxglow ---- *)
+
 procedure TestGroups;
 var
   D: TImgDocument;
@@ -662,6 +799,101 @@ begin
   end;
 end;
 
+(* ---- compose2 ---- *)
+procedure SetChans(O: TImgObject; Off: Cardinal);
+var
+  B: TBlendOptions;
+begin
+  B := GetBlendOptions(O);
+  B.ChanOff := Off;
+  SetBlendOptions(O, B);
+end;
+
+procedure TestCompose2Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+  N, X, Y: Integer;
+  B: TBlendOptions;
+begin
+  (* channels left out *)
+  D := NewDoc(240, 180);
+  try
+    O := Blob(D, 'Chan fx', 150, 110, 20, 20, MakePixel(40, 200, 90));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    SetChans(O, 2);
+    O := Blob(D, 'Chan multiply', 120, 100, 90, 50, MakePixel(250, 60, 30));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    SetChans(O, 5);
+    O := Blob(D, 'In group', 80, 70, 40, 90, MakePixel(0, 90, 250));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 8;
+    SetChans(O, 1);
+    N := D.Count - 1;
+    GroupRange(D, N, N, 'Chan group');
+    SetChans(D[D.Count - 1], 4);
+    D.ActiveIndex := D.Count - 1;
+    P := AdjustDefaults(akInvert);
+    SetChans(AddAdjustmentLayer(D, P), 2);
+    Finish(D);
+    CheckDoc(D, 'channels off');
+  finally
+    D.Free;
+  end;
+  (* a special fill with effects over a half-transparent backdrop *)
+  D := NewDoc(200, 150);
+  try
+    for Y := 0 to 149 do
+      for X := 0 to 199 do
+        D[0].Raster[X, Y] := MakePixel(200, 120 + X div 4, 60, 64 + (Y * 191) div 149);
+    O := Blob(D, 'Dodge fill', 140, 100, 30, 25, MakePixel(90, 140, 200));
+    O.BlendMode := bmAdd;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 6;
+    E := AddFx(O, fxStroke);
+    E.Size := 4;
+    B := GetBlendOptions(O);
+    B.Fill := 128;
+    B.TransShapes := True;
+    SetBlendOptions(O, B);
+    O := Blob(D, 'Burn fill', 90, 80, 90, 60, MakePixel(200, 90, 40));
+    O.BlendMode := bmColorDodge;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 9;
+    SetOpts(O, 100, 0);
+    Finish(D);
+    CheckDoc(D, 'special fill over transparency');
+  finally
+    D.Free;
+  end;
+  (* HDR: a scaled linear document *)
+  if (Space = wsLinear) and (Bits = 16) then
+  begin
+    D := NewDoc(200, 150);
+    try
+      O := Blob(D, 'HDR screen', 140, 100, 30, 25, MakePixel(90, 140, 200));
+      O.BlendMode := bmScreen;
+      E := AddFx(O, fxDropShadow);
+      E.Distance := 10;
+      O := Blob(D, 'HDR add', 90, 80, 90, 60, MakePixel(200, 90, 40));
+      O.BlendMode := bmAdd;
+      E := AddFx(O, fxBevel);
+      E.Size := 6;
+      Finish(D);
+      D.LinearScale := 4;
+      CheckDoc(D, 'HDR scale 4');
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
 procedure TestFillLayer;
 var
   D: TImgDocument;
@@ -800,6 +1032,121 @@ begin
 end;
 (* ---- end shapemask ---- *)
 
+(* ---- shapestroke ---- strokes that knock the layer out (inside, not
+   opaque Normal; centred), a Classic gradient stroke whose middle stop
+   turns the colour back, a pattern overlay at a half turn scaled up *)
+procedure TestShapeStrokeDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Inside multiply', 90, 80, 10, 10, MakePixel(240, 240, 240));
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    E.Position := 1;
+    E.Mode := bmMultiply;
+    E.Opacity := 45;
+    E.Color := MakePixel(20, 40, 200);
+    O := Blob(D, 'Centre thin', 80, 70, 120, 20, MakePixel(250, 250, 250));
+    O.Opacity := 180;
+    E := AddFx(O, fxStroke);
+    E.Size := 1;
+    E.Position := 2;
+    E.Opacity := 30;
+    O := Blob(D, 'Turning gradient', 90, 90, 30, 100, MakePixel(60, 160, 60));
+    E := AddFx(O, fxStroke);
+    E.Size := 6;
+    E.Position := 0;
+    E.FillType := 1;
+    E.GradStyle := 0;
+    E.Angle := 90;
+    E.Gradient.Smooth := 100;
+    SetLength(E.Gradient.Stops, 3);
+    E.Gradient.Stops[0].Loc := 410;
+    E.Gradient.Stops[0].Mid := 50;
+    E.Gradient.Stops[0].Color := MakePixel(10, 0, 180);
+    E.Gradient.Stops[1].Loc := 2048;
+    E.Gradient.Stops[1].Mid := 50;
+    E.Gradient.Stops[1].Color := MakePixel(250, 250, 0);
+    E.Gradient.Stops[2].Loc := 3686;
+    E.Gradient.Stops[2].Mid := 50;
+    E.Gradient.Stops[2].Color := MakePixel(10, 0, 170);
+    O := Blob(D, 'Half-turn pattern', 100, 80, 150, 110, MakePixel(200, 80, 40));
+    E := AddFx(O, fxPatternOverlay);
+    E.Pattern := TRaster.Create(13, 11);
+    for Y := 0 to 10 do
+      for X := 0 to 12 do
+        E.Pattern[X, Y] := MakePixel((X * 37 + Y * 11) mod 256, (X * 7 + Y * 53) mod 256, 90, 255);
+    E.Scale := 200;
+    E.PatAngle := 180;
+    E.Opacity := 80;
+    Finish(D);
+    CheckDoc(D, 'shapestroke strokes and patterns');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end shapestroke ---- *)
+
+(* ---- pat11 ---- patterns at other turns (ImgFxStroke FxPatternTurned):
+   copies of one turned tile, scaled up and down, as overlays, a stroke's
+   fill and a bevel's texture *)
+procedure TestTurnedPatternDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+
+  procedure SetPat(E: TLayerEffect; W, H: Integer);
+  var
+    X, Y: Integer;
+  begin
+    E.Pattern := TRaster.Create(W, H);
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        E.Pattern[X, Y] := MakePixel((X * 41 + Y * 13) mod 256, (X * 5 + Y * 61) mod 256, 70 + X * 3,
+          155 + (X + Y) mod 100);
+  end;
+
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Turned 30', 100, 80, 10, 10, MakePixel(200, 80, 40));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 13, 11);
+    E.PatAngle := 30;
+    E.Opacity := 85;
+    O := Blob(D, 'Turned -60 at 200 %', 90, 80, 120, 15, MakePixel(40, 80, 200));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 9, 12);
+    E.Scale := 200;
+    E.PatAngle := -60;
+    O := Blob(D, 'Turned 45 at 50 %', 110, 80, 20, 105, MakePixel(90, 200, 40));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 16, 14);
+    E.Scale := 50;
+    E.PatAngle := 45;
+    E.Mode := bmMultiply;
+    O := Blob(D, 'Stroke turned', 90, 70, 150, 110, MakePixel(240, 240, 240));
+    E := AddFx(O, fxStroke);
+    E.Size := 7;
+    E.Position := 2;
+    E.FillType := 2;
+    SetPat(E, 10, 10);
+    E.Scale := 150;
+    E.PatAngle := 120;
+    Finish(D);
+    CheckDoc(D, 'pat11 turned patterns');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end pat11 ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -885,6 +1232,9 @@ begin
       ObjFx(Result[I]).ClipsOver := True;
       ObjFx(Result[I]).BlendInterior := Rnd(2) = 0;
     end;
+  (* compose2: channels left out of the blend *)
+  for I := 1 to Result.Count - 1 do
+    if Rnd(6) = 0 then SetChans(Result[I], 1 + Rnd(6));
   Finish(Result);
 end;
 
@@ -928,12 +1278,17 @@ begin
       if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
       TestPlain;
       TestBevelModes; (* fxbevel *)
+      TestGlows; (* fxglow *)
       TestGroups;
       TestClipping;
       TestKnockout;
       TestFillLayer;
       TestNewAdjustments;
       TestShapeMaskDocs; (* shapemask *)
+      TestCompose2Docs; (* compose2 *)
+      TestShapeStrokeDocs; (* shapestroke *)
+      TestBevel11Docs; (* bevel11 *)
+      TestTurnedPatternDocs; (* pat11 *)
     end;
     TestRandom;
   except

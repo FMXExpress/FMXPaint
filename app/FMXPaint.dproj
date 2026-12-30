@@ -86,6 +86,8 @@
         <DCCReference Include="..\src\ImgLayersHi.pas"/>
         <DCCReference Include="..\src\ImgHiPar.pas"/>
         <DCCReference Include="..\src\ImgFxEdge.pas"/>
+        <DCCReference Include="..\src\ImgFxGlow.pas"/>
+        <DCCReference Include="..\src\ImgFxStroke.pas"/>
         <DCCReference Include="..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\src\ImgBatchHi.pas"/>
         <DCCReference Include="..\src\Img8bfHi.pas"/>
@@ -97,6 +99,7 @@
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgLinear32.pas"/>
+        <DCCReference Include="..\src\ImgChanBlend.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
         <DCCReference Include="..\src\ImgFormatsExtra.pas"/>
@@ -117,6 +120,8 @@
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>
         <DCCReference Include="..\src\ImgShadowHigh.pas"/>
         <DCCReference Include="..\src\ImgExposure.pas"/>
+        <DCCReference Include="..\src\ImgLevelsPs.pas"/>
+        <DCCReference Include="..\src\ImgGreyMode.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <!-- smartplus -->
@@ -230,6 +235,12 @@
         <!-- end shapeedit -->
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
+        <!-- smartui -->
+        <DCCReference Include="..\src\ImgLiquify.pas"/>
+        <DCCReference Include="..\src\ImgSmartUiCmd.pas"/>
+        <DCCReference Include="FPLiquify.pas"/>
+        <DCCReference Include="FPArtboard.pas"/>
+        <!-- end smartui -->
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>
@@ -244,6 +255,8 @@
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>
         <DCCReference Include="FPTextWarp.pas"/>
+        <DCCReference Include="..\src\ImgFontFiles.pas"/>
+        <DCCReference Include="FPFontFiles.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

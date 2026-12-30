@@ -11,10 +11,11 @@ unit ImgShapeMaskCmd;
         same pixels (ImgShapeMask.RasterizeShape)
     object.artboard-set [index=] [rect=x,y,w,h]
                         [background=white|black|transparent|color]
-                        [color=#rrggbb] [off=true]
+                        [color=#rrggbb] [off=true] [name=] [clip=true]
         makes a group an artboard (rect: default the group's contents, or
         the canvas) or changes one; off=true turns it back into a plain
-        group (ImgArtboard)
+        group (ImgArtboard); smartui: name renames, clip=false shows the
+        layers outside the rectangle too
   Query:
     object.artboard-get [index=]
         {"ok":true,"index":..,"artboard":true|false,"rect":{x,y,width,
@@ -103,6 +104,10 @@ begin
     if T = 0 then T := ArtBgColor;
   end;
   if T <> 0 then A.BgType := T;
+  (* ---- smartui: the name and whether the artboard clips ---- *)
+  if P.Has('clip') then A.Clip := P.Bool('clip', True);
+  if P.Has('name') and (Trim(P.Str('name')) <> '') then O.Name := Trim(P.Str('name'));
+  (* ---- end smartui ---- *)
   Doc.Changed;
 end;
 
@@ -139,6 +144,7 @@ begin
         B.AddInt('height', RectHeight(R));
         N.AddStr('background', ArtBgName(A.BgType));
         N.AddStr('color', Format('#%.2x%.2x%.2x', [A.Color.R, A.Color.G, A.Color.B]));
+        N.AddBool('clip', A.Clip); (* smartui *)
       end;
     end;
     Result := N.ToJson;
@@ -156,12 +162,15 @@ begin
      MPOptional(MPRect('rect', 'Rectangle (x,y,width,height)')),
      MPOptional(MPStr('background', 'Background', 'white', 'white|black|transparent|color')),
      MPOptional(MPColor('color', 'Background colour', MakePixel(255, 255, 255, 255))),
-     MPOptional(MPBool('off', 'Back to a plain group', False))],
+     MPOptional(MPBool('off', 'Back to a plain group', False)),
+     MPOptional(MPStr('name', 'Name', '')), (* smartui *)
+     MPOptional(MPBool('clip', 'Clip the layers to the artboard', True))],
     ExecArtboardSet);
   C.Help := 'Makes a group an artboard or changes one: rect (x,y,width,height; default the ' +
     'group''s contents), background (white, black, transparent or color; color sets the ' +
     'colour and implies background=color). The artboard shows its background inside its ' +
-    'rectangle and its layers only there. off=true makes it a plain group again.';
+    'rectangle and its layers only there (clip=false: everywhere). name renames it. off=true makes it ' +
+    'a plain group again.';
   C := RegisterMacroQuery(ArtboardGetId, 'Get Artboard', 'Object/Artboard',
     [MPOptional(MPInt('index', 'Object index (default: the active object)', 0, 0, 100000))],
     QueryArtboardGet);

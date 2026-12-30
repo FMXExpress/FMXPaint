@@ -2573,6 +2573,13 @@ begin
     4: if HiDocIs16(Doc) then HiDocToDuotone(Doc, P.Color('ink'), P.Color('paper'))
        else DocToDuotone(Doc, P.Color('ink'), P.Color('paper'));
   end;
+  (* ---- greyadj: the document's colour mode: Grayscale makes it a
+     greyscale document, RGB Color (5) / Sepia / Indexed / Duotone an RGB
+     one; Black & White leaves it ---- *)
+  if Cmd.Tag <> 2 then
+    if Assigned(DocGreyModeHook) then DocGreyModeHook(Doc, Cmd.Tag = 0)
+    else Doc.GreyMode := Cmd.Tag = 0;
+  (* ---- end greyadj ---- *)
 end;
 
 (* ---------- file ---------- *)
@@ -2790,6 +2797,8 @@ begin
   (* image modes (all objects) *)
   C := RegisterMacroCommand('mode.grayscale', 'Grayscale', 'Mode', [], ExecMode);
   C.Tag := 0;
+  C := RegisterMacroCommand('mode.rgb', 'RGB Color', 'Mode', [], ExecMode); (* greyadj *)
+  C.Tag := 5;
   C := RegisterMacroCommand('mode.sepia', 'Sepia', 'Mode', [], ExecMode);
   C.Tag := 1;
   C := RegisterMacroCommand('mode.black-white', 'Black & White', 'Mode',

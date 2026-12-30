@@ -138,6 +138,9 @@ function LiquifyFromDesc(Fltr: TPsdDescNode; out Data: TBytes; out Why: string):
 function LiquifyDecodeMesh(const Raw: TBytes; out Data: TBytes; out Why: string): Boolean;
 function LiquifyMeshBytes(GW, GH: Integer; const DX, DY: array of Single): TBytes;
 procedure LiquifyApply(const Data: TBytes; R: TRaster);
+(* smartui: writes the mesh into the 'LqFy' object as 'LqMe' (Photoshop's
+   layout, ImgLiquify.LiqEncodePs); an unchanged mesh keeps its bytes *)
+procedure LiquifyToDesc(const Data: TBytes; Fltr: TPsdDescNode);
 
 (* ---- the shared geometry (Lens Correction, Camera Raw transform) ---- *)
 type
@@ -170,7 +173,8 @@ var
 implementation
 
 uses
-  ImgWarp, ImgTransform;
+  ImgWarp, ImgTransform,
+  ImgLiquify; (* smartui *)
 
 type
   TFArr = array of Single;
@@ -214,7 +218,7 @@ begin
   K(crShadows, 'Sh12', 'Shadows2012', 0, -100, 100, False, True);
   K(crWhites, 'Wh12', 'Whites2012', 0, -100, 100, False, True);
   K(crBlacks, 'Bk12', 'Blacks2012', 0, -100, 100, False, True);
-  K(crTexture, 'Txtr', 'Texture', 0, -100, 100, False, False);
+  K(crTexture, 'CrTx', 'Texture', 0, -100, 100, False, True); (* smartui: ag-psd's reader and scripts *)
   K(crClarity, 'Cl12', 'Clarity2012', 0, -100, 100, False, True);
   K(crDehaze, 'Dhze', 'Dehaze', 0, -100, 100, False, True);
   K(crVibrance, 'Vibr', 'Vibrance', 0, -100, 100, False, True);
@@ -227,9 +231,9 @@ begin
   K(crColorNR, 'CNR ', 'ColorNoiseReduction', 0, 0, 100, False, True);
   K(crLensVig, 'VigA', 'VignetteAmount', 0, -100, 100, False, True);
   K(crVigAmount, 'PCVA', 'PostCropVignetteAmount', 0, -100, 100, False, True);
-  K(crVigMid, 'PCVM', 'PostCropVignetteMidpoint', 50, 0, 100, False, False);
-  K(crVigRound, 'PCVR', 'PostCropVignetteRoundness', 0, -100, 100, False, False);
-  K(crVigFeather, 'PCVF', 'PostCropVignetteFeather', 50, 0, 100, False, False);
+  K(crVigMid, 'PCVM', 'PostCropVignetteMidpoint', 50, 0, 100, False, True);
+  K(crVigRound, 'PCVR', 'PostCropVignetteRoundness', 0, -100, 100, False, True);
+  K(crVigFeather, 'PCVF', 'PostCropVignetteFeather', 50, 0, 100, False, True);
   K(crVigHigh, 'PCVH', 'PostCropVignetteHighlightContrast', 0, 0, 100, False, False);
   K(crParShadows, 'PC_S', 'ParametricShadows', 0, -100, 100, False, True);
   K(crParDarks, 'PC_D', 'ParametricDarks', 0, -100, 100, False, True);
@@ -1495,16 +1499,19 @@ type
 
 const
   LensKeys: array[0..LensCount - 1] of TLensKey = (
-    (Names: 'removeDistortion,RmvD,Dstr,distortion'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'verticalPerspective,VrtP,vertical'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'horizontalPerspective,HrzP,horizontal'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'Angl,angle'; Def: 0; Lo: -360; Hi: 360),
-    (Names: 'Scl ,scale'; Def: 100; Lo: 50; Hi: 150),
-    (Names: 'chromaticRedCyan,CrcR,redCyanFringe'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'chromaticBlueYellow,CrcB,blueYellowFringe'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'vignetteAmount,VgnA'; Def: 0; Lo: -100; Hi: 100),
-    (Names: 'vignetteMidpoint,VgnM'; Def: 50; Lo: 0; Hi: 100),
-    (Names: 'edgeFill,EdgF'; Def: 0; Lo: 0; Hi: 1));
+    (* smartui: the first spellings are Photoshop's, as a Photoshop-made
+       file (ag-psd's test 'smart-filters-3') holds them; the others are
+       the earlier guesses, still read *)
+    (Names: 'LnIa,removeDistortion,RmvD,Dstr,distortion'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnVp,verticalPerspective,VrtP,vertical'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnHp,horizontalPerspective,HrzP,horizontal'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnRa,Angl,angle'; Def: 0; Lo: -360; Hi: 360),
+    (Names: 'LnSi,Scl ,scale'; Def: 100; Lo: 50; Hi: 150),
+    (Names: 'LnRc,chromaticRedCyan,CrcR,redCyanFringe'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnBy,chromaticBlueYellow,CrcB,blueYellowFringe'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnSb,vignetteAmount,VgnA'; Def: 0; Lo: -100; Hi: 100),
+    (Names: 'LnSt,vignetteMidpoint,VgnM'; Def: 50; Lo: 0; Hi: 100),
+    (Names: 'LnFt,edgeFill,EdgF'; Def: 0; Lo: 0; Hi: 1));
 
 function NameAt(const Names: string; I: Integer): string;
 var
@@ -1549,6 +1556,15 @@ begin
       if I = lcEdge then
       begin
         C := Fltr.Find(Nm);
+        (* smartui: Photoshop's 'LnFt' is a number: 2 is transparency (seen
+           in a file); 1 is taken as edge extension, the dialog's first
+           choice (black and white, 3 and 4 by the same order, are drawn
+           transparent) *)
+        if (C <> nil) and (C.Typ = 'long') then
+        begin
+          if C.IntVal = 1 then V[I] := 1 else V[I] := 0;
+          Break;
+        end;
         if (C <> nil) and (C.Typ = 'enum') then
         begin
           E := C.Str;
@@ -1592,7 +1608,12 @@ begin
     until False;
     if I = lcEdge then
     begin
-      if X >= 0.5 then Fltr.SetEnum(Hit, Hit, 'edgeExtension') else Fltr.SetEnum(Hit, Hit, 'transparency');
+      if Hit = 'LnFt' then (* smartui *)
+      begin
+        if X >= 0.5 then Fltr.SetInt(Hit, 1)
+        else if not ((Fltr.Find(Hit) <> nil) and (Fltr.GetInt(Hit, 2) >= 2)) then Fltr.SetInt(Hit, 2);
+      end
+      else if X >= 0.5 then Fltr.SetEnum(Hit, Hit, 'edgeExtension') else Fltr.SetEnum(Hit, Hit, 'transparency');
     end
     else
       Fltr.SetDbl(Hit, X);
@@ -1776,68 +1797,18 @@ end;
 
 function LiquifyDecodeMesh(const Raw: TBytes; out Data: TBytes; out Why: string): Boolean;
 var
-  M, Ver, GW, GH, Hd, S, E: Integer;
-  DX, DY: TFArr;
-  Starts: array[0..1] of Integer;
-  Ok: Boolean;
+  M: TLiquifyMesh;
 begin
-  Result := False;
+  (* smartui: ImgLiquify reads the layouts (and the image size that gives
+     the mesh's cell) *)
   Data := nil;
-  M := FindMarker(Raw);
-  if M < 0 then
-  begin
-    Why := 'its mesh is not in the filter data';
-    Exit;
+  Result := LiqDecodePs(Raw, M, Why);
+  if not Result then Exit;
+  try
+    Data := LiqToBytes(M);
+  finally
+    M.Free;
   end;
-  Ver := -1;
-  if M >= 4 then
-  begin
-    Ver := LeI32At(Raw, M - 4);
-    if (Ver < 0) or (Ver > 255) then Ver := BeI32At(Raw, M - 4);
-  end;
-  if M + 20 > Length(Raw) then
-  begin
-    Why := 'its mesh header is cut short';
-    Exit;
-  end;
-  Hd := LeI32At(Raw, M + 8);
-  GW := LeI32At(Raw, M + 12);
-  GH := LeI32At(Raw, M + 16);
-  if (GW <= 0) or (GH <= 0) or (GW > 30000) or (GH > 30000) then
-  begin
-    GW := BeI32At(Raw, M + 12);
-    GH := BeI32At(Raw, M + 16);
-  end;
-  if (GW <= 1) or (GH <= 1) or (GW > 30000) or (GH > 30000) or (Int64(GW) * GH > 64000000) then
-  begin
-    Why := Format('its mesh (version %d) has a size this program cannot read', [Ver]);
-    Exit;
-  end;
-  Starts[0] := M + 20;
-  Starts[1] := M - 4 + 64;
-  Ok := False;
-  for S := 0 to 1 do
-  begin
-    E := Starts[S];
-    if TryRaw(Raw, E, GW, GH, DX, DY) or TryRle(Raw, E, GW, GH, DX, DY) then
-    begin
-      Ok := True;
-      Break;
-    end;
-  end;
-  if not Ok then
-  begin
-    if Ver >= 4 then
-      Why := Format('its mesh is stored compressed (version %d, %d x %d points), a layout Adobe has not ' +
-        'published', [Ver, GW, GH])
-    else
-      Why := Format('its mesh (version %d, header %d, %d x %d points) is in a layout this program does not ' +
-        'know', [Ver, Hd, GW, GH]);
-    Exit;
-  end;
-  Data := LiquifyMeshBytes(GW, GH, DX, DY);
-  Why := '';
-  Result := True;
 end;
 
 function FindMeshRaw(N: TPsdDescNode): TBytes;
@@ -1851,6 +1822,26 @@ begin
   begin
     Result := FindMeshRaw(N[I]);
     if Result <> nil then Exit;
+  end;
+end;
+
+procedure LiquifyToDesc(const Data: TBytes; Fltr: TPsdDescNode);
+var
+  M, Old: TLiquifyMesh;
+  Raw: TBytes;
+  Why: string;
+begin
+  if (Fltr = nil) or (Length(Data) = 0) then Exit;
+  M := LiqFromBytes(Data);
+  if M = nil then Exit;
+  Old := nil;
+  try
+    Raw := FindMeshRaw(Fltr);
+    if (Raw <> nil) and LiqDecodePs(Raw, Old, Why) and Old.Same(M) then Exit;
+    Fltr.SetRaw('LqMe', LiqEncodePs(M));
+  finally
+    Old.Free;
+    M.Free;
   end;
 end;
 
@@ -1871,62 +1862,35 @@ end;
 
 procedure LiquifyApply(const Data: TBytes; R: TRaster);
 var
-  GW, GH, Step, Cols, Rows, I, J, GI, GJ, OffX, OffY, X, Y, SX, SY: Integer;
-  Mesh: TWarpMesh;
-  Rest: TFPoint;
-  FX, FY, DX, DY: Single;
+  M: TLiquifyMesh;
   T: TRaster;
-  P: Integer;
 begin
-  if (R.Width < 2) or (R.Height < 2) or (Length(Data) < 12) then Exit;
-  if Chr(Data[0]) + Chr(Data[1]) + Chr(Data[2]) + Chr(Data[3]) <> LqMagic then Exit;
-  GW := LeI32At(Data, 4);
-  GH := LeI32At(Data, 8);
-  if (GW < 2) or (GH < 2) or (12 + Int64(GW) * GH * 8 > Length(Data)) then Exit;
-  (* a coarser mesh for MeshWarp: at most 256 cells a side *)
-  Step := Max(1, Ceil(Max(GW, GH) / 257));
-  Cols := Max(1, (GW - 1) div Step);
-  Rows := Max(1, (GH - 1) div Step);
-  Mesh := MakeMesh(R.Width, R.Height, Cols, Rows);
-  (* the mesh spans the picture; displacements in mesh units scale to it *)
-  FX := R.Width / Max(1, GW - 1);
-  FY := R.Height / Max(1, GH - 1);
-  if (Abs(GW - R.Width) <= 1) and (Abs(GH - R.Height) <= 1) then
-  begin
-    FX := 1;
-    FY := 1;
-  end;
-  for J := 0 to Rows do
-    for I := 0 to Cols do
-    begin
-      GI := Min(GW - 1, Round(I * (GW - 1) / Cols));
-      GJ := Min(GH - 1, Round(J * (GH - 1) / Rows));
-      P := 12 + 8 * (GJ * GW + GI);
-      DX := LeF32At(Data, P);
-      DY := LeF32At(Data, P + 4);
-      Rest := MeshRestPoint(Mesh, I, J);
-      SetMeshPoint(Mesh, I, J, FPoint(Rest.X + DX * FX, Rest.Y + DY * FY));
-    end;
-  if MeshIsIdentity(Mesh) then Exit;
-  T := MeshWarp(R, Mesh, rqBilinear, OffX, OffY);
+  (* smartui: the mesh drawn as a backward map (ImgLiquify), R at the
+     document's corner; R keeps its frame. A smart object draws its
+     Liquify in document coordinates (ImgSmartObj). *)
+  if (R.Width < 1) or (R.Height < 1) then Exit;
+  M := LiqFromBytes(Data);
+  if M = nil then Exit;
+  T := TRaster.Create(R.Width, R.Height);
   try
-    (* Liquify keeps the picture's frame *)
-    for Y := 0 to R.Height - 1 do
-      for X := 0 to R.Width - 1 do
-      begin
-        SX := X - OffX;
-        SY := Y - OffY;
-        if (SX >= 0) and (SY >= 0) and (SX < T.Width) and (SY < T.Height) then R[X, Y] := T[SX, SY]
-        else R[X, Y] := MakePixel(0, 0, 0, 0);
-      end;
+    if not M.IsIdentity then
+    begin
+      LiqRender(M, R, 0, 0, 1, T, 0, 0, 1);
+      R.Assign(T);
+    end;
   finally
     T.Free;
+    M.Free;
   end;
 end;
 
 (* ====================================================================== *)
 (* the kept filters                                                        *)
 (* ====================================================================== *)
+
+const
+  (* smartui: Adaptive Wide Angle's class id as ag-psd (MIT) lists it *)
+  AwaClassGuid = '22C3EEBF-A978-4ca9-91DF-E4F0CCEE5ACE';
 
 function SmartFx2KeptWhy(const Cls: string; const PsDesc: TBytes): string;
 var
@@ -1935,7 +1899,7 @@ var
   D: TBytes;
 begin
   Result := '';
-  if (Cls = 'adaptiveWideAngle') or (Cls = 'AdWA') then
+  if (Cls = 'adaptiveWideAngle') or (Cls = 'AdWA') or SameText(Cls, AwaClassGuid) then (* smartui: the class id ag-psd lists *)
     Result := 'its constraint lines and lens model are an unpublished binary, ' +
       'and the correction is solved from them by Adobe''s optimiser'
   else if (Cls = 'VnPt') or (Cls = 'vanishingPoint') then

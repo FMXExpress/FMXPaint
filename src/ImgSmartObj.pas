@@ -53,7 +53,8 @@ interface
 uses
   SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgFilters, ImgMacro,
   ImgSmartFx, ImgSmartWarp, (* smartplus: more filters, warps *)
-  ImgSmartFx2; (* smartfx2: the reasons for kept filters *)
+  ImgSmartFx2, (* smartfx2: the reasons for kept filters *)
+  ImgLiquify; (* smartui: Liquify meshes *)
 
 type
   TSmartParams = array[0..2] of Single;
@@ -689,6 +690,70 @@ begin
   if Result.Right <= Result.Left then Result := IntRect(0, 0, 0, 0);
 end;
 
+(* ---- smartui: Liquify draws in document coordinates (ImgLiquify) ---- *)
+function IsLiquify(const F: TSmartFilter): Boolean;
+var
+  Fx: Integer;
+begin
+  Fx := FxIndex(F);
+  Result := (Fx >= 0) and (SmartFxKind(Fx) = sfLiquify);
+end;
+
+(* grows T and Plain (at ALeft, ATop) to the enabled Liquify meshes' areas *)
+function LiquifyGrow(S: TSmartObject; var T, Plain: TRaster; var ALeft, ATop: Integer): Boolean;
+var
+  I: Integer;
+  M: TLiquifyMesh;
+  U: TIntRect;
+  N: TRaster;
+begin
+  Result := False;
+  if not S.FiltersEnabled then Exit;
+  U := IntRect(ALeft, ATop, ALeft + T.Width, ATop + T.Height);
+  for I := 0 to High(S.Filters) do
+    if S.Filters[I].Enabled and IsLiquify(S.Filters[I]) then
+    begin
+      M := LiqFromBytes(S.Filters[I].Data);
+      try
+        if (M <> nil) and (M.Cell > 0) and not M.IsIdentity then U := UnionIntRect(U, M.Bounds);
+      finally
+        M.Free;
+      end;
+    end;
+  if (U.Left = ALeft) and (U.Top = ATop) and (RectWidth(U) = T.Width) and (RectHeight(U) = T.Height) then Exit;
+  N := TRaster.Create(RectWidth(U), RectHeight(U));
+  N.Clear(MakePixel(0, 0, 0, 0));
+  N.CopyRect(T, T.BoundsRect, ALeft - U.Left, ATop - U.Top);
+  T.Free;
+  T := N;
+  N := TRaster.Create(RectWidth(U), RectHeight(U));
+  N.Clear(MakePixel(0, 0, 0, 0));
+  N.CopyRect(Plain, Plain.BoundsRect, ALeft - U.Left, ATop - U.Top);
+  Plain.Free;
+  Plain := N;
+  ALeft := U.Left;
+  ATop := U.Top;
+  Result := True;
+end;
+
+procedure LiquifyOnDoc(const F: TSmartFilter; T: TRaster; ALeft, ATop: Integer);
+var
+  M: TLiquifyMesh;
+  O: TRaster;
+begin
+  M := LiqFromBytes(F.Data);
+  if M = nil then Exit;
+  O := TRaster.Create(T.Width, T.Height);
+  try
+    LiqRender(M, T, ALeft, ATop, 1, O, ALeft, ATop, 1);
+    T.Assign(O);
+  finally
+    O.Free;
+    M.Free;
+  end;
+end;
+(* ---- end smartui ---- *)
+
 function TSmartObject.RenderRaster(out ALeft, ATop: Integer): TRaster;
 var
   Q: TWarpQuad;
@@ -751,12 +816,17 @@ begin
     end
     else
       Plain := T.Clone;
+    (* ---- smartui: a Liquify mesh covers the canvas: the picture may be
+       pulled anywhere on it ---- *)
+    if LiquifyGrow(Self, T, Plain, ALeft, ATop) then Pad := Max(Pad, 1);
+    (* ---- end smartui ---- *)
     for I := 0 to High(Filters) do
       if Filters[I].Enabled and (Filters[I].FilterName <> '') then
       begin
         Before := nil;
         if (Filters[I].Blend <> bmNormal) or (Filters[I].Opacity < 255) then Before := T.Clone;
         try
+          if IsLiquify(Filters[I]) then LiquifyOnDoc(Filters[I], T, ALeft, ATop) else (* smartui *)
           SmartApplyFilter(Filters[I], T);
           if Before <> nil then MixFiltered(Before, T, Filters[I].Blend, Filters[I].Opacity);
         finally
@@ -1665,12 +1735,18 @@ begin
           end;
           if (N <= 0) or (P + CW * H + N > E) then Continue;
           Q := P + CW * H;
-          for Y := 0 to H - 1 do
-          begin
-            SetLength(Row, BPR);
-            PackBitsDecode(D, Q, Counts[Y], Row, BPR);
-            Move(Row[0], Plane[Y * BPR], BPR);
-            Inc(Q, Counts[Y]);
+          (* smartui: a wrong guess of the count width can run the rows
+             past their data: then try the other width *)
+          try
+            for Y := 0 to H - 1 do
+            begin
+              SetLength(Row, BPR);
+              PackBitsDecode(D, Q, Counts[Y], Row, BPR);
+              Move(Row[0], Plane[Y * BPR], BPR);
+              Inc(Q, Counts[Y]);
+            end;
+          except
+            on Ex: Exception do Continue;
           end;
           Result := True;
           Break;

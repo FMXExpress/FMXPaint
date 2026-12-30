@@ -9,7 +9,7 @@ unit FPTextEdit;
 
   While editing: a caret and selection on the canvas; typing, Backspace /
   Delete, arrows (Shift extends, Ctrl moves by word), Home / End (Ctrl:
-  the whole text), Enter starts a paragraph, Ctrl+A / C / X / V, Ctrl+Z /
+  the whole text), Enter starts a paragraph (text4: Shift+Enter a new line in it), Ctrl+A / C / X / V, Ctrl+Z /
   Ctrl+Y undo inside the session, Ctrl+B / I / U toggle bold / italic /
   underline. Esc cancels the session, Ctrl+Enter, a click outside, another
   tool, another document or any menu command commits it.
@@ -1099,7 +1099,9 @@ begin
   case Key of
     vkEscape: Cancel;
     vkReturn:
-      if Ctrl then Commit else Insert(#13);
+      if Ctrl then Commit
+      else if Ext then Insert(TxLineBreak) (* text4: Shift+Enter, a line break in the paragraph *)
+      else Insert(#13);
     vkBack:
       begin
         Take(SC);

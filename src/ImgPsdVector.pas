@@ -909,6 +909,13 @@ type
     W, H, L, T: Integer;
     Area, Cover: TDblArray;   (* W x H; Cover has the cells right of a piece *)
     Carry: TDblArray;         (* H: pieces left of the rectangle *)
+    (* ---- shapestroke ---- the poly that first touched each cell, and the
+       cells two polys (or a self-overlap) share: their folded area is not
+       their coverage, ExactCells works them out again *)
+    CurPoly: Integer;
+    Owner: TVecIntArray;
+    Shared: TVecBoolArray;
+    (* ---- end shapestroke ---- *)
   end;
 
 procedure AccInit(var A: TAccum; const WR: TIntRect);
@@ -941,6 +948,13 @@ begin
   else if C < A.L + A.W then
   begin
     A.Area[I + C - A.L] := A.Area[I + C - A.L] + Dy * (1 - (Mid - C));
+    (* ---- shapestroke ---- *)
+    if Length(A.Owner) > 0 then
+    begin
+      if A.Owner[I + C - A.L] < 0 then A.Owner[I + C - A.L] := A.CurPoly
+      else if A.Owner[I + C - A.L] <> A.CurPoly then A.Shared[I + C - A.L] := True;
+    end;
+    (* ---- end shapestroke ---- *)
     if C + 1 < A.L + A.W then A.Cover[I + C + 1 - A.L] := A.Cover[I + C + 1 - A.L] + Dy;
   end;
 end;
@@ -1010,6 +1024,7 @@ begin
       I := Y * A.W + X;
       Run := Run + A.Cover[I];
       V := Abs(Run + A.Area[I]);
+      if (Length(A.Shared) > 0) and (V > 1 + 1e-6) then A.Shared[I] := True; (* shapestroke *)
       (* even-odd *)
       V := V - 2 * Floor(V / 2);
       if V > 1 then V := 2 - V;
@@ -1020,6 +1035,135 @@ begin
   end;
 end;
 
+(* ---- shapestroke ---- the exact coverage of a component in the cells
+   where pieces of two of its polys meet (or one poly overlaps itself):
+   there the folded signed area is not the area of the even-odd inside.
+   Each such cell is cut into ExactRows strips; on the centre line of each
+   the even-odd crossings give the inside as x spans, and their length in
+   the cell is its coverage there. (Components are still combined by
+   their coverages: Photoshop's intersections, vector-mask2, follow the
+   product, not the exact overlap.)
+   Before (Photoshop, effects/stroke-effects "Effect InsetFrame copy"): a
+   1 px inside stroke 135 levels off where a hole nearly touches the outer
+   edge, because the cell's coverage was folded from the summed areas. *)
+const
+  ExactRows = 128;
+
+procedure ExactCells(V: TVecShape; Comp: Integer; OffX, OffY: Double; const WR: TIntRect;
+  const ShrC: TVecBoolArray; var M: TDblArray);
+var
+  W, H, Row, X, I, K, J, NS, NRow, NX, Sub, P0: Integer;
+  Polys: TVecPolyArray;
+  SX0, SY0, SX1, SY1, Xs, Sum: TDblArray;
+  RowSeg: TVecIntArray;
+  Any, Ins, St: Boolean;
+  Y, YT, YB, AY, BY, L, CL, CR, Acc: Double;
+begin
+  W := RectWidth(WR);
+  H := RectHeight(WR);
+  Any := False;
+  for I := 0 to W * H - 1 do
+    if ShrC[I] then
+    begin
+      Any := True;
+      Break;
+    end;
+  if not Any then Exit;
+  Polys := V.Polys;
+  NS := 0;
+  for I := 0 to High(Polys) do
+    if Polys[I].Comp = Comp then Inc(NS, Length(Polys[I].Pts));
+  SetLength(SX0, NS);
+  SetLength(SY0, NS);
+  SetLength(SX1, NS);
+  SetLength(SY1, NS);
+  NS := 0;
+  for I := 0 to High(Polys) do
+  begin
+    K := Length(Polys[I].Pts);
+    if (K < 2) or (Polys[I].Comp <> Comp) then Continue;
+    for J := 0 to K - 1 do
+    begin
+      SX0[NS] := Polys[I].Pts[J].X + OffX;
+      SY0[NS] := Polys[I].Pts[J].Y + OffY;
+      SX1[NS] := Polys[I].Pts[(J + 1) mod K].X + OffX;
+      SY1[NS] := Polys[I].Pts[(J + 1) mod K].Y + OffY;
+      if SY0[NS] <> SY1[NS] then Inc(NS);
+    end;
+  end;
+  SetLength(RowSeg, NS);
+  SetLength(Xs, NS + 1);
+  SetLength(Sum, W);
+  for Row := 0 to H - 1 do
+  begin
+    Any := False;
+    for X := 0 to W - 1 do
+      if ShrC[Row * W + X] then
+      begin
+        Any := True;
+        Break;
+      end;
+    if not Any then Continue;
+    YT := WR.Top + Row;
+    YB := YT + 1;
+    NRow := 0;
+    for I := 0 to NS - 1 do
+      if (Max(SY0[I], SY1[I]) > YT) and (Min(SY0[I], SY1[I]) <= YB) then
+      begin
+        RowSeg[NRow] := I;
+        Inc(NRow);
+      end;
+    for X := 0 to W - 1 do Sum[X] := 0;
+    for Sub := 0 to ExactRows - 1 do
+    begin
+      Y := YT + (Sub + 0.5) / ExactRows;
+      NX := 0;
+      for K := 0 to NRow - 1 do
+      begin
+        I := RowSeg[K];
+        AY := SY0[I];
+        BY := SY1[I];
+        if ((AY <= Y) and (BY > Y)) or ((BY <= Y) and (AY > Y)) then
+        begin
+          Xs[NX] := SX0[I] + (Y - AY) / (BY - AY) * (SX1[I] - SX0[I]);
+          Inc(NX);
+        end;
+      end;
+      if NX > 1 then SortDbl(Xs, NX);
+      (* the spans' length in each shared cell of the row *)
+      Ins := False;
+      P0 := 0;
+      for X := 0 to W - 1 do
+      begin
+        if not ShrC[Row * W + X] then Continue;
+        CL := WR.Left + X;
+        CR := CL + 1;
+        while (P0 < NX) and (Xs[P0] <= CL) do
+        begin
+          Ins := not Ins;
+          Inc(P0);
+        end;
+        Acc := 0;
+        L := CL;
+        J := P0;
+        St := Ins;
+        while (J < NX) and (Xs[J] < CR) do
+        begin
+          if St then Acc := Acc + Xs[J] - L;
+          L := Xs[J];
+          St := not St;
+          Inc(J);
+        end;
+        if St then Acc := Acc + CR - L;
+        Sum[X] := Sum[X] + Acc;
+      end;
+    end;
+    for X := 0 to W - 1 do
+      if ShrC[Row * W + X] then M[Row * W + X] := Sum[X] / ExactRows;
+  end;
+end;
+(* ---- end shapestroke ---- *)
+
 procedure VecCoverage(V: TVecShape; OffX, OffY: Double; const WR: TIntRect; var C: array of Single);
 var
   Polys: TVecPolyArray;
@@ -1029,6 +1173,8 @@ var
   Ops: TVecIntArray;
   NComp: Integer;
   IsFirst: Boolean;
+  Own: TVecIntArray; (* shapestroke *)
+  ShrC: TVecBoolArray;
 begin
   N := RectWidth(WR) * RectHeight(WR);
   if N <= 0 then Exit;
@@ -1041,19 +1187,34 @@ begin
   else
     for I := 0 to N - 1 do M[I] := 0;
   IsFirst := True;
+  (* ---- shapestroke ---- *)
+  SetLength(Own, N);
+  SetLength(ShrC, N);
+  (* ---- end shapestroke ---- *)
   for Comp := 0 to NComp - 1 do
   begin
     AccInit(A, WR);
+    (* ---- shapestroke ---- *)
+    for I := 0 to N - 1 do
+    begin
+      Own[I] := -1;
+      ShrC[I] := False;
+    end;
+    A.Owner := Own;
+    A.Shared := ShrC;
+    (* ---- end shapestroke ---- *)
     for I := 0 to High(Polys) do
     begin
       if Polys[I].Comp <> Comp then Continue;
       K := Length(Polys[I].Pts);
       if K < 2 then Continue;
+      A.CurPoly := I; (* shapestroke *)
       for J := 0 to K - 1 do
         AccLine(A, Polys[I].Pts[J].X + OffX, Polys[I].Pts[J].Y + OffY,
           Polys[I].Pts[(J + 1) mod K].X + OffX, Polys[I].Pts[(J + 1) mod K].Y + OffY);
     end;
     AccResult(A, P);
+    ExactCells(V, Comp, OffX, OffY, WR, ShrC, P); (* shapestroke *)
     case Ops[Comp] of
       0: for I := 0 to N - 1 do M[I] := M[I] + P[I] - 2 * M[I] * P[I];
       2:

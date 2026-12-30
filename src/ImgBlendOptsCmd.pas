@@ -15,7 +15,7 @@ unit ImgBlendOptsCmd;
         to the mode's neutral one instead)
     object.blending [index=] [fill=0..255] [knockout=none|shallow|deep]
         [blend-clipped=true|false] [blend-interior=true|false]
-        [transparency-shapes=true|false]
+        [transparency-shapes=true|false] [channels-off=B|R,G|...]
         any of the options; the others stay. blend-clipped: "Blend clipped
         layers as group"; blend-interior: "Blend interior effects as
         group"; transparency-shapes: "Transparency shapes layer".
@@ -38,7 +38,8 @@ unit ImgBlendOptsCmd;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgJson, ImgMacro, ImgLayerFx, ImgBlendOpts;
+  SysUtils, Classes, Math, ImgCore, ImgJson, ImgMacro, ImgLayerFx, ImgBlendOpts,
+  ImgChanBlend; (* compose2 *)
 
 const
   FillOpacityId = 'object.fill-opacity';
@@ -94,6 +95,15 @@ begin
   if P.Has('blend-clipped') then B.BlendClips := P.Bool('blend-clipped');
   if P.Has('blend-interior') then B.BlendInterior := P.Bool('blend-interior');
   if P.Has('transparency-shapes') then B.TransShapes := P.Bool('transparency-shapes');
+  (* ---- compose2 ---- the channel checkboxes *)
+  if P.Has('channels-off') then
+  try
+    B.ChanOff := ParseChanList(Doc, P.Str('channels-off'));
+  except
+    on E: EConvertError do raise EMacroError.Create(E.Message + ' (channels-off: letters of ' +
+      ChanListText(Doc, 15) + ', or a bit mask 0..15)');
+  end;
+  (* ---- end compose2 ---- *)
   SetBlendOptions(O, B);
   Doc.Changed;
 end;
@@ -118,6 +128,7 @@ begin
     N.AddBool('blend-clipped', B.BlendClips);
     N.AddBool('blend-interior', B.BlendInterior);
     N.AddBool('transparency-shapes', B.TransShapes);
+    N.AddStr('channels-off', ChanListText(Doc, B.ChanOff)); (* compose2 *)
     N.AddBool('background', KnockBackground(Doc) = O);
     Result := N.ToJson;
   finally
@@ -146,7 +157,8 @@ begin
      MPOptional(MPStr('knockout', 'Knockout', 'none', 'none|shallow|deep')),
      MPOptional(MPBool('blend-clipped', 'Blend clipped layers as group', True)),
      MPOptional(MPBool('blend-interior', 'Blend interior effects as group', False)),
-     MPOptional(MPBool('transparency-shapes', 'Transparency shapes layer', True))],
+     MPOptional(MPBool('transparency-shapes', 'Transparency shapes layer', True)),
+     MPOptional(MPStr('channels-off', 'Channels left out of the blend', '', ''))], (* compose2 *)
     ExecBlending);
   C.Help := 'Sets Advanced Blending options of an object; the ones not given stay. ' +
     'fill: fill opacity 0..255; knockout: none, shallow (shows what is below the object''s ' +
@@ -154,11 +166,15 @@ begin
     'clipped layers blend with the base first (off: each blends onto what is below); ' +
     'blend-interior: inner effects blend with the pixels; transparency-shapes: the ' +
     'object''s transparency limits its effects and fill (off: the fill fades with it). ' +
+    'channels-off: the channels the object leaves as they are below it (Advanced ' +
+    'Blending''s channel checkboxes unchecked): letters of the document''s space, e.g. ' +
+    '"B" or "R,G" (CMYK: C, M, Y, K; Lab: L, a, b); empty: all channels. ' +
     'index: an object index (default: the active object).';
   C := RegisterMacroQuery(BlendingGetId, 'Get Blending Options', 'Object', [IndexParam],
     QueryBlending);
   C.Help := 'Returns the Advanced Blending options of an object: fill (0..255), knockout ' +
-    '(none, shallow, deep), blend-clipped, blend-interior, transparency-shapes, and ' +
+    '(none, shallow, deep), blend-clipped, blend-interior, transparency-shapes, ' +
+    'channels-off (the channels left out of the blend, e.g. "B"), and ' +
     'background (the object is the Background layer deep knockouts show). index: an ' +
     'object index (default: the active object).';
 end;

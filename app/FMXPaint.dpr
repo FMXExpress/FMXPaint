@@ -32,6 +32,8 @@ uses
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgHiPar in '..\src\ImgHiPar.pas',  (* hiperf: row-band threads for the 16-bit compositor *)
   ImgFxEdge in '..\src\ImgFxEdge.pas',  (* fxedge: the edges of strokes, shadows and glows *)
+  ImgFxGlow in '..\src\ImgFxGlow.pas',  (* fxglow: inner glows and shadows, satin, gradient glows *)
+  ImgFxStroke in '..\src\ImgFxStroke.pas',  (* shapestroke: stroke knockout, Classic turning stops, half-turn patterns *)
   ImgFxPrep in '..\src\ImgFxPrep.pas',  (* hifx16: layer effects prepared before the row bands *)
   ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
@@ -43,6 +45,7 @@ uses
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
+  ImgChanBlend in '..\src\ImgChanBlend.pas',  (* compose2: per-channel blending, split special fill *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',
@@ -64,6 +67,8 @@ uses
   ImgGradMapFx in '..\src\ImgGradMapFx.pas',
   ImgShadowHigh in '..\src\ImgShadowHigh.pas',
   ImgExposure in '..\src\ImgExposure.pas',
+  ImgLevelsPs in '..\src\ImgLevelsPs.pas', (* greyadj *)
+  ImgGreyMode in '..\src\ImgGreyMode.pas', (* greyadj *)
   (* ---- end adjmore ---- *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
@@ -168,6 +173,10 @@ uses
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',
   (* ---- end textplus ---- *)
+  (* ---- text4 ---- *)
+  ImgFontFiles in '..\src\ImgFontFiles.pas',
+  FPFontFiles in 'FPFontFiles.pas',
+  (* ---- end text4 ---- *)
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgFxBevel in '..\src\ImgFxBevel.pas', (* fxbevel *)
@@ -197,6 +206,12 @@ uses
   (* ---- end shapeedit ---- *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
+  (* ---- smartui ---- *)
+  ImgLiquify in '..\src\ImgLiquify.pas',
+  ImgSmartUiCmd in '..\src\ImgSmartUiCmd.pas',
+  FPLiquify in 'FPLiquify.pas',
+  FPArtboard in 'FPArtboard.pas',
+  (* ---- end smartui ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

@@ -88,10 +88,14 @@
         <DCCReference Include="..\..\src\ImgCore.pas"/>
         <DCCReference Include="..\..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\..\src\ImgExposure.pas"/>
+        <DCCReference Include="..\..\src\ImgLevelsPs.pas"/>
+        <DCCReference Include="..\..\src\ImgGreyMode.pas"/>
         <DCCReference Include="..\..\src\ImgFile.pas"/>
         <DCCReference Include="..\..\src\ImgFilters.pas"/>
         <DCCReference Include="..\..\src\ImgFormatsExtra.pas"/>
         <DCCReference Include="..\..\src\ImgFxEdge.pas"/>
+        <DCCReference Include="..\..\src\ImgFxGlow.pas"/>
+        <DCCReference Include="..\..\src\ImgFxStroke.pas"/>
         <DCCReference Include="..\..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\..\src\ImgGif.pas"/>
         <DCCReference Include="..\..\src\ImgGradMap.pas"/>
@@ -130,6 +134,7 @@
         <DCCReference Include="..\..\src\ImgPsdText.pas"/>
         <DCCReference Include="..\..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\..\src\ImgShadowHigh.pas"/>
+        <DCCReference Include="..\..\src\ImgLiquify.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\..\src\ImgSmartObj.pas"/>
@@ -154,6 +159,7 @@
         <DCCReference Include="..\..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpaceAdj.pas"/>
         <DCCReference Include="..\..\src\ImgLinear32.pas"/>
+        <DCCReference Include="..\..\src\ImgChanBlend.pas"/>
         <DCCReference Include="..\..\src\ImgZlib.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

@@ -1197,12 +1197,12 @@ begin
   if Known then Exit;
   (* ---- end smartadj ---- *)
   (* ---- curvesbc ---- Curves: Photoshop's natural spline (ImgAdjustPs);
-     Brightness/Contrast: the legacy form is exact, the modern one is
-     approximated *)
+     Brightness/Contrast: the legacy form is exact, and so is the modern
+     one since adj11 *)
   Result := True;
   case P.Kind of
     akBrightContrast:
-      Result := not P.BcModern or ((P.Brightness = 0) and (P.Contrast = 0));
+      Result := True; (* ---- adj11 ---- the modern form is exact too (ImgAdjustPs) *)
     akGradientMap: Result := GmMatchesPhotoshop(P.GradX); (* adjmore *)
   end;
   (* ---- end curvesbc ---- *)

@@ -91,6 +91,8 @@ type
     BlendClips: Boolean;   (* "Blend clipped layers as group" (default on) *)
     BlendInterior: Boolean;(* "Blend interior effects as group" (default off) *)
     TransShapes: Boolean;  (* "Transparency shapes layer" (default on) *)
+    ChanOff: Cardinal;     (* compose2: channels left out of the blend (bit I =
+                              channel I; ImgChanBlend), default 0 *)
   end;
 
 (* ---- the options of an object ---- *)
@@ -193,7 +195,7 @@ procedure WsFillBlend16(W: TWsBlender; const Fill: TWsFill; var DR, DG, DB, DA: 
    and is not drawn, as before. Bottom: the file's bottom layer (nil:
    O is) *)
 procedure PsdBlendOptsAttach(O: TImgObject; var Keep: TBytes; Cmyk, Bits32: Boolean;
-  Bottom: TImgObject; DocW, DocH: Integer; var Reasons: string);
+  Bottom: TImgObject; DocW, DocH: Integer; var Reasons: string; FileMode: Integer = 3);
 (* Keep with the values of those blocks set to O's options (Keep itself
    when they already hold them) *)
 function PsdBlendPatchKeep(O: TImgObject; const Keep: TBytes): TBytes;
@@ -215,6 +217,7 @@ begin
   Result.BlendClips := True;
   Result.BlendInterior := False;
   Result.TransShapes := True;
+  Result.ChanOff := 0; (* compose2 *)
 end;
 
 function GetBlendOptions(O: TImgObject): TBlendOptions;
@@ -229,12 +232,14 @@ begin
   Result.BlendClips := not Fx.ClipsOver;
   Result.BlendInterior := Fx.BlendInterior;
   Result.TransShapes := Fx.TransShapes;
+  Result.ChanOff := Fx.ChanOff; (* compose2 *)
 end;
 
 function BlendOptionsEqual(const A, B: TBlendOptions): Boolean;
 begin
   Result := (A.Fill = B.Fill) and (A.Knockout = B.Knockout) and (A.BlendClips = B.BlendClips) and
-    (A.BlendInterior = B.BlendInterior) and (A.TransShapes = B.TransShapes);
+    (A.BlendInterior = B.BlendInterior) and (A.TransShapes = B.TransShapes) and
+    (A.ChanOff = B.ChanOff); (* compose2 *)
 end;
 
 procedure SetBlendOptions(O: TImgObject; const B: TBlendOptions);
@@ -249,6 +254,7 @@ begin
   Fx.ClipsOver := not B.BlendClips;
   Fx.BlendInterior := B.BlendInterior;
   Fx.TransShapes := B.TransShapes;
+  Fx.ChanOff := B.ChanOff and $F; (* compose2 *)
   Fx.DropCache;
   if (Fx.Count = 0) and (Length(Fx.PsdRaw) = 0) and not Fx.HasRef and
     BlendOptionsEqual(B, DefaultBlendOptions) then ClearObjFx(O);
@@ -842,28 +848,92 @@ begin
   end;
 end;
 
-function HasTransparency(O: TImgObject; W, H: Integer): Boolean;
+(* ---- compose2 ---- 'brst' (channel blending restrictions): the
+   channels left out, u32 each (big-endian), in the file's channel order *)
+function PsdBrstRead(const Keep: TBytes; FileMode: Integer): Cardinal;
 var
-  I: Integer;
+  I, Ofs, Len, K: Integer;
+  Sig, Key: string;
+  C: Cardinal;
 begin
-  Result := True;
-  if (O = nil) or (O.Left > 0) or (O.Top > 0) or (O.Left + O.Raster.Width < W) or
-    (O.Top + O.Raster.Height < H) then Exit;
-  for I := 0 to Length(O.Raster.Data) - 1 do
-    if O.Raster.Data[I].A < 255 then Exit;
-  Result := False;
+  Result := 0;
+  I := 0;
+  while PsdKeepBlock(Keep, I, Sig, Key, Ofs, Len) do
+  begin
+    Inc(I);
+    if Key <> 'brst' then Continue;
+    for K := 0 to Len div 4 - 1 do
+    begin
+      C := (Cardinal(Keep[Ofs + K * 4]) shl 24) or (Cardinal(Keep[Ofs + K * 4 + 1]) shl 16) or
+        (Cardinal(Keep[Ofs + K * 4 + 2]) shl 8) or Keep[Ofs + K * 4 + 3];
+      (* a greyscale file's one channel: all three of the RGB pixels *)
+      if (FileMode = 1) and (C = 0) then Result := Result or 7
+      else if C < 4 then Result := Result or (Cardinal(1) shl C);
+    end;
+  end;
 end;
 
+function PsdBrstData(Off: Cardinal): TBytes;
+var
+  C, N: Integer;
+begin
+  Result := nil;
+  N := 0;
+  for C := 0 to 3 do
+    if (Off and (Cardinal(1) shl C)) <> 0 then
+    begin
+      SetLength(Result, (N + 1) * 4);
+      Result[N * 4] := 0;
+      Result[N * 4 + 1] := 0;
+      Result[N * 4 + 2] := 0;
+      Result[N * 4 + 3] := C;
+      Inc(N);
+    end;
+end;
+
+(* Keep with its 'brst' block holding Off (dropped when Off = 0); Keep
+   itself when it already does or has none (PsdBlendBlocks adds one) *)
+function PsdBrstPatch(const Keep: TBytes; Off: Cardinal): TBytes;
+var
+  I, Ofs, Len: Integer;
+  Sig, Key: string;
+  V: TBytes;
+  Had: Boolean;
+begin
+  Result := Keep;
+  Had := PsdKeepHas(Keep, 'brst');
+  if not Had then Exit;
+  if Had and (PsdBrstRead(Keep, 3) = Off) then Exit;
+  Result := nil;
+  V := PsdBrstData(Off);
+  I := 0;
+  while PsdKeepBlock(Keep, I, Sig, Key, Ofs, Len) do
+  begin
+    Inc(I);
+    if Key <> 'brst' then PsdKeepAdd(Result, Sig, Key, Keep, Ofs, Len)
+    else if Length(V) > 0 then
+    begin
+      PsdKeepAdd(Result, Sig, Key, V, 0, Length(V));
+      V := nil;
+    end;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
 procedure PsdBlendOptsAttach(O: TImgObject; var Keep: TBytes; Cmyk, Bits32: Boolean;
-  Bottom: TImgObject; DocW, DocH: Integer; var Reasons: string);
+  Bottom: TImgObject; DocW, DocH: Integer; var Reasons: string; FileMode: Integer);
 var
   B: TBlendOptions;
   I, Ofs, Len: Integer;
   Sig, Key: string;
   Fx: TLayerFx;
   Same: Boolean;
-  V: TBytes;
 begin
+  (* ---- compose2 ---- the channel checkboxes ('brst'; adjustments too) *)
+  B := GetBlendOptions(O);
+  B.ChanOff := PsdBrstRead(Keep, FileMode);
+  if B.ChanOff <> GetBlendOptions(O).ChanOff then SetBlendOptions(O, B);
+  (* ---- end compose2 ---- *)
   if O.IsAdjustment then Exit;
   B := GetBlendOptions(O);
   I := 0;
@@ -881,18 +951,8 @@ begin
   (* a special fill without a model: kept, not drawn *)
   (* compose32: "Transparency shapes layer" off has its model now
      (FillShapesContent8 / 16) *)
-  if (B.Fill < 255) and FillIsSpecial(O.BlendMode) and LayerFxActive(O) and
-    B.TransShapes and HasTransparency(Bottom, DocW, DocH) then
-  begin
-    PsdAddReason(Reasons, 'fill opacity');
-    SetLength(V, 4);
-    V[0] := B.Fill;
-    V[1] := 0;
-    V[2] := 0;
-    V[3] := 0;
-    PsdKeepAdd(Keep, '8BIM', 'iOpa', V, 0, 4);
-    B.Fill := 255;
-  end;
+  (* compose2: a special fill over a backdrop that is not opaque is drawn
+     too (ImgChanBlend.FillSplitNeeded): its fill is no longer kept aside *)
   SetBlendOptions(O, B);
   Fx := ObjFx(O);
   if Same and (Fx <> nil) then Fx.PsdSig := Fx.Signature;
@@ -932,19 +992,20 @@ var
   V: Byte;
   Src: TBytes;
 begin
-  Result := Keep;
+  Result := PsdBrstPatch(Keep, GetBlendOptions(O).ChanOff); (* compose2 *)
   if O.IsAdjustment then Exit;
   B := GetBlendOptions(O);
   (* a kept 'iOpa' (a fill that was not drawn) gives way to the object's
      own fill, which the effects writer writes *)
-  if (B.Fill < 255) and PsdKeepHas(Keep, 'iOpa') then
+  if (B.Fill < 255) and PsdKeepHas(Result, 'iOpa') then
   begin
+    Src := Result;
     Result := nil;
     I := 0;
-    while PsdKeepBlock(Keep, I, Sig, Key, Ofs, Len) do
+    while PsdKeepBlock(Src, I, Sig, Key, Ofs, Len) do
     begin
       Inc(I);
-      if Key <> 'iOpa' then PsdKeepAdd(Result, Sig, Key, Keep, Ofs, Len);
+      if Key <> 'iOpa' then PsdKeepAdd(Result, Sig, Key, Src, Ofs, Len);
     end;
   end;
   I := 0;
@@ -973,6 +1034,13 @@ var
   V: TBytes;
 begin
   Result := nil;
+  (* ---- compose2 ---- the channel checkboxes *)
+  if (GetBlendOptions(O).ChanOff <> 0) and not ((Length(Written) > 0) and PsdKeepHas(Written, 'brst')) then
+  begin
+    V := PsdBrstData(GetBlendOptions(O).ChanOff);
+    PsdKeepAdd(Result, '8BIM', 'brst', V, 0, Length(V));
+  end;
+  (* ---- end compose2 ---- *)
   if O.IsAdjustment then Exit;
   B := GetBlendOptions(O);
   D := DefaultBlendOptions;

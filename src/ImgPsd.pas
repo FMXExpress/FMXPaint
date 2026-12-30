@@ -50,6 +50,10 @@ var
   (* hibit: True = SavePsdToStream writes 8 bits per channel even for a
      16-bit document *)
   PsdSave8: Boolean = False;
+  (* ---- compose2 ---- a linear-light (32-bit) document is saved as a
+     32-bit PSD / PSB (float samples, raw); True = as a 16-bit PSD marked
+     linear (FXPD), as before *)
+  PsdSaveLinear16: Boolean = False;
   (* Photoshop's colour setting "Blend Text Colors Using Gamma", which a
      PSD does not store: the gamma text layers' anti-aliased edges are
      mixed with (TImgDocument.TextGamma). 0 = from the file: the value that
@@ -114,7 +118,8 @@ uses
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
   ImgLinear32, (* compose32 *)
-  ImgShapeMask, ImgArtboard; (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
+  ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
+  ImgGreyMode; (* greyadj: greyscale documents *)
 
 type
   TIntArray = array of Integer;
@@ -418,13 +423,29 @@ begin
   for I := 0 to Count - 1 do Result[I] := Buf[I * Bps];
 end;
 
+(* ---- compose2 ---- HDR: while a 32-bit file is read, the colour planes'
+   samples are divided by GF32Scale (the document's LinearScale), and the
+   largest colour sample is noted in GF32Max (LoadPsdBytes reads the file
+   again with a scale when it is above 1). GF32Colour: the plane being
+   read is a colour plane (not transparency nor a mask). *)
+threadvar
+  GF32Scale: Double;
+  GF32Max: Double;
+  GF32Colour: Boolean;
+  GF32NColour: Integer; (* the merged image's colour planes *)
+  GF32MaxMerged: Double; (* the merged image's (only used without layers) *)
+  GF32InMerged: Boolean;
+  GF32Layers: Boolean;  (* a layer's colour plane was read *)
+
 (* 32-bit float samples (big-endian) -> 16-bit big-endian, linear, clipped *)
 function FloatTo16(const Buf: TBytes; Count: Integer): TBytes;
 var
   I, V: Integer;
   C: Cardinal;
   F: Single;
+  Div_: Double; (* compose2 *)
 begin
+  if GF32Colour and (GF32Scale > 1) then Div_ := GF32Scale else Div_ := 1; (* compose2 *)
   Result := nil;
   SetLength(Result, Count * 2);
   for I := 0 to Count - 1 do
@@ -432,6 +453,13 @@ begin
     C := (Cardinal(Buf[I * 4]) shl 24) or (Cardinal(Buf[I * 4 + 1]) shl 16) or
       (Cardinal(Buf[I * 4 + 2]) shl 8) or Buf[I * 4 + 3];
     Move(C, F, 4);
+    if GF32Colour and (F < 1e30) then (* compose2 *)
+      if GF32InMerged then
+      begin
+        if F > GF32MaxMerged then GF32MaxMerged := F;
+      end
+      else if F > GF32Max then GF32Max := F;
+    if Div_ > 1 then F := F / Div_; (* compose2 *)
     if not (F > 0) then V := 0           (* also NaN *)
     else if F >= 1 then V := 65535
     else V := Round(F * 65535);
@@ -908,6 +936,7 @@ begin
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
     Result.NoPixFill := True;
+  if IsFill and (Result.AdjKey = '') and PsdVecFillRedrawAll then Result.NoPixFill := True; (* pat11 *)
   (* ---- end vecshape ---- *)
   if Result.Blend = 'diss' then PsdAddReason(Result.Reasons, 'Dissolve (its pattern differs)');
   if (Result.Section = 0) and (Result.AdjKey = '') and not PsdKnownBlendKey(Result.Blend) then
@@ -960,7 +989,10 @@ begin
         if Id = -2 then Layers[I].HasMask := False else Layers[I].HasReal := False;
         Continue;
       end;
+      GF32Colour := (Id >= 0) and (Id < 3); (* compose2 *)
+      if GF32Colour then GF32Layers := True; (* compose2 *)
       Layers[I].Planes[J] := DecodeChannel(R, Layers[I].ChLen[J], W, H, Bps, Layers[I].Planes16[J]);
+      GF32Colour := False; (* compose2 *)
     end;
 end;
 
@@ -1186,6 +1218,10 @@ begin
     A := TAdjustmentObject.CreateAdjust(L.Name, 0, 0, P);
     Result := A;
     M := LayerMaskOf(L);
+    (* ---- adj11 ---- a disabled mask (Shift-click in Photoshop) hides
+       nothing: the adjustment covers the whole image *)
+    if (M <> nil) and not M.Enabled then FreeAndNil(M);
+    (* ---- end adj11 ---- *)
     if M <> nil then
     begin
       (* the adjustment's own raster is its mask (white outside it): a mask
@@ -1267,6 +1303,7 @@ begin
         SetLength(Buf, Total);
         Move(R.D[R.P], Buf[0], Total);
         Inc(R.P, Integer(Total));
+        GF32Colour := I < GF32NColour; (* compose2 *)
         FinishPlane(Buf, W, H, Bps, Planes[I], Planes16[I]);
         Buf := nil;
       end;
@@ -1285,7 +1322,8 @@ begin
             UnpackRow(R.D, R.P, Counts[I * H + J], Buf, J * RowB, RowB);
             Inc(R.P, Counts[I * H + J]);
           end;
-          FinishPlane(Buf, W, H, Bps, Planes[I], Planes16[I]);
+          GF32Colour := I < GF32NColour; (* compose2 *)
+        FinishPlane(Buf, W, H, Bps, Planes[I], Planes16[I]);
           Buf := nil;
         end;
       end;
@@ -1297,7 +1335,8 @@ begin
         for I := 0 to Channels - 1 do
         begin
           Buf := Copy(All, Integer(Int64(I) * Total), Integer(Total));
-          FinishPlane(Buf, W, H, Bps, Planes[I], Planes16[I]);
+          GF32Colour := I < GF32NColour; (* compose2 *)
+        FinishPlane(Buf, W, H, Bps, Planes[I], Planes16[I]);
         end;
       end;
   else
@@ -1540,7 +1579,41 @@ begin
   end;
 end;
 
+function LoadPsdBytesAt(const Data: TBytes): TImgDocument; forward;
+
+(* ---- compose2 ---- a 32-bit file with values above 1 is read twice: the
+   second time with its scale (GF32Scale) *)
 function LoadPsdBytes(const Data: TBytes): TImgDocument;
+var
+  Sc: Double;
+begin
+  GF32Scale := 1;
+  GF32Max := 0;
+  GF32Colour := False;
+  GF32NColour := 0;
+  GF32MaxMerged := 0;
+  GF32InMerged := False;
+  GF32Layers := False;
+  Result := LoadPsdBytesAt(Data);
+  (* the layers' values; the merged image's when there are none (with
+     layers it is their composite, which is computed) *)
+  if not GF32Layers then GF32Max := GF32MaxMerged;
+  if GF32Max > 1 then
+  begin
+    Sc := Lin32ScaleFor(GF32Max);
+    FreeAndNil(Result);
+    GF32Scale := Sc;
+    try
+      Result := LoadPsdBytesAt(Data);
+    finally
+      GF32Scale := 1;
+    end;
+    Result.LinearScale := Sc;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
+function LoadPsdBytesAt(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
   FileCmyk: Boolean;     (* labmix *)
@@ -1586,7 +1659,11 @@ var
     II: Integer;
     LinUnmatted: Boolean; (* compose32 *)
   begin
+    if Mode in [1, 3] then GF32NColour := NColor else GF32NColour := 0; (* compose2 *)
+    GF32InMerged := True; (* compose2 *)
     ReadMerged(R, Channels, W, H, Bps, Planes, Planes16);
+    GF32InMerged := False; (* compose2 *)
+    GF32Colour := False; (* compose2 *)
     (* without layers the first extra channel is taken as transparency
        (as PIL and psd-tools do); Photoshop marks it with a negative
        layer count. CMYK / Lab: only when marked. *)
@@ -1610,7 +1687,7 @@ var
       begin
         LinUnmatted := True;
         for II := 0 to NColor - 1 do
-          if not Lin32Unmatte16(Planes16[II], Planes16[NAlpha], W * H) then LinUnmatted := False;
+          if not Lin32Unmatte16(Planes16[II], Planes16[NAlpha], W * H, GF32Scale) then LinUnmatted := False; (* compose2: GF32Scale *)
       end;
     end;
     (* ---- end compose32 ---- *)
@@ -1917,6 +1994,12 @@ begin
              data, applied in its colour space (ImgWorkSpaceAdj) *)
           if (Mode = 4) or (Mode = 9) then
             Why := WsKeepPsdAdjustment(Obj, Mode, Layers[I].AdjKey, Layers[I].AdjData)
+          (* ---- greyadj ---- greyscale: the grey channel's own settings
+             (above), Exposure through the grey profile (ImgGreyMode); the
+             value maps give Photoshop's grey values *)
+          else if (Mode = 1) and (Obj is TAdjustmentObject) and GreyKindMatches(TAdjustmentObject(Obj).Kind) then
+            Why := ''
+          (* ---- end greyadj ---- *)
           else
             Why := 'adjustment layers work in the file''s own colour mode';
           (* ---- end labmix ---- *)
@@ -2063,7 +2146,7 @@ begin
         (* ---- end fxpsd ---- *)
         (* ---- blendopt ---- knockout, clipped layers, transparency shapes *)
         if I > 0 then Pt := Objs[0] else Pt := nil;
-        PsdBlendOptsAttach(Obj, Layers[I].Keep, (Mode = 4) or FileCmyk, Bps = 4, Pt, W, H, Reasons);
+        PsdBlendOptsAttach(Obj, Layers[I].Keep, (Mode = 4) or FileCmyk, Bps = 4, Pt, W, H, Reasons, Mode); (* compose2: Mode *)
         (* ---- end blendopt ---- *)
         Obj.PsdKeep := Layers[I].Keep;
         PsdKeepSeal(Obj);
@@ -2179,7 +2262,16 @@ begin
       Doc.BitDepth := 16;
       Doc.SyncHi;
     end;
+    (* ---- compose2 ---- a 32-bit RGB / grey file is a linear document even
+       without layers (so that it is saved as 32-bit again) *)
+    if (Bps = 4) and (Mode in [1, 3]) and not Doc.LabBlend and not Doc.CmykBlend then
+      SetDocWorkSpace(Doc, wsLinear, nil);
+    (* ---- end compose2 ---- *)
     CmykPlanesSealNew(Doc, True); (* cmykdata *)
+    (* ---- greyadj: a greyscale document (a 32-bit file's linear profile
+       does not describe the encoded values it is read as) ---- *)
+    if (Mode = 1) and (Bps = 4) then PsdGreyLoaded(Doc, nil)
+    else if Mode = 1 then PsdGreyLoaded(Doc, Icc);
     (* ---- livetext ---- *)
     if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
     (* ---- end livetext ---- *)
@@ -2341,6 +2433,61 @@ begin
   end;
 end;
 
+(* ---- compose2 ---- 32-bit float channels (big-endian Single), raw *)
+procedure PutF32(var B: TBytes; I: Integer; F: Single);
+var
+  C: Cardinal;
+begin
+  Move(F, C, 4);
+  B[I * 4] := C shr 24;
+  B[I * 4 + 1] := (C shr 16) and $FF;
+  B[I * 4 + 2] := (C shr 8) and $FF;
+  B[I * 4 + 3] := C and $FF;
+end;
+
+(* channel C (0 R, 1 G, 2 B, 3 A) of R as floats: colour linear * Scale *)
+function ExtractPlane32(R: TRaster16; C: Integer; Scale: Double): TBytes;
+var
+  I: Integer;
+  V: Word;
+begin
+  Result := nil;
+  SetLength(Result, R.Width * R.Height * 4);
+  for I := 0 to R.Width * R.Height - 1 do
+  begin
+    case C of
+      0: V := R.Data[I].R;
+      1: V := R.Data[I].G;
+      2: V := R.Data[I].B;
+    else
+      V := R.Data[I].A;
+    end;
+    if C = 3 then PutF32(Result, I, V / 65535)
+    else PutF32(Result, I, Lin32Dec16(V) * Scale);
+  end;
+end;
+
+(* an 8-bit plane (a mask) as floats 0..1 *)
+function Plane8To32(const P: TBytes): TBytes;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(P) * 4);
+  for I := 0 to High(P) do PutF32(Result, I, P[I] / 255);
+end;
+
+(* compression word 0 (raw) + the data *)
+function EncodeRaw(const Plane: TBytes): TBytes;
+begin
+  Result := nil;
+  SetLength(Result, 2 + Length(Plane));
+  Result[0] := 0;
+  Result[1] := 0;
+  if Length(Plane) > 0 then Move(Plane[0], Result[2], Length(Plane));
+end;
+(* ---- end compose2 ---- *)
+
 function Matte16(C, A: Integer): Word;
 begin
   Result := (Int64(C) * A + Int64(65535) * (65535 - A) + 32767) div 65535;
@@ -2479,6 +2626,8 @@ begin
       if PsdReadAdjustment(Key, A.PsdKeep, Ofs, Len, P, Exact) then
       begin
         P.ExpLinear := A.Params.ExpLinear; (* adjmore: not in the block (the file's depth) *)
+        P.ExpGrey := A.Params.ExpGrey; (* greyadj: nor the document's mode *)
+        P.ExpTrc := A.Params.ExpTrc;
         Result := AdjustParamsEqual(P, A.Params);
       end
       else
@@ -2506,6 +2655,9 @@ var
   DPIFixed: Cardinal;
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
+  Use32: Boolean; (* compose2 *)
+  Sc, Av: Double;  (* compose2 *)
+  Hi: TRaster16;   (* compose2 *)
   FxRes, FxB: TBytes; (* fxpsd *)
   MaskRepl: Boolean; (* smartfx2 *)
   MaskKey: string;
@@ -2532,6 +2684,8 @@ begin
   if Assigned(PsdShapeBeforeWriteHook) then PsdShapeBeforeWriteHook(Doc); (* shapeedit *)
   Use16 := HiDocIs16(Doc) and not PsdSave8;
   if Use16 then Doc.SyncHi;
+  Use32 := Use16 and Doc.LinearBlend and not PsdSaveLinear16; (* compose2 *)
+  Sc := Lin32DocScale(Doc); (* compose2 *)
   Doc.SyncLayerMasks;
   if (Doc.Width > MaxPsdDim) or (Doc.Height > MaxPsdDim) then Big := True;
   if Big then Lim := MaxPsbDim else Lim := MaxPsdDim;
@@ -2545,6 +2699,7 @@ begin
   W16(S, 4);
   W32(S, Doc.Height);
   W32(S, Doc.Width);
+  if Use32 then W16(S, 32) else (* compose2 *)
   if Use16 then W16(S, 16) else W16(S, 8);
   W16(S, 3);
   W32(S, 0); (* colour mode data *)
@@ -2640,7 +2795,8 @@ begin
       MW := Max(0, RectWidth(MaskRect));
       MH := Max(0, RectHeight(MaskRect));
       if (MW = 0) or (MH = 0) then MaskPlane := nil;
-      if (MaskPlane <> nil) and Use16 then
+      if (MaskPlane <> nil) and Use32 then MaskPlane := Plane8To32(MaskPlane) (* compose2 *)
+      else if (MaskPlane <> nil) and Use16 then
       begin
         (* masks are 16-bit too in a 16-bit file *)
         SetLength(AdjData, Length(MaskPlane) * 2);
@@ -2663,6 +2819,21 @@ begin
       for C := 0 to 3 do
         if Empty then
           Chan[I][C] := EncodePlane(nil, 0, 0, Big)
+        else if Use32 then (* compose2: floats, raw *)
+        begin
+          Hi := ObjHi(O);
+          if Hi <> nil then Chan[I][C] := EncodeRaw(ExtractPlane32(Hi, (C + 3) mod 4, Sc))
+          else
+          begin
+            Hi := TRaster16.Create(O.Raster.Width, O.Raster.Height);
+            try
+              RasterToRaster16(O.Raster, Hi);
+              Chan[I][C] := EncodeRaw(ExtractPlane32(Hi, (C + 3) mod 4, Sc));
+            finally
+              Hi.Free;
+            end;
+          end;
+        end
         else if Use16 and (ObjHi(O) <> nil) then
           Chan[I][C] := EncodePlane(ExtractPlane16(ObjHi(O), (C + 3) mod 4), O.Raster.Width * 2,
             O.Raster.Height, Big)
@@ -2672,7 +2843,8 @@ begin
       if MaskPlane <> nil then
       begin
         ChIds[I][4] := -2;
-        if Use16 then Chan[I][4] := EncodePlane(MaskPlane, MW * 2, MH, Big)
+        if Use32 then Chan[I][4] := EncodeRaw(MaskPlane) (* compose2 *)
+        else if Use16 then Chan[I][4] := EncodePlane(MaskPlane, MW * 2, MH, Big)
         else Chan[I][4] := EncodePlane(MaskPlane, MW, MH, Big);
       end;
       if Empty then
@@ -2918,6 +3090,38 @@ begin
     Body.Free;
   end;
 
+  (* ---- compose2 ---- 32-bit: floats, raw, matted over white in linear
+     light (Photoshop's merged image) *)
+  if Use32 then
+  begin
+    Flat16 := TRaster16.Create(0, 0);
+    try
+      HiComposite(Doc, Flat16);
+      W16(S, 0);
+      for C := 0 to 3 do
+      begin
+        Planes[C] := ExtractPlane32(Flat16, C, Sc);
+        if C < 3 then
+          for K := 0 to Flat16.Width * Flat16.Height - 1 do
+            if Flat16.Data[K].A < 65535 then
+            begin
+              Av := Flat16.Data[K].A / 65535;
+              case C of
+                0: PutF32(Planes[C], K, Lin32Dec16(Flat16.Data[K].R) * Sc * Av + (1 - Av));
+                1: PutF32(Planes[C], K, Lin32Dec16(Flat16.Data[K].G) * Sc * Av + (1 - Av));
+              else
+                PutF32(Planes[C], K, Lin32Dec16(Flat16.Data[K].B) * Sc * Av + (1 - Av));
+              end;
+            end;
+        WBuf(S, Planes[C]);
+        Planes[C] := nil;
+      end;
+    finally
+      Flat16.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end compose2 ---- *)
   (* merged composite, RLE *)
   if Use16 then
   begin
@@ -2974,14 +3178,38 @@ begin
   end;
 end;
 
+(* ---- greyadj: a greyscale document is saved as a greyscale file ---- *)
+procedure WritePsdMode(Doc: TImgDocument; S: TStream; Big: Boolean);
+var
+  M: TMemoryStream;
+  B: TBytes;
+begin
+  if not Doc.GreyMode then
+  begin
+    WritePsd(Doc, S, Big);
+    Exit;
+  end;
+  M := TMemoryStream.Create;
+  try
+    WritePsd(Doc, M, Big);
+    SetLength(B, M.Size);
+    if M.Size > 0 then Move(M.Memory^, B[0], M.Size);
+  finally
+    M.Free;
+  end;
+  B := PsdRgbToGrey(B, Doc.GreyIcc);
+  if Length(B) > 0 then S.WriteBuffer(B[0], Length(B));
+end;
+(* ---- end greyadj ---- *)
+
 procedure SavePsdToStream(Doc: TImgDocument; S: TStream);
 begin
-  WritePsd(Doc, S, False);
+  WritePsdMode(Doc, S, False); (* greyadj *)
 end;
 
 procedure SavePsbToStream(Doc: TImgDocument; S: TStream);
 begin
-  WritePsd(Doc, S, True);
+  WritePsdMode(Doc, S, True); (* greyadj *)
 end;
 
 function LoadPsbFromStream(S: TStream): TImgDocument;

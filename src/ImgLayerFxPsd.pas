@@ -682,6 +682,14 @@ begin
   else
     NColor := 3;
   end;
+  (* ---- bevel11 ---- a multichannel pattern (Photoshop's Clouds) with
+     one channel written reads as grey *)
+  if (Mode = 7) and (NCh >= 1) and (Planes[0] <> nil) and ((NCh < 3) or (Planes[1] = nil) or (Planes[2] = nil)) then
+  begin
+    Mode := 1;
+    NColor := 1;
+  end;
+  (* ---- end bevel11 ---- *)
   for K := 0 to Min(NColor, NCh) - 1 do
     if Planes[K] = nil then Exit;
   Result := TRaster.Create(W, H);
@@ -1206,8 +1214,8 @@ begin
        gradient strokes on shapes still differ a little *)
     if IsShape and (E.Kind = fxStroke) and (E.Size <= 2) then
       PsdAddReason(Reasons, 'layer effects: 1-2 px strokes on vector shapes are antialiased slightly differently');
-    if IsShape and (E.Kind = fxStroke) and (E.FillType = 1) then
-      PsdAddReason(Reasons, 'layer effects: gradient strokes on vector shapes are interpolated slightly differently');
+    (* ---- shapestroke ---- gradient strokes on shapes follow Photoshop now
+       (Classic stops the colour turns back at: ImgFxStroke) *)
     (* ---- end fxedge ---- *)
   end;
 end;
@@ -1282,11 +1290,9 @@ begin
         if (Key = 'clbl') and (Len >= 1) then Fx.ClipsOver := Keep[Ofs] = 0;
       end;
       AddReasons(O, Fx, (O.PsdKind = 3) and (PsdKeepHas(Keep, 'vmsk') or PsdKeepHas(Keep, 'vsms')), Reasons);
-      (* ---- fxbevel ---- blending kept to some channels (Advanced
-         Blending's R, G, B checkboxes) is not drawn *)
-      if PsdKeepHas(Keep, 'brst') and (Fx.Count > 0) then
-        PsdAddReason(Reasons, 'blending restricted to some channels is not drawn');
-      (* ---- end fxbevel ---- *)
+      (* ---- compose2 ---- blending kept to some channels ('brst', Advanced
+         Blending's channel checkboxes) is drawn now (ImgBlendOpts reads it,
+         ImgChanBlend draws it) *)
       Fx.PsdRaw := Raw;
       Fx.PsdSig := Fx.Signature;
     except

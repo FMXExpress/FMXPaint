@@ -235,13 +235,13 @@ begin
     CrsRange(K, Lo, Hi);
     Par(CrsName(K), Lo, Hi, CrsDefaults.V[K]);
   end;
-  Def('Lens Correction', 'lensCorrection', sfLensCorr, True);
+  Def('Lens Correction', 'LnCr', sfLensCorr, True); (* smartui: Photoshop's class, as files hold it *)
   Par('Remove distortion', -100, 100, 0); Par('Vertical perspective', -100, 100, 0);
   Par('Horizontal perspective', -100, 100, 0); Par('Angle', -360, 360, 0); Par('Scale %', 50, 150, 100);
   Par('Red / cyan fringe', -100, 100, 0); Par('Blue / yellow fringe', -100, 100, 0);
   Par('Vignette amount', -100, 100, 0); Par('Vignette midpoint', 0, 100, 50);
   Par('Edges (0 transparent, 1 extend)', 0, 1, 0);
-  Def('Liquify', 'LqFy', sfLiquify, False);
+  Def('Liquify', 'LqFy', sfLiquify, True); (* smartui: added with its editor *)
   (* ---- end smartfx2 ---- *)
   (* adjustments *)
   Def('Hue/Saturation', 'HStr', sfHueSat, True);
@@ -339,7 +339,7 @@ begin
   for I := 0 to High(GDefs) do
     if GDefs[I].PsClass = C then Exit(I);
   (* ---- smartfx2: other spellings of the class ---- *)
-  if (C = 'LnCr') or (C = 'Adobe Lens Correction') then Result := SmartFxFindClass('lensCorrection')
+  if (C = 'lensCorrection') or (C = 'Adobe Lens Correction') then Result := SmartFxFindClass('LnCr')
   else if C = 'liquify' then Result := SmartFxFindClass('LqFy');
   (* ---- end smartfx2 ---- *)
 end;
@@ -383,7 +383,8 @@ begin
   else if (C = 'VnPt') or (C = 'vanishingPoint') then Result := 'Vanishing Point'
   else if C = 'adaptCorrect' then Result := 'Shadows/Highlights'
   else if C = 'Vrtn' then Result := 'Variations'
-  else if (C = 'adaptiveWideAngle') or (C = 'AdWA') then Result := 'Adaptive Wide Angle'
+  else if (C = 'adaptiveWideAngle') or (C = 'AdWA') or SameText(C, '22C3EEBF-A978-4ca9-91DF-E4F0CCEE5ACE') then
+    Result := 'Adaptive Wide Angle' (* smartui: ag-psd's class id *)
   else Result := '';
 end;
 
@@ -2107,7 +2108,7 @@ begin
     case K of
       sfBrightCon:
         begin
-          A.BcModern := not Fltr.GetBool('useLegacy', False);
+          A.BcModern := not Fltr.GetBool('useLegacy', True); (* ---- adj11 ---- no key: Photoshop renders the legacy form *)
           A.Brightness := Round(NumOf(Fltr, 'Brgh', 0));
           A.Contrast := Round(NumOf(Fltr, 'Cntr', 0));
         end;
@@ -2362,7 +2363,7 @@ begin
     sfCrystallize: Fltr.SetInt('ClSz', Round(G(0)));
     sfCameraRaw: CrsToDesc(CrsMerged(V, Data), Fltr); (* smartfx2 *)
     sfLensCorr: LensToDesc(LensValues(V), Fltr);
-    (* sfLiquify: the mesh stays as Photoshop wrote it *)
+    sfLiquify: LiquifyToDesc(Data, Fltr); (* smartui: the mesh, unchanged ones as read *)
   end;
 end;
 
