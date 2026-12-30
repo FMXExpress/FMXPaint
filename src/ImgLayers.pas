@@ -166,7 +166,8 @@ uses
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix: Lab / CMYK working space *)
   ImgLayersHi,  (* 16-bit documents *)
   ImgVecMask,   (* vecshape: vector masks *)
-  ImgLayerFx;   (* fxpsd: layer effects *)
+  ImgLayerFx,   (* fxpsd: layer effects *)
+  ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
 
 type
   TIntArr = array of Integer;
@@ -1026,6 +1027,14 @@ type
   TCtx = record
     Doc: TImgDocument;
     CR: TIntRect;  (* the document area the buffers cover *)
+    (* ---- blendopt ---- knockout backdrops (ImgBlendOpts): shallow = KoSh
+       (its pixel (0,0) at document KoShL, KoShT) or else KoShObj's pixels;
+       deep = KoDeepObj's pixels; nil = transparent *)
+    KoSh: TRaster;
+    KoShL, KoShT: Integer;
+    KoShObj, KoDeepObj: TImgObject;
+    WsFill: TWsFill; (* a CMYK document's fill opacity, while one object blends *)
+    (* ---- end blendopt ---- *)
   end;
 
 procedure RenderLevel(const C: TCtx; First, Last, Depth: Integer; Buf: TRaster); forward;
@@ -1110,7 +1119,8 @@ begin
           case Special of
             1: GammaMixPixel(D^, S^, Cov, Gamma);
             2: PsdLabMixPixel(D^, S^, Cov);
-            3: Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
+            3: if C.WsFill.Use then WsFillBlend8(Ws, C.WsFill, D^, S^, Mode, Cov) (* blendopt *)
+               else Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
             BlendPixelAt(D^, S^, Mode, Cov, X, Y);
           end;
@@ -1200,6 +1210,101 @@ end;
 procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster); forward;
 
+(* ---- blendopt ---- Advanced Blending (ImgBlendOpts) *)
+procedure InitKnock(var C: TCtx);
+begin
+  C.KoSh := nil;
+  C.KoShL := 0;
+  C.KoShT := 0;
+  C.KoDeepObj := KnockBackground(C.Doc);
+  C.KoShObj := C.KoDeepObj; (* the top level: shallow = deep *)
+  C.WsFill.Use := False;
+end;
+
+(* the context for the children Doc[S..K - 1] of a group: where their
+   knockouts reach (Own: a copy of Buf to free afterwards, or nil) *)
+function ChildCtx(const C: TCtx; S, K: Integer; Isolated: Boolean; Buf: TRaster;
+  out Own: TRaster): TCtx;
+begin
+  Result := C;
+  Own := nil;
+  if not RangeHasKnockout(C.Doc, S, K - 1) then Exit;
+  if Isolated then
+  begin
+    Result.KoSh := nil;
+    Result.KoShObj := nil;
+    Result.KoDeepObj := nil;
+  end
+  else
+  begin
+    Own := Buf.Clone;
+    Result.KoSh := Own;
+    Result.KoShL := C.CR.Left;
+    Result.KoShT := C.CR.Top;
+    Result.KoShObj := nil;
+  end;
+end;
+
+(* O's own colour Src blended with its fill opacity *)
+procedure DrawFilled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Opacity: Byte; M: TLayerMask; Gamma: Single);
+var
+  F: TRaster;
+  Op: Byte;
+  FC: TCtx;
+begin
+  FC := C;
+  FC.WsFill := WsFillFor(C.Doc, O, Mode);
+  if FC.WsFill.Use then
+  begin
+    BlendLayer(FC, Buf, Src, SrcL, SrcT, Mode, Opacity, M, Gamma);
+    Exit;
+  end;
+  Op := Opacity;
+  F := FillSource8(O, Src, Mode, Op);
+  try
+    if F <> nil then BlendLayer(C, Buf, F, SrcL, SrcT, Mode, Op, M, Gamma)
+    else BlendLayer(C, Buf, Src, SrcL, SrcT, Mode, Op, M, Gamma);
+  finally
+    F.Free;
+  end;
+end;
+
+(* O knocks out: blended (as opaque, with its fill) onto the knockout
+   backdrop, which then replaces Buf by O's alpha, opacity and mask *)
+procedure DrawKnockout(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+var
+  X, F: TRaster;
+  Op: Byte;
+begin
+  if Mode = bmPassThrough then Mode := bmNormal;
+  X := NewBuf(C);
+  F := nil;
+  try
+    if ObjKnockout(O) = KnockShallow then KnockBackdrop8(X, C.CR, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else KnockBackdrop8(X, C.CR, nil, 0, 0, C.KoDeepObj);
+    Op := 255;
+    F := FillSource8(O, Src, Mode, Op);
+    if F = nil then F := Src.Clone;
+    OpaqueRaster8(F);
+    BlendLayer(C, X, F, SrcL, SrcT, Mode, Op, nil, Gamma);
+    MixShape8(Buf, X, C.CR, Src, SrcL, SrcT, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    F.Free;
+  end;
+end;
+
+(* O's own colour or composite Src, its fill and knockout *)
+procedure DrawOwn(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
+  Mode: TBlendMode; Gamma: Single);
+begin
+  if ObjKnockout(O) <> KnockNone then DrawKnockout(C, O, Buf, Src, SrcL, SrcT, Mode, Gamma)
+  else DrawFilled(C, O, Buf, Src, SrcL, SrcT, Mode, O.Opacity, MaskOn(O), Gamma);
+end;
+(* ---- end blendopt ---- *)
+
 (* ---- fxpsd ----
    an object with layer effects: what goes below it onto Buf, its pixels with
    fill opacity and the interior effects in them blended with its mode,
@@ -1272,6 +1377,7 @@ var
   P, Q: PPixel;
   FX: TLayerFxPass; (* fxpsd *)
   GC: TCtx; (* fxpsd *)
+  Own: TRaster; (* blendopt *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit; (* a hidden base hides its clipping group *)
@@ -1306,6 +1412,7 @@ begin
         GC := C;
         GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
         T := NewBuf(GC);
+        GC := ChildCtx(GC, S, K, True, T, Own); (* blendopt *)
         try
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           Mode := O.BlendMode;
@@ -1313,28 +1420,49 @@ begin
           BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
         finally
           T.Free;
+          Own.Free; (* blendopt *)
         end;
       end
       else
       (* ---- end fxpsd ---- *)
+      (* ---- blendopt ---- a group that knocks out: its composite *)
+      if ObjKnockout(O) <> KnockNone then
+      begin
+        T := NewBuf(C);
+        GC := ChildCtx(C, S, K, True, T, Own);
+        try
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          DrawKnockout(C, O, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, 0);
+        finally
+          T.Free;
+          Own.Free;
+        end;
+      end
+      else
+      (* ---- end blendopt ---- *)
       if O.BlendMode = bmPassThrough then
       begin
         T := Buf.Clone;
+        GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
         try
-          RenderLevel(C, S, K - 1, O.Depth + 1, T);
-          MixPassThrough(C, Buf, T, O.Opacity, MaskOn(O));
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          MixPassThrough(C, Buf, T, FillTimes(O, O.Opacity), MaskOn(O)); (* blendopt: fill *)
         finally
           T.Free;
+          Own.Free; (* blendopt *)
         end;
       end
       else
       begin
         T := NewBuf(C);
+        GC := ChildCtx(C, S, K, True, T, Own); (* blendopt *)
         try
-          RenderLevel(C, S, K - 1, O.Depth + 1, T);
-          BlendLayer(C, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, O.Opacity, MaskOn(O));
+          RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+          (* blendopt: with its fill opacity *)
+          DrawFilled(C, O, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, O.Opacity, MaskOn(O), 0);
         finally
           T.Free;
+          Own.Free; (* blendopt *)
         end;
       end;
     end
@@ -1344,9 +1472,34 @@ begin
       BlendStyled(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O))
     else
     (* ---- end fxpsd ---- *)
-      BlendLayer(C, Buf, O.Raster, O.Left, O.Top, O.BlendMode, O.Opacity, MaskOn(O), ObjGamma(C, O));
+      (* blendopt: fill opacity, knockout *)
+      DrawOwn(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O));
     Exit;
   end;
+  (* ---- blendopt ---- "Blend clipped layers as group" off: the base blends
+     onto a copy of the backdrop as if opaque, the clipped layers onto
+     that, and the result replaces the backdrop by the base's alpha *)
+  if ObjClipsSeparate(O) then
+  begin
+    T := UnitLayer(C, S, K);
+    Seed := Buf.Clone;
+    PT := T.Clone;
+    try
+      (* "Transparency shapes layer" off: the base keeps its transparency
+         here and does not shape the result *)
+      if GetBlendOptions(O).TransShapes then OpaqueRaster8(PT) else OpaqueRaster8(T);
+      DrawFilled(C, O, Seed, PT, C.CR.Left, C.CR.Top, O.BlendMode, 255, nil, ObjGamma(C, O));
+      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      if Assigned(VecClipStroke8Hook) then VecClipStroke8Hook(O, Seed, T, C.CR.Left, C.CR.Top);
+      MixShape8(Buf, Seed, C.CR, T, C.CR.Left, C.CR.Top, O.Opacity, MaskOn(O));
+    finally
+      T.Free;
+      Seed.Free;
+      PT.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end blendopt ---- *)
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
   T := UnitLayer(C, S, K);
   Seed := nil;
@@ -1431,7 +1584,7 @@ begin
     else if LayerFxActive(O) then BlendStyled(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, 0)
     else
     (* ---- end fxpsd ---- *)
-    BlendLayer(C, Buf, Seed, C.CR.Left, C.CR.Top, Mode, O.Opacity, MaskOn(O));
+    DrawOwn(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode, 0); (* blendopt: fill, knockout *)
   finally
     T.Free;
     Seed.Free;
@@ -1522,6 +1675,7 @@ var
 begin
   C.Doc := Doc;
   C.CR := R;
+  InitKnock(C); (* blendopt *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
@@ -1539,6 +1693,7 @@ begin
   if (Dest.Width <> Doc.Width) or (Dest.Height <> Doc.Height) then Dest.SetSize(Doc.Width, Doc.Height);
   C.Doc := Doc;
   C.CR := IntersectIntRect(R, IntRect(0, 0, Doc.Width, Doc.Height));
+  InitKnock(C); (* blendopt *)
   if RectIsEmpty(C.CR) then Exit;
   Doc.SyncLayerMasks;
   VecMasksPrepare(Doc); (* vecshape *)
