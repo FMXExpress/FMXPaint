@@ -106,7 +106,6 @@ type
     procedure FinishPolygon;
     procedure ApplyCrop;
     procedure DoText(const P: TPointF);
-    function CompositeSource: TRaster;
     procedure UpdateCursor;
     procedure DrawPolyline(ACanvas: TCanvas; const Pts: TFPointArray; Closed: Boolean);
     procedure SetTool(const Value: TFPTool);
@@ -163,9 +162,20 @@ function MaskOpName(Op: TMaskOp): string;
 function FPToolToKind(T: TFPTool; out K: TToolKind): Boolean;
 function KindToFPTool(K: TToolKind): TFPTool;
 
+(* ---- smartplus ---- *)
+type
+  TSmartPaintRefusedProc = procedure(const Msg: string);
+var
+  (* set by FPSmartObj: offers Convert to Pixels / a new layer when a
+     painting tool is used on a smart object *)
+  SmartPaintRefusedHook: TSmartPaintRefusedProc = nil;
+(* ---- end smartplus ---- *)
+
 implementation
 
 uses
+  ImgSelCmd, (* smartplus: the selection tools run (and record) macro commands *)
+  ImgSmartObj, (* smartplus: painting tools refuse smart objects *)
   ImgHiBit, (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
   ImgLayers, (* layers: the move tool moves a whole group *)
   FPTextEdit; (* livetext: editing text objects in place *)
@@ -454,18 +464,24 @@ begin
 end;
 
 function TToolController.CheckPaintable: Boolean;
+var
+  Msg: string; (* smartplus *)
 begin
   Result := (FDoc <> nil) and CanPaintActive(FDoc);
+  (* ---- smartplus: a smart object is redrawn from its embedded file, so
+     painting tools refuse it and offer Convert to Pixels or a new layer ---- *)
+  if Result and SmartPaintRefused(FDoc, Msg) then
+  begin
+    FDown := False;
+    Status(Msg);
+    if Assigned(SmartPaintRefusedHook) then SmartPaintRefusedHook(Msg);
+    Exit(False);
+  end;
+  (* ---- end smartplus ---- *)
   if not Result then
     Status('The active object is hidden or locked')
   else if FDoc.Active.IsAdjustment then (* adjustment layers *)
     Status('Painting the adjustment layer''s mask: white = full effect, black or erased = none');
-end;
-
-function TToolController.CompositeSource: TRaster;
-begin
-  Result := TRaster.Create(FDoc.Width, FDoc.Height);
-  FDoc.Composite(Result, False);
 end;
 
 procedure TToolController.FlushDirty;
@@ -551,9 +567,10 @@ begin
   end;
   if FTool = ltMaskPolygon then
   begin
-    FUndo.Push('Polygon Mask');
-    MaskPolygon(FDoc.Mask, FPoints, FPolyOp, Options.Feather);
-    FDoc.Changed;
+    (* ---- smartplus ---- *)
+    SelRun(FDoc, FUndo, 'mask.polygon', SelPointsParams(FPoints, FPolyOp, Options.Feather, True),
+      'Polygon Mask');
+    (* ---- end smartplus ---- *)
   end
   (* ---- shapeedit ---- *)
   else if (FTool = ltPolygonShape) and Options.ShapeLayer and Assigned(FOnShapeLayer) then
@@ -610,7 +627,6 @@ var
   P: TPointF;
   I, PX, PY: Integer;
   Obj: TImgObject;
-  Src: TRaster;
   C: TPixel;
   B: TBrushSettings;
 begin
@@ -733,17 +749,14 @@ begin
       begin
         FDown := False;
         if (PX < 0) or (PY < 0) or (PX >= FDoc.Width) or (PY >= FDoc.Height) then Exit;
-        Src := CompositeSource;
-        try
-          FUndo.Push(ToolName(FTool));
-          if FTool = ltMagicWand then
-            MaskMagicWand(FDoc.Mask, Src, PX, PY, Options.Tolerance, Options.Contiguous, OpFromShift(Shift))
-          else
-            MaskColorRange(FDoc.Mask, Src, Src[PX, PY], Options.Tolerance, OpFromShift(Shift));
-        finally
-          Src.Free;
-        end;
-        FDoc.Changed;
+        (* ---- smartplus: through the recorded commands ---- *)
+        if FTool = ltMagicWand then
+          SelRun(FDoc, FUndo, 'mask.wand', SelWandParams(PX, PY, Options.Tolerance, Options.Contiguous,
+            True, OpFromShift(Shift)), ToolName(FTool))
+        else
+          SelRun(FDoc, FUndo, 'mask.color-range', SelColorRangeParams(PX, PY, Options.Tolerance, True,
+            OpFromShift(Shift)), ToolName(FTool));
+        (* ---- end smartplus ---- *)
         FView.MaskChanged;
       end;
     ltMaskPaint:
@@ -991,21 +1004,20 @@ begin
         begin
           (* a simple click with the replace op clears the mask *)
           if (OpFromShift(FDownShift) = moReplace) and FDoc.HasSelection then
-          begin
-            FUndo.Push('Mask None');
-            FDoc.SelectNone;
-          end;
+            SelRun(FDoc, FUndo, 'mask.none', nil, 'Mask None'); (* smartplus *)
         end
         else
         begin
-          FUndo.Push(ToolName(FTool));
           (* the mask op comes from the keys held at mouse-down; keys pressed
              during the drag constrain (Shift square, Alt from centre) *)
+          (* ---- smartplus: recorded, with the rectangle as drawn ---- *)
           if FTool = ltMaskRect then
-            MaskRect(FDoc.Mask, R, OpFromShift(FDownShift), Options.Feather)
+            SelRun(FDoc, FUndo, 'mask.rect', SelRectParams(R, OpFromShift(FDownShift), Options.Feather),
+              ToolName(FTool))
           else
-            MaskEllipse(FDoc.Mask, R, OpFromShift(FDownShift), Options.Feather);
-          FDoc.Changed;
+            SelRun(FDoc, FUndo, 'mask.ellipse', SelEllipseParams(R, OpFromShift(FDownShift),
+              Options.Feather, True), ToolName(FTool));
+          (* ---- end smartplus ---- *)
           Status(Format('Mask %d x %d px at %d, %d', [RectWidth(R), RectHeight(R), R.Left, R.Top]));
         end;
         FView.MaskChanged;
@@ -1014,9 +1026,8 @@ begin
       begin
         if Length(FPoints) >= 3 then
         begin
-          FUndo.Push('Freehand Mask');
-          MaskPolygon(FDoc.Mask, FPoints, OpFromShift(FShift), Options.Feather);
-          FDoc.Changed;
+          SelRun(FDoc, FUndo, 'mask.lasso', SelPointsParams(FPoints, OpFromShift(FShift),
+            Options.Feather, True), 'Freehand Mask'); (* smartplus *)
         end;
         FPoints := nil;
         FView.MaskChanged;
