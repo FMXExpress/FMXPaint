@@ -43,6 +43,8 @@ uses
   ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
+  ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
+  ImgCmykFx in '..\src\ImgCmykFx.pas',  (* cmyk12: layer effects on the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
   ImgChanBlend in '..\src\ImgChanBlend.pas',  (* compose2: per-channel blending, split special fill *)

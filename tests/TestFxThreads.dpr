@@ -42,6 +42,9 @@ program TestFxThreads;
   (bevel11) Chisel hard and soft bevels with a contour and its range, a
   corner point, a gloss contour, a bevel texture, soften, past the edge.
 
+  (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
+  with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
+  satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
   Exit code 1 when a check fails.
 *)
 
@@ -53,7 +56,8 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
-  ImgMask, ImgArtboard; (* shapemask *)
+  ImgMask, ImgArtboard, (* shapemask *)
+  ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
 
 var
   NPass, NFail: Integer;
@@ -1148,6 +1152,88 @@ end;
 (* ---- end pat11 ---- *)
 
 (* random structured documents with random effects *)
+(* ---- cmyk12 ---- layer effects drawn on a CMYK document's inks *)
+procedure InkPlane(D: TImgDocument; O: TImgObject; Seed: Integer);
+var
+  P: TCmykPlane;
+  X, Y, C, Mx: Integer;
+begin
+  if D.IsHiBit then P := TCmykPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 16)
+  else P := TCmykPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 8);
+  Mx := P.MaxValue;
+  for Y := 0 to O.Raster.Height - 1 do
+    for X := 0 to O.Raster.Width - 1 do
+      for C := 0 to 3 do
+        P.Data[(Y * O.Raster.Width + X) * 4 + C] :=
+          Mx - (((X * (3 + C) + Y * (5 + Seed) + C * 40 + Seed * 17) mod 200) * Mx) div 255;
+  SetObjCmykPlane(O, P);
+end;
+
+procedure TestCmykInkFx;
+var
+  D: TImgDocument;
+  A, B, G, C: TImgObject;
+  E: TLayerEffect;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(160, 120);
+      try
+        A := Blob(D, 'A', 70, 50, 10, 12, MakePixel(200, 60, 40));
+        E := AddFx(A, fxDropShadow);
+        E.Distance := 9;
+        E.Size := 6;
+        E.Color := MakePixel(20, 10, 40);
+        E := AddFx(A, fxOuterGlow);
+        E.Size := 5;
+        E.Mode := bmScreen;
+        B := Blob(D, 'B', 60, 60, 60, 40, MakePixel(40, 160, 90));
+        B.BlendMode := bmMultiply;
+        E := AddFx(B, fxInnerShadow);
+        E.Distance := 4;
+        E.Size := 5;
+        E := AddFx(B, fxColorOverlay);
+        E.Mode := bmScreen;
+        E.Opacity := 40;
+        E.Color := MakePixel(250, 200, 10);
+        E := AddFx(B, fxStroke);
+        E.Size := 3;
+        E.Color := MakePixel(10, 10, 200);
+        E := AddFx(B, fxBevel);
+        E.Size := 6;
+        C := Blob(D, 'C', 50, 40, 100, 70, MakePixel(90, 90, 220));
+        E := AddFx(C, fxSatin);
+        E.Size := 8;
+        E := AddFx(C, fxGradientOverlay);
+        E.Opacity := 50;
+        GroupRange(D, D.Count - 1, D.Count - 1, 'G');
+        G := D[D.Count - 1];
+        G.Opacity := 200;
+        Finish(D);
+        if Space = wsCmyk then
+        begin
+          InkPlane(D, A, 1);
+          InkPlane(D, B, 2);
+          InkPlane(D, C, 3);
+        end;
+        D.Changed;
+        Check(CmykCompositeSupported(D), 'CMYK inks with effects: composited on the inks' + Tag);
+        CheckDoc(D, 'CMYK inks with effects');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk12 ---- *)
+
 function RandomDoc: TImgDocument;
 const
   Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
@@ -1289,6 +1375,7 @@ begin
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)
       TestTurnedPatternDocs; (* pat11 *)
+      TestCmykInkFx; (* cmyk12 *)
     end;
     TestRandom;
   except

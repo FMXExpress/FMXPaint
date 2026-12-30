@@ -56,7 +56,11 @@ unit ImgCmykComp;
   (isolated or Pass Through, with opacity, fill opacity, masks), layer
   and vector masks, clipping groups ("Blend clipped layers as group"),
   every blend mode incl. Dissolve, fill opacity, and the adjustments
-  above. Not: layer effects, knockout, clipped layers blended separately,
+  above; (cmyk12) layer effects of pixel, text and fill layers, drawn on
+  the inks by ImgLayerFx run on two stand-ins (ImgCmykFx: C M Y as R G B,
+  then K), prepared before the row bands. Not: groups and clipping bases
+  with effects, effects in non-separable modes (ImgCmykFx), knockout,
+  clipped layers blended separately,
   text gamma, adjustments with clipped layers, Pass Through groups as a
   clipping base, clipping bases with their own vector stroke, filter
   adjustments (and, at 16 bits, the adjustments that go through RGB).
@@ -100,7 +104,8 @@ uses
   ImgLayerFx, ImgBlendOpts, ImgVecMask, ImgPsdVector, ImgHiPar, ImgAdjustMore,
   ImgMaskFx, (* maskfeather *)
   ImgChanBlend, ImgArtboard, (* compose2: channels left out of the blend; artboards *)
-  ImgFxPrep; (* hifx16: WarmAdjustments *)
+  ImgFxPrep, (* hifx16: WarmAdjustments *)
+  ImgCmykFx; (* cmyk12: layer effects on the inks *)
 
 type
   TCPx = record
@@ -154,6 +159,11 @@ type
     Planes: TPlaneArr;
     Masks: TMaskArr;
     Adj: TAdjPrepArr;
+    (* ---- cmyk12 ---- objects with layer effects: the prepared passes of
+       the two stand-ins (TLayerFxPass, ImgCmykFx) and the stand-in
+       objects they were prepared from *)
+    FxA, FxB, FxObjA, FxObjB: TPtrArr;
+    (* ---- end cmyk12 ---- *)
   end;
   PJob = ^TJob;
 
@@ -786,6 +796,368 @@ begin
 end;
 (* ---- end compose2 ---- *)
 
+(* ---- cmyk12 ---- layer effects on the inks (ImgCmykFx): ImgLayerFx run
+   on two stand-ins, R G B = the stored C M Y (pass 0) or K (pass 1) *)
+
+function ProxyByte(const P: TCPx; Ch, I: Integer): Byte; inline;
+begin
+  if Ch = 0 then Result := Round(Clamp01(P.V[I]) * 255) else Result := Round(Clamp01(P.V[3]) * 255);
+end;
+
+function ProxyWord(const P: TCPx; Ch, I: Integer): Word; inline;
+begin
+  if Ch = 0 then Result := Round(Clamp01(P.V[I]) * 65535) else Result := Round(Clamp01(P.V[3]) * 65535);
+end;
+
+function InkProxy8(Buf: TCBuf; Ch: Integer): TRaster;
+var
+  I: Integer;
+  P: PCPx;
+  D: PPixel;
+begin
+  Result := TRaster.Create(Buf.W, Buf.H);
+  if Buf.W * Buf.H = 0 then Exit;
+  D := Result.PixelPtr(0, 0);
+  for I := 0 to Buf.W * Buf.H - 1 do
+  begin
+    P := @Buf.Px[I];
+    if P^.A <= 0 then D^ := clTransparentPx
+    else D^ := MakePixel(ProxyByte(P^, Ch, 0), ProxyByte(P^, Ch, 1), ProxyByte(P^, Ch, 2),
+      Round(Clamp01(P^.A) * 255));
+    Inc(D);
+  end;
+end;
+
+function InkProxy16(Buf: TCBuf; Ch: Integer): TRaster16;
+var
+  I: Integer;
+  P: PCPx;
+  D: PPixel16;
+begin
+  Result := TRaster16.Create(Buf.W, Buf.H);
+  if Buf.W * Buf.H = 0 then Exit;
+  D := Result.PixelPtr(0, 0);
+  for I := 0 to Buf.W * Buf.H - 1 do
+  begin
+    P := @Buf.Px[I];
+    if P^.A <= 0 then
+    begin
+      D^.R := 0; D^.G := 0; D^.B := 0; D^.A := 0;
+    end
+    else
+    begin
+      D^.R := ProxyWord(P^, Ch, 0);
+      D^.G := ProxyWord(P^, Ch, 1);
+      D^.B := ProxyWord(P^, Ch, 2);
+      D^.A := Round(Clamp01(P^.A) * 65535);
+    end;
+    Inc(D);
+  end;
+end;
+
+function SamePx8(const A, B: TPixel): Boolean; inline;
+begin
+  Result := (A.R = B.R) and (A.G = B.G) and (A.B = B.B) and (A.A = B.A);
+end;
+
+function SamePx16(const A, B: TPixel16): Boolean; inline;
+begin
+  Result := (A.R = B.R) and (A.G = B.G) and (A.B = B.B) and (A.A = B.A);
+end;
+
+(* the pixels the passes changed, back into Buf's inks *)
+procedure InkMerge8(const J: TJob; Buf: TCBuf; A0, B0, A, B: TRaster);
+var
+  I: Integer;
+  P: PCPx;
+  PA, PA0, PB, PB0: PPixel;
+begin
+  if Buf.W * Buf.H = 0 then Exit;
+  PA := A.PixelPtr(0, 0);
+  PA0 := A0.PixelPtr(0, 0);
+  PB := B.PixelPtr(0, 0);
+  PB0 := B0.PixelPtr(0, 0);
+  for I := 0 to Buf.W * Buf.H - 1 do
+  begin
+    if not SamePx8(PA^, PA0^) or not SamePx8(PB^, PB0^) then
+    begin
+      P := @Buf.Px[I];
+      P^.V[0] := PA^.R / 255;
+      P^.V[1] := PA^.G / 255;
+      P^.V[2] := PA^.B / 255;
+      P^.V[3] := PB^.R / 255;
+      P^.A := PA^.A / 255;
+      P^.Ex := 0;
+      QzPx(J, P^);
+    end;
+    Inc(PA); Inc(PA0); Inc(PB); Inc(PB0);
+  end;
+end;
+
+procedure InkMerge16(const J: TJob; Buf: TCBuf; A0, B0, A, B: TRaster16);
+var
+  I: Integer;
+  P: PCPx;
+  PA, PA0, PB, PB0: PPixel16;
+begin
+  if Buf.W * Buf.H = 0 then Exit;
+  PA := A.PixelPtr(0, 0);
+  PA0 := A0.PixelPtr(0, 0);
+  PB := B.PixelPtr(0, 0);
+  PB0 := B0.PixelPtr(0, 0);
+  for I := 0 to Buf.W * Buf.H - 1 do
+  begin
+    if not SamePx16(PA^, PA0^) or not SamePx16(PB^, PB0^) then
+    begin
+      P := @Buf.Px[I];
+      P^.V[0] := PA^.R / 65535;
+      P^.V[1] := PA^.G / 65535;
+      P^.V[2] := PA^.B / 65535;
+      P^.V[3] := PB^.R / 65535;
+      P^.A := PA^.A / 65535;
+      P^.Ex := 0;
+      QzPx(J, P^);
+    end;
+    Inc(PA); Inc(PA0); Inc(PB); Inc(PB0);
+  end;
+end;
+
+(* the styled pixels of the two passes as inks, inside the band *)
+function StyledInks(const J: TJob; SA, SB: TObject; L, T: Integer): TCBuf;
+var
+  R: TIntRect;
+  X, Y, W, H: Integer;
+  D: PCPx;
+  A8, B8: PPixel;
+  A16, B16: PPixel16;
+begin
+  if SA is TRaster16 then
+  begin
+    W := TRaster16(SA).Width;
+    H := TRaster16(SA).Height;
+  end
+  else
+  begin
+    W := TRaster(SA).Width;
+    H := TRaster(SA).Height;
+  end;
+  R := IntersectIntRect(J.CR, IntRect(L, T, L + W, T + H));
+  Result := TCBuf.CreateRect(R);
+  if RectIsEmpty(R) then Exit;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    D := Result.At(R.Left, Y);
+    if SA is TRaster16 then
+    begin
+      A16 := TRaster16(SA).PixelPtr(R.Left - L, Y - T);
+      B16 := TRaster16(SB).PixelPtr(R.Left - L, Y - T);
+      for X := R.Left to R.Right - 1 do
+      begin
+        D^.A := A16^.A / 65535;
+        D^.V[0] := A16^.R / 65535;
+        D^.V[1] := A16^.G / 65535;
+        D^.V[2] := A16^.B / 65535;
+        D^.V[3] := B16^.R / 65535;
+        D^.Ex := 0;
+        Inc(D); Inc(A16); Inc(B16);
+      end;
+    end
+    else
+    begin
+      A8 := TRaster(SA).PixelPtr(R.Left - L, Y - T);
+      B8 := TRaster(SB).PixelPtr(R.Left - L, Y - T);
+      for X := R.Left to R.Right - 1 do
+      begin
+        D^.A := A8^.A / 255;
+        D^.V[0] := A8^.R / 255;
+        D^.V[1] := A8^.G / 255;
+        D^.V[2] := A8^.B / 255;
+        D^.V[3] := B8^.R / 255;
+        D^.Ex := 0;
+        Inc(D); Inc(A8); Inc(B8);
+      end;
+    end;
+  end;
+end;
+
+(* an object with effects: what goes below it onto the backdrop, its
+   styled pixels with its mode, opacity and mask, then (a mode other than
+   Normal) its interior effects over that on their own *)
+procedure DrawWithFx(const J: TJob; K: Integer; Buf: TCBuf);
+var
+  O: TImgObject;
+  A0, B0, A, B: TRaster;
+  A016, B016, A16, B16: TRaster16;
+  PA, PB: TLayerFxPass;
+  T: TCBuf;
+  Hi: Boolean;
+begin
+  O := J.Doc[K];
+  Hi := not J.Q8;
+  A0 := nil; B0 := nil; A := nil; B := nil;
+  A016 := nil; B016 := nil; A16 := nil; B16 := nil;
+  PA := nil; PB := nil;
+  try
+    if Hi then
+    begin
+      A016 := InkProxy16(Buf, 0);
+      B016 := InkProxy16(Buf, 1);
+      A16 := TRaster16(A016.CloneHi);
+      B16 := TRaster16(B016.CloneHi);
+      PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
+      PB := LayerFxApply16(TLayerFxPass(J.FxB[K]), B16, Buf.Rect);
+      InkMerge16(J, Buf, A016, B016, A16, B16);
+      if (PA.Styled16 <> nil) and (PB.Styled16 <> nil) then
+      begin
+        T := StyledInks(J, PA.Styled16, PB.Styled16, PA.OutL, PA.OutT);
+        try
+          BlendBuf(J, Buf, T, O.BlendMode, O.Opacity, J.Masks[K], NoFill);
+        finally
+          T.Free;
+        end;
+      end;
+      if PA.Separate then
+      begin
+        FreeAndNil(A016); FreeAndNil(B016); FreeAndNil(A16); FreeAndNil(B16);
+        A016 := InkProxy16(Buf, 0);
+        B016 := InkProxy16(Buf, 1);
+        A16 := TRaster16(A016.CloneHi);
+        B16 := TRaster16(B016.CloneHi);
+        LayerFxEnd16(PA, A16, Buf.Rect);
+        LayerFxEnd16(PB, B16, Buf.Rect);
+        InkMerge16(J, Buf, A016, B016, A16, B16);
+      end;
+    end
+    else
+    begin
+      A0 := InkProxy8(Buf, 0);
+      B0 := InkProxy8(Buf, 1);
+      A := TRaster.Create(1, 1);
+      A.Assign(A0);
+      B := TRaster.Create(1, 1);
+      B.Assign(B0);
+      PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
+      PB := LayerFxApply8(TLayerFxPass(J.FxB[K]), B, Buf.Rect);
+      InkMerge8(J, Buf, A0, B0, A, B);
+      if (PA.Styled <> nil) and (PB.Styled <> nil) then
+      begin
+        T := StyledInks(J, PA.Styled, PB.Styled, PA.OutL, PA.OutT);
+        try
+          BlendBuf(J, Buf, T, O.BlendMode, O.Opacity, J.Masks[K], NoFill);
+        finally
+          T.Free;
+        end;
+      end;
+      if PA.Separate then
+      begin
+        FreeAndNil(A0); FreeAndNil(B0); FreeAndNil(A); FreeAndNil(B);
+        A0 := InkProxy8(Buf, 0);
+        B0 := InkProxy8(Buf, 1);
+        A := TRaster.Create(1, 1);
+        A.Assign(A0);
+        B := TRaster.Create(1, 1);
+        B.Assign(B0);
+        LayerFxEnd8(PA, A, Buf.Rect);
+        LayerFxEnd8(PB, B, Buf.Rect);
+        InkMerge8(J, Buf, A0, B0, A, B);
+      end;
+    end;
+  finally
+    PA.Free; PB.Free;
+    A0.Free; B0.Free; A.Free; B.Free;
+    A016.Free; B016.Free; A16.Free; B16.Free;
+  end;
+end;
+
+(* before the bands: the two stand-in passes of every object with effects *)
+procedure FxPrepareAll(var J: TJob);
+var
+  N, K: Integer;
+  O, OA, OB: TImgObject;
+  FA, FB: TLayerFx;
+  C: TCBuf;
+  SaveCR, Lim: TIntRect;
+  CA, CB: TRaster;
+  CA16, CB16: TRaster16;
+begin
+  N := J.Doc.Count;
+  SetLength(J.FxA, N);
+  SetLength(J.FxB, N);
+  SetLength(J.FxObjA, N);
+  SetLength(J.FxObjB, N);
+  for K := 0 to N - 1 do
+  begin
+    J.FxA[K] := nil;
+    J.FxB[K] := nil;
+    J.FxObjA[K] := nil;
+    J.FxObjB[K] := nil;
+  end;
+  Lim := IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29);
+  for K := 0 to N - 1 do
+  begin
+    O := J.Doc[K];
+    if O.IsGroup or O.IsAdjustment or not LayerFxActive(O) or not CmykFxSupported(O) then Continue;
+    FA := CmykFxProxy(ObjFx(O), J.Ws, 0);
+    FB := CmykFxProxy(ObjFx(O), J.Ws, 1);
+    if (FA = nil) or (FB = nil) then
+    begin
+      FA.Free;
+      FB.Free;
+      Continue;
+    end;
+    OA := O.Clone;
+    OB := O.Clone;
+    EnsureObjFx(OA).Assign(FA);
+    EnsureObjFx(OB).Assign(FB);
+    FA.Free;
+    FB.Free;
+    J.FxObjA[K] := OA;
+    J.FxObjB[K] := OB;
+    SaveCR := J.CR;
+    J.CR := O.DocRect;
+    C := ObjInks(J, K);
+    J.CR := SaveCR;
+    CA := nil; CB := nil; CA16 := nil; CB16 := nil;
+    try
+      if not J.Q8 then
+      begin
+        CA16 := InkProxy16(C, 0);
+        CB16 := InkProxy16(C, 1);
+        J.FxA[K] := LayerFxPrepare16(J.Doc, OA, CA16, C.L, C.T, J.Masks[K], O.BlendMode, O.Opacity, Lim);
+        J.FxB[K] := LayerFxPrepare16(J.Doc, OB, CB16, C.L, C.T, J.Masks[K], O.BlendMode, O.Opacity, Lim);
+      end
+      else
+      begin
+        CA := InkProxy8(C, 0);
+        CB := InkProxy8(C, 1);
+        J.FxA[K] := LayerFxPrepare8(J.Doc, OA, CA, C.L, C.T, J.Masks[K], O.BlendMode, O.Opacity, Lim);
+        J.FxB[K] := LayerFxPrepare8(J.Doc, OB, CB, C.L, C.T, J.Masks[K], O.BlendMode, O.Opacity, Lim);
+      end;
+    finally
+      C.Free;
+      CA.Free; CB.Free; CA16.Free; CB16.Free;
+    end;
+  end;
+end;
+
+procedure FxFreeAll(var J: TJob);
+var
+  K: Integer;
+begin
+  for K := 0 to High(J.FxA) do
+  begin
+    TLayerFxPass(J.FxA[K]).Free;
+    TLayerFxPass(J.FxB[K]).Free;
+    TImgObject(J.FxObjA[K]).Free;
+    TImgObject(J.FxObjB[K]).Free;
+  end;
+  J.FxA := nil;
+  J.FxB := nil;
+  J.FxObjA := nil;
+  J.FxObjB := nil;
+end;
+(* ---- end cmyk12 ---- *)
+
 (* the base's own colour and alpha, isolated *)
 function UnitLayer(const J: TJob; S, K: Integer): TCBuf;
 var
@@ -862,6 +1234,8 @@ begin
         end;
       end;
     end
+    else if (Length(J.FxA) > K) and (J.FxA[K] <> nil) then
+      DrawWithFx(J, K, Buf) (* cmyk12 *)
     else
     begin
       T := ObjInks(J, K);
@@ -1053,6 +1427,10 @@ begin
   J.Planes := nil;
   J.Masks := nil;
   J.Adj := nil;
+  J.FxA := nil; (* cmyk12 *)
+  J.FxB := nil;
+  J.FxObjA := nil;
+  J.FxObjB := nil;
   if not CmykCompositeEnabled or (Doc = nil) or not Doc.CmykBlend or Doc.LabBlend or Doc.MaskView then Exit;
   if DocWorkSpace(Doc) <> wsCmyk then Exit;
   N := Doc.Count;
@@ -1078,7 +1456,8 @@ begin
     begin
       O := Doc[I];
       if not Shown[I] then Continue;
-      if LayerFxActive(O) or (ObjKnockout(O) <> KnockNone) or ObjClipsSeparate(O) then Exit;
+      if (ObjKnockout(O) <> KnockNone) or ObjClipsSeparate(O) then Exit;
+      if LayerFxActive(O) and not CmykFxSupported(O) then Exit; (* cmyk12 *)
       if O.TextGammaBlend and (Doc.TextGamma > 0) and (Abs(Doc.TextGamma - 1) > 0.001) then Exit;
       if O.IsAdjustment and not O.IsGroup then
       begin
@@ -1110,6 +1489,7 @@ begin
         end;
         if B <> nil then
         begin
+          if LayerFxActive(B) then Exit; (* cmyk12: a clipping base with effects *)
           if B.IsGroup and (B.BlendMode = bmPassThrough) then Exit;
           if (B.VecShape <> nil) and (ObjVecShape(B) <> nil) then Exit;
           if B.IsAdjustment then Exit;
@@ -1336,8 +1716,10 @@ begin
         Break;
       end;
     if BJ.Bands < 1 then BJ.Bands := 1;
+    FxPrepareAll(BJ.J); (* cmyk12: before the bands *)
     HiRunBands(RenderBand, @BJ, BJ.Bands);
   finally
+    FxFreeAll(BJ.J); (* cmyk12 *)
     FreePreps(BJ.J.Adj);
   end;
 end;

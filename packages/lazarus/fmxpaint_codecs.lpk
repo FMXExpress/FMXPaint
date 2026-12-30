@@ -327,6 +327,14 @@
           <UnitName Value="ImgCmykComp"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgCmykFill.pas"/>
+          <UnitName Value="ImgCmykFill"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykFx.pas"/>
+          <UnitName Value="ImgCmykFx"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmykPlane.pas"/>
           <UnitName Value="ImgCmykPlane"/>
         </Item>
