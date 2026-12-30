@@ -142,6 +142,7 @@ uses
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
+  ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';
