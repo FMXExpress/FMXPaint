@@ -565,7 +565,7 @@ begin
     begin
       if P^.A > 0 then
       begin
-        C := (A.MaskAt(X + L, Y + T) * A.Opacity + 127) div 255;
+        C := (A.EffMaskAt(X + L, Y + T) * A.Opacity + 127) div 255; (* shapemask: EffMaskAt *)
         if C > 0 then
         begin
           R := P^.R / 255;
@@ -607,7 +607,7 @@ begin
     begin
       if P^.A > 0 then
       begin
-        C := (A.MaskAt(X + L, Y + T) * A.Opacity + 127) div 255;
+        C := (A.EffMaskAt(X + L, Y + T) * A.Opacity + 127) div 255; (* shapemask: EffMaskAt *)
         if C > 0 then
         begin
           R := P^.R / 65535;

@@ -113,7 +113,8 @@ uses
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
-  ImgLinear32; (* compose32 *)
+  ImgLinear32, (* compose32 *)
+  ImgShapeMask, ImgArtboard; (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
 
 type
   TIntArray = array of Integer;
@@ -168,6 +169,7 @@ type
     VecMasked: Boolean;
     NoPixFill: Boolean;
     (* ---- end vecshape ---- *)
+    Artb: TBytes; (* shapemask: the artboard blocks (PsdKeep format) *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -696,6 +698,7 @@ begin
   Result.VFeat := 0;
   Result.VecMasked := False;
   Result.NoPixFill := False;
+  Result.Artb := nil; (* shapemask *)
   (* ---- end vecshape ---- *)
   (* layer mask data: rect, default colour, flags; with a real user mask
      (channel -3) its flags, default and rect follow; then the mask
@@ -839,8 +842,13 @@ begin
     end
     (* ---- blendopt ---- 'knko', 'clbl', 'infx', 'tsly' stay with the
        layer's blocks; ImgBlendOpts reads them (PsdBlendOptsAttach) *)
-    else if (Key = 'artb') or (Key = 'artd') or (Key = 'abdd') then
-      PsdAddReason(Result.Reasons, 'artboards')
+    (* ---- shapemask ---- artboards (ImgArtboard) *)
+    else if PsdIsArtboardKey(Key) then
+    begin
+      PsdKeepAdd(Result.Artb, Sig, Key, R.D, R.P, BlkLen);
+      Keep := False;
+    end
+    (* ---- end shapemask ---- *)
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
     (* ---- fxpsd ---- effect blocks go to the object's effects *)
     if PsdFxIsFxKey(Key) then
@@ -890,10 +898,12 @@ begin
   (* ---- maskfeather ---- the user mask's density and feather are the
      raster mask's own (ImgMaskFx; named below when the layer gets no
      mask); a vector mask's need the path drawn *)
-  if ((Result.MParams and 12) <> 0) and not Result.VecMasked then
+  (* ---- shapemask ---- a shape's own path draws them (ImgVecFill;
+     named when it cannot: PsdShapeMaskSetup) *)
+  if ((Result.MParams and 12) <> 0) and not Result.VecMasked and
+    not (IsFill and HasVector and (Result.AdjKey = '') and (Result.Section = 0)) then
     PsdAddReason(Result.Reasons, 'vector mask density or feather of shape layers and adjustments');
-  if ((Result.MParams and 3) <> 0) and (Result.AdjKey <> '') then
-    PsdAddReason(Result.Reasons, 'mask density or feather of adjustment layers');
+  (* shapemask: an adjustment's mask has them (PsdAdjMaskSetup) *)
   (* ---- end maskfeather ---- *)
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
@@ -1566,6 +1576,7 @@ var
   AdjP: TAdjustParams; (* curvesbc *)
   CmykCap, CmykKept: TCmykPlane; (* cmykdata *)
   InkRedrawn: Boolean; (* maskfeather + cmykdata *)
+  ShapeFxRedraw: Boolean; (* shapemask *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1869,11 +1880,18 @@ begin
           else G.BlendMode := PsdKeyToBlend(Layers[I].Blend);
           G.Collapsed := Layers[I].Section = 2;
           Obj := G;
+          (* ---- shapemask ---- an artboard *)
+          if Length(Layers[I].Artb) > 0 then PsdArtboardSetup(G, Layers[I].Artb, Mode, Reasons);
+          (* ---- end shapemask ---- *)
         end
         else if Layers[I].AdjKey <> '' then
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
+          (* ---- shapemask ---- the mask's density and feather *)
+          if ((Layers[I].MParams and 3) <> 0) and (Obj is TAdjustmentObject) then
+            PsdAdjMaskSetup(TAdjustmentObject(Obj), Layers[I].MParams, Layers[I].UDens, Layers[I].UFeat, W, H);
+          (* ---- end shapemask ---- *)
           (* ---- adjmore: Exposure in a 32-bit file works in linear light ---- *)
           if (Bps = 4) and (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akExposure) then
           begin
@@ -1958,6 +1976,11 @@ begin
         (* ---- vecstroke ---- the shape's vector path (ImgPsdVector) *)
         if not Obj.IsGroup and not Obj.IsAdjustment then PsdVecAttach(Obj, Layers[I].Keep, W, H);
         (* ---- end vecstroke ---- *)
+        (* ---- shapemask ---- a shape's own path: its density and feather *)
+        ShapeFxRedraw := Layers[I].IsFill and (Layers[I].AdjKey = '') and not Layers[I].VecMasked and
+          ((Layers[I].MParams and 12) <> 0) and not Obj.IsGroup and not Obj.IsAdjustment and
+          PsdShapeMaskSetup(Obj, Layers[I].MParams, Layers[I].VDens, Layers[I].VFeat, Reasons);
+        (* ---- end shapemask ---- *)
         (* ---- vecshape ---- the path masks an ordinary layer or a group
            (ImgVecMask), with the mask parameters *)
         if Layers[I].VecMasked and not Obj.IsAdjustment then
@@ -1972,6 +1995,22 @@ begin
           Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
           PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
         (* ---- end vecshape ---- *)
+        (* ---- shapemask ---- Photoshop stored the shape's pixels without its
+           path's density and feather: drawn again from its path *)
+        if ShapeFxRedraw and not Layers[I].NoPixFill then
+        begin
+          if PsdVecFillDraw(Doc, Obj, Layers[I].Keep, GlobalKeep, Layers[I].FxBlocks, W, H,
+            Bps >= 2, Bps = 4, Mode, Reasons) then
+            FreeAndNil(CmykCap)
+          else
+            PsdAddReason(Reasons, 'vector mask density or feather of shape layers and adjustments');
+          if Obj.LayerMask <> nil then
+          begin
+            Obj.LayerMask.OwnerLeft := Obj.Left;
+            Obj.LayerMask.OwnerTop := Obj.Top;
+          end;
+        end;
+        (* ---- end shapemask ---- *)
         InkRedrawn := False; (* maskfeather + cmykdata *)
         (* ---- maskfeather ---- a fill layer without a path fills the
            canvas, but Photoshop stores its pixels only where its mask
@@ -2736,6 +2775,15 @@ begin
         if (O is TImgGroup) and TImgGroup(O).Collapsed then W32(Extra, 2) else W32(Extra, 1);
         WKey(Extra, '8BIM');
         WKey(Extra, BlendToPsdKey(O.BlendMode));
+        (* ---- shapemask ---- an artboard's blocks *)
+        FxB := PsdArtboardBlocks(O);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+        (* ---- end shapemask ---- *)
       end;
       (* adjustment layers; then the kept blocks while the object is unchanged *)
       KeepOk := (not Recs[I].Divider) and PsdKeepValid(O);

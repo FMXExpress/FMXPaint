@@ -134,6 +134,7 @@ uses
   FPGradMap in 'FPGradMap.pas', (* adjmore *)
   FPShadowHigh in 'FPShadowHigh.pas', (* adjmore *)
   FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
+  FPShapePaint in 'FPShapePaint.pas', (* shapemask *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
   FPBrowser in 'FPBrowser.pas',
@@ -186,6 +187,9 @@ uses
   (* ---- end blendopt ---- *)
   (* ---- shapeedit ---- *)
   ImgShapeEdit in '..\src\ImgShapeEdit.pas',
+  ImgArtboard in '..\src\ImgArtboard.pas', (* shapemask *)
+  ImgShapeMask in '..\src\ImgShapeMask.pas', (* shapemask *)
+  ImgShapeMaskCmd in '..\src\ImgShapeMaskCmd.pas', (* shapemask *)
   FPGradEdit in 'FPGradEdit.pas',
   FPContourEdit in 'FPContourEdit.pas',
   FPShapeProps in 'FPShapeProps.pas',

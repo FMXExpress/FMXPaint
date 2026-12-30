@@ -185,6 +185,7 @@
         <DCCReference Include="FPGradMap.pas"/>
         <DCCReference Include="FPShadowHigh.pas"/>
         <DCCReference Include="FPSmartObj.pas"/>
+        <DCCReference Include="FPShapePaint.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
@@ -219,6 +220,9 @@
         <!-- end blendopt -->
         <!-- shapeedit -->
         <DCCReference Include="..\src\ImgShapeEdit.pas"/>
+        <DCCReference Include="..\src\ImgArtboard.pas"/>
+        <DCCReference Include="..\src\ImgShapeMask.pas"/>
+        <DCCReference Include="..\src\ImgShapeMaskCmd.pas"/>
         <DCCReference Include="FPGradEdit.pas"/>
         <DCCReference Include="FPContourEdit.pas"/>
         <DCCReference Include="FPShapeProps.pas"/>

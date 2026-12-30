@@ -850,6 +850,17 @@ begin
   V.Changed;
 end;
 
+(* ---- shapemask ---- a fill layer without a path that gets a stroke:
+   the path of the canvas (as Photoshop gives a full fill one), relative to
+   the object's place; nil without a stroke *)
+function FillStrokePath(Doc: TImgDocument; O: TImgObject; St: TShapeStyle): TVecShape;
+begin
+  Result := nil;
+  if St.StrokeOn and (St.Width > 0) then
+    Result := VecRectPath(-O.Left, -O.Top, Doc.Width - O.Left, Doc.Height - O.Top);
+end;
+(* ---- end shapemask ---- *)
+
 function RenderShapeStyle(Doc: TImgDocument; O: TImgObject; St: TShapeStyle): TImgObject;
 var
   V: TVecShape;
@@ -858,6 +869,7 @@ begin
   if not ShapeEditable(O) then Exit;
   V := ObjVecShape(O);
   if V <> nil then V := V.Clone;
+  if V = nil then V := FillStrokePath(Doc, O, St); (* shapemask *)
   Result := TImgObject.Create(O.Name, 1, 1);
   try
     Result.Left := O.Left;
@@ -879,6 +891,7 @@ begin
     raise Exception.Create('The object is not a shape or fill layer (or it was painted on)');
   V := ObjVecShape(O);
   if V <> nil then V := V.Clone;
+  if V = nil then V := FillStrokePath(Doc, O, St); (* shapemask *)
   try
     OL := O.Left;
     OT := O.Top;

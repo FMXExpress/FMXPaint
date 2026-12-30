@@ -730,8 +730,8 @@ begin
     begin
       if P^.A > 0 then
       begin
-        if J.Q8 then Cov := ((A.MaskAt(X, Y) * A.Opacity + 127) div 255) / 255
-        else Cov := A.MaskAt(X, Y) / 255 * (A.Opacity / 255);
+        if J.Q8 then Cov := ((A.EffMaskAt(X, Y) * A.Opacity + 127) div 255) / 255 (* shapemask: EffMaskAt *)
+        else Cov := A.EffMaskAt(X, Y) / 255 * (A.Opacity / 255);
         if Cov > 0 then
         begin
           ToVec(P^, V);

@@ -4,7 +4,8 @@ unit FPShapeProps;
   FMXPaint - Object > Shape Properties... (shapeedit).
 
   The fill and stroke of the active shape layer (or the fill of a fill
-  layer): fill none / colour / gradient / pattern; stroke on / off, width,
+  layer, which a stroke gives the canvas as its path - shapemask): fill
+  none / colour / gradient / pattern; stroke on / off, width,
   alignment (inside / centre / outside), caps, joins, miter limit, dashes,
   opacity and its content (colour / gradient / pattern). Gradients use the
   stop editor of FPGradEdit; a pattern is taken from the picture inside
@@ -46,6 +47,7 @@ type
     FObj: TImgObject;
     FSt: TShapeStyle;
     FIsShape: Boolean;
+    FNoPath: Boolean; (* shapemask: a fill layer without a path *)
     (* the object's own pixels while the preview shows others *)
     FOrigRaster: TRaster;
     FOrigHi: TRasterHi;
@@ -180,7 +182,11 @@ begin
   FDoc := Host.Doc;
   FObj := FDoc.ActiveLayer;
   FSt := ShapeStyleOf(FDoc, FObj);
-  FIsShape := ObjVecShape(FObj) <> nil;
+  (* ---- shapemask ---- a fill layer takes a stroke too: object.shape-set
+     gives it the canvas as its path (ImgShapeEdit) *)
+  FIsShape := True;
+  FNoPath := ObjVecShape(FObj) = nil;
+  (* ---- end shapemask ---- *)
   FOrigRaster := FObj.Raster;
   FOrigHi := FObj.Hi;
   FOrigL := FObj.Left;
@@ -290,8 +296,8 @@ begin
     FStrokeGrad.Method := FSt.Stroke.Method;
     FStrokeGrad.Gradient := FSt.Stroke.Gradient;
     FStrokeGrad.OnChange := Changed;
-    if not FIsShape then
-      AddLabel('A fill layer has no path, so no stroke', 360, Y + 100, 300);
+    if FNoPath then (* shapemask *)
+      AddLabel('No path: a stroke goes round the canvas', 360, Y + 100, 320);
 
     FPreview := AddCheck('Preview', 16, ClientHeight - 36, True, 100);
     FPreview.OnChange := PreviewClick;

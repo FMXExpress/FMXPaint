@@ -182,6 +182,24 @@ type
       Clip: TAdjustClipProc; Ctx: Pointer);
     (* mask value 0..255 at a document position *)
     function MaskAt(DocX, DocY: Integer): Byte;
+    (* ---- shapemask ---- the mask's Density (0..255, 255 = as painted)
+       and Feather (pixels) as a layer mask's (ImgMaskFx; PSD mask
+       parameters). MaskRaster: the effective mask the compositors read,
+       the same size and place as Raster (Raster itself without a setting;
+       else built by ImgMaskFx and owned here); EffMaskAt reads it as MaskAt
+       reads Raster. MaskFxCanvas: the document's canvas while compositing
+       (ImgMaskFx.MaskFxPrepare sets it). *)
+  public
+    MaskDensity: Byte;
+    MaskFeather: Double;
+    MaskFxCache: TObject;
+    MaskFxHash: UInt64;
+    MaskFxCanvas: TIntRect;
+    function MaskHasFx: Boolean;
+    function MaskRaster: TRaster;
+    function EffMaskAt(DocX, DocY: Integer): Byte;
+    (* ---- end shapemask ---- *)
+  public
     (* True when the adjustment only looks at each pixel (not the Filter type) *)
     function Pointwise: Boolean;
     (* frees the cached composites (they are rebuilt on demand) *)
@@ -204,6 +222,14 @@ const
      older readers know) *)
   AdjustKindIds: array[TAdjustKind] of Byte = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
     14, 15, 16, 17);
+
+(* ---- shapemask ---- builds an adjustment's effective mask (ImgMaskFx
+   sets it); nil: masks have no density or feather *)
+type
+  TAdjMaskFxFunc = function(A: TAdjustmentObject): TRaster;
+var
+  AdjMaskFxHook: TAdjMaskFxFunc = nil;
+(* ---- end shapemask ---- *)
 
 function AdjustDefaults(Kind: TAdjustKind): TAdjustParams;
 (* Channel Mixer preset that turns the picture to grey (40 % R, 40 % G, 20 % B) *)
@@ -638,14 +664,17 @@ begin
   FCompRev := 0;
   FFilterIndex := -1;
   FBelowDirty := IntRect(0, 0, 0, 0);
+  MaskDensity := 255; (* shapemask *)
 end;
 
 destructor TAdjustmentObject.Destroy;
 begin
   FBelow.Free;
   FFiltOut.Free;
+  MaskFxCache.Free; (* shapemask *)
   inherited;
 end;
+
 
 function TAdjustmentObject.Clone: TImgObject;
 var
@@ -660,6 +689,8 @@ begin
   O.Locked := Locked;
   O.BlendMode := BlendMode;
   O.CopyLayerProps(Self); (* layers: depth, clipping, PSD data *)
+  O.MaskDensity := MaskDensity; (* shapemask *)
+  O.MaskFeather := MaskFeather; (* shapemask *)
   Result := O;
 end;
 
@@ -718,6 +749,35 @@ begin
   else Result := 255;
 end;
 
+(* ---- shapemask ---- *)
+function TAdjustmentObject.MaskHasFx: Boolean;
+begin
+  Result := (MaskDensity < 255) or (MaskFeather > 0);
+end;
+
+function TAdjustmentObject.MaskRaster: TRaster;
+begin
+  Result := Raster;
+  if MaskHasFx and Assigned(AdjMaskFxHook) then
+  begin
+    Result := AdjMaskFxHook(Self);
+    if Result = nil then Result := Raster;
+  end;
+end;
+
+function TAdjustmentObject.EffMaskAt(DocX, DocY: Integer): Byte;
+var
+  X, Y: Integer;
+  R: TRaster;
+begin
+  R := MaskRaster;
+  X := DocX - Left;
+  Y := DocY - Top;
+  if R.InBounds(X, Y) then Result := MaskFromPixel(R.PixelPtr(X, Y)^)
+  else Result := 255;
+end;
+(* ---- end shapemask ---- *)
+
 (* Dest (x,y) in R := blend of Dest and Adj (x - AdjOffX, y - AdjOffY) by
    blend mode, then by mask * opacity. Dest (x,y) is document
    (x + DestLeft, y + DestTop). *)
@@ -729,17 +789,19 @@ var
   MRow: PPixelArray;
   Res, Bo, Bs: TPixel;
   Normal: Boolean;
+  MR: TRaster; (* shapemask *)
 begin
   Op := Opacity;
   if Op = 0 then Exit;
   Normal := (BlendMode = bmNormal) or (BlendMode = bmDissolve) or (BlendMode = bmPassThrough);
-  MW := Raster.Width;
+  MR := MaskRaster; (* shapemask: with its density and feather *)
+  MW := MR.Width;
   for Y := R.Top to R.Bottom - 1 do
   begin
     D := Dest.PixelPtr(R.Left, Y);
     S := Adj.PixelPtr(R.Left - AdjOffX, Y - AdjOffY);
     MY := Y + DestTop - Top;
-    if (MY >= 0) and (MY < Raster.Height) then MRow := Raster.Scanline(MY) else MRow := nil;
+    if (MY >= 0) and (MY < MR.Height) then MRow := MR.Scanline(MY) else MRow := nil;
     MX := R.Left + DestLeft - Left;
     for X := R.Left to R.Right - 1 do
     begin
@@ -991,6 +1053,11 @@ begin
   if (Dest.Width <> Doc.Width) or (Dest.Height <> Doc.Height) then
     Dest.SetSize(Doc.Width, Doc.Height);
   CR := IntersectIntRect(R, IntRect(0, 0, Doc.Width, Doc.Height));
+  (* ---- shapemask ---- a feathered mask repeats the canvas edge past it *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I] is TAdjustmentObject then
+      TAdjustmentObject(Doc[I]).MaskFxCanvas := IntRect(0, 0, Doc.Width, Doc.Height);
+  (* ---- end shapemask ---- *)
   if RectIsEmpty(CR) then Exit;
   N := 0;
   SetLength(Adj, Doc.Count);

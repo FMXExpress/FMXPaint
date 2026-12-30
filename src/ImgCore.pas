@@ -247,6 +247,10 @@ type
        (ImgCmykPlane.TCmykPlane), nil = none *)
     CmykData: TImgObjectExtra;
     (* ---- end cmykdata ---- *)
+    (* ---- shapemask ---- a group that is an artboard
+       (ImgArtboard.TArtboard), nil = none *)
+    Artboard: TImgObjectExtra;
+    (* ---- end shapemask ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -1232,6 +1236,7 @@ begin
   LayerFx.Free; (* fxpsd *)
   VecShape.Free; (* vecstroke *)
   CmykData.Free; (* cmykdata *)
+  Artboard.Free; (* shapemask *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1303,6 +1308,10 @@ begin
   FreeAndNil(CmykData);
   if Source.CmykData <> nil then CmykData := Source.CmykData.CloneExtra;
   (* ---- end cmykdata ---- *)
+  (* ---- shapemask ---- *)
+  FreeAndNil(Artboard);
+  if Source.Artboard <> nil then Artboard := Source.Artboard.CloneExtra;
+  (* ---- end shapemask ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);

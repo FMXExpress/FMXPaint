@@ -91,6 +91,11 @@ type
   TFxpChunkSave = procedure(Doc: TImgDocument; Data: TStream);
   TFxpChunkLoad = procedure(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
 procedure RegisterFxpChunk(const Id: string; Save: TFxpChunkSave; Load: TFxpChunkLoad);
+(* ---- shapemask ---- a chunk whose Load runs after the document is
+   complete (adjustment layers are their own objects then, not the plain
+   placeholders they are while the chunks are read) *)
+procedure RegisterFxpLateChunk(const Id: string; Save: TFxpChunkSave; Load: TFxpChunkLoad);
+(* ---- end shapemask ---- *)
 
 (* Individual codecs (S is read from its current position to the end) *)
 function ReadBMP(S: TStream; out DPI: Integer): TRaster;
@@ -436,6 +441,7 @@ type
     Id: string;
     Save: TFxpChunkSave;
     Load: TFxpChunkLoad;
+    Late: Boolean; (* shapemask *)
   end;
   TFxpChunkHandlerArray = array of TFxpChunkHandler;
 
@@ -452,7 +458,32 @@ begin
   GFxpChunks[N].Id := Id;
   GFxpChunks[N].Save := Save;
   GFxpChunks[N].Load := Load;
+  GFxpChunks[N].Late := False; (* shapemask *)
 end;
+
+(* ---- shapemask ---- *)
+procedure RegisterFxpLateChunk(const Id: string; Save: TFxpChunkSave; Load: TFxpChunkLoad);
+begin
+  RegisterFxpChunk(Id, Save, Load);
+  GFxpChunks[High(GFxpChunks)].Late := True;
+end;
+
+function FxpChunkIsLate(const Id: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(GFxpChunks) do
+    if (GFxpChunks[I].Id = Id) and GFxpChunks[I].Late then Result := True;
+end;
+
+type
+  TFxpLateChunk = record
+    Id: string;
+    Data: TBytes;
+  end;
+  TFxpLateChunkArray = array of TFxpLateChunk;
+(* ---- end shapemask ---- *)
 
 procedure WriteExtraFxpChunks(Doc: TImgDocument; S: TStream; M: TMemoryStream);
 var
@@ -719,6 +750,7 @@ var
   Plain: TImgObject;
   HiDepth: Integer;           (* hibit *)
   HiChunks: array of TBytes;  (* hibit *)
+  LateChunks: TFxpLateChunkArray; (* shapemask *)
 begin
   BinLoad(B, S);
   HiDepth := 8;
@@ -913,6 +945,14 @@ begin
       (* ---- end hibit ---- *)
       else if Id = 'END ' then
         Done := True
+      (* ---- shapemask ---- *)
+      else if HaveHead and FxpChunkIsLate(Id) then
+      begin
+        SetLength(LateChunks, Length(LateChunks) + 1);
+        LateChunks[High(LateChunks)].Id := Id;
+        LateChunks[High(LateChunks)].Data := Copy(B.Data, B.Pos, Integer(ChunkLen));
+      end
+      (* ---- end shapemask ---- *)
       else if HaveHead then
         ReadExtraFxpChunk(Id, Result, B.Data, B.Pos, Integer(ChunkLen));
       (* anything else: unknown chunk, skipped *)
@@ -939,6 +979,11 @@ begin
     end;
     AdjList.Free;
     (* ---- end adjustment layers ---- *)
+    (* ---- shapemask ---- *)
+    for I := 0 to High(LateChunks) do
+      ReadExtraFxpChunk(LateChunks[I].Id, Result, LateChunks[I].Data, 0, Length(LateChunks[I].Data));
+    LateChunks := nil;
+    (* ---- end shapemask ---- *)
     (* ---- hibit: 16-bit documents (objects without valid data are widened) ---- *)
     if HiDepth = 16 then
     begin

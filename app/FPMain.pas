@@ -3438,6 +3438,7 @@ begin
         PsdKindPreview: S := S + '  appearance';
       end;
       if (Obj.LayerMask <> nil) and not Obj.LayerMask.Enabled then S := S + '  mask off';
+      if Obj.Artboard <> nil then S := S + '  artboard'; (* shapemask *)
       if LayerFxActive(Obj) then S := S + '  fx'; (* fxpsd *)
       if FObjRows[I].InfoLbl.Text <> S then FObjRows[I].InfoLbl.Text := S;
       if FObjRows[I].MaskBox <> nil then
@@ -5515,7 +5516,8 @@ var
 begin
   if not RequireDoc then Exit;
   D := CurDoc;
-  if not D.MaskView and (D.ActiveLayer.LayerMask = nil) then
+  if not D.MaskView and (D.ActiveLayer.LayerMask = nil) and
+    not D.ActiveLayer.IsAdjustment then (* shapemask: an adjustment's own mask *)
   begin
     Msg('The active object has no layer mask');
     Exit;

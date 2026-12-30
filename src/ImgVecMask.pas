@@ -105,7 +105,8 @@ var
 implementation
 
 uses
-  ImgUndo;
+  ImgUndo,
+  ImgAdjust; (* shapemask: adjustment layers' mask density / feather *)
 
 var
   GLock: TMultiReadExclusiveWriteSynchronizer;
@@ -541,19 +542,41 @@ function ParamBytes(O: TImgObject; V: TVecShape): TBytes;
 var
   M: TLayerMask;
   F: Byte;
+  UD: Integer;
+  UF: Double;
 begin
   Result := nil;
   M := O.LayerMask;
   if O.IsAdjustment then M := nil;
+  (* ---- shapemask ---- an adjustment layer's own mask; a shape's own
+     path (not a vector mask) *)
+  UD := 255;
+  UF := 0;
+  if M <> nil then
+  begin
+    UD := M.Density;
+    UF := M.Feather;
+  end
+  else if O is TAdjustmentObject then
+  begin
+    UD := TAdjustmentObject(O).MaskDensity;
+    UF := TAdjustmentObject(O).MaskFeather;
+  end;
+  if (V = nil) and not O.IsGroup and not O.IsAdjustment then
+  begin
+    V := ObjVecShape(O);
+    if (V <> nil) and V.IsMask then V := nil;
+  end;
+  (* ---- end shapemask ---- *)
   F := 0;
-  if (M <> nil) and (M.Density < 255) then F := F or 1;
-  if (M <> nil) and (M.Feather > 0) then F := F or 2;
+  if UD < 255 then F := F or 1;
+  if UF > 0 then F := F or 2;
   if (V <> nil) and (V.VDensity < 255) then F := F or 4;
   if (V <> nil) and (V.VFeather > 0) then F := F or 8;
   if F = 0 then Exit;
   PutU8(Result, F);
-  if (F and 1) <> 0 then PutU8(Result, M.Density);
-  if (F and 2) <> 0 then PutF64BE(Result, M.Feather);
+  if (F and 1) <> 0 then PutU8(Result, UD);
+  if (F and 2) <> 0 then PutF64BE(Result, UF);
   if (F and 4) <> 0 then PutU8(Result, V.VDensity);
   if (F and 8) <> 0 then PutF64BE(Result, V.VFeather);
 end;

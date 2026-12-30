@@ -89,6 +89,8 @@ contains
   ImgPdfParser in '..\..\src\ImgPdfParser.pas',
   ImgPng in '..\..\src\ImgPng.pas',
   ImgPsd in '..\..\src\ImgPsd.pas',
+  ImgArtboard in '..\..\src\ImgArtboard.pas', (* shapemask *)
+  ImgShapeMask in '..\..\src\ImgShapeMask.pas', (* shapemask *)
   ImgPsdAdjMore in '..\..\src\ImgPsdAdjMore.pas',
   ImgPsdDesc in '..\..\src\ImgPsdDesc.pas',
   ImgPsdLayers in '..\..\src\ImgPsdLayers.pas',

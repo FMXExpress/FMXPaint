@@ -377,6 +377,15 @@ begin
         Result := False;
         Exit;
       end;
+  (* ---- shapemask ---- an artboard paints its background past its layers *)
+  if Result then
+    for I := First to Last do
+      if Doc[I].Visible and (Doc[I].Artboard <> nil) then
+      begin
+        Result := False;
+        Exit;
+      end;
+  (* ---- end shapemask ---- *)
 end;
 
 function FxContentArea(Doc: TImgDocument; First, Last: Integer; const Area: TIntRect): TIntRect;
