@@ -20,11 +20,10 @@ unit FPFontFiles;
       libfontconfig loaded at run time), else the same name-table index
       of the usual font directories.
 
-  NOT COMPILED HERE: only the Windows build is compiled (where this unit
-  is nearly empty); the macOS / iOS, Android and Linux parts were written
-  against the platforms' documented APIs and reviewed, and the fontconfig
-  code was run on Linux with Free Pascal (a copy of FPFontConfig.inc), but
-  they have not been compiled with Delphi for those platforms.
+  Compiled with Delphi 13 for Win32 / Win64, Linux64 (and run there),
+  OSXARM64, iOSDevice64 and Android64; the Apple and Android builds were
+  compiled but not linked or run (no SDK / NDK on the build machine). The
+  fontconfig code was also run on Linux with Free Pascal.
 *)
 
 interface
@@ -68,7 +67,7 @@ end;
 function PlatformFontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean;
 var
   Name, Fam: CFStringRef;
-  Fnt, Fnt2: CTFontRef;
+  Fnt, Fnt2: Pointer; (* a CTFontRef; the name differs between Delphi versions *)
   D: CFDataRef;
   T, Traits: UInt32;
   N: CFIndex;

@@ -380,8 +380,8 @@ Each `tests/Test*.dpr` builds the same way.
     Warp styles other than Arc are approximations (no Photoshop-made sample
     of them has been found). Horizontal / vertical scale isn't checked
     against Photoshop files. Cursive and mark-attachment positioning (GPOS
-    types 3-6) aren't applied. The macOS / iOS, Android and Linux font-table
-    code hasn't been compiled or run on those platforms yet.
+    types 3-6) aren't applied. The macOS / iOS and Android font-table code
+    is compiled but hasn't been run on those platforms yet.
   - Files written by FMXPaint with edited text, smart objects or layer
     effects are checked with psd-tools, not yet in Photoshop itself.
 - PDF: text and vector pages are rendered by the Windows PDF renderer
@@ -390,5 +390,10 @@ Each `tests/Test*.dpr` builds the same way.
   path ignores `textLength` and stretching. SVG export writes each layer,
   or the flattened image, as an embedded picture.
 - HEIC needs the Windows HEIF / HEVC extensions; macOS is not supported.
+- Platforms: the app is built and tested on Windows (Win32 / Win64) and
+  runs on Linux64 (FMXLinux). It compiles for macOS (Intel and ARM), iOS and
+  Android, but those builds haven't been linked, run or tested yet;
+  scanning (TWAIN / WIA), `.8bf` plug-ins and the Windows PDF renderer are
+  Windows-only.
 - AI: Replicate calls are tested against recorded responses only; local
   ONNX models need the 64-bit build (ONNX Runtime ships no 32-bit DLL).
