@@ -52,6 +52,14 @@ unit ImgFxStroke;
   - The turned tile's columns run (W - 1) - (x - ax) mod W and its rows
     (H - 2) - (y - ay - 1) mod H (W, H: the scaled size); the row -1
     samples the tile's clamped edge.
+  - The tile's edge pixels (pat12): the sample position is held 0.075 px
+    inside the tile's first and last pixel ((K + 0.5) / Sc - 0.5 would be
+    -0.25 at 2x). Fitted on the same layer, where the seams between copies
+    were 9 levels off on average and 13 % of the layer over 8: the edge
+    column's weights come out as 0.94, 0.09, -0.03 on its first three
+    source pixels by least squares; held positions from 0.05 to 0.1 fit
+    alike. With it the layer is 1.3 mean, 0.7 % over 8, and the file
+    matches. Only 2x is checked.
   - Upright scaled patterns keep the wrapped linear (or block) sampling
     Photoshop uses there (patterns.psd at 200 % matches).
 
@@ -86,6 +94,35 @@ unit ImgFxStroke;
     scale150", Krita pattern2 at 363 %) the copies are about a pixel off
     in a way the model does not explain: those keep the old sampling,
     the bilinear turn about the anchor, wrapped.
+  - pat12, on those two: both patterns are 946 px, so each layer lies in
+    one or two copies and only the copy's offset matters. With the
+    offset fitted freely, the model (the 4-tap scaling, then the cubic
+    turn) gives mean 0.42, max 3 on overlay-30-scale150 (red channel)
+    and 1.6 on pattern2 (its seam included). The fitted offsets are
+    (-0.81, -0.38) and (0.00, +0.40) px, against (0.07, 0.39) and
+    (0.03, -0.24) from the placement rule and the 60 / 45 degree phases
+    above; none of the rounding variants tried (centre, bounding box
+    floor or ceiling, least corner) gives both. Two files at two
+    angles do not fix a rule, so they stay on the old sampling.
+  - pat12, psd-zoo pattern_angle_45_scale_50 (an 8 px tile after the
+    scaling, 11.3 px across at 45 degrees): no turn kernel (cubic
+    a = -0.25 .. -0.75, linear) and no phase on a 0.5 px grid from -1
+    to 1 brings it under mean 11.9; the errors repeat with the whole-
+    pixel copies, so it is their placement at this size that differs.
+
+  Smooth gradients' opacity (FxSmoothAlphaTable; pat12)
+  - The Smooth method eases opacity with the spline of its colours (the
+    stops and the middles between them, the same end and inner
+    tangents), run on the square root of the opacity and squared after.
+    psd-zoo gradient_interp_smooth_transparency (one colour, 100 % to
+    0 %): max 1, mean 0.70 (63 and 40.0 when opacity was mixed
+    linearly). A square root lets a constant opacity stay constant; with
+    only 0 and 100 % checked, squaring a linear mix would fit as well.
+  - Not modelled: a Smooth stop the colour turns back at in a and b
+    (effects/gradient-overlay-smooth "three-colors", red / green / blue:
+    11 off before the green stop; even freely fitted tangents leave 3),
+    and two stops at one location ("hard-edge": Photoshop holds about
+    halfway between the outer and the inner colour on each side, 19 off).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -132,6 +169,13 @@ function FxPatternTurned(Pat: TRaster; Sc, Angle, AX, AY: Double; const WR: TInt
 procedure FxPatternScaledTile(Pat: TRaster; Sc: Double; out SW, SH: Integer; out S: TFxSingleArray);
 (* the sub-pixel offset of the turned tile in its copies, by angle *)
 procedure FxPatternTurnPhase(Angle: Double; out EX, EY: Double);
+(* ---- pat12 ---- the opacity of a Smooth gradient into T[I * 4 + 3]
+   (T: N + 1 entries R G B A over 0..1, as FxGradientTable fills it) *)
+procedure FxSmoothAlphaTable(const G: TFxGradient; N: Integer; var T: TFxSingleArray);
+(* is this turn and scale (1 = 100 %) one a Photoshop
+   reference checks to match (see the notes above)? *)
+function FxPatternTurnChecked(Angle, Sc: Double): Boolean;
+(* ---- end pat12 ---- *)
 (* the Stripes interpolation ('GIMs'): N + 1 entries R G B A 0..1 over
    0..1, each colour and opacity stop held from its location up to the
    next one's *)
@@ -142,6 +186,10 @@ implementation
 
 const
   TurnCos = -0.9;
+  (* pat12: how far inside its first (last) pixel the tile's edge pixel
+     samples when the tile is scaled up for a half turn; fitted on
+     pattern-rotated-scale "overlay-200-180" (0.05 .. 0.1 all fit) *)
+  HalfTurnEdge = 0.075;
 
 function FxClassicTurn(const G: TFxGradient; I: Integer): Boolean;
 var
@@ -272,6 +320,8 @@ begin
     if K < 0 then Inc(K, Scaled);
     K := Scaled - 1 - Lead - K;
     Src := (K + 0.5) / Sc - 0.5;
+    (* pat12: the edge pixels sample just inside the tile *)
+    Src := EnsureRange(Src, HalfTurnEdge, Size - 1 - HalfTurnEdge);
     F := Floor(Src);
     Weights(Src - F, Kw);
     for Q := 0 to 3 do
@@ -642,6 +692,129 @@ begin
       Alpha[I] := EnsureRange(Acc[3] / 255, 0, 1);
     end;
 end;
+(* ---- pat12 ---- *)
+procedure FxSmoothAlphaTable(const G: TFxGradient; N: Integer; var T: TFxSingleArray);
+const
+  EndPos = 0.75;
+  EndVal = 0.45;
+type
+  TPt = record P, V: Double; end;
+var
+  Pts, Tans: array of TPt;
+  St: TFxGradAlphaArray;
+  Tmp: TFxGradAlpha;
+  NP, I, K, J, Samples, NS, Q: Integer;
+  P0, P1: TPt;
+  BP, BV, AP, AV, RB, RA, Share, Tt, H00, H10, H01, H11, Z, F, V: Double;
+  SPos, SVal: array of Double;
+begin
+  if Length(G.Alphas) = 0 then Exit;
+  St := Copy(G.Alphas, 0, Length(G.Alphas));
+  if Length(St) = 1 then
+  begin
+    SetLength(St, 2);
+    St[1] := St[0];
+    St[0].Loc := 0;
+    St[1].Loc := 4096;
+  end;
+  for I := 1 to High(St) do
+  begin
+    Tmp := St[I];
+    K := I - 1;
+    while (K >= 0) and (St[K].Loc > Tmp.Loc) do
+    begin
+      St[K + 1] := St[K];
+      Dec(K);
+    end;
+    St[K + 1] := Tmp;
+  end;
+  (* the stops and the middles between them, in position and the square
+     root of the opacity *)
+  NP := 0;
+  SetLength(Pts, 2 * Length(St));
+  P0.P := 0;
+  P0.V := 0;
+  for I := 0 to High(St) do
+  begin
+    P1.P := St[I].Loc / 4096;
+    P1.V := Sqrt(EnsureRange(St[I].Opacity / 100, 0, 1));
+    if (I > 0) and (P1.P > P0.P) then
+    begin
+      Pts[NP].P := (P0.P + P1.P) / 2;
+      Pts[NP].V := (P0.V + P1.V) / 2;
+      Inc(NP);
+    end;
+    Pts[NP] := P1;
+    Inc(NP);
+    P0 := P1;
+  end;
+  SetLength(Pts, NP);
+  if NP < 2 then Exit;
+  SetLength(Tans, NP);
+  Tans[0].P := (Pts[1].P - Pts[0].P) * EndPos;
+  Tans[0].V := (Pts[1].V - Pts[0].V) * EndVal;
+  Tans[NP - 1].P := (Pts[NP - 1].P - Pts[NP - 2].P) * EndPos;
+  Tans[NP - 1].V := (Pts[NP - 1].V - Pts[NP - 2].V) * EndVal;
+  for I := 1 to NP - 2 do
+  begin
+    BP := Pts[I].P - Pts[I - 1].P;
+    BV := Pts[I].V - Pts[I - 1].V;
+    AP := Pts[I + 1].P - Pts[I].P;
+    AV := Pts[I + 1].V - Pts[I].V;
+    RB := Sqrt(Max(BP, 0));
+    RA := Sqrt(Max(AP, 0));
+    if RB + RA > 0 then Share := RA / (RB + RA) else Share := 0.5;
+    Tans[I].P := Share * BP + (1 - Share) * AP;
+    if (Abs(BV) < 1e-9) or (Abs(AV) < 1e-9) then Tans[I].V := 0
+    else Tans[I].V := Share * BV + (1 - Share) * AV;
+  end;
+  Samples := Max(2048 div (NP - 1), 16);
+  NS := (NP - 1) * Samples;
+  SetLength(SPos, NS);
+  SetLength(SVal, NS);
+  Q := 0;
+  for I := 0 to NP - 2 do
+    for J := 0 to Samples - 1 do
+    begin
+      Tt := J / (Samples - 1);
+      H00 := 2 * Tt * Tt * Tt - 3 * Tt * Tt + 1;
+      H10 := Tt * Tt * Tt - 2 * Tt * Tt + Tt;
+      H01 := -2 * Tt * Tt * Tt + 3 * Tt * Tt;
+      H11 := Tt * Tt * Tt - Tt * Tt;
+      Z := H00 * Pts[I].P + H10 * Tans[I].P + H01 * Pts[I + 1].P + H11 * Tans[I + 1].P;
+      Z := EnsureRange(Z, Pts[I].P, Pts[I + 1].P);
+      if (Q > 0) and (Z < SPos[Q - 1]) then Z := SPos[Q - 1];
+      SPos[Q] := Z;
+      SVal[Q] := H00 * Pts[I].V + H10 * Tans[I].V + H01 * Pts[I + 1].V + H11 * Tans[I + 1].V;
+      Inc(Q);
+    end;
+  K := 0;
+  for I := 0 to N do
+  begin
+    Z := I / N;
+    while (K < NS - 1) and (SPos[K + 1] <= Z) do Inc(K);
+    if Z <= SPos[0] then V := SVal[0]
+    else if K >= NS - 1 then V := SVal[NS - 1]
+    else
+    begin
+      if SPos[K + 1] - SPos[K] > 1e-12 then F := (Z - SPos[K]) / (SPos[K + 1] - SPos[K]) else F := 1;
+      V := SVal[K] + EnsureRange(F, 0, 1) * (SVal[K + 1] - SVal[K]);
+    end;
+    V := EnsureRange(V, 0, 1);
+    T[I * 4 + 3] := V * V;
+  end;
+end;
+
+function FxPatternTurnChecked(Angle, Sc: Double): Boolean;
+var
+  A: Double;
+begin
+  A := Angle - 360 * Floor(Angle / 360);
+  (* a half turn scaled up: pattern-rotated-scale "overlay-200-180" *)
+  Result := (Abs(A - 180) < 1e-6) and (Sc > 1 + 1e-9);
+end;
+(* ---- end pat12 ---- *)
+
 procedure FxStripesTable(const G: TFxGradient; N: Integer; out T: TFxSingleArray);
 var
   I, K, J: Integer;

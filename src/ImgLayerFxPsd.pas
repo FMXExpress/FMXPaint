@@ -84,7 +84,8 @@ implementation
 
 uses
   ImgPsdLayers, ImgPsd,
-  ImgPsdVector; (* vecstroke *)
+  ImgPsdVector, (* vecstroke *)
+  ImgFxStroke; (* pat12 *)
 
 var
   GAngle: Integer = 120;
@@ -1207,7 +1208,7 @@ begin
     if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and (E.Method = 'Smoo') then
       PsdAddReason(Reasons, 'layer effects: Smooth gradients are interpolated approximately');
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (Abs(E.PatAngle) > 1e-9) and
-      (Abs(E.Scale - 100) > 1e-9) then
+      (Abs(E.Scale - 100) > 1e-9) and not FxPatternTurnChecked(E.PatAngle, E.Scale / 100) (* pat12 *) then
       PsdAddReason(Reasons, 'layer effects: rotated, scaled patterns are resampled differently');
     (* ---- fxedge ---- raster strokes follow Photoshop's distance now
        (ImgFxEdge); 1 - 2 px strokes along a vector shape's path and
