@@ -240,6 +240,13 @@
         <DCCReference Include="..\src\ImgSmartUiCmd.pas"/>
         <DCCReference Include="FPLiquify.pas"/>
         <DCCReference Include="FPArtboard.pas"/>
+        <DCCReference Include="..\src\ImgFrameHook.pas"/>
+        <DCCReference Include="..\src\ImgFrame.pas"/>
+        <DCCReference Include="..\src\ImgFrameCmd.pas"/>
+        <DCCReference Include="..\src\ImgPsdGuides.pas"/>
+        <DCCReference Include="..\src\ImgArtboardPresets.pas"/>
+        <DCCReference Include="..\src\ImgArtboardCmd.pas"/>
+        <DCCReference Include="FPFrameTool.pas"/>
         <!-- end smartui -->
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>

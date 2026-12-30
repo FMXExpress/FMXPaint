@@ -106,7 +106,8 @@ implementation
 
 uses
   ImgUndo,
-  ImgAdjust; (* shapemask: adjustment layers' mask density / feather *)
+  ImgAdjust, (* shapemask: adjustment layers' mask density / feather *)
+  ImgFrameHook; (* frame12 *)
 
 var
   GLock: TMultiReadExclusiveWriteSynchronizer;
@@ -490,6 +491,7 @@ begin
     end;
   end;  (* clipping bases' own strokes (ImgVecFill) *)
   if Assigned(VecClipPrepareHook) then VecClipPrepareHook(Doc);
+  if Assigned(FramePrepareHook) then FramePrepareHook(Doc); (* frame12: frames' strokes *)
 end;
 
 { ---- PSD ---- }

@@ -223,6 +223,18 @@
           <UnitName Value="ImgShapeMask"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFrameHook.pas"/>
+          <UnitName Value="ImgFrameHook"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFrame.pas"/>
+          <UnitName Value="ImgFrame"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdGuides.pas"/>
+          <UnitName Value="ImgPsdGuides"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgPsdAdjMore.pas"/>
           <UnitName Value="ImgPsdAdjMore"/>
         </Item>

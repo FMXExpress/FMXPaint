@@ -127,6 +127,9 @@
         <DCCReference Include="..\..\src\ImgPng.pas"/>
         <DCCReference Include="..\..\src\ImgPsd.pas"/>
         <DCCReference Include="..\..\src\ImgArtboard.pas"/>
+        <DCCReference Include="..\..\src\ImgFrameHook.pas"/>
+        <DCCReference Include="..\..\src\ImgFrame.pas"/>
+        <DCCReference Include="..\..\src\ImgPsdGuides.pas"/>
         <DCCReference Include="..\..\src\ImgShapeMask.pas"/>
         <DCCReference Include="..\..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\..\src\ImgPsdDesc.pas"/>

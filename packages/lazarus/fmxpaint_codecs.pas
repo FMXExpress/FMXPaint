@@ -15,15 +15,15 @@ uses
   ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgIcc, ImgIccIO, ImgIco, ImgJpegCmyk, 
   ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgFxBevel, ImgLayerFxPsd, 
   ImgLayers, ImgLayersHi, ImgMacro, ImgMask, ImgPdf, ImgPdfCrypt, 
-  ImgPdfParser, ImgPng, ImgPsd, ImgArtboard, ImgShapeMask, ImgPsdAdjMore, 
-  ImgPsdDesc, ImgPsdLayers, ImgPsdText, ImgPsdVector, ImgSmartObj, ImgSvg, 
-  ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, ImgTone, ImgTransform, 
-  ImgUndo, ImgVecFill, ImgVecMask, ImgWarp, ImgWebP, ImgWebPLossless, 
-  ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLinear32, ImgChanBlend, 
-  ImgZlib, ImgCmykComp, ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, 
-  ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgFxPrep, ImgGradMap, 
-  ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, ImgLiquify, 
-  ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
+  ImgPdfParser, ImgPng, ImgPsd, ImgArtboard, ImgShapeMask, ImgFrameHook, 
+  ImgFrame, ImgPsdGuides, ImgPsdAdjMore, ImgPsdDesc, ImgPsdLayers, ImgPsdText, 
+  ImgPsdVector, ImgSmartObj, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextLayer, 
+  ImgTiff, ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, ImgWarp, 
+  ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, 
+  ImgLinear32, ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykPlane, ImgHueSat, 
+  ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, 
+  ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
+  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
 
 implementation
 

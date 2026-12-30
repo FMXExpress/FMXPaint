@@ -96,6 +96,9 @@ contains
   ImgPsd in '..\..\src\ImgPsd.pas',
   ImgArtboard in '..\..\src\ImgArtboard.pas', (* shapemask *)
   ImgShapeMask in '..\..\src\ImgShapeMask.pas', (* shapemask *)
+  ImgFrameHook in '..\..\src\ImgFrameHook.pas', (* frame12 *)
+  ImgFrame in '..\..\src\ImgFrame.pas', (* frame12 *)
+  ImgPsdGuides in '..\..\src\ImgPsdGuides.pas', (* frame12 *)
   ImgPsdAdjMore in '..\..\src\ImgPsdAdjMore.pas',
   ImgPsdDesc in '..\..\src\ImgPsdDesc.pas',
   ImgPsdLayers in '..\..\src\ImgPsdLayers.pas',

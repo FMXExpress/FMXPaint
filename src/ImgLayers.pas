@@ -175,7 +175,8 @@ uses
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
   ImgGradMapFx, (* adjmore: gradient maps drawn by the layer effects' gradient engine *)
   ImgHiPar, ImgFxPrep, (* hifx16: row bands, effects prepared before them *)
-  ImgArtboard; (* shapemask: artboards *)
+  ImgArtboard, (* shapemask: artboards *)
+  ImgFrameHook; (* frame12 *)
 
 type
   TIntArr = array of Integer;
@@ -1575,6 +1576,7 @@ begin
           Own.Free; (* blendopt *)
         end;
       end;
+      FrameStroke8(O, Buf, C.CR.Left, C.CR.Top); (* frame12: a frame's stroke over the group *)
     end
     else
     (* ---- hifx16 ---- *)
