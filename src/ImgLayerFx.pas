@@ -291,6 +291,12 @@ procedure FxDistance(const Feature: array of Boolean; W, H: Integer; out Dist: T
 procedure FxBlur(var P: TFxSingleArray; W, H: Integer; Radius: Double; Outside: Single);
 (* signed distance to the edge of a coverage plane (negative inside) *)
 procedure FxSignedDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
+(* ---- vecshape ---- the colour planes of a gradient (laid out on Box) and
+   of a pattern (tiled from AX, AY) over WR, as the overlays paint them:
+   Col R, G, B and Alpha 0..1 per pixel (ImgVecFill draws fill layers) *)
+procedure FxGradientPlane(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+procedure FxPatternPlane(E: TLayerEffect; AX, AY: Double; const WR: TIntRect; out Col, Alpha: TFxSingleArray);
+(* ---- end vecshape ---- *)
 
 implementation
 
@@ -3998,6 +4004,19 @@ begin
     if (I < U.List.Count) and (U.List[I] <> nil) then Doc[I].LayerFx := TLayerFx(U.List[I]).Clone;
   end;
 end;
+
+
+(* ---- vecshape ---- *)
+procedure FxGradientPlane(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+begin
+  GradientFill(E, Box, WR, Col, Alpha);
+end;
+
+procedure FxPatternPlane(E: TLayerEffect; AX, AY: Double; const WR: TIntRect; out Col, Alpha: TFxSingleArray);
+begin
+  PatternFill(E, AX, AY, WR, Col, Alpha);
+end;
+(* ---- end vecshape ---- *)
 
 initialization
   RegisterFxpChunk('LYFX', SaveFxChunk, LoadFxChunk);

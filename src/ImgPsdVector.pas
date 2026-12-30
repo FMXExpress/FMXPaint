@@ -129,6 +129,21 @@ type
     Stroke: TVecStrokeStyle;
     SigW, SigH: Integer;    (* the pixels the path belongs to *)
     Sig: UInt64;
+    (* ---- vecshape ---- the path as a vector mask of an ordinary layer or
+       a group (ImgVecMask): IsMask, where an unlinked path stays (the
+       object's position when it was attached), the vector and user mask
+       densities (0..255, 255 = full) and feathers (pixels) of the layer's
+       mask parameters; the effective mask built from them (not cloned) *)
+    IsMask: Boolean;
+    AnchorX, AnchorY: Integer;
+    VDensity, UDensity: Byte;
+    VFeather, UFeather: Double;
+    MaskCache: TObject;
+    MaskKey: string;
+    MaskHash: UInt64;
+    constructor Create;
+    destructor Destroy; override;
+    (* ---- end vecshape ---- *)
     function CloneExtra: TImgObjectExtra; override;
     function IsActive: Boolean; override;
     function Clone: TVecShape;
@@ -209,8 +224,25 @@ end;
 
 function TVecShape.IsActive: Boolean;
 begin
-  Result := False;
+  (* ---- vecshape ---- a vector mask needs the general compositor *)
+  Result := IsMask and (not Disabled or (UDensity < 255) or (UFeather > 0));
+  (* ---- end vecshape ---- *)
 end;
+
+(* ---- vecshape ---- *)
+constructor TVecShape.Create;
+begin
+  inherited Create;
+  VDensity := 255;
+  UDensity := 255;
+end;
+
+destructor TVecShape.Destroy;
+begin
+  FreeAndNil(MaskCache);
+  inherited;
+end;
+(* ---- end vecshape ---- *)
 
 function TVecShape.Clone: TVecShape;
 var
@@ -236,6 +268,15 @@ begin
   Result.SigW := SigW;
   Result.SigH := SigH;
   Result.Sig := Sig;
+  (* ---- vecshape ---- *)
+  Result.IsMask := IsMask;
+  Result.AnchorX := AnchorX;
+  Result.AnchorY := AnchorY;
+  Result.VDensity := VDensity;
+  Result.UDensity := UDensity;
+  Result.VFeather := VFeather;
+  Result.UFeather := UFeather;
+  (* ---- end vecshape ---- *)
 end;
 
 procedure TVecShape.Changed;
@@ -244,6 +285,10 @@ begin
   FBoundDone := False;
   FPolys := nil;
   FBound := nil;
+  (* ---- vecshape ---- *)
+  FreeAndNil(MaskCache);
+  MaskKey := '';
+  (* ---- end vecshape ---- *)
 end;
 
 function TVecShape.HasArea: Boolean;
@@ -589,6 +634,13 @@ function ObjVecShape(O: TImgObject): TVecShape;
 begin
   Result := ObjVecShapeRaw(O);
   if Result = nil then Exit;
+  (* ---- vecshape ---- a group's vector mask does not describe pixels *)
+  if O.IsGroup then
+  begin
+    Result := nil;
+    Exit;
+  end;
+  (* ---- end vecshape ---- *)
   if Result.Disabled or not Result.HasArea or (Result.SigW <> O.Raster.Width) or
     (Result.SigH <> O.Raster.Height) or (Result.Sig <> VecPixelSig(O)) then Result := nil;
 end;
@@ -702,7 +754,7 @@ end;
 
 procedure PsdVecReadStroke(V: TVecShape; const D: TBytes; Ofs, Len: Integer);
 var
-  N: TPsdDescNode;
+  N, W: TPsdDescNode; (* vecshape: W *)
   Used: Integer;
   S: string;
 begin
@@ -714,6 +766,11 @@ begin
     V.Stroke.Enabled := N.GetBool('strokeEnabled', True);
     V.Stroke.FillEnabled := N.GetBool('fillEnabled', True);
     V.Stroke.Width := N.GetDbl('strokeStyleLineWidth', 1);
+    (* ---- vecshape ---- a width in points: at the stroke's resolution *)
+    W := N.Find('strokeStyleLineWidth');
+    if (W <> nil) and (W.Units = '#Pnt') then
+      V.Stroke.Width := V.Stroke.Width * N.GetDbl('strokeStyleResolution', 72) / 72;
+    (* ---- end vecshape ---- *)
     S := N.GetEnum('strokeStyleLineAlignment', 'strokeStyleAlignInside');
     if S = 'strokeStyleAlignCenter' then V.Stroke.Align := 1
     else if S = 'strokeStyleAlignOutside' then V.Stroke.Align := 2
@@ -1262,6 +1319,19 @@ begin
       WDbl(O, Kn.OutX); WDbl(O, Kn.OutY);
     end;
   end;
+  (* ---- vecshape ---- an extension after the subpaths (readers of the
+     first form stop before it): u32 length, then flags (bit 0 vector mask
+     of the object), i32 anchor x, y, u8 vector density, f64 vector
+     feather, u8 user mask density, f64 user mask feather *)
+  WLE32(O, 1 + 8 + 1 + 8 + 1 + 8);
+  if V.IsMask then PdW8(O, 1) else PdW8(O, 0);
+  WLE32(O, Cardinal(V.AnchorX));
+  WLE32(O, Cardinal(V.AnchorY));
+  PdW8(O, V.VDensity);
+  WDbl(O, V.VFeather);
+  PdW8(O, V.UDensity);
+  WDbl(O, V.UFeather);
+  (* ---- end vecshape ---- *)
   Result := PdDone(O);
 end;
 
@@ -1331,6 +1401,22 @@ begin
         V.Subpaths[I].Knots[K].OutY := RDbl(B, P, E);
       end;
     end;
+    (* ---- vecshape ---- the extension, when there is one *)
+    if P + 4 <= E then
+    begin
+      N := Integer(RLE32(B, P, E));
+      if (N >= 27) and (P + N <= E) then
+      begin
+        V.IsMask := (R8(B, P, E) and 1) <> 0;
+        V.AnchorX := Integer(RLE32(B, P, E));
+        V.AnchorY := Integer(RLE32(B, P, E));
+        V.VDensity := R8(B, P, E);
+        V.VFeather := EnsureRange(RDbl(B, P, E), 0, 1000);
+        V.UDensity := R8(B, P, E);
+        V.UFeather := EnsureRange(RDbl(B, P, E), 0, 1000);
+      end;
+    end;
+    (* ---- end vecshape ---- *)
     Result := V;
   except
     V.Free;
