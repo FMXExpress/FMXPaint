@@ -19,7 +19,8 @@ uses
   System.TypInfo,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Dialogs,
-  ImgCore, ImgMacro, ImgSmartObj, FPPlugins, FPDialogs;
+  ImgCore, ImgMacro, ImgSmartObj, FPPlugins, FPDialogs,
+  FPTools; (* smartplus: the painting tools' prompt for smart objects *)
 
 (* the dialog for the active smart object *)
 procedure ShowSmartFilters(Host: TFPHost);
@@ -27,7 +28,8 @@ procedure ShowSmartFilters(Host: TFPHost);
 implementation
 
 const
-  RowCount = 3;
+  RowCount = 10; (* smartplus: up to ten settings (ImgSmartFx.SmartFxMaxParams) *)
+  RowStep = 28;
 
 type
   TSmartDlg = class(TFPDialog)
@@ -86,7 +88,7 @@ var
   B: TButton;
   M: TBlendMode;
 begin
-  inherited CreateDlg('Smart Filters', 600, 470);
+  inherited CreateDlg('Smart Filters', 600, 374 + RowCount * RowStep);
   FHost := AHost;
   FInfo := AddLabel('', 16, 8, 568);
   FInfo.WordWrap := True;
@@ -128,7 +130,7 @@ begin
     FSpin[I].DecimalDigits := 2;
     FSpin[I].Tag := I;
     FSpin[I].OnChange := SpinChange;
-    Y := Y + 32;
+    Y := Y + RowStep;
   end;
   AddLabel('Opacity %:', 16, Y + 1, 140);
   FOpacity := AddSpin(160, Y, 90, 0, 100, 100);
@@ -167,6 +169,7 @@ var
   S: TSmartObject;
   P: TMacroParams;
   F: TSmartFilter;
+  I: Integer;
 begin
   if not FPending then Exit;
   FPending := False;
@@ -179,9 +182,8 @@ begin
   P := TMacroParams.Create;
   try
     P.SetInt('index', FPendIndex);
-    P.SetFloat('p0', F.Params[0]);
-    P.SetFloat('p1', F.Params[1]);
-    P.SetFloat('p2', F.Params[2]);
+    for I := 0 to Min(RowCount, SmartFilterParamCount(F)) - 1 do
+      P.SetFloat('p' + IntToStr(I), SmartFilterValue(F, I));
     P.SetInt('opacity', F.Opacity);
     P.SetStr('blend', BlendModeName(F.Blend));
     Run('object.smart-filter-params', P, 'Smart Filter Settings');
@@ -268,8 +270,8 @@ begin
       FTrack[I].Max := Hi;
       FSpin[I].Min := Lo;
       FSpin[I].Max := Hi;
-      FTrack[I].Value := F.Params[I];
-      FSpin[I].Value := F.Params[I];
+      FTrack[I].Value := SmartFilterValue(F, I);
+      FSpin[I].Value := SmartFilterValue(F, I);
     end;
     FOpacity.Enabled := F.FilterName <> '';
     FBlend.Enabled := F.FilterName <> '';
@@ -297,7 +299,7 @@ begin
     FPendOld := S.Filters[K];
   end;
   for I := 0 to RowCount - 1 do
-    if FSpin[I].Visible then S.Filters[K].Params[I] := FSpin[I].Value;
+    if FSpin[I].Visible then SmartFilterSetValue(S.Filters[K], I, FSpin[I].Value);
   S.Filters[K].Opacity := EnsureRange(Round(FOpacity.Value * 2.55), 0, 255);
   if FBlend.ItemIndex >= 0 then S.Filters[K].Blend := FBlendModes[FBlend.ItemIndex];
   if S.Render then
@@ -539,7 +541,84 @@ begin
   RunPlain(Host, 'object.smart-filter-mask-delete', 'Delete Smart Filter Mask');
 end;
 
+(* ---- smartplus: painting on a smart object ----
+   Policy: painting tools refuse a smart object, because every re-render
+   (a filter change, a move of a corner, opening the PSD again) redraws it
+   from the embedded file and would drop the paint. The prompt offers
+   Convert to Pixels (object.smart-to-pixels) or a new empty object right
+   above it (object.new), which keeps the smart object live. *)
+
+const
+  mrRasterize = 101;
+  mrNewLayer = 102;
+
+type
+  TPaintPromptDlg = class(TFPDialog)
+  public
+    constructor CreatePrompt(const Msg: string);
+  end;
+
+constructor TPaintPromptDlg.CreatePrompt(const Msg: string);
+var
+  L: TLabel;
+  B: TButton;
+begin
+  inherited CreateDlg('Smart Object', 470, 170);
+  L := AddLabel(Msg, 16, 12, 438);
+  L.WordWrap := True;
+  L.Height := 72;
+  B := AddButton('Convert to Pixels', 16, 120, 150, mrRasterize);
+  B.Default := True;
+  AddButton('Paint on New Layer Above', 176, 120, 190, mrNewLayer);
+  B := AddButton('Cancel', 376, 120, 78, mrCancel);
+  B.Cancel := True;
+end;
+
+var
+  PaintPromptOpen: Boolean = False;
+
+procedure ShowPaintPrompt(const Msg: string);
+var
+  D: TPaintPromptDlg;
+  R: TModalResult;
+  Host: TFPHost;
+begin
+  Host := FirstHost;
+  if (Host = nil) or (Host.Doc = nil) or PaintPromptOpen then Exit;
+  PaintPromptOpen := True;
+  try
+    D := TPaintPromptDlg.CreatePrompt(Msg);
+    try
+      R := D.ShowModal;
+    finally
+      D.Free;
+    end;
+    if Host.Doc = nil then Exit;
+    if R = mrRasterize then RunPlain(Host, 'object.smart-to-pixels', 'Convert to Pixels')
+    else if R = mrNewLayer then RunPlain(Host, 'object.new', 'New Object');
+    Host.DocChanged;
+  finally
+    PaintPromptOpen := False;
+  end;
+end;
+
+procedure PaintRefused(const Msg: string);
+var
+  M: string;
+begin
+  M := Msg;
+  (* after the mouse event that asked *)
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      ShowPaintPrompt(M);
+    end);
+end;
+
+(* ---- end smartplus ---- *)
+
 initialization
+  SmartPaintRefusedHook := PaintRefused; (* smartplus *)
   RegisterCommand('Object', 'Smart Object', 'Convert to Smart Object', 0, fnDoc, CmdToSmart);
   RegisterCommand('Object', 'Smart Object', 'Smart Filters...', 0, fnDoc, CmdFilters);
   RegisterCommand('Object', 'Smart Object', 'Filter Mask from Selection', 0, fnSelection, CmdMaskFromSel);

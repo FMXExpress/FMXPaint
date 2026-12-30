@@ -58,6 +58,11 @@ uses
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
+  (* ---- smartplus ---- *)
+  ImgSmartFx in '..\src\ImgSmartFx.pas',
+  ImgSmartWarp in '..\src\ImgSmartWarp.pas',
+  ImgSelCmd in '..\src\ImgSelCmd.pas',
+  (* ---- end smartplus ---- *)
   ImgHiBit in '..\src\ImgHiBit.pas',
   ImgHiPaint in '..\src\ImgHiPaint.pas',
   ImgHiHeal in '..\src\ImgHiHeal.pas',

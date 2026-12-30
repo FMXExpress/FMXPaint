@@ -2231,7 +2231,8 @@ begin
     on E: Exception do ShowError(E.Message);
   end;
   (* macro recording: tools act by hand and are not recorded *)
-  if MacroRecorder.Recording and (FTools.Tool in [ltMaskRect..ltCrop, ltPaint..ltText]) then
+  (* ---- smartplus: the selection tools (rectangle .. colour range) are recorded ---- *)
+  if MacroRecorder.Recording and (FTools.Tool in [ltMaskPaint..ltCrop, ltPaint..ltText]) then
     Msg('(painting is not recorded)');
   FNeedStatus := True;
   (* end of a stroke / drag: thumbnails catch up immediately *)

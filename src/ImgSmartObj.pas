@@ -51,7 +51,8 @@ unit ImgSmartObj;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgFilters, ImgMacro;
+  SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgFilters, ImgMacro,
+  ImgSmartFx, ImgSmartWarp; (* smartplus: more filters, warps *)
 
 type
   TSmartParams = array[0..2] of Single;
@@ -65,6 +66,10 @@ type
     Opacity: Byte;
     Blend: TBlendMode;
     PsDesc: TBytes;      (* Photoshop's 'filterFX' item, kept as read *)
+    (* ---- smartplus ---- *)
+    More: TSmartFxValues; (* ImgSmartFx filters: the parameters after the first three *)
+    Data: TBytes;         (* ImgSmartFx adjustments: the whole setting (ImgAdjust bytes) *)
+    (* ---- end smartplus ---- *)
   end;
   TSmartFilterArray = array of TSmartFilter;
 
@@ -97,6 +102,7 @@ type
     CanRender: Boolean;        (* False: a warp or other content this unit cannot draw *)
     NoRenderWhy: string;
     RenderLeft, RenderTop: Integer; (* Left / Top right after the last render or import *)
+    Warp: TSmartWarp;          (* smartplus: the warp of the embedded picture (ImgSmartWarp) *)
     constructor CreateSmart(const AName: string; ASource: TSmartSource);
     (* a smart object with O's pixels, position and layer properties *)
     constructor CreateFrom(O: TImgObject; ASource: TSmartSource);
@@ -127,6 +133,28 @@ function SmartFilterParamName(const F: TSmartFilter; I: Integer): string;
 procedure SmartFilterParamRange(const F: TSmartFilter; I: Integer; out AMin, AMax: Single);
 (* applies one filter (without its opacity / blend) to R in place *)
 procedure SmartApplyFilter(const F: TSmartFilter; R: TRaster);
+
+(* ---- smartplus ---- *)
+
+(* parameter I of any filter (Params for the first three, then More) *)
+function SmartFilterValue(const F: TSmartFilter; I: Integer): Single;
+procedure SmartFilterSetValue(var F: TSmartFilter; I: Integer; V: Single);
+(* the filter of one Photoshop 'filterFX' item (descriptor bytes, no
+   version); False when the bytes are not a descriptor *)
+function SmartFilterFromPsBytes(const Raw: TBytes; out F: TSmartFilter): Boolean;
+(* the 'filterFX' item Photoshop reads for F *)
+function SmartFilterToPsBytes(const F: TSmartFilter): TBytes;
+(* the filter mask of a smart object from the document's 'FXid' / 'FEid'
+   block (Global: the kept global blocks); Uuids: the ids to look for
+   (the 'SoLd' 'placed' and 'Idnt'); ExtendWhite: the colour outside the
+   mask's rectangle *)
+function SmartFilterMaskFromPsd(const Global: TBytes; const Uuids: array of string;
+  ExtendWhite: Boolean; out M: TLayerMask): Boolean;
+(* the painting policy: painting tools refuse a smart object (a re-render
+   would replace the paint), Msg says what to do instead *)
+function SmartPaintRefused(Doc: TImgDocument; out Msg: string): Boolean;
+
+(* ---- end smartplus ---- *)
 
 (* ---- document helpers ---- *)
 
@@ -171,6 +199,7 @@ implementation
 
 uses
   ImgFile, ImgPsdLayers, ImgPsdDesc,
+  ImgZlib, (* smartplus: zip-compressed filter masks *)
   ImgPng, ImgJpegDec; (* sources: PNG and JPEG decoders (PSD comes through ImgFile) *)
 
 type
@@ -286,6 +315,7 @@ begin
   FiltersEnabled := True;
   FilterMaskEnabled := True;
   CanRender := True;
+  Warp := SmartWarpNone;
   W := 0;
   H := 0;
   if (FSource <> nil) and (FSource.Picture <> nil) then
@@ -334,7 +364,10 @@ begin
   begin
     S.Filters[I] := Filters[I];
     S.Filters[I].PsDesc := Copy(Filters[I].PsDesc);
+    S.Filters[I].More := Copy(Filters[I].More);
+    S.Filters[I].Data := Copy(Filters[I].Data);
   end;
+  S.Warp := Warp;
   S.FiltersEnabled := FiltersEnabled;
   if FilterMask <> nil then S.FilterMask := TLayerMask(FilterMask.Clone);
   S.FilterMaskEnabled := FilterMaskEnabled;
@@ -367,13 +400,79 @@ begin
     end;
 end;
 
+(* ---- smartplus: ImgSmartFx filters ---- *)
+
+(* the ImgSmartFx entry of a filter, -1 for the others *)
+function FxIndex(const F: TSmartFilter): Integer;
+begin
+  if SameText(Copy(F.FilterName, 1, Length(SmartFxIdPrefix)), SmartFxIdPrefix) then
+    Result := SmartFxFindId(F.FilterName)
+  else
+    Result := -1;
+end;
+
+function SmartFilterValue(const F: TSmartFilter; I: Integer): Single;
+begin
+  if (I >= 0) and (I <= 2) then Result := F.Params[I]
+  else if (I >= 3) and (I - 3 < Length(F.More)) then Result := F.More[I - 3]
+  else Result := 0;
+end;
+
+procedure SmartFilterSetValue(var F: TSmartFilter; I: Integer; V: Single);
+var
+  N, K: Integer;
+begin
+  if (I >= 0) and (I <= 2) then F.Params[I] := V
+  else if I >= 3 then
+  begin
+    (* the array may be shared with a copy of the record (undo, dialog) *)
+    F.More := Copy(F.More);
+    if I - 3 >= Length(F.More) then
+    begin
+      N := Length(F.More);
+      SetLength(F.More, I - 2);
+      for K := N to High(F.More) do F.More[K] := 0;
+    end;
+    F.More[I - 3] := V;
+  end;
+end;
+
+(* every parameter of an ImgSmartFx filter *)
+function FxValues(const F: TSmartFilter; Fx: Integer): TSmartFxValues;
+var
+  I, N: Integer;
+  D: TSmartFxValues;
+begin
+  Result := nil;
+  N := SmartFxParamCount(Fx);
+  D := SmartFxDefaults(Fx);
+  SetLength(Result, N);
+  for I := 0 to N - 1 do
+    if (I <= 2) or (I - 3 < Length(F.More)) then Result[I] := SmartFilterValue(F, I)
+    else Result[I] := D[I];
+end;
+
+procedure SetFxValues(var F: TSmartFilter; const V: TSmartFxValues);
+var
+  I: Integer;
+begin
+  F.Params[0] := 0;
+  F.Params[1] := 0;
+  F.Params[2] := 0;
+  F.More := nil;
+  for I := 0 to High(V) do SmartFilterSetValue(F, I, V[I]);
+end;
+
+(* ---- end smartplus ---- *)
+
 (* how far a filter spreads pixels outward *)
 function FilterSpread(const F: TSmartFilter): Integer;
 var
   N: string;
 begin
   N := F.FilterName;
-  if SameText(N, 'Gaussian Blur') or SameText(N, 'Unsharp Mask') or SameText(N, HighPassName) then
+  if FxIndex(F) >= 0 then Result := SmartFxSpread(FxIndex(F), FxValues(F, FxIndex(F))) (* smartplus *)
+  else if SameText(N, 'Gaussian Blur') or SameText(N, 'Unsharp Mask') or SameText(N, HighPassName) then
     Result := Ceil(F.Params[0] * 3) + 1
   else if SameText(N, 'Box Blur') or SameText(N, 'Median') then
     Result := Ceil(F.Params[0]) + 1
@@ -432,6 +531,14 @@ begin
     HighPass(R, F.Params[0]);
     Exit;
   end;
+  (* ---- smartplus ---- *)
+  Idx := FxIndex(F);
+  if Idx >= 0 then
+  begin
+    SmartFxApply(Idx, FxValues(F, Idx), F.Data, R);
+    Exit;
+  end;
+  (* ---- end smartplus ---- *)
   Idx := FindFilter(F.FilterName);
   if Idx < 0 then Exit;
   ApplyFilter(Idx, R, nil, 0, 0, [F.Params[0], F.Params[1], F.Params[2]], clBlackPx);
@@ -577,6 +684,11 @@ begin
     Q[I].X := Q[I].X + DX;
     Q[I].Y := Q[I].Y + DY;
   end;
+  (* ---- smartplus: a warp of the picture, then the corners ---- *)
+  if SmartWarpActive(Warp) then
+    T := SmartWarpRender(FSource.Picture, Warp, Q, ALeft, ATop)
+  else
+  (* ---- end smartplus ---- *)
   if IsPlainPlacement(Q, FSource.Picture.Width, FSource.Picture.Height) then
   begin
     T := FSource.Picture.Clone;
@@ -680,14 +792,34 @@ end;
 (* filter choices                                                          *)
 (* ====================================================================== *)
 
+(* smartplus: the ImgSmartFx filters the Add list offers follow the maps *)
+function AddableFx(K: Integer): Integer;
+var
+  I, N: Integer;
+begin
+  Result := -1;
+  N := 0;
+  for I := 0 to SmartFxCount - 1 do
+    if SmartFxAddable(I) then
+    begin
+      if N = K then Exit(I);
+      Inc(N);
+    end;
+end;
+
 function SmartFilterChoiceCount: Integer;
+var
+  I: Integer;
 begin
   Result := MapCount;
+  for I := 0 to SmartFxCount - 1 do
+    if SmartFxAddable(I) then Inc(Result);
 end;
 
 function SmartFilterChoice(I: Integer): string;
 begin
-  if (I >= 0) and (I < MapCount) then Result := Maps[I].Name else Result := '';
+  if (I >= 0) and (I < MapCount) then Result := Maps[I].Name
+  else Result := SmartFxName(AddableFx(I - MapCount));
 end;
 
 function SmartFilterNew(const Name: string; out F: TSmartFilter): Boolean;
@@ -705,7 +837,22 @@ begin
   F.Opacity := 255;
   F.Blend := bmNormal;
   F.PsDesc := nil;
+  F.More := nil;
+  F.Data := nil;
   M := MapIndexByName(Name);
+  (* ---- smartplus ---- *)
+  if M < 0 then
+  begin
+    Fi := SmartFxFindName(Name);
+    Result := Fi >= 0;
+    if not Result then Exit;
+    F.Name := SmartFxName(Fi);
+    F.PsClass := SmartFxClass(Fi);
+    F.FilterName := SmartFxId(Fi);
+    SetFxValues(F, SmartFxDefaults(Fi));
+    Exit;
+  end;
+  (* ---- end smartplus ---- *)
   Result := M >= 0;
   if not Result then Exit;
   F.Name := Maps[M].Name;
@@ -726,6 +873,7 @@ var
 begin
   Result := 0;
   if SameText(F.FilterName, HighPassName) then Exit(1);
+  if FxIndex(F) >= 0 then Exit(SmartFxParamCount(FxIndex(F))); (* smartplus *)
   Fi := FindFilter(F.FilterName);
   if Fi >= 0 then Result := FilterInfo(Fi).ParamCount;
 end;
@@ -740,6 +888,7 @@ begin
     if I = 0 then Result := 'Radius';
     Exit;
   end;
+  if FxIndex(F) >= 0 then Exit(SmartFxParamName(FxIndex(F), I)); (* smartplus *)
   Fi := FindFilter(F.FilterName);
   if (Fi >= 0) and (I >= 0) and (I < FilterInfo(Fi).ParamCount) then Result := FilterInfo(Fi).Params[I].Name;
 end;
@@ -754,6 +903,11 @@ begin
   begin
     AMin := 0.1;
     AMax := 250;
+    Exit;
+  end;
+  if FxIndex(F) >= 0 then (* smartplus *)
+  begin
+    SmartFxParamRange(FxIndex(F), I, AMin, AMax);
     Exit;
   end;
   Fi := FindFilter(F.FilterName);
@@ -1123,9 +1277,13 @@ end;
 function FilterFromDesc(N: TPsdDescNode; const Raw: TBytes): TSmartFilter;
 var
   F, B: TPsdDescNode;
-  M, I: Integer;
+  M, I, Fx: Integer;
   Cls, Md: string;
+  V: TSmartFxValues;
+  Dt: TBytes;
 begin
+  Result.More := nil; (* smartplus *)
+  Result.Data := nil;
   F := N.Find('Fltr');
   Cls := '';
   if F <> nil then Cls := F.ClassId;
@@ -1154,7 +1312,23 @@ begin
   begin
     if M >= 0 then Result.Name := Maps[M].Name else Result.Name := Trim(Cls);
   end;
-  if M < 0 then Exit;
+  (* ---- smartplus: the ImgSmartFx filters ---- *)
+  if M < 0 then
+  begin
+    Fx := SmartFxFindClass(Cls);
+    if Fx >= 0 then
+    begin
+      if Result.Name = Trim(Cls) then Result.Name := SmartFxName(Fx);
+      Result.FilterName := SmartFxId(Fx);
+      SmartFxFromDesc(Fx, F, V, Dt);
+      SetFxValues(Result, V);
+      Result.Data := Dt;
+    end
+    else if (Result.Name = Trim(Cls)) and (SmartFxLeftOut(Cls) <> '') then
+      Result.Name := SmartFxLeftOut(Cls);
+    Exit;
+  end;
+  (* ---- end smartplus ---- *)
   Result.FilterName := Maps[M].Name;
   Result.Params := Maps[M].Defaults;
   for I := 0 to KeyCount(Maps[M].Keys) - 1 do
@@ -1211,6 +1385,11 @@ var
   Mean, Pct: Double;
   HasFilters, MaskOn: Boolean;
   Raw: TBytes;
+  WhyW, Placed: string; (* smartplus *)
+  FM: TLayerMask;
+  SzW, SzH: Double;
+  K: Integer;
+  SzN: TPsdDescNode;
 begin
   for I := 0 to Doc.Count - 1 do
   begin
@@ -1242,12 +1421,35 @@ begin
       end;
       S := TSmartObject.CreateFrom(O, Src);
       if QuadFrom(D.Find('nonAffineTransform'), Q) or QuadFrom(D.Find('Trnf'), Q) then S.Corners := Q;
+      (* ---- smartplus: the warp is drawn (ImgSmartWarp) ---- *)
       Wp := D.Find('warp');
-      if (Wp <> nil) and (Wp.GetEnum('warpStyle', 'warpNone') <> 'warpNone') then
+      if Wp <> nil then
       begin
-        S.CanRender := False;
-        S.NoRenderWhy := 'a warp';
+        if not SmartWarpFromDesc(Wp, Src.Picture.Width, Src.Picture.Height, S.Warp, WhyW) then
+        begin
+          S.CanRender := False;
+          S.NoRenderWhy := WhyW;
+        end
+        else
+        begin
+          (* the warp is in the units of 'Sz  ', the corners map the picture *)
+          SzN := D.Find('Sz  ');
+          SzW := DescNum(SzN, 'Wdth', Src.Picture.Width);
+          SzH := DescNum(SzN, 'Hght', Src.Picture.Height);
+          if (SzW > 0) and (SzH > 0) and ((Abs(SzW - Src.Picture.Width) > 1E-6) or
+            (Abs(SzH - Src.Picture.Height) > 1E-6)) then
+          begin
+            S.Warp.BoundsL := S.Warp.BoundsL * Src.Picture.Width / SzW;
+            S.Warp.BoundsR := S.Warp.BoundsR * Src.Picture.Width / SzW;
+            S.Warp.BoundsT := S.Warp.BoundsT * Src.Picture.Height / SzH;
+            S.Warp.BoundsB := S.Warp.BoundsB * Src.Picture.Height / SzH;
+            for K := 0 to 15 do
+              S.Warp.Mesh[K] := FPoint(S.Warp.Mesh[K].X * Src.Picture.Width / SzW,
+                S.Warp.Mesh[K].Y * Src.Picture.Height / SzH);
+          end;
+        end;
       end;
+      (* ---- end smartplus ---- *)
       MaskOn := False;
       if FX <> nil then
       begin
@@ -1267,6 +1469,16 @@ begin
               Inc(N);
             end;
         end;
+        (* ---- smartplus: the filter mask's pixels ('FEid' / 'FXid') ---- *)
+        Placed := D.GetStr('placed', '');
+        while (Length(Placed) > 0) and (Placed[Length(Placed)] = #0) do SetLength(Placed, Length(Placed) - 1);
+        if SmartFilterMaskFromPsd(Doc.PsdGlobalKeep, [Placed, Uuid],
+          FX.GetBool('filterMaskExtendWithWhite', True), FM) then
+        begin
+          S.FilterMask := FM;
+          S.FilterMaskEnabled := MaskOn;
+        end;
+        (* ---- end smartplus ---- *)
       end;
       Doc.ReplaceObject(I, S);
       if not HasFilters then
@@ -1280,7 +1492,8 @@ begin
             if (R = nil) or not SmartRastersAgree(R, RL, RT, S.Raster, S.Left, S.Top, Mean, Pct) then
             begin
               S.CanRender := False;
-              S.NoRenderWhy := 'an embedded file this program draws differently';
+              if SmartWarpActive(S.Warp) then S.NoRenderWhy := 'a warp this program draws differently'
+              else S.NoRenderWhy := 'an embedded file this program draws differently';
             end;
           finally
             R.Free;
@@ -1292,7 +1505,7 @@ begin
       Why := '';
       if not S.CanRender then Why := 'smart object with ' + S.NoRenderWhy
       else if not S.AllFiltersSupported(Missing) then Why := 'smart filter ' + Missing
-      else if MaskOn then Why := 'smart filter mask (its pixels are not read)';
+      else if MaskOn and (S.FilterMask = nil) then Why := 'smart filter mask (its pixels are not in the file)';
       if Why = '' then
       begin
         R := S.RenderRaster(RL, RT);
@@ -1335,6 +1548,242 @@ begin
   end;
 end;
 
+
+(* ---- smartplus: filters as bytes, filter masks, the painting policy ---- *)
+
+function SmartFilterFromPsBytes(const Raw: TBytes; out F: TSmartFilter): Boolean;
+var
+  N: TPsdDescNode;
+  Used: Integer;
+begin
+  Result := False;
+  SmartFilterNew('', F);
+  if Length(Raw) = 0 then Exit;
+  N := PsdDescParse(Raw, 0, Length(Raw), Used);
+  if N = nil then Exit;
+  try
+    F := FilterFromDesc(N, Copy(Raw));
+    Result := True;
+  finally
+    N.Free;
+  end;
+end;
+
+function FilterItem(const F: TSmartFilter): TPsdDescNode; forward;
+
+function SmartFilterToPsBytes(const F: TSmartFilter): TBytes;
+var
+  N: TPsdDescNode;
+begin
+  N := FilterItem(F);
+  try
+    Result := PsdDescWrite(N);
+  finally
+    N.Free;
+  end;
+end;
+
+(* 'FXid' / 'FEid' (Adobe's file format notes, as psd-tools reads it):
+     u32 version (1..3), then items of u64 length (padded to 4):
+       Pascal string id, u32 version 1, u64 length + body:
+         rect (i32 top, left, bottom, right), u32 depth, u32 channel count,
+         channel count + 2 channels: u32 written, [u64 length, u16
+         compression, data];
+       then the extra (the filter mask): u8 written, [rect, u64 length,
+         u16 compression, data].
+   Compression 0 raw, 1 PackBits (row byte counts, u16; u32 tried too),
+   2 / 3 zip (3: with prediction, 8-bit deltas). Depth 8 or 16. *)
+
+function BeU64(const D: TBytes; P: Integer): Int64;
+begin
+  Result := (Int64(PdU32(D, P)) shl 32) or Int64(PdU32(D, P + 4));
+end;
+
+function BeI32(const D: TBytes; P: Integer): Integer;
+begin
+  Result := Integer(PdU32(D, P));
+end;
+
+function DecodeMaskPlane(const D: TBytes; P, E, W, H, Depth: Integer; Comp: Integer; out Plane: TBytes): Boolean;
+var
+  BPR, Y, Q, N, K, CW: Integer;
+  Row, Z: TBytes;
+  Counts: array of Integer;
+begin
+  Result := False;
+  Plane := nil;
+  if (W <= 0) or (H <= 0) or ((Depth <> 8) and (Depth <> 16)) then Exit;
+  BPR := W * (Depth div 8);
+  SetLength(Plane, BPR * H);
+  case Comp of
+    0:
+      begin
+        if E - P < BPR * H then Exit;
+        Move(D[P], Plane[0], BPR * H);
+      end;
+    1:
+      begin
+        for CW := 2 to 4 do
+        begin
+          if CW = 3 then Continue;
+          if P + CW * H > E then Continue;
+          SetLength(Counts, H);
+          N := 0;
+          for Y := 0 to H - 1 do
+          begin
+            if CW = 2 then Counts[Y] := PdU16(D, P + 2 * Y) else Counts[Y] := BeI32(D, P + 4 * Y);
+            Inc(N, Counts[Y]);
+          end;
+          if (N <= 0) or (P + CW * H + N > E) then Continue;
+          Q := P + CW * H;
+          for Y := 0 to H - 1 do
+          begin
+            SetLength(Row, BPR);
+            PackBitsDecode(D, Q, Counts[Y], Row, BPR);
+            Move(Row[0], Plane[Y * BPR], BPR);
+            Inc(Q, Counts[Y]);
+          end;
+          Result := True;
+          Break;
+        end;
+        if not Result then Exit;
+      end;
+    2, 3:
+      begin
+        Z := ZDecompressBuf(D, P, E - P, BPR * H, False);
+        if Length(Z) < BPR * H then Exit;
+        Move(Z[0], Plane[0], BPR * H);
+        if Comp = 3 then
+          for Y := 0 to H - 1 do
+            if Depth = 8 then
+            begin
+              for K := 1 to W - 1 do
+                Plane[Y * BPR + K] := (Plane[Y * BPR + K] + Plane[Y * BPR + K - 1]) and $FF;
+            end
+            else
+              for K := 1 to W - 1 do
+              begin
+                N := ((Plane[Y * BPR + 2 * K] shl 8) or Plane[Y * BPR + 2 * K + 1]) +
+                  ((Plane[Y * BPR + 2 * K - 2] shl 8) or Plane[Y * BPR + 2 * K - 1]);
+                Plane[Y * BPR + 2 * K] := (N shr 8) and $FF;
+                Plane[Y * BPR + 2 * K + 1] := N and $FF;
+              end;
+      end;
+  else
+    Exit;
+  end;
+  Result := True;
+end;
+
+function SmartFilterMaskFromPsd(const Global: TBytes; const Uuids: array of string;
+  ExtendWhite: Boolean; out M: TLayerMask): Boolean;
+var
+  K, Ofs, Len, P, E, ItemEnd, BodyEnd, N, J, C, Depth, Chans, Top, Lf, Bt, Rt, X, Y: Integer;
+  ItemLen, BodyLen, ChLen: Int64;
+  Sig, Key, Id: string;
+  Match: Boolean;
+  Plane: TBytes;
+  V: Byte;
+begin
+  Result := False;
+  M := nil;
+  K := 0;
+  while PsdKeepBlock(Global, K, Sig, Key, Ofs, Len) do
+  begin
+    Inc(K);
+    if (Key <> 'FXid') and (Key <> 'FEid') then Continue;
+    P := Ofs + 4;
+    E := Ofs + Len;
+    while P + 8 <= E do
+    begin
+      ItemLen := BeU64(Global, P);
+      Inc(P, 8);
+      if (ItemLen <= 0) or (ItemLen > E - P) then Break;
+      ItemEnd := P + Integer(ItemLen);
+      try
+        N := Global[P];
+        if P + 1 + N + 12 > ItemEnd then Continue;
+        Id := '';
+        for J := 0 to N - 1 do Id := Id + Chr(Global[P + 1 + J]);
+        Match := False;
+        for J := 0 to High(Uuids) do
+          if (Uuids[J] <> '') and (Uuids[J] = Id) then Match := True;
+        if not Match then Continue;
+        P := P + 1 + N + 4; (* id, version *)
+        BodyLen := BeU64(Global, P);
+        Inc(P, 8);
+        if (BodyLen < 24) or (BodyLen > ItemEnd - P) then Continue;
+        BodyEnd := P + Integer(BodyLen);
+        Depth := BeI32(Global, P + 16);
+        Chans := BeI32(Global, P + 20);
+        P := P + 24;
+        (* skip the channels (the filter's input) *)
+        for C := 0 to Chans + 1 do
+        begin
+          if P + 4 > BodyEnd then Break;
+          J := BeI32(Global, P);
+          Inc(P, 4);
+          if J = 0 then Continue;
+          if P + 8 > BodyEnd then Break;
+          ChLen := BeU64(Global, P);
+          Inc(P, 8);
+          if (ChLen < 0) or (ChLen > BodyEnd - P) then Break;
+          Inc(P, Integer(ChLen));
+        end;
+        P := BodyEnd;
+        (* the extra: the mask *)
+        if (P + 1 > ItemEnd) or (Global[P] = 0) then Continue;
+        Inc(P);
+        if P + 16 + 8 + 2 > ItemEnd then Continue;
+        Top := BeI32(Global, P);
+        Lf := BeI32(Global, P + 4);
+        Bt := BeI32(Global, P + 8);
+        Rt := BeI32(Global, P + 12);
+        Inc(P, 16);
+        ChLen := BeU64(Global, P);
+        Inc(P, 8);
+        if (ChLen < 2) or (ChLen > ItemEnd - P) or (Rt <= Lf) or (Bt <= Top) or
+          (Int64(Rt - Lf) * (Bt - Top) > 100000000) then Continue;
+        if not DecodeMaskPlane(Global, P + 2, P + Integer(ChLen), Rt - Lf, Bt - Top,
+          Max(8, Depth), PdU16(Global, P), Plane) then Continue;
+        if ExtendWhite then V := 255 else V := 0;
+        M := TLayerMask.CreateMask(Rt - Lf, Bt - Top, V);
+        M.Left := Lf;
+        M.Top := Top;
+        for Y := 0 to Bt - Top - 1 do
+          for X := 0 to Rt - Lf - 1 do
+          begin
+            if Depth = 16 then V := Plane[(Y * (Rt - Lf) + X) * 2]
+            else V := Plane[Y * (Rt - Lf) + X];
+            M.Raster[X, Y] := MakePixel(V, V, V, 255);
+          end;
+        Result := True;
+        Exit;
+      finally
+        P := ItemEnd;
+        while (P - Ofs) mod 4 <> 0 do Inc(P);
+      end;
+    end;
+  end;
+end;
+
+function SmartPaintRefused(Doc: TImgDocument; out Msg: string): Boolean;
+var
+  O: TImgObject;
+begin
+  Msg := '';
+  Result := False;
+  if (Doc = nil) or (Doc.ActiveIndex < 0) or (Doc.ActiveIndex >= Doc.Count) then Exit;
+  O := Doc[Doc.ActiveIndex];
+  if not (O is TSmartObject) then Exit;
+  (* a layer mask being painted is not the smart object's pixels *)
+  if Doc.MaskTarget then Exit;
+  Result := True;
+  Msg := '"' + O.Name + '" is a smart object: it is redrawn from its embedded file, so paint ' +
+    'would be lost. Convert it to pixels (Rasterize) or paint on a new layer above it.';
+end;
+
+(* ---- end smartplus ---- *)
 
 (* ---- PSD writing ---- *)
 
@@ -1401,13 +1850,24 @@ end;
 (* the 'Fltr' object of a supported filter *)
 procedure AddFilterParams(Item: TPsdDescNode; const F: TSmartFilter);
 var
-  M, I: Integer;
+  M, I, Fx: Integer;
   O: TPsdDescNode;
   K: string;
   V: Single;
 begin
   M := MapIndexByName(F.FilterName);
-  if M < 0 then Exit;
+  (* ---- smartplus: the ImgSmartFx filters; Photoshop's other members of
+     the 'Fltr' object are kept ---- *)
+  if M < 0 then
+  begin
+    Fx := FxIndex(F);
+    if Fx < 0 then Exit;
+    O := Item.Find('Fltr');
+    if (O = nil) or (O.ClassId <> SmartFxClass(Fx)) then O := Item.AddObj('Fltr', SmartFxClass(Fx));
+    SmartFxToDesc(Fx, FxValues(F, Fx), F.Data, O);
+    Exit;
+  end;
+  (* ---- end smartplus ---- *)
   O := Item.AddObj('Fltr', Maps[M].PsClass);
   for I := 0 to KeyCount(Maps[M].Keys) - 1 do
   begin
@@ -1436,7 +1896,15 @@ begin
       Exit;
     end;
   end;
-  Result := PsdDescNew('filterFX');
+  (* ---- smartplus: an item read from a file keeps its other members ---- *)
+  Result := nil;
+  if (F.FilterName <> '') and (Length(F.PsDesc) > 0) then
+  begin
+    Result := PsdDescParse(F.PsDesc, 0, Length(F.PsDesc), Used);
+    if Result <> nil then Result.Key := '';
+  end;
+  if Result = nil then Result := PsdDescNew('filterFX');
+  (* ---- end smartplus ---- *)
   Result.SetStr('Nm  ', F.Name + '...');
   B := Result.AddObj('blendOptions', 'blendOptions');
   B.SetUnit('Opct', '#Prc', F.Opacity * 100 / 255);
@@ -1444,7 +1912,7 @@ begin
   Result.SetBool('enab', F.Enabled);
   Result.SetBool('hasoptions', SmartFilterParamCount(F) > 0);
   AddFilterParams(Result, F);
-  if F.PsClass <> '' then Result.SetInt('filterID', ClassAsLong(F.PsClass));
+  if (F.PsClass <> '') and (Length(F.PsClass) = 4) then Result.SetInt('filterID', ClassAsLong(F.PsClass));
 end;
 
 function SmartPsdLayerBlock(S: TSmartObject): TBytes;
@@ -1454,6 +1922,7 @@ var
   I, PW, PH: Integer;
   Q: TWarpQuad;
   Body: TBytes;
+  Wp: TSmartWarp;
 begin
   Result := nil;
   if (S.Source = nil) or (Length(S.Source.Data) = 0) then Exit;
@@ -1483,11 +1952,18 @@ begin
     D.Add(QuadList('Trnf', Q));
     D.Add(QuadList('nonAffineTransform', Q));
     W := D.AddObj('warp', 'warp');
-    W.SetEnum('warpStyle', 'warpStyle', 'warpNone');
-    W.SetDbl('warpValue', 0);
-    W.SetDbl('warpPerspective', 0);
-    W.SetDbl('warpPerspectiveOther', 0);
-    W.SetEnum('warpRotate', 'Ornt', 'Hrzn');
+    (* ---- smartplus: the warp ---- *)
+    Wp := S.Warp;
+    if (Wp.BoundsR <= Wp.BoundsL) or (Wp.BoundsB <= Wp.BoundsT) then
+    begin
+      Wp.BoundsL := 0;
+      Wp.BoundsT := 0;
+      Wp.BoundsR := PW;
+      Wp.BoundsB := PH;
+      Wp.Mesh := SmartWarpFlatMesh(0, 0, PW, PH);
+    end;
+    SmartWarpToDesc(Wp, W);
+    (* ---- end smartplus ---- *)
     Sz := D.AddObj('Sz  ', 'Pnt ');
     Sz.SetDbl('Wdth', PW);
     Sz.SetDbl('Hght', PH);
@@ -1867,9 +2343,11 @@ begin
       Bl := RdU8(B, R);
       if Bl <= Ord(High(TBlendMode)) then F.Blend := TBlendMode(Bl) else F.Blend := bmNormal;
       F.PsDesc := RdBytes(B, R);
+      F.More := nil; (* smartplus: in the 'SMPL' chunk *)
+      F.Data := nil;
       (* a filter this build does not know is kept but not drawn *)
       if (F.FilterName <> '') and not SameText(F.FilterName, HighPassName) and
-        (FindFilter(F.FilterName) < 0) then F.FilterName := '';
+        (FindFilter(F.FilterName) < 0) and (FxIndex(F) < 0) then F.FilterName := '';
       S.Filters[I] := F;
     end;
     if RdU8(B, R) = 1 then
@@ -1963,6 +2441,113 @@ begin
   end;
 end;
 
+(* ---- smartplus: chunk 'SMPL' ----
+   What 'SMOB' (version 1, unchanged) has no room for: u32 version 1, then
+   per smart object u32 object index, u32 length, payload:
+     u32 filter count, per filter: u32 n + n f32 (the parameters after the
+     third), u32 n + n bytes (an adjustment's whole setting);
+     u32 n + n bytes: the warp (ImgSmartWarp.SmartWarpToBytes).
+   Written after 'SMOB' (registered after it), so the objects are smart
+   when it is read. An older reader skips it: such filters lose their
+   extra parameters (they were not drawn there anyway) and the warp. *)
+
+const
+  SmplVersion = 1;
+
+procedure SaveSmplChunk(Doc: TImgDocument; Data: TStream);
+var
+  I, J, K, N: Integer;
+  S: TSmartObject;
+  O: TLeOut;
+  WB: TBytes;
+  Hdr: array[0..3] of Byte;
+
+  procedure W32(V: Integer);
+  begin
+    Hdr[0] := V and $FF;
+    Hdr[1] := (V shr 8) and $FF;
+    Hdr[2] := (V shr 16) and $FF;
+    Hdr[3] := (V shr 24) and $FF;
+    Data.WriteBuffer(Hdr, 4);
+  end;
+
+begin
+  N := 0;
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I] is TSmartObject then Inc(N);
+  if N = 0 then Exit;
+  W32(SmplVersion);
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I] is TSmartObject then
+    begin
+      S := TSmartObject(Doc[I]);
+      O.B := nil;
+      O.N := 0;
+      LeI32(O, Length(S.Filters));
+      for J := 0 to High(S.Filters) do
+      begin
+        LeI32(O, Length(S.Filters[J].More));
+        for K := 0 to High(S.Filters[J].More) do LeF32(O, S.Filters[J].More[K]);
+        LeBytes(O, S.Filters[J].Data);
+      end;
+      WB := SmartWarpToBytes(S.Warp);
+      LeBytes(O, WB);
+      W32(I);
+      W32(O.N);
+      if O.N > 0 then Data.WriteBuffer(O.B[0], O.N);
+    end;
+end;
+
+procedure LoadSmplChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+var
+  P, E, Idx, L, J, K, N, M, WPos: Integer;
+  S: TSmartObject;
+  R: TLeIn;
+  More: TSmartFxValues;
+  Dt, WB: TBytes;
+  Wp: TSmartWarp;
+begin
+  R.P := Ofs;
+  R.E := Min(Length(Data), Ofs + Len);
+  R.Ok := True;
+  if RdI32(Data, R) <> SmplVersion then Exit;
+  while R.Ok and (R.P + 8 <= R.E) do
+  begin
+    Idx := RdI32(Data, R);
+    L := RdI32(Data, R);
+    if (L < 0) or (L > R.E - R.P) then Break;
+    P := R.P;
+    E := R.P + L;
+    R.P := P;
+    if (Idx >= 0) and (Idx < Doc.Count) and (Doc[Idx] is TSmartObject) then
+    begin
+      S := TSmartObject(Doc[Idx]);
+      N := RdI32(Data, R);
+      if R.Ok and (N = Length(S.Filters)) then
+      begin
+        for J := 0 to N - 1 do
+        begin
+          M := RdI32(Data, R);
+          if not R.Ok or (M < 0) or (M > 64) then Break;
+          SetLength(More, M);
+          for K := 0 to M - 1 do More[K] := RdF32(Data, R);
+          Dt := RdBytes(Data, R);
+          if not R.Ok then Break;
+          S.Filters[J].More := Copy(More);
+          S.Filters[J].Data := Dt;
+        end;
+        WB := RdBytes(Data, R);
+        WPos := 0;
+        if R.Ok and (Length(WB) > 0) and SmartWarpFromBytes(WB, WPos, Length(WB), Wp) then S.Warp := Wp;
+      end;
+    end;
+    R.Ok := True;
+    R.P := E;
+  end;
+end;
+
+(* ---- end smartplus ---- *)
+
 (* ====================================================================== *)
 (* macro commands                                                          *)
 (* ====================================================================== *)
@@ -2029,9 +2614,8 @@ begin
   S := ActiveSmart(Doc);
   if not SmartFilterNew(P.Str('filter', 'Gaussian Blur'), F) then
     raise EMacroError.Create('smart objects have no filter "' + P.Str('filter') + '"');
-  if P.Has('p0') then F.Params[0] := P.Float('p0');
-  if P.Has('p1') then F.Params[1] := P.Float('p1');
-  if P.Has('p2') then F.Params[2] := P.Float('p2');
+  for N := 0 to SmartFxMaxParams - 1 do (* smartplus: p0 .. p9 *)
+    if P.Has('p' + IntToStr(N)) then SmartFilterSetValue(F, N, P.Float('p' + IntToStr(N)));
   N := Length(S.Filters);
   SetLength(S.Filters, N + 1);
   S.Filters[N] := F;
@@ -2084,13 +2668,12 @@ end;
 procedure ExecParams(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 var
   S: TSmartObject;
-  I: Integer;
+  I, K: Integer;
 begin
   S := ActiveSmart(Doc);
   I := FilterAt(S, P);
-  if P.Has('p0') then S.Filters[I].Params[0] := P.Float('p0');
-  if P.Has('p1') then S.Filters[I].Params[1] := P.Float('p1');
-  if P.Has('p2') then S.Filters[I].Params[2] := P.Float('p2');
+  for K := 0 to SmartFxMaxParams - 1 do (* smartplus: p0 .. p9 *)
+    if P.Has('p' + IntToStr(K)) then SmartFilterSetValue(S.Filters[I], K, P.Float('p' + IntToStr(K)));
   if P.Has('opacity') then S.Filters[I].Opacity := EnsureRange(P.Int('opacity'), 0, 255);
   if P.Has('blend') then S.Filters[I].Blend := BlendByName(P.Str('blend'));
   ReRender(Doc, S);
@@ -2154,11 +2737,25 @@ var
   I: Integer;
 begin
   Result := '';
-  for I := 0 to MapCount - 1 do
+  for I := 0 to SmartFilterChoiceCount - 1 do (* smartplus: with ImgSmartFx's *)
   begin
     if Result <> '' then Result := Result + '|';
-    Result := Result + Maps[I].Name;
+    Result := Result + SmartFilterChoice(I);
   end;
+end;
+
+(* smartplus: the optional parameters p0 .. p9 *)
+function ParamDefs(First: TMacroParamDef; const Tail: array of TMacroParamDef): TMacroParamDefs;
+var
+  I, N: Integer;
+begin
+  Result := nil;
+  SetLength(Result, 1 + SmartFxMaxParams + Length(Tail));
+  Result[0] := First;
+  for I := 0 to SmartFxMaxParams - 1 do
+    Result[1 + I] := MPOptional(MPFloat('p' + IntToStr(I), 'Parameter ' + IntToStr(I + 1), 0, -100000, 100000));
+  N := 1 + SmartFxMaxParams;
+  for I := 0 to High(Tail) do Result[N + I] := Tail[I];
 end;
 
 procedure RegisterCommands;
@@ -2166,10 +2763,7 @@ begin
   RegisterMacroCommand('object.to-smart', 'Convert to Smart Object', 'Object', [], ExecToSmart);
   RegisterMacroCommand('object.smart-to-pixels', 'Convert Smart Object to Pixels', 'Object', [], ExecToPixels);
   RegisterMacroCommand('object.smart-filter-add', 'Add Smart Filter', 'Object',
-    [MPStr('filter', 'Filter', 'Gaussian Blur', FilterChoices),
-     MPOptional(MPFloat('p0', 'Parameter 1', 0, -10000, 10000)),
-     MPOptional(MPFloat('p1', 'Parameter 2', 0, -10000, 10000)),
-     MPOptional(MPFloat('p2', 'Parameter 3', 0, -10000, 10000))], ExecAdd);
+    ParamDefs(MPStr('filter', 'Filter', 'Gaussian Blur', FilterChoices), []), ExecAdd);
   RegisterMacroCommand('object.smart-filter-toggle', 'Show / Hide Smart Filter', 'Object',
     [MPInt('index', 'Filter', 0, 0, 999), MPOptional(MPBool('enabled', 'Enabled', True))], ExecToggle);
   RegisterMacroCommand('object.smart-filter-move', 'Move Smart Filter', 'Object',
@@ -2177,12 +2771,9 @@ begin
   RegisterMacroCommand('object.smart-filter-delete', 'Delete Smart Filter', 'Object',
     [MPInt('index', 'Filter', 0, 0, 999)], ExecDelete);
   RegisterMacroCommand('object.smart-filter-params', 'Smart Filter Settings', 'Object',
-    [MPInt('index', 'Filter', 0, 0, 999),
-     MPOptional(MPFloat('p0', 'Parameter 1', 0, -10000, 10000)),
-     MPOptional(MPFloat('p1', 'Parameter 2', 0, -10000, 10000)),
-     MPOptional(MPFloat('p2', 'Parameter 3', 0, -10000, 10000)),
-     MPOptional(MPInt('opacity', 'Opacity', 255, 0, 255)),
-     MPOptional(MPStr('blend', 'Blend mode', 'Normal', BlendChoices))], ExecParams);
+    ParamDefs(MPInt('index', 'Filter', 0, 0, 999),
+     [MPOptional(MPInt('opacity', 'Opacity', 255, 0, 255)),
+      MPOptional(MPStr('blend', 'Blend mode', 'Normal', BlendChoices))]), ExecParams);
   RegisterMacroCommand('object.smart-filters-enable', 'Enable Smart Filters', 'Object',
     [MPBool('enabled', 'Enabled', True)], ExecEnableAll);
   RegisterMacroCommand('object.smart-filter-mask-from-selection', 'Smart Filter Mask from Selection',
@@ -2193,6 +2784,7 @@ end;
 
 initialization
   RegisterFxpChunk('SMOB', SaveSmobChunk, LoadSmobChunk);
+  RegisterFxpChunk('SMPL', SaveSmplChunk, LoadSmplChunk); (* smartplus *)
   RegisterCommands;
 
 end.

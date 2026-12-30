@@ -112,6 +112,11 @@
         <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
+        <!-- smartplus -->
+        <DCCReference Include="..\src\ImgSmartFx.pas"/>
+        <DCCReference Include="..\src\ImgSmartWarp.pas"/>
+        <DCCReference Include="..\src\ImgSelCmd.pas"/>
+        <!-- end smartplus -->
         <DCCReference Include="..\src\ImgHiBit.pas"/>
         <DCCReference Include="..\src\ImgHiPaint.pas"/>
         <DCCReference Include="..\src\ImgHiHeal.pas"/>
