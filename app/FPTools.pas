@@ -35,10 +35,16 @@ type
     LineWidth: Single;
     Filled: Boolean;
     Opacity: Byte;          (* fill / gradient / shapes *)
+    ShapeLayer: Boolean;    (* shapeedit: shapes become vector shape layers *)
   end;
 
   TStatusEvent = procedure(Sender: TObject; const Msg: string) of object;
   TTextRequestEvent = function(Sender: TObject; var P: TTextParams): Boolean of object;
+  (* ---- shapeedit ---- a new shape layer: Kind rect / ellipse / polygon,
+     R its box or Pts its corners (document pixels); the host runs the
+     object.shape-new command (its own undo step) *)
+  TShapeLayerEvent = procedure(Sender: TObject; const Kind: string; const R: TIntRect;
+    const Pts: TFPointArray) of object;
 
   TToolController = class
   private
@@ -85,6 +91,7 @@ type
     FOnColorsChanged: TNotifyEvent;
     FOnActiveChanged: TNotifyEvent;
     FOnTextRequest: TTextRequestEvent;
+    FOnShapeLayer: TShapeLayerEvent; (* shapeedit *)
     procedure Status(const S: string);
     (* ---- snapping and fixed ratio / size marquee (guides workstream) ---- *)
     function DocPt(const S: TPointF): TPointF;
@@ -146,6 +153,7 @@ type
     property OnColorsChanged: TNotifyEvent read FOnColorsChanged write FOnColorsChanged;
     property OnActiveChanged: TNotifyEvent read FOnActiveChanged write FOnActiveChanged;
     property OnTextRequest: TTextRequestEvent read FOnTextRequest write FOnTextRequest;
+    property OnShapeLayer: TShapeLayerEvent read FOnShapeLayer write FOnShapeLayer; (* shapeedit *)
   end;
 
 function ToolName(T: TFPTool): string;
@@ -283,6 +291,7 @@ begin
   Options.LineWidth := 3;
   Options.Filled := False;
   Options.Opacity := 255;
+  Options.ShapeLayer := False; (* shapeedit *)
   Primary := clBlackPx;
   Secondary := clWhitePx;
   FTool := ltPaint;
@@ -546,6 +555,12 @@ begin
     MaskPolygon(FDoc.Mask, FPoints, FPolyOp, Options.Feather);
     FDoc.Changed;
   end
+  (* ---- shapeedit ---- *)
+  else if (FTool = ltPolygonShape) and Options.ShapeLayer and Assigned(FOnShapeLayer) then
+  begin
+    if Length(FPoints) >= 3 then FOnShapeLayer(Self, 'polygon', IntRect(0, 0, 0, 0), FPoints);
+  end
+  (* ---- end shapeedit ---- *)
   else if FTool = ltPolygonShape then
   begin
     if CheckPaintable then
@@ -1054,6 +1069,18 @@ begin
     ltRectShape, ltEllipseShape:
       begin
         R := DragRect(ssShift in Shift);
+        (* ---- shapeedit ---- *)
+        if Options.ShapeLayer and Assigned(FOnShapeLayer) then
+        begin
+          if (RectWidth(R) >= 1) and (RectHeight(R) >= 1) then
+          begin
+            if FTool = ltRectShape then FOnShapeLayer(Self, 'rect', R, nil)
+            else FOnShapeLayer(Self, 'ellipse', R, nil);
+          end;
+          FView.InvalidateAll;
+        end
+        else
+        (* ---- end shapeedit ---- *)
         if (RectWidth(R) >= 1) and (RectHeight(R) >= 1) and CheckPaintable then
         begin
           FUndo.Push(ToolName(FTool));

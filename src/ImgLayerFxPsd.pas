@@ -68,6 +68,17 @@ function PsdStrokeContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TByte
    its offset; empty when solid *)
 procedure PsdStrokeDashes(const Keep: TBytes; out Dashes: TFxSingleArray; out Offset: Double);
 (* ---- end vecshape ---- *)
+(* ---- shapeedit ---- the content of a fill or shape layer, or of a
+   shape's own stroke, written into D (a 'SoCo' / 'GdFl' / 'PtFl'
+   descriptor, or a 'strokeStyleContent'): from E, a colour / gradient /
+   pattern overlay; keys D holds already keep their place and, when
+   unchanged, their exact values *)
+procedure PsdContentToDesc(Doc: TImgDocument; E: TLayerEffect; D: TPsdDesc);
+(* the content of a descriptor as an overlay (Kind: 'SoCo' / 'GdFl' /
+   'PtFl', or '' to tell by its keys); patterns from GlobalKeep *)
+function PsdContentFromDesc(Doc: TImgDocument; D: TPsdDesc; const Kind: string;
+  const GlobalKeep: TBytes): TLayerEffect;
+(* ---- end shapeedit ---- *)
 
 implementation
 
@@ -899,6 +910,25 @@ begin
         E.ShOpacity := Pct(D, 'sdwO', 75);
         E.Gloss := ContourOf(D.GetObj('TrnS'));
         E.UseTexture := D.GetBool('useTexture', False);
+        (* ---- shapeedit ---- the bevel's contour and texture *)
+        E.UseShape := D.GetBool('useShape', False);
+        if D.GetObj('Ptrn') <> nil then
+        begin
+          E.TexPatternName := StripNul(D.GetObj('Ptrn').GetText('Nm  ', ''));
+          E.TexPatternId := StripNul(D.GetObj('Ptrn').GetText('Idnt', ''));
+          FreeAndNil(E.TexPattern);
+          if Pats.Find(E.TexPatternId) <> nil then E.TexPattern := Pats.Find(E.TexPatternId).Clone;
+        end;
+        E.TexScale := EnsureRange(Pct(D, 'Scl ', 100), 1, 1000);
+        E.TexDepth := EnsureRange(Pct(D, 'textureDepth', 100), -1000, 1000);
+        E.TexInvert := D.GetBool('InvT', False);
+        E.TexLink := D.GetBool('Algn', True);
+        if D.GetObj('phase') <> nil then
+        begin
+          E.TexPhaseX := D.GetObj('phase').GetNum('Hrzn', 0);
+          E.TexPhaseY := D.GetObj('phase').GetNum('Vrtc', 0);
+        end;
+        (* ---- end shapeedit ---- *)
       end;
     fxSatin:
       E.Invert := D.GetBool('Invr', True);
@@ -1316,7 +1346,33 @@ begin
         D.SetUnit('Sftn', '#Pxl', E.Soften);
         D.SetBool('AntA', E.AntiAlias);
         SetContour(D, 'MpgS', E.Contour);
-        if D.Find('useTexture') <> nil then D.SetBool('useTexture', E.UseTexture);
+        (* ---- shapeedit ---- the bevel's contour and texture *)
+        if E.UseShape or (D.Find('useShape') <> nil) then D.SetBool('useShape', E.UseShape);
+        if E.UseShape or (D.Find('Inpr') <> nil) then D.SetUnit('Inpr', '#Prc', E.Range);
+        if E.UseTexture or (D.Find('useTexture') <> nil) then D.SetBool('useTexture', E.UseTexture);
+        if E.UseTexture or (D.Find('Ptrn') <> nil) then
+        begin
+          O := D.GetObj('Ptrn');
+          if (O = nil) or (StripNul(O.GetText('Idnt', '')) <> E.TexPatternId) then
+          begin
+            O := D.SetObj('Ptrn', 'Ptrn');
+            O.SetText('Nm  ', WithNul(E.TexPatternName));
+            O.SetText('Idnt', WithNul(E.TexPatternId));
+          end;
+          D.SetUnit('Scl ', '#Prc', E.TexScale);
+          D.SetUnit('textureDepth', '#Prc', E.TexDepth);
+          D.SetBool('InvT', E.TexInvert);
+          D.SetBool('Algn', E.TexLink);
+          O := D.GetObj('phase');
+          if (O = nil) or (Abs(O.GetNum('Hrzn', 0) - E.TexPhaseX) > 1e-9) or
+            (Abs(O.GetNum('Vrtc', 0) - E.TexPhaseY) > 1e-9) then
+          begin
+            O := D.SetObj('phase', 'Pnt ');
+            O.SetDouble('Hrzn', E.TexPhaseX);
+            O.SetDouble('Vrtc', E.TexPhaseY);
+          end;
+        end;
+        (* ---- end shapeedit ---- *)
       end;
     fxSatin:
       begin
@@ -1564,6 +1620,17 @@ begin
       for J := 0 to Fx.Count - 1 do
       begin
         E := Fx[J];
+        (* ---- shapeedit ---- a bevel's texture *)
+        if (E.Kind = fxBevel) and (E.TexPattern <> nil) and (E.TexPatternId <> '') and
+          (Pats.Find(E.TexPatternId) = nil) and (Done.IndexOf(E.TexPatternId) < 0) then
+        begin
+          Done.Add(E.TexPatternId);
+          B := PsdWritePattern(E.TexPattern, E.TexPatternId, E.TexPatternName);
+          O32(O, Length(B));
+          OBytes(O, B);
+          while O.N mod 4 <> 0 do O8(O, 0);
+        end;
+        (* ---- end shapeedit ---- *)
         if (E.Pattern = nil) or (E.FillType <> 2) then Continue;
         if E.PatternId = '' then Continue;
         if (Pats.Find(E.PatternId) <> nil) or (Done.IndexOf(E.PatternId) >= 0) then Continue;
@@ -1701,6 +1768,85 @@ function PsdStrokeContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TByte
 begin
   Result := ReadContent(Doc, Keep, GlobalKeep, True);
 end;
+
+(* ---- shapeedit ---- *)
+procedure PsdContentToDesc(Doc: TImgDocument; E: TLayerEffect; D: TPsdDesc);
+var
+  O: TPsdDesc;
+  S: string;
+begin
+  if E.Kind = fxGradientOverlay then
+  begin
+    SetGradient(D, E.Gradient);
+    D.SetUnit('Angl', '#Ang', E.Angle);
+    case E.GradStyle of
+      1: S := 'Rdl ';
+      2: S := 'Angl';
+      3: S := 'Rflc';
+      4: S := 'Dmnd';
+    else
+      S := 'Lnr ';
+    end;
+    D.SetEnum('Type', 'GrdT', S);
+    if E.Reverse or (D.Find('Rvrs') <> nil) then D.SetBool('Rvrs', E.Reverse);
+    if E.Dither or (D.Find('Dthr') <> nil) then D.SetBool('Dthr', E.Dither);
+    D.SetBool('Algn', E.Align);
+    D.SetUnit('Scl ', '#Prc', E.Scale);
+    O := D.GetObj('Ofst');
+    if (O = nil) or (Abs(O.GetNum('Hrzn', 0) - E.OffX) > 1e-9) or (Abs(O.GetNum('Vrtc', 0) - E.OffY) > 1e-9) then
+    begin
+      O := D.SetObj('Ofst', 'Pnt ');
+      O.SetUnit('Hrzn', '#Prc', E.OffX);
+      O.SetUnit('Vrtc', '#Prc', E.OffY);
+    end;
+    if (E.Method <> 'Gcls') or (D.Find('gs99') <> nil) then
+      D.SetEnum('gs99', 'gradientInterpolationMethodType', E.Method);
+    D.Remove('Clr ');
+    D.Remove('Ptrn');
+  end
+  else if E.Kind = fxPatternOverlay then
+  begin
+    O := D.GetObj('Ptrn');
+    if (O = nil) or (StripNul(O.GetText('Idnt', '')) <> E.PatternId) then
+    begin
+      O := D.SetObj('Ptrn', 'Ptrn');
+      O.SetText('Nm  ', WithNul(E.PatternName));
+      O.SetText('Idnt', WithNul(E.PatternId));
+    end;
+    D.SetUnit('Scl ', '#Prc', E.Scale);
+    if (Abs(E.PatAngle) > 1e-9) or (D.Find('Angl') <> nil) then D.SetUnit('Angl', '#Ang', E.PatAngle);
+    D.SetBool('Algn', E.Link);
+    O := D.GetObj('phase');
+    if (O = nil) or (Abs(O.GetNum('Hrzn', 0) - E.PhaseX) > 1e-9) or (Abs(O.GetNum('Vrtc', 0) - E.PhaseY) > 1e-9) then
+    begin
+      O := D.SetObj('phase', 'Pnt ');
+      O.SetDouble('Hrzn', E.PhaseX);
+      O.SetDouble('Vrtc', E.PhaseY);
+    end;
+    D.Remove('Clr ');
+    D.Remove('Grad');
+  end
+  else
+  begin
+    SetColor(D, 'Clr ', E.Color);
+    D.Remove('Grad');
+    D.Remove('Ptrn');
+  end;
+end;
+
+function PsdContentFromDesc(Doc: TImgDocument; D: TPsdDesc; const Kind: string;
+  const GlobalKeep: TBytes): TLayerEffect;
+var
+  Pats: TPatternTable;
+begin
+  Pats := TPatternTable.Create(GlobalKeep);
+  try
+    Result := ContentEffect(Doc, D, Kind, Pats);
+  finally
+    Pats.Free;
+  end;
+end;
+(* ---- end shapeedit ---- *)
 
 procedure PsdStrokeDashes(const Keep: TBytes; out Dashes: TFxSingleArray; out Offset: Double);
 var

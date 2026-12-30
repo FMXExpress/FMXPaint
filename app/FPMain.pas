@@ -283,6 +283,8 @@ type
     procedure ToolColors(Sender: TObject);
     procedure ToolActiveChanged(Sender: TObject);
     function ToolTextRequest(Sender: TObject; var P: TTextParams): Boolean;
+    procedure ToolShapeLayer(Sender: TObject; const Kind: string; const R: TIntRect;
+      const Pts: TFPointArray); (* shapeedit *)
     procedure ToolBtnClick(Sender: TObject);
     procedure PrimaryClick(Sender: TObject);
     procedure SecondaryClick(Sender: TObject);
@@ -414,6 +416,7 @@ type
     (* ---- fxpsd: layer effects ---- *)
     procedure CmdLayerFx(Sender: TObject);
     procedure CmdMaskProperties(Sender: TObject); (* maskfeather *)
+    procedure CmdShapeProperties(Sender: TObject); (* shapeedit *)
     procedure CmdLayerFxCopy(Sender: TObject);
     procedure CmdLayerFxPaste(Sender: TObject);
     procedure CmdLayerFxClear(Sender: TObject);
@@ -477,7 +480,8 @@ uses
   (* ---- fxpsd ---- *)
   ImgLayerFx, FPLayerFx,
   (* ---- end fxpsd ---- *)
-  FPMaskProps; (* maskfeather: mask density and feather *)
+  FPMaskProps, (* maskfeather: mask density and feather *)
+  FPShapeProps; (* shapeedit: a shape's fill and stroke *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -551,6 +555,7 @@ const
   PT_TOL = 10; PT_CONTIG = 11; PT_MERGED = 12; PT_MASKOP = 13; PT_FEATHER = 14;
   PT_GRADKIND = 20; PT_REPEATS = 21; PT_LINEW = 22; PT_FILLED = 23; PT_OPAC = 24;
   PT_CROPOK = 30; PT_CROPCANCEL = 31; PT_RESETCLONE = 32;
+  PT_SHAPELAYER = 33; (* shapeedit *)
 
   ThumbSizes: array[0..2] of Integer = (32, 48, 72);
   ThumbThrottleMs = 250;
@@ -610,6 +615,7 @@ begin
   FTools.OnColorsChanged := ToolColors;
   FTools.OnActiveChanged := ToolActiveChanged;
   FTools.OnTextRequest := ToolTextRequest;
+  FTools.OnShapeLayer := ToolShapeLayer; (* shapeedit *)
   FRecent := TStringList.Create;
   FLastFilter := -1;
   FLastColor := MakePixel(255, 200, 0);
@@ -981,6 +987,9 @@ begin
   AddMenu(Sub, '&Paste Effects', CmdLayerFxPaste);
   AddMenu(Sub, 'C&lear Effects', CmdLayerFxClear);
   (* ---- end fxpsd ---- *)
+  (* ---- shapeedit ---- *)
+  AddMenu(M, 'S&hape Properties...', CmdShapeProperties);
+  (* ---- end shapeedit ---- *)
   AddMenu(M, '-', nil);
   AddMenu(M, '&Properties...', CmdObjProps);
   NeedItem(AddMenu(M, '&Align Center', CmdObjAlignCenter), cnTransform);
@@ -1672,6 +1681,7 @@ begin
           PBTrack('Line width', 1, 100, FTools.Options.LineWidth, PT_LINEW, 100);
           PBCheck('Filled', FTools.Options.Filled, PT_FILLED);
           PBTrack('Opacity', 1, 100, Round(FTools.Options.Opacity * 100 / 255), PT_OPAC, 80);
+          PBCheck('Shape layer', FTools.Options.ShapeLayer, PT_SHAPELAYER); (* shapeedit *)
         end;
       ltCrop:
         begin
@@ -1729,6 +1739,7 @@ begin
     PT_REPEATS: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.Repeats := Max(1, Round(V)); end;
     PT_LINEW: begin SetPropVal(Tag, IntToStr(Round(V))); FTools.Options.LineWidth := Max(1, V); end;
     PT_FILLED: FTools.Options.Filled := Chk;
+    PT_SHAPELAYER: FTools.Options.ShapeLayer := Chk; (* shapeedit *)
     PT_OPAC: begin SetPropVal(Tag, Format('%d%%', [Round(V)])); FTools.Options.Opacity := EnsureRange(Round(V * 2.55), 1, 255); end;
     PT_CROPOK: if not FFillingProp then FTools.CommitCrop;
     PT_CROPCANCEL: if not FFillingProp then FTools.Cancel;
@@ -2263,6 +2274,49 @@ begin
   FNeedCmds := True;
 end;
 
+(* ---- shapeedit ---- the shape tools with "Shape layer": a new vector
+   shape layer (object.shape-new), filled with the primary colour, or
+   stroked with it (centred, the tool's line width) when not filled *)
+procedure TMainForm.ToolShapeLayer(Sender: TObject; const Kind: string; const R: TIntRect;
+  const Pts: TFPointArray);
+var
+  MP: TMacroParams;
+  Col, Style, S: string;
+  I: Integer;
+begin
+  if CurDoc = nil then Exit;
+  Col := Format('"#%.2X%.2X%.2X"', [FTools.Primary.R, FTools.Primary.G, FTools.Primary.B]);
+  if FTools.Options.Filled then
+    Style := '{"fill":{"type":"solid","color":' + Col + '},"stroke":{"enabled":false}}'
+  else
+    Style := '{"fill":{"type":"none","color":' + Col + '},"stroke":{"enabled":true,"width":' +
+      FloatToStr(RoundTo(FTools.Options.LineWidth, -2), TFormatSettings.Invariant) +
+      ',"align":"center","content":{"type":"solid","color":' + Col + '}}}';
+  MP := TMacroParams.Create;
+  try
+    MP.SetStr('kind', Kind);
+    if Kind = 'polygon' then
+    begin
+      S := '';
+      for I := 0 to High(Pts) do
+      begin
+        if I > 0 then S := S + ' ';
+        S := S + FloatToStr(RoundTo(Pts[I].X, -2), TFormatSettings.Invariant) + ',' +
+          FloatToStr(RoundTo(Pts[I].Y, -2), TFormatSettings.Invariant);
+      end;
+      MP.SetStr('points', S);
+    end
+    else
+      MP.SetRect('rect', R);
+    MP.SetStr('style', Style);
+    if FTools.Options.Opacity < 255 then MP.SetFloat('opacity', RoundTo(FTools.Options.Opacity * 100 / 255, -1));
+    FHost.RunCommand('object.shape-new', MP, 'New Shape Layer');
+  finally
+    MP.Free;
+  end;
+end;
+(* ---- end shapeedit ---- *)
+
 function TMainForm.ToolTextRequest(Sender: TObject; var P: TTextParams): Boolean;
 begin
   Result := DlgText(P);
@@ -2427,6 +2481,14 @@ begin
   if not RequireDoc then Exit;
   LayerFxDialog(FHost);
 end;
+
+(* ---- shapeedit ---- the fill and stroke of the active shape layer *)
+procedure TMainForm.CmdShapeProperties(Sender: TObject);
+begin
+  if not RequireDoc then Exit;
+  ShapePropertiesDialog(FHost);
+end;
+(* ---- end shapeedit ---- *)
 
 (* ---- maskfeather ---- Density and Feather of the active layer mask *)
 procedure TMainForm.CmdMaskProperties(Sender: TObject);

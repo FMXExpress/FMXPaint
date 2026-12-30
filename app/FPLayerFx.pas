@@ -17,8 +17,13 @@ unit FPLayerFx;
   each is one undo step and is recorded in a macro.
 
   Several effects of one kind (from a PSD file) are kept; the dialog edits
-  the first of each kind. Contours, gradients beyond their two end colours
-  and textures are kept as read and drawn, not edited here.
+  the first of each kind.
+  ---- shapeedit ---- contours (shadows, glows, satin, the bevel's gloss
+  and its own contour) have a small curve editor with presets
+  (FPContourEdit); gradients (overlay, gradient stroke, gradient glows)
+  a gradient editor with any number of colour and opacity stops
+  (FPGradEdit); the bevel its texture (pattern, scale, depth, invert,
+  link). The page scrolls.
 *)
 
 interface
@@ -27,7 +32,8 @@ uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Menus,
-  ImgCore, ImgMacro, ImgLayerFx, ImgLayerFxCmd, FPBridge, FPPlugins, FPDialogs;
+  ImgCore, ImgMacro, ImgLayerFx, ImgLayerFxCmd, FPBridge, FPPlugins, FPDialogs,
+  FPGradEdit, FPContourEdit; (* shapeedit *)
 
 (* the dialog for the active object; False when cancelled or impossible *)
 function LayerFxDialog(Host: TFPHost): Boolean;
@@ -42,6 +48,9 @@ procedure PopupLayerFxMenu(Host: TFPHost; Obj: TImgObject; const ScreenPt: TPoin
 
 implementation
 
+uses
+  ImgShapeEdit, FPShapeProps; (* shapeedit: NewPatternId, Shape Properties *)
+
 var
   GFxClip: string = '';
 
@@ -54,7 +63,9 @@ type
     fdGradA, fdGradB, fdUseGradient, fdPatAngle, fdLink,
     (* blending options *)
     fdFillOp, fdFxScale, fdInterior, fdGAngle, fdGAlt,
-    fdKnockOpt, fdBlendClips, fdTransShapes); (* blendopt *)
+    fdKnockOpt, fdBlendClips, fdTransShapes, (* blendopt *)
+    (* shapeedit *)
+    fdUseShape, fdUseTexture, fdTexScale, fdTexDepth, fdTexInvert, fdTexLink);
 
   TModeArray = array of TBlendMode;
 
@@ -68,6 +79,8 @@ type
     FCreated: TList;          (* effects added here (dropped on OK while still off) *)
     FOrigAngle, FOrigAlt: Double;
     FList: TListBox;
+    FScroll: TVertScrollBox; (* shapeedit *)
+    FTexLabel: TLabel;       (* shapeedit: the bevel texture's name *)
     FPage: TLayout;
     FPreview: TCheckBox;
     FTimer: TTimer;
@@ -103,6 +116,16 @@ type
     procedure ColorClick(Sender: TObject);
     procedure PatternClick(Sender: TObject);
     procedure UpdateChecks;
+    (* ---- shapeedit ---- *)
+    procedure AddContourRow(const ACaption: string; Gloss: Boolean);
+    procedure AddGradientRow(const ACaption: string);
+    procedure AddTextureRow;
+    procedure ContourChange(Sender: TObject);
+    procedure GradientChange(Sender: TObject);
+    procedure TextureClick(Sender: TObject);
+    procedure Touched(E: TLayerEffect);
+    procedure SetToggle(F: TFxField; V: Boolean);
+    (* ---- end shapeedit ---- *)
   public
     constructor CreateFor(Host: TFPHost);
     destructor Destroy; override;
@@ -154,9 +177,14 @@ begin
     It.Text := FxKindNames[FxPanelOrder[I]];
     FList.AddObject(It);
   end;
+  (* ---- shapeedit ---- the page scrolls *)
+  FScroll := TVertScrollBox.Create(Self);
+  FScroll.Parent := Self;
+  FScroll.SetBounds(215, 10, ClientWidth - 225, ClientHeight - 60);
   FPage := TLayout.Create(Self);
-  FPage.Parent := Self;
-  FPage.SetBounds(215, 10, ClientWidth - 225, ClientHeight - 60);
+  FPage.Parent := FScroll;
+  FPage.SetBounds(0, 0, ClientWidth - 250, ClientHeight - 60);
+  (* ---- end shapeedit ---- *)
   FPreview := AddCheck('Preview', 10, ClientHeight - 36, True, 100);
   FPreview.OnChange := PreviewClick;
   FTimer := TTimer.Create(Self);
@@ -327,6 +355,14 @@ begin
     fdUseGradient: Result := Ord(E.UseGradient);
     fdPatAngle: Result := E.PatAngle;
     fdLink: Result := Ord(E.Link);
+    (* ---- shapeedit ---- *)
+    fdUseShape: Result := Ord(E.UseShape);
+    fdUseTexture: Result := Ord(E.UseTexture);
+    fdTexScale: Result := E.TexScale;
+    fdTexDepth: Result := E.TexDepth;
+    fdTexInvert: Result := Ord(E.TexInvert);
+    fdTexLink: Result := Ord(E.TexLink);
+    (* ---- end shapeedit ---- *)
   end;
 end;
 
@@ -391,6 +427,14 @@ begin
         fdUseGradient: E.UseGradient := V <> 0;
         fdPatAngle: E.PatAngle := V;
         fdLink: E.Link := V <> 0;
+        (* ---- shapeedit ---- *)
+        fdUseShape: E.UseShape := V <> 0;
+        fdUseTexture: E.UseTexture := V <> 0;
+        fdTexScale: E.TexScale := V;
+        fdTexDepth: E.TexDepth := V;
+        fdTexInvert: E.TexInvert := V <> 0;
+        fdTexLink: E.TexLink := V <> 0;
+        (* ---- end shapeedit ---- *)
       end;
       (* changing a setting turns the effect on, as in Photoshop *)
       if not E.Enabled then
@@ -601,6 +645,7 @@ begin
   FFilling := True;
   try
     FPage.DeleteChildren;
+    FTexLabel := nil; (* shapeedit *)
     FY := 0;
     if FCur < 0 then
     begin
@@ -634,6 +679,7 @@ begin
           AddSlider('Size (px)', fdSize, 0, 250);
           AddSlider('Noise (%)', fdNoise, 0, 100);
           if E.Kind = fxDropShadow then AddToggle('Layer knocks out drop shadow', fdKnockout);
+          AddContourRow('Contour', False); (* shapeedit *)
         end;
       fxOuterGlow, fxInnerGlow:
         begin
@@ -642,8 +688,7 @@ begin
           AddSlider('Noise (%)', fdNoise, 0, 100);
           AddColor('Colour', fdColor);
           AddToggle('Use a gradient', fdUseGradient);
-          AddColor('Gradient start', fdGradA);
-          AddColor('Gradient end', fdGradB);
+          AddGradientRow('Gradient'); (* shapeedit *)
           AddChoice('Technique', fdTechnique, ['Softer', 'Precise']);
           if E.Kind = fxInnerGlow then
           begin
@@ -655,6 +700,7 @@ begin
           AddSlider('Size (px)', fdSize, 0, 250);
           AddSlider('Range (%)', fdRange, 1, 100);
           AddSlider('Jitter (%)', fdJitter, 0, 100);
+          AddContourRow('Contour', False); (* shapeedit *)
         end;
       fxBevel:
         begin
@@ -673,6 +719,20 @@ begin
           AddModeChoice('Shadow mode', fdShMode);
           AddColor('Shadow colour', fdShColor);
           AddSlider('Shadow opacity (%)', fdShOpacity, 0, 100);
+          (* ---- shapeedit ---- gloss contour, the bevel's contour, texture *)
+          AddContourRow('Gloss contour', True);
+          Header('Contour');
+          AddToggle('Use the contour', fdUseShape);
+          AddContourRow('Contour', False);
+          AddSlider('Range (%)', fdRange, 1, 100);
+          Header('Texture');
+          AddToggle('Use the texture', fdUseTexture);
+          AddTextureRow;
+          AddSlider('Scale (%)', fdTexScale, 1, 1000);
+          AddSlider('Depth (%)', fdTexDepth, -1000, 1000);
+          AddToggle('Invert', fdTexInvert);
+          AddToggle('Link with layer', fdTexLink);
+          (* ---- end shapeedit ---- *)
         end;
       fxSatin:
         begin
@@ -683,6 +743,7 @@ begin
           AddSlider('Distance (px)', fdDistance, 1, 250);
           AddSlider('Size (px)', fdSize, 0, 250);
           AddToggle('Invert', fdInvert);
+          AddContourRow('Contour', False); (* shapeedit *)
         end;
       fxColorOverlay:
         begin
@@ -694,8 +755,7 @@ begin
         begin
           AddModeChoice('Blend mode', fdMode);
           AddSlider('Opacity (%)', fdOpacity, 0, 100);
-          AddColor('Gradient start', fdGradA);
-          AddColor('Gradient end', fdGradB);
+          AddGradientRow('Gradient'); (* shapeedit *)
           AddToggle('Reverse', fdReverse);
           AddChoice('Style', fdGradStyle, ['Linear', 'Radial', 'Angle', 'Reflected', 'Diamond']);
           AddToggle('Align with layer', fdAlign);
@@ -719,8 +779,7 @@ begin
           AddSlider('Opacity (%)', fdOpacity, 0, 100);
           AddChoice('Fill type', fdFill, ['Color', 'Gradient', 'Pattern']);
           AddColor('Colour', fdColor);
-          AddColor('Gradient start', fdGradA);
-          AddColor('Gradient end', fdGradB);
+          AddGradientRow('Gradient'); (* shapeedit *)
           AddChoice('Gradient style', fdGradStyle, ['Linear', 'Radial', 'Angle', 'Reflected', 'Shape Burst']);
           AddSlider('Gradient angle', fdAngle, -180, 180);
           AddPatternRow;
@@ -728,8 +787,177 @@ begin
         end;
     end;
   finally
+    FPage.Height := FY + 10; (* shapeedit: the scroll box's extent *)
     FFilling := False;
   end;
+end;
+
+{ ---- shapeedit: contours, gradients, the bevel's texture ---- }
+
+procedure TLayerFxDlg.Touched(E: TLayerEffect);
+begin
+  if not E.Enabled then
+  begin
+    E.Enabled := True;
+    UpdateChecks;
+  end;
+  FFx.DropCache;
+  Schedule;
+end;
+
+(* ticks a toggle of the page without rebuilding it (its sender may be
+   the control being dragged) *)
+procedure TLayerFxDlg.SetToggle(F: TFxField; V: Boolean);
+var
+  I: Integer;
+  Was: Boolean;
+begin
+  Was := FFilling;
+  FFilling := True;
+  try
+    for I := 0 to FPage.ChildrenCount - 1 do
+      if (FPage.Children[I] is TCheckBox) and (TCheckBox(FPage.Children[I]).Tag = Ord(F)) then
+        TCheckBox(FPage.Children[I]).IsChecked := V;
+  finally
+    FFilling := Was;
+  end;
+end;
+
+procedure TLayerFxDlg.AddContourRow(const ACaption: string; Gloss: Boolean);
+var
+  L: TLabel;
+  C: TFPContourEdit;
+  E: TLayerEffect;
+begin
+  E := Cur;
+  L := TLabel.Create(FPage);
+  L.Parent := FPage;
+  L.SetBounds(0, FY, LblW, 22);
+  L.Text := ACaption;
+  C := TFPContourEdit.Create(FPage);
+  C.Parent := FPage;
+  C.Position.X := TrackX;
+  C.Position.Y := FY;
+  if Gloss then C.Contour := E.Gloss else C.Contour := E.Contour;
+  C.Tag := Ord(Gloss);
+  C.OnChange := ContourChange;
+  FY := FY + C.Height + 8;
+end;
+
+procedure TLayerFxDlg.ContourChange(Sender: TObject);
+var
+  E: TLayerEffect;
+  C: TFPContourEdit;
+begin
+  if FFilling then Exit;
+  E := Cur;
+  if E = nil then Exit;
+  C := TFPContourEdit(Sender);
+  if C.Tag = 1 then E.Gloss := C.Contour
+  else
+  begin
+    E.Contour := C.Contour;
+    (* a bevel's contour is drawn once it is switched on *)
+    if (E.Kind = fxBevel) and not FxContourIsLinear(E.Contour) and not E.UseShape then
+    begin
+      E.UseShape := True;
+      SetToggle(fdUseShape, True);
+    end;
+  end;
+  Touched(E);
+end;
+
+procedure TLayerFxDlg.AddGradientRow(const ACaption: string);
+var
+  L: TLabel;
+  G: TFPGradientEdit;
+  E: TLayerEffect;
+begin
+  E := Cur;
+  L := TLabel.Create(FPage);
+  L.Parent := FPage;
+  L.SetBounds(0, FY + 14, LblW, 22);
+  L.Text := ACaption;
+  G := TFPGradientEdit.Create(FPage);
+  G.Parent := FPage;
+  G.Position.X := TrackX;
+  G.Position.Y := FY;
+  G.Method := E.Method;
+  G.Gradient := E.Gradient;
+  G.OnChange := GradientChange;
+  FY := FY + G.Height + 6;
+end;
+
+procedure TLayerFxDlg.GradientChange(Sender: TObject);
+var
+  E: TLayerEffect;
+begin
+  if FFilling then Exit;
+  E := Cur;
+  if E = nil then Exit;
+  E.Gradient := CopyGradient(TFPGradientEdit(Sender).Gradient);
+  E.Gradient.Noise := False;
+  if E.Kind in [fxOuterGlow, fxInnerGlow] then E.UseGradient := True;
+  if E.Kind = fxStroke then E.FillType := 1;
+  Touched(E);
+end;
+
+procedure TLayerFxDlg.AddTextureRow;
+var
+  L: TLabel;
+  B: TButton;
+  E: TLayerEffect;
+begin
+  E := Cur;
+  L := TLabel.Create(FPage);
+  L.Parent := FPage;
+  L.SetBounds(0, FY, LblW, 22);
+  L.Text := 'Pattern';
+  L := TLabel.Create(FPage);
+  L.Parent := FPage;
+  L.SetBounds(TrackX, FY, TrackW, 22);
+  FTexLabel := L;
+  if (E <> nil) and (E.TexPattern <> nil) then
+  begin
+    if E.TexPatternName <> '' then L.Text := E.TexPatternName
+    else L.Text := Format('%d x %d', [E.TexPattern.Width, E.TexPattern.Height]);
+  end
+  else
+    L.Text := 'none';
+  B := TButton.Create(FPage);
+  B.Parent := FPage;
+  B.SetBounds(SpinX - 60, FY - 2, SpinW + 60, 26);
+  B.Text := 'From Selection';
+  B.OnClick := TextureClick;
+  FY := FY + RowH;
+end;
+
+(* the texture: the active object's pixels inside the selection (or all of
+   them), at most 512 pixels a side *)
+procedure TLayerFxDlg.TextureClick(Sender: TObject);
+var
+  E: TLayerEffect;
+  R: TIntRect;
+  P: TRaster;
+begin
+  E := Cur;
+  if (E = nil) or (FObj.Raster = nil) then Exit;
+  if FDoc.HasSelection then R := FDoc.Mask.Bounds else R := FObj.DocRect;
+  R := IntersectIntRect(R, FObj.DocRect);
+  if RectIsEmpty(R) then Exit;
+  if RectWidth(R) > 512 then R.Right := R.Left + 512;
+  if RectHeight(R) > 512 then R.Bottom := R.Top + 512;
+  P := TRaster.Create(RectWidth(R), RectHeight(R));
+  P.CopyRect(FObj.Raster, IntRect(R.Left - FObj.Left, R.Top - FObj.Top, R.Right - FObj.Left,
+    R.Bottom - FObj.Top), 0, 0);
+  E.TexPattern.Free;
+  E.TexPattern := P;
+  E.TexPatternId := NewPatternId;
+  E.TexPatternName := 'From ' + FObj.Name;
+  E.UseTexture := True;
+  SetToggle(fdUseTexture, True);
+  if FTexLabel <> nil then FTexLabel.Text := E.TexPatternName;
+  Touched(E);
 end;
 
 { ---- events ---- }
@@ -808,7 +1036,7 @@ begin
     R.Bottom - FObj.Top), 0, 0);
   E.Pattern.Free;
   E.Pattern := P;
-  E.PatternId := '';
+  E.PatternId := NewPatternId; (* shapeedit: PSD files find patterns by id *)
   E.PatternName := 'From ' + FObj.Name;
   if E.Kind = fxStroke then E.FillType := 2;
   E.Enabled := True;
@@ -947,6 +1175,11 @@ type
     procedure CopyClick(Sender: TObject);
     procedure PasteClick(Sender: TObject);
     procedure ClearClick(Sender: TObject);
+    (* ---- shapeedit ---- *)
+    procedure ShapeClick(Sender: TObject);
+  public
+    ItemShape: TMenuItem;
+    (* ---- end shapeedit ---- *)
   end;
 
 var
@@ -971,6 +1204,13 @@ procedure TFxMenuSink.ClearClick(Sender: TObject);
 begin
   LayerFxClear(Host);
 end;
+
+(* ---- shapeedit ---- *)
+procedure TFxMenuSink.ShapeClick(Sender: TObject);
+begin
+  ShapePropertiesDialog(Host);
+end;
+(* ---- end shapeedit ---- *)
 
 function SinkItem(const AText: string; Handler: TNotifyEvent): TMenuItem;
 begin
@@ -1004,6 +1244,10 @@ begin
     GSink.ItemCopy := SinkItem('Copy Effects', GSink.CopyClick);
     GSink.ItemPaste := SinkItem('Paste Effects', GSink.PasteClick);
     GSink.ItemClear := SinkItem('Clear Effects', GSink.ClearClick);
+    (* ---- shapeedit ---- *)
+    SinkItem('-', nil);
+    GSink.ItemShape := SinkItem('Shape Properties...', GSink.ShapeClick);
+    (* ---- end shapeedit ---- *)
   end;
   GSink.Host := Host;
   GSink.Menu.Parent := Host.MainForm;
@@ -1011,6 +1255,7 @@ begin
   GSink.ItemCopy.Enabled := HasFx;
   GSink.ItemClear.Enabled := HasFx;
   GSink.ItemPaste.Enabled := GFxClip <> '';
+  GSink.ItemShape.Enabled := ShapePropertiesAvailable(Host); (* shapeedit *)
   GSink.Menu.Popup(ScreenPt.X, ScreenPt.Y);
 end;
 
