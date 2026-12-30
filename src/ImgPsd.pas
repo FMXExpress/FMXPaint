@@ -119,7 +119,8 @@ uses
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
   ImgLinear32, (* compose32 *)
   ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
-  ImgGreyMode; (* greyadj: greyscale documents *)
+  ImgGreyMode, (* greyadj: greyscale documents *)
+  ImgFrame, ImgPsdGuides; (* frame12: frames, guides *)
 
 type
   TIntArray = array of Integer;
@@ -175,6 +176,7 @@ type
     NoPixFill: Boolean;
     (* ---- end vecshape ---- *)
     Artb: TBytes; (* shapemask: the artboard blocks (PsdKeep format) *)
+    Frgb: TBytes; (* frame12: the frame block (PsdKeep format) *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -727,6 +729,7 @@ begin
   Result.VecMasked := False;
   Result.NoPixFill := False;
   Result.Artb := nil; (* shapemask *)
+  Result.Frgb := nil; (* frame12 *)
   (* ---- end vecshape ---- *)
   (* layer mask data: rect, default colour, flags; with a real user mask
      (channel -3) its flags, default and rect follow; then the mask
@@ -877,6 +880,13 @@ begin
       Keep := False;
     end
     (* ---- end shapemask ---- *)
+    (* ---- frame12 ---- a frame (ImgFrame) *)
+    else if Key = 'frgb' then
+    begin
+      PsdKeepAdd(Result.Frgb, Sig, Key, R.D, R.P, BlkLen);
+      Keep := False;
+    end
+    (* ---- end frame12 ---- *)
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
     (* ---- fxpsd ---- effect blocks go to the object's effects *)
     if PsdFxIsFxKey(Key) then
@@ -1634,6 +1644,7 @@ var
   HRes: Cardinal;
   HUnit: Integer;
   DPI: Integer;
+  GuideRes: TBytes; (* frame12 *)
   Sig, Key, Reasons, Why: string;
   MinBytes, Total: Int64;
   MergedPos: Integer;
@@ -1816,6 +1827,8 @@ begin
     end
     else if (RId = 1037) or (RId = 1049) then
       PsdFxResource(RId, Sub.D, Sub.P, RSize) (* fxpsd: global light *)
+    else if (RId = PsdGuideResource) and (RSize >= 16) and (Sub.P + RSize <= Length(Sub.D)) then
+      GuideRes := Copy(Sub.D, Sub.P, RSize) (* frame12: guides, artboards' guides *)
     (* ---- labmix ---- the CMYK working space's profile *)
     else if (RId = PsdCmykSpaceResource) and (RSize > 4 + 128) and (Key4(Sub) = 'FXPC') then
       FileCmykIcc := Copy(Sub.D, Sub.P, RSize - 4)
@@ -2150,6 +2163,12 @@ begin
         (* ---- end blendopt ---- *)
         Obj.PsdKeep := Layers[I].Keep;
         PsdKeepSeal(Obj);
+        (* ---- frame12 ---- a frame: its block and stroke (ImgFrame) *)
+        if (Length(Layers[I].Frgb) > 0) and Obj.IsGroup then
+          PsdFrameSetup(Doc, Obj, Layers[I].Frgb, GlobalKeep, Mode, Reasons)
+        else if Length(Layers[I].Frgb) > 0 then
+          PsdKeepAdd(Obj.PsdKeep, '8BIM', 'frgb', Layers[I].Frgb, 8 + 12, Length(Layers[I].Frgb) - 20);
+        (* ---- end frame12 ---- *)
         (* planes are no longer needed *)
         for J := 0 to Layers[I].NCh - 1 do
         begin
@@ -2174,6 +2193,7 @@ begin
       PsdSmartImport(Doc, Reasons);
       (* ---- end smartadj ---- *)
     end;
+    if Length(GuideRes) > 0 then PsdGuidesApply(Doc, GuideRes); (* frame12 *)
     PsdLastReasons := Reasons;
     if MergedShort then
     begin
@@ -2659,6 +2679,7 @@ var
   Sc, Av: Double;  (* compose2 *)
   Hi: TRaster16;   (* compose2 *)
   FxRes, FxB: TBytes; (* fxpsd *)
+  GuideRes: TBytes; (* frame12 *)
   MaskRepl: Boolean; (* smartfx2 *)
   MaskKey: string;
   MaskData: TBytes;
@@ -2707,11 +2728,13 @@ begin
   DocOpts := Doc.LabBlend or Doc.CmykBlend or (Abs(Doc.TextGamma - 1) > 0.001); (* labmix: CmykBlend *)
   DocOpts := DocOpts or Doc.LinearBlend; (* compose32 *)
   FxRes := PsdFxResources(Doc); (* fxpsd: global light *)
+  GuideRes := PsdGuidesResource(Doc); (* frame12: guides (sets the artboards' guide indices) *)
   (* ---- labmix ---- *)
   CmykRes := Doc.CmykBlend and (Length(Doc.CmykBlendIcc) > 0);
   if DocOpts then ResLen := 28 + 20 else ResLen := 28;
   if CmykRes then ResLen := ResLen + 12 + 4 + Length(Doc.CmykBlendIcc) + (Length(Doc.CmykBlendIcc) and 1);
   ResLen := ResLen + Length(FxRes); (* fxpsd *)
+  ResLen := ResLen + Length(GuideRes); (* frame12 *)
   W32(S, ResLen);
   (* ---- end labmix ---- *)
   WKey(S, '8BIM');
@@ -2736,6 +2759,7 @@ begin
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
   WBuf(S, FxRes); (* fxpsd *)
+  WBuf(S, GuideRes); (* frame12 *)
   (* ---- labmix ---- the CMYK working space's profile *)
   if CmykRes then
   begin
@@ -2956,6 +2980,15 @@ begin
           WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
         end;
         (* ---- end shapemask ---- *)
+        (* ---- frame12 ---- a frame's blocks *)
+        FxB := PsdFrameBlocks(Doc, O);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+        (* ---- end frame12 ---- *)
       end;
       (* adjustment layers; then the kept blocks while the object is unchanged *)
       KeepOk := (not Recs[I].Divider) and PsdKeepValid(O);

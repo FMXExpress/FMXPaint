@@ -41,6 +41,9 @@ program TestFxThreads;
   gradient stroke with a turning stop, a half-turn pattern scaled up.
   (bevel11) Chisel hard and soft bevels with a contour and its range, a
   corner point, a gloss contour, a bevel texture, soften, past the edge.
+  (frame12) Frames: an ellipse frame (Pass Through) with an outside
+  stroke and a rectangle frame (Normal) with a centred one, with a layer
+  in each, cut to the frame, the stroke drawn over the group.
 
   Exit code 1 when a check fails.
 *)
@@ -53,7 +56,8 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
-  ImgMask, ImgArtboard; (* shapemask *)
+  ImgMask, ImgArtboard, (* shapemask *)
+  ImgFrame; (* frame12 *)
 
 var
   NPass, NFail: Integer;
@@ -1032,6 +1036,39 @@ begin
 end;
 (* ---- end shapemask ---- *)
 
+(* ---- frame12 ---- frames: the stroke (built before the bands) over the
+   group, past its vector mask *)
+procedure TestFrameDocs;
+var
+  D: TImgDocument;
+  G: TImgObject;
+  Step: Integer;
+begin
+  for Step := 0 to 1 do
+  begin
+    D := NewDoc(240, 180);
+    try
+      Blob(D, 'Photo', 120, 90, 30, 30, MakePixel(200, 60, 40));
+      D.ActiveIndex := D.Count - 1;
+      GroupActive(D, 'Frame');
+      G := D[D.Count - 1];
+      if Step = 0 then MakeFrame(G, FrameEllipse, IntRect(40, 35, 140, 105), 3, 2, MakePixel(10, 20, 200))
+      else
+      begin
+        MakeFrame(G, FrameRect_, IntRect(20, 20, 200, 150), 5.5, 1, MakePixel(0, 120, 0));
+        G.BlendMode := bmNormal;
+        G.Opacity := 200;
+      end;
+      Blob(D, 'Over', 60, 60, 150, 100, MakePixel(240, 220, 30));
+      Finish(D);
+      CheckDoc(D, Format('frame %d', [Step]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end frame12 ---- *)
+
 (* ---- shapestroke ---- strokes that knock the layer out (inside, not
    opaque Normal; centred), a Classic gradient stroke whose middle stop
    turns the colour back, a pattern overlay at a half turn scaled up *)
@@ -1285,6 +1322,7 @@ begin
       TestFillLayer;
       TestNewAdjustments;
       TestShapeMaskDocs; (* shapemask *)
+      TestFrameDocs; (* frame12 *)
       TestCompose2Docs; (* compose2 *)
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)

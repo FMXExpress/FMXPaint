@@ -251,6 +251,10 @@ type
        (ImgArtboard.TArtboard), nil = none *)
     Artboard: TImgObjectExtra;
     (* ---- end shapemask ---- *)
+    (* ---- frame12 ---- a group that is a Photoshop frame
+       (ImgFrame.TFrame), nil = none *)
+    Frame: TImgObjectExtra;
+    (* ---- end frame12 ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -1253,6 +1257,7 @@ begin
   VecShape.Free; (* vecstroke *)
   CmykData.Free; (* cmykdata *)
   Artboard.Free; (* shapemask *)
+  Frame.Free; (* frame12 *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1328,6 +1333,10 @@ begin
   FreeAndNil(Artboard);
   if Source.Artboard <> nil then Artboard := Source.Artboard.CloneExtra;
   (* ---- end shapemask ---- *)
+  (* ---- frame12 ---- *)
+  FreeAndNil(Frame);
+  if Source.Frame <> nil then Frame := Source.Frame.CloneExtra;
+  (* ---- end frame12 ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);

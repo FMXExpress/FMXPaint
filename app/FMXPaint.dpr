@@ -212,6 +212,15 @@ uses
   FPLiquify in 'FPLiquify.pas',
   FPArtboard in 'FPArtboard.pas',
   (* ---- end smartui ---- *)
+  (* ---- frame12 ---- *)
+  ImgFrameHook in '..\src\ImgFrameHook.pas',
+  ImgFrame in '..\src\ImgFrame.pas',
+  ImgFrameCmd in '..\src\ImgFrameCmd.pas',
+  ImgPsdGuides in '..\src\ImgPsdGuides.pas',
+  ImgArtboardPresets in '..\src\ImgArtboardPresets.pas',
+  ImgArtboardCmd in '..\src\ImgArtboardCmd.pas',
+  FPFrameTool in 'FPFrameTool.pas',
+  (* ---- end frame12 ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

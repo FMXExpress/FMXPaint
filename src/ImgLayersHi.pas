@@ -83,7 +83,8 @@ uses
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp, (* cmykdata: CMYK documents from their inks *)
   ImgFxPrep, (* hifx16: effects prepared before the bands *)
-  ImgArtboard; (* shapemask: artboards *)
+  ImgArtboard, (* shapemask: artboards *)
+  ImgFrameHook; (* frame12 *)
 
 type
   TIntArr = array of Integer;
@@ -1405,6 +1406,7 @@ begin
           Own.Free; (* blendopt *)
         end;
       end;
+      FrameStroke16(O, Buf, C.CR.Left, C.CR.Top); (* frame12: a frame's stroke over the group *)
     end
     else
     (* ---- hifx16 ---- *)
@@ -1706,6 +1708,7 @@ begin
        rectangle (and keeps its layers inside it) *)
     if O.Artboard <> nil then UB := ArtRect(O);
     (* ---- end shapemask ---- *)
+    UB := FrameBounds(O, UB); (* frame12: a frame's stroke *)
   end;
   if (G > 0) and not RectIsEmpty(UB) then (* hifx16 *)
     UB := IntRect(UB.Left - G, UB.Top - G, UB.Right + G, UB.Bottom + G);
