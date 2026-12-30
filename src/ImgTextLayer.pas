@@ -2819,6 +2819,14 @@ begin
   Result.Clipped := Old.Clipped;
   Result.LayerMask := Old.LayerMask;
   Old.LayerMask := nil;
+  (* the layer's effects, vector mask and working-space data stay with it *)
+  Result.LayerFx := Old.LayerFx;
+  Old.LayerFx := nil;
+  Result.VecShape := Old.VecShape;
+  Old.VecShape := nil;
+  Result.WsAdjust := Old.WsAdjust;
+  Result.CmykData := Old.CmykData; (* cmykdata: the inks, checked against the pixels *)
+  Old.CmykData := nil;
   Result.PsdKind := Old.PsdKind;
   if Result.PsdKind = 0 then Result.PsdKind := 1;
   Result.PsdKeep := Old.PsdKeep;

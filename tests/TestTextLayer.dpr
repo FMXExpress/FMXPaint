@@ -1051,6 +1051,37 @@ begin
   Check(ExecuteProcess(Python, A) = 0, 'psd-tools reads ' + What);
 end;
 
+(* a PSD's text layers become live text objects with their effects, vector
+   mask and inks kept: layer_effects.psd has a text layer per effect *)
+procedure TestPsdKeepsFx;
+var
+  D: TImgDocument;
+  I, NText, NFx: Integer;
+  F: string;
+begin
+  F := IncludeTrailingPathDelimiter(Corpus) + 'layer_effects.psd';
+  if (Corpus = '') or not FileExists(F) then
+  begin
+    WriteLn('SKIP: layer_effects.psd (set FMX_PSD_CORPUS)');
+    Exit;
+  end;
+  D := LoadImageFile(F);
+  try
+    NText := 0;
+    NFx := 0;
+    for I := 0 to D.Count - 1 do
+      if D[I] is TImgTextObject then
+      begin
+        Inc(NText);
+        if D[I].LayerFx <> nil then Inc(NFx);
+      end;
+    Check(NText >= 9, Format('layer_effects.psd: text layers read as live text (%d)', [NText]));
+    Check(NFx = NText, Format('layer_effects.psd: every text layer keeps its effects (%d of %d)', [NFx, NText]));
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TestPsdEdit;
 var
   D, D2: TImgDocument;
@@ -1245,6 +1276,7 @@ begin
     TestFontNames;
     TestPsdEdit;
     TestPsdCorpus;
+    TestPsdKeepsFx;
   except
     on E: Exception do
     begin
