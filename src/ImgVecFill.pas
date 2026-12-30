@@ -101,6 +101,13 @@ function ShapePathHasFx(V: TVecShape): Boolean;
 function PsdVecFillDraw(Doc: TImgDocument; O: TImgObject; const Keep, GlobalKeep, FxBlocks: TBytes;
   DocW, DocH: Integer; Hi, Linear: Boolean; Mode: Integer; var Reasons: string): Boolean;
 
+(* ---- pat11 ---- tests: draw every fill and shape layer read from a PSD
+   from its path and fill, even when Photoshop stored its pixels (to
+   compare our drawing with Photoshop's) *)
+var
+  PsdVecFillRedrawAll: Boolean = False;
+(* ---- end pat11 ---- *)
+
 implementation
 
 uses
@@ -425,6 +432,7 @@ var
   ShReach: Integer; (* shapemask *)
   SkMask: TVecSingleArray; (* shapestroke *)
   SkFx: Boolean; (* shapestroke *)
+  SkDens: Boolean; (* pat11 *)
   Ug: Double; (* shapestroke *)
   Af, As_, A, R, G, B, Fc, Sk, Ov: Double;
   Px: PPixel;
@@ -465,6 +473,15 @@ begin
   (* ---- shapestroke ---- with a stroke (not inverted) the mask covers
      both: the path's own coverage here, the mask over the result *)
   SkFx := ShFx and (Stroke <> nil) and not V.Invert and (V.Stroke.Width > 0);
+  (* ---- pat11 ---- *)
+  SkDens := SkFx and (V.VFeather <= 0);
+  if SkDens then
+  begin
+    SkFx := False;
+    VecCoverage(V, OX, OY, WR, Cov);
+  end
+  else
+  (* ---- end pat11 ---- *)
   if SkFx then
   begin
     VecCoverage(V, OX, OY, WR, Cov);
@@ -521,6 +538,11 @@ begin
            beside the fill are taken as independent there *)
         if Fill <> nil then Fc := Cov[I] else Fc := 0;
         if Stroke <> nil then Sk := SC[I] else Sk := 0;
+        (* ---- pat11 ---- density without feather, with a stroke: the stroke's
+           paint shows past it at 1 - d, over the fill's own path
+           (Patchy photoshop-shape-density-stroke) *)
+        if SkDens then Sk := Sk + (1 - Sk) * (1 - V.VDensity / 255);
+        (* ---- end pat11 ---- *)
         if Stroke = nil then Ov := 0
         else if V.Stroke.Align = 2 then Ov := Max(0, Fc + Sk - 1)
         else if V.Stroke.Align = 0 then Ov := Min(Fc, Sk)

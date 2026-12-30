@@ -163,7 +163,8 @@ begin
   Result := ShapePathHasFx(V);
   (* ---- shapestroke ---- with a stroke they mask it too (ImgVecFill
      ShapeStrokeMask): no file shows Photoshop doing so *)
-  if Result and V.Stroke.Enabled and (V.Stroke.Width > 0) then
+  if Result and V.Stroke.Enabled and (V.Stroke.Width > 0)
+    and (V.VFeather > 0) (* pat11: density alone matches Patchy photoshop-shape-density-stroke *) then
     PsdAddReason(Reasons, 'vector mask density or feather over a shape''s own stroke (unchecked)');
   (* ---- end shapestroke ---- *)
 end;

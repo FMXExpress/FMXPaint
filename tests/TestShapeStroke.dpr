@@ -15,7 +15,8 @@ program TestShapeStroke;
     keeps a flat tile flat, the measured weights at phase 1/4, the
     turned tile's mapping and its clamped seam row; other angles and
     scales are left to the old sampling;
-  - a shape's own path density and feather over its stroke (ImgVecFill).
+  - a shape's own path density and feather over its stroke (ImgVecFill;
+    density without feather: pat11, TestPat11).
 
   Exit code 1 when a check fails.
 *)
@@ -346,8 +347,10 @@ begin
     P := OPx(18, 30);
     Check((P.A = 255) and (P.B >= 250), 'density: the stroke is inside the mask, opaque, got ' + IntToStr(P.A));
     Q := OPx(5, 5);
-    Check(Abs(Q.A - 127) <= 1, 'density 128: past the shape the fill at half, got ' + IntToStr(Q.A));
-    Check((Q.R = 200) and (Q.G = 30), 'past the shape: the fill colour');
+    (* pat11: Photoshop shows the stroke's paint past the shape (Patchy
+       photoshop-shape-density-stroke), not the fill's *)
+    Check(Abs(Q.A - 127) <= 1, 'density 128: past the shape the stroke at half, got ' + IntToStr(Q.A));
+    Check((Q.B = 255) and (Q.R = 0), 'past the shape: the stroke colour');
     V := ObjVecShape(O);
     V.VDensity := 255;
     V.VFeather := 3;
