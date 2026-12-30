@@ -17,7 +17,8 @@ program TestBevel11;
   - the chisels: a straight ramp from the exact distance, half a pixel
     out, one pixel longer than the size;
   - the texture's light parts sink, and the layer's edge makes no step in
-    it (its slope counts on the layer only);
+    it (its slope counts on the layer and, beside it, where the bevel
+    reaches: bevel12);
   - a multichannel pattern with one channel reads as grey.
 
   Exit code 1 when a check fails.
@@ -238,9 +239,9 @@ begin
       Doc.Composite(R2, False);
       B := R2[24, 32];
       Check(A.R < B.R - 20, Format('the texture shows (%d / %d)', [A.R, B.R]));
-      (* an outer bevel: beside the layer the texture's slope does not
-         count (Photoshop's texture follows the layer; no step at its
-         edge) *)
+      (* an outer bevel: beside the layer the texture shows where the
+         bevel reaches (bevel12, photoshop-bevel-subs.psd textureSub), and
+         not past it *)
       O.Raster.Clear(MakePixel(0, 0, 0, 0));
       for Y := 16 to 47 do
         for X := 16 to 47 do O.Raster[X, Y] := MakePixel(128, 128, 128, 255);
@@ -251,7 +252,8 @@ begin
       Doc.Composite(R, False);
       C := R[24, 13];
       C2 := R2[24, 13];
-      Check((C.R = C2.R) and (R[13, 30].R = R2[13, 30].R), Format('beside the layer: no texture (%d / %d)', [C.R, C2.R]));
+      Check(C.R <> C2.R, Format('beside the layer: the texture shows in the bevel (%d / %d)', [C.R, C2.R]));
+      Check((R[24, 3].R = R2[24, 3].R) and (R[3, 30].R = R2[3, 30].R), 'past the bevel: no texture');
     finally
       R.Free;
       R2.Free;

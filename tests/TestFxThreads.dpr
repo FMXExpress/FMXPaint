@@ -44,6 +44,9 @@ program TestFxThreads;
   (frame12) Frames: an ellipse frame (Pass Through) with an outside
   stroke and a rectangle frame (Normal) with a centred one, with a layer
   in each, cut to the frame, the stroke drawn over the group.
+  (bevel12) An anti-aliased gloss contour with soften, an unlinked outer
+  bevel texture with a phase (drawn beside the layer), a contoured pillow
+  emboss lit with 3 x 3 normals, at the canvas edge.
 
   Exit code 1 when a check fails.
 *)
@@ -552,6 +555,57 @@ begin
   end;
 end;
 (* ---- end bevel11 ---- *)
+
+(* ---- bevel12 ---- *)
+procedure TestBevel12Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(240, 180);
+  try
+    O := Blob(D, 'AA gloss', 70, 60, 20, 20, MakePixel(220, 180, 90));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 0;
+    E.Size := 7;
+    E.Soften := 7;
+    E.GlossAA := True;
+    SetLength(E.Gloss.Pts, 4);
+    E.Gloss.Pts[0].X := 0; E.Gloss.Pts[0].Y := 0; E.Gloss.Pts[0].Corner := False;
+    E.Gloss.Pts[1].X := 96; E.Gloss.Pts[1].Y := 240; E.Gloss.Pts[1].Corner := False;
+    E.Gloss.Pts[2].X := 160; E.Gloss.Pts[2].Y := 60; E.Gloss.Pts[2].Corner := True;
+    E.Gloss.Pts[3].X := 255; E.Gloss.Pts[3].Y := 255; E.Gloss.Pts[3].Corner := False;
+    O := Blob(D, 'Outer texture', 60, 70, 120, 30, MakePixel(200, 140, 210));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 0;
+    E.Size := 7;
+    E.UseTexture := True;
+    E.TexDepth := -37;
+    E.TexScale := 152;
+    E.TexInvert := True;
+    E.TexLink := False;
+    E.TexPhaseX := -3;
+    E.TexPhaseY := 5;
+    E.TexPattern := TRaster.Create(8, 8);
+    for Y := 0 to 7 do
+      for X := 0 to 7 do
+        E.TexPattern[X, Y] := MakePixel((X * 37 + Y * 53) mod 256, (Y * 31) mod 256, 90, 255);
+    O := Blob(D, 'Pillow cone', 90, 70, 170, 110, MakePixel(90, 160, 210));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 3;
+    E.Size := 16;
+    E.UseShape := True;
+    E.Range := 55;
+    Curve3(E.Contour, 128, 255, False);
+    Finish(D);
+    CheckDoc(D, 'bevel12 AA gloss, outer texture, 3 x 3 normals');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end bevel12 ---- *)
 
 (* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
    contour), Precise and Center inner glows with a choke, inner glows and
@@ -1326,6 +1380,7 @@ begin
       TestCompose2Docs; (* compose2 *)
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)
+      TestBevel12Docs; (* bevel12 *)
       TestTurnedPatternDocs; (* pat11 *)
     end;
     TestRandom;
