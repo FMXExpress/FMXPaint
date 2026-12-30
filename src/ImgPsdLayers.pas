@@ -145,7 +145,8 @@ uses
   ImgFile, ImgIcc, ImgCmyk,
   ImgPsdAdjMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
-  ImgHueSat; (* huesat *)
+  ImgHueSat, (* huesat *)
+  ImgGradMap; (* adjmore *)
 
 (* ====================================================================== *)
 (* byte helpers                                                            *)
@@ -825,7 +826,6 @@ var
   Pts: TCurvePoints;
   Ok: Boolean;
   LabL, LabA, LabB, FR, FG, FB: Double;
-  Stops: Integer;
   Handled, MoreOk: Boolean; (* smartadj *)
 begin
   Result := False;
@@ -1052,30 +1052,13 @@ begin
   end
   else if Key = 'grdm' then
   begin
-    if Len < 8 then Exit;
+    (* ---- adjmore: every setting of the gradient (ImgGradMap) ---- *)
     P := AdjustDefaults(akGradientMap);
-    Ver := BU16(D, Q);
-    P.GradReverse := D[Q + 2] <> 0;
-    Inc(Q, 4);
-    if Ver = 3 then Inc(Q, 4);
-    (* unicode name *)
-    N := Integer(BU32(D, Q));
-    if (N < 0) or (Q + 4 + N * 2 > E) then Exit;
-    Inc(Q, 4 + N * 2);
-    Stops := BU16(D, Q);
-    Inc(Q, 2);
-    if (Stops < 2) or (Q + Stops * 20 > E) then Exit;
-    if Stops <> 2 then Exact := False;
-    for I := 0 to Stops - 1 do
-    begin
-      if BU32(D, Q + 4) <> 50 then Exact := False; (* midpoint *)
-      if BU16(D, Q + 8) <> 0 then Exact := False;  (* not RGB *)
-      if I = 0 then
-        P.GradStart := MakePixel(BU16(D, Q + 10) shr 8, BU16(D, Q + 12) shr 8, BU16(D, Q + 14) shr 8, 255)
-      else if I = Stops - 1 then
-        P.GradEnd := MakePixel(BU16(D, Q + 10) shr 8, BU16(D, Q + 12) shr 8, BU16(D, Q + 14) shr 8, 255);
-      Inc(Q, 20);
-    end;
+    if not GmPsdRead(D, Q, Len, P.GradX, Ok, Exact) then Exit;
+    P.GradReverse := Ok;
+    P.GradStart := GmFirstColor(P.GradX);
+    P.GradEnd := GmLastColor(P.GradX);
+    (* ---- end adjmore ---- *)
     Result := True;
   end
   else if Key = 'blwh' then
@@ -1103,6 +1086,7 @@ begin
   case P.Kind of
     akBrightContrast:
       Result := not P.BcModern or ((P.Brightness = 0) and (P.Contrast = 0));
+    akGradientMap: Result := GmMatchesPhotoshop(P.GradX); (* adjmore *)
   end;
   (* ---- end curvesbc ---- *)
 end;
@@ -1328,45 +1312,15 @@ begin
         if P.PhotoPreserveLum then O8(O, 1) else O8(O, 0);
         while O.N mod 4 <> 0 do O8(O, 0);
       end;
+    (* ---- adjmore: every setting of the gradient (ImgGradMap); a block read
+       from a file is written back byte for byte ---- *)
     akGradientMap:
       begin
         Key := 'grdm';
-        O16(O, 1);
-        if P.GradReverse then O8(O, 1) else O8(O, 0);
-        O8(O, 0);
-        O32(O, 0); (* name *)
-        O16(O, 2);
-        for I := 0 to 1 do
-        begin
-          O32(O, Cardinal(I * 4096));
-          O32(O, 50);
-          O16(O, 0);
-          if I = 0 then
-          begin
-            O16(O, P.GradStart.R * 257); O16(O, P.GradStart.G * 257); O16(O, P.GradStart.B * 257);
-          end
-          else
-          begin
-            O16(O, P.GradEnd.R * 257); O16(O, P.GradEnd.G * 257); O16(O, P.GradEnd.B * 257);
-          end;
-          O16(O, 0);
-          O16(O, 0);
-        end;
-        O16(O, 2);
-        for I := 0 to 1 do
-        begin
-          O32(O, Cardinal(I * 4096));
-          O32(O, 50);
-          O16(O, 255);
-        end;
-        O16(O, 2); O16(O, 0); O16(O, 32); O16(O, 0);
-        O32(O, 0); O16(O, 0); O16(O, 0);
-        O32(O, 2048); O16(O, 0);
-        for I := 0 to 3 do O16(O, 0);
-        for I := 0 to 3 do O16(O, 32768);
-        O16(O, 0);
-        while O.N mod 4 <> 0 do O8(O, 0);
+        XB := GmPsdWrite(GmEffective(P.GradX, P.GradStart, P.GradEnd), P.GradReverse);
+        for I := 0 to High(XB) do O8(O, XB[I]);
       end;
+    (* ---- end adjmore ---- *)
   else
     Result := False; (* the Filter type has no Photoshop counterpart *)
   end;

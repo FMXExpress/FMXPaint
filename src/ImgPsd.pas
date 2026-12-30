@@ -1847,6 +1847,14 @@ begin
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
+          (* ---- adjmore: Exposure in a 32-bit file works in linear light ---- *)
+          if (Bps = 4) and (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akExposure) then
+          begin
+            AdjP := TAdjustmentObject(Obj).Params;
+            AdjP.ExpLinear := True;
+            TAdjustmentObject(Obj).Params := AdjP;
+          end;
+          (* ---- end adjmore ---- *)
           (* ---- curvesbc ---- greyscale: the grey channel's curve / levels *)
           if (Mode = 1) and (Obj is TAdjustmentObject) then
           begin
@@ -2399,7 +2407,10 @@ begin
     if PsdIsAdjustmentKey(Key) then
     begin
       if PsdReadAdjustment(Key, A.PsdKeep, Ofs, Len, P, Exact) then
-        Result := AdjustParamsEqual(P, A.Params)
+      begin
+        P.ExpLinear := A.Params.ExpLinear; (* adjmore: not in the block (the file's depth) *)
+        Result := AdjustParamsEqual(P, A.Params);
+      end
       else
         Result := True; (* one we cannot read: unchanged by definition *)
       Exit;

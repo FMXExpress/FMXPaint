@@ -56,6 +56,12 @@ uses
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
+  (* ---- adjmore ---- *)
+  ImgGradMap in '..\src\ImgGradMap.pas',
+  ImgGradMapFx in '..\src\ImgGradMapFx.pas',
+  ImgShadowHigh in '..\src\ImgShadowHigh.pas',
+  ImgExposure in '..\src\ImgExposure.pas',
+  (* ---- end adjmore ---- *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   (* ---- smartplus ---- *)
@@ -121,6 +127,8 @@ uses
   FPAdjust in 'FPAdjust.pas',
   FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
   FPHueSat in 'FPHueSat.pas', (* huesat *)
+  FPGradMap in 'FPGradMap.pas', (* adjmore *)
+  FPShadowHigh in 'FPShadowHigh.pas', (* adjmore *)
   FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)

@@ -74,6 +74,7 @@ uses
   ImgAdjustMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
   ImgHueSat, (* huesat *)
+  ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask, (* vecshape: vector masks *)
   ImgMaskFx, (* maskfeather: mask density and feather *)
@@ -493,20 +494,14 @@ begin
   end;
 end;
 
+(* adjmore: ImgExposure's formula (32-bit documents in linear light) *)
 procedure ExposureLut(const P: TAdjustParams; var L: THiLut);
 var
   I: Integer;
-  V, M, G: Double;
 begin
-  M := Power(2, EnsureRange(P.Exposure, -20, 20));
-  G := EnsureRange(P.ExpGamma, 0.1, 9.99);
   SetLength(L, 65536);
   for I := 0 to 65535 do
-  begin
-    V := Power(I / 65535, 2.2) * M + P.ExpOffset;
-    if V <= 0 then L[I] := 0
-    else L[I] := ClampD65535(65535 * Power(Power(V, 1 / 2.2), 1 / G));
-  end;
+    L[I] := ClampD65535(65535 * ExposureMap(I / 65535, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
@@ -567,29 +562,6 @@ end;
 function Lerp16(A, B: Word; T: Int64): Word; inline;
 begin
   Result := A + ((Int64(B) - A) * T + 32767) div 65535;
-end;
-
-procedure KernelGradientMap(R: TRaster16; const P: TAdjustParams);
-var
-  I, N: Integer;
-  L: Int64;
-  Q: PPixel16;
-  S, E: TPixel16;
-begin
-  S := Px8To16(P.GradStart);
-  E := Px8To16(P.GradEnd);
-  N := R.Width * R.Height;
-  if N = 0 then Exit;
-  Q := R.PixelPtr(0, 0);
-  for I := 0 to N - 1 do
-  begin
-    L := Luminance16(Q^);
-    if P.GradReverse then L := 65535 - L;
-    Q^.R := Lerp16(S.R, E.R, L);
-    Q^.G := Lerp16(S.G, E.G, L);
-    Q^.B := Lerp16(S.B, E.B, L);
-    Inc(Q);
-  end;
 end;
 
 procedure KernelMixer(R: TRaster16; const P: TAdjustParams);
@@ -679,7 +651,8 @@ function HasLutKind(K: TAdjustKind): Boolean;
 begin
   Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize,
     akBrightContrast, (* curvesbc *)
-    akHueSat]; (* huesat: the master lightness table *)
+    akHueSat, (* huesat: the master lightness table *)
+    akGradientMap]; (* adjmore: luminance -> colour tables *)
 end;
 
 (* the tables of a Levels, Curves, Exposure, Color Balance or Posterize
@@ -728,6 +701,15 @@ begin
         L.B := L.R;
       end;
     (* ---- end huesat ---- *)
+    (* ---- adjmore: the gradient map: luminance -> R, G, B (ImgGradMap) ---- *)
+    akGradientMap:
+      begin
+        SetLength(L.R, 65536);
+        SetLength(L.G, 65536);
+        SetLength(L.B, 65536);
+        GmBuildTables16(GmEffective(P.GradX, P.GradStart, P.GradEnd), P.GradReverse, L.R, L.G, L.B);
+      end;
+    (* ---- end adjmore ---- *)
   end;
   SetLength(L.A, 65536);
   for I := 0 to 65535 do L.A[I] := I;
@@ -739,6 +721,7 @@ var
   C: TToneChannel;
   I: Integer;
   B: AnsiString;
+  GB: TBytes; (* adjmore *)
 
   procedure Add(const V; N: Integer);
   var
@@ -779,6 +762,8 @@ begin
         Add(P.Exposure, SizeOf(Single));
         Add(P.ExpOffset, SizeOf(Single));
         Add(P.ExpGamma, SizeOf(Single));
+        I := Ord(P.ExpLinear); (* adjmore *)
+        Add(I, SizeOf(I));
       end;
     akPosterize: Add(P.PosterizeLevels, SizeOf(Integer));
     akColorBalance: Add(P.Balance, SizeOf(P.Balance));
@@ -794,6 +779,18 @@ begin
     (* ---- huesat: the table depends on the master lightness only ---- *)
     akHueSat: Add(P.Lightness, SizeOf(Integer));
     (* ---- end huesat ---- *)
+    (* ---- adjmore: the whole gradient (stops, method, noise...), its
+       first / last colours and the reverse flag ---- *)
+    akGradientMap:
+      begin
+        GB := GmToBytes(GmEffective(P.GradX, P.GradStart, P.GradEnd));
+        I := Length(GB);
+        Add(I, SizeOf(I));
+        if I > 0 then Add(GB[0], I);
+        I := Ord(P.GradReverse);
+        Add(I, SizeOf(I));
+      end;
+    (* ---- end adjmore ---- *)
   end;
   Result := string(B);
 end;
@@ -896,6 +893,16 @@ begin
 end;
 (* ---- end huesat ---- *)
 
+(* ---- adjmore ---- the gradient map's tables come from CachedLuts *)
+procedure KernelGradientMapLut(R: TRaster16; const P: TAdjustParams);
+var
+  L: THiLuts;
+begin
+  CachedLuts(P, L);
+  if R.Width * R.Height > 0 then GmApply16(R.PixelPtr(0, 0), R.Width * R.Height, L.R, L.G, L.B);
+end;
+(* ---- end adjmore ---- *)
+
 procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
 var
   P: TAdjustParams;
@@ -914,7 +921,7 @@ begin
     akLevels, akCurves: KernelLuts(R, P);
     akExposure: KernelLuts(R, P);
     akColorBalance: KernelLuts(R, P);
-    akGradientMap: KernelGradientMap(R, P);
+    akGradientMap: KernelGradientMapLut(R, P); (* adjmore: tables from CachedLuts *)
     akChannelMixer: KernelMixer(R, P);
     akPhotoFilter: KernelPhotoFilter(R, P);
     akPosterize: KernelLuts(R, P);
@@ -922,8 +929,15 @@ begin
     akHueSat: KernelHueSat(R, P); (* huesat *)
     akInvert: KernelFilter(R, 'Invert', [0], P.FilterColor);
     akThreshold: KernelThreshold(R, Round(P.Threshold));
-    akFilter: KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
-      P.FilterColor);
+    akFilter:
+      (* ---- adjmore: Shadows/Highlights at 16 bits with all its settings ---- *)
+      if SameText(P.FilterName, ShFilterName) then
+        ShApply16(R.PixelPtr(0, 0), R.Width, R.Height, ShWithFilterParams(P.ShX, P.FilterParams[0],
+          P.FilterParams[1], P.FilterParams[2]))
+      else
+      (* ---- end adjmore ---- *)
+      KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
+        P.FilterColor);
   end;
 end;
 

@@ -60,11 +60,25 @@ unit ImgAdjustCmd;
                          magenta-green, yellow-blue] -100..100;
                          "preserve_luminosity": bool
     exposure             "exposure": -20..20 stops, "offset": -1..1,
-                         "gamma": 0.1..9.99
+                         "gamma": 0.1..9.99; "linear": bool (Photoshop's
+                         32-bit form: in linear light, no 2.2 curve) (adjmore)
     invert               (no settings)
     threshold            "threshold": 0..255
     posterize            "levels": 2..64
-    gradient-map         "start","end": "#RRGGBB[AA]", "reverse": bool
+    gradient-map         "start","end": "#RRGGBB[AA]" (the first and last
+                         stop colours), "reverse": bool; (adjmore:) "stops":
+                         [{"location": 0..100 %, "midpoint": 0..100 %
+                         (between the previous stop and this one, as
+                         Photoshop stores it), "color": "#RRGGBB"}, ...]
+                         (2..256),
+                         "opacity_stops": [{"location","midpoint",
+                         "opacity": 0..100 %}, ...], "smoothness": 0..100 %,
+                         "method": "classic"|"perceptual"|"linear"|"smooth",
+                         "dither": bool, "name": string, "noise": bool,
+                         "seed": 0..4294967295, "roughness": 0..100 %,
+                         "color_model": "rgb"|"hsb"|"lab", "min","max":
+                         [4 x 0..100 %] (the noise channel ranges),
+                         "restrict_colors", "add_transparency": bool
     channel-mixer        "red","green","blue": [from red %, from green %,
                          from blue %, constant %] -200..200; "monochrome": bool
     photo-filter         "color": "#RRGGBB", "density": 0..100,
@@ -72,7 +86,14 @@ unit ImgAdjustCmd;
     filter               "filter": an effect name ("Gaussian Blur"),
                          "params": {"radius": 3, ...} (the effect's
                          parameters by their effect-command names, within
-                         their ranges), "color": "#RRGGBB"
+                         their ranges), "color": "#RRGGBB";
+                         Shadows/Highlights also takes
+                         "shadows_highlights": {"shadow_amount",
+                         "shadow_tone", "highlight_amount",
+                         "highlight_tone": 0..100, "shadow_radius",
+                         "highlight_radius": 0..2500, "color",
+                         "midtone": -100..100, "black_clip",
+                         "white_clip": 0..50} (adjmore)
     black-white          "reds","yellows","greens","cyans","blues","magentas":
                          -200..300; "tint": bool, "tint_color": "#RRGGBB"
     selective-color      "reds","yellows","greens","cyans","blues","magentas",
@@ -95,7 +116,8 @@ interface
 uses
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgJson, ImgMacro,
   ImgAdjust, ImgAdjustMore,
-  ImgHueSat; (* huesat *)
+  ImgHueSat, (* huesat *)
+  ImgGradMap, ImgShadowHigh; (* adjmore *)
 
 (* 'curves', 'black-white', ... (MacroSlug of AdjustKindNames) *)
 function AdjustKindSlug(K: TAdjustKind): string;
@@ -239,6 +261,104 @@ begin
 end;
 (* ---- end huesat ---- *)
 
+(* ---- adjmore: the gradient map's and Shadows/Highlights' settings ---- *)
+const
+  GmModelKeys: array[0..2] of string = ('rgb', 'hsb', 'lab');
+  GmModelIds: array[0..2] of Integer = (GmModelRGB, GmModelHSB, GmModelLab);
+  GmMethodKeys: array[0..3] of string = ('classic', 'perceptual', 'linear', 'smooth');
+  GmMethodIds: array[0..3] of string = (GmMethodClassic, GmMethodPerceptual, GmMethodLinear,
+    GmMethodSmooth);
+  ShKeys: array[0..9] of string = ('shadow_amount', 'shadow_tone', 'shadow_radius',
+    'highlight_amount', 'highlight_tone', 'highlight_radius', 'color', 'midtone',
+    'black_clip', 'white_clip');
+
+function ShGet(const S: TShParams; I: Integer): Single;
+begin
+  case I of
+    0: Result := S.ShAmount;
+    1: Result := S.ShTone;
+    2: Result := S.ShRadius;
+    3: Result := S.HiAmount;
+    4: Result := S.HiTone;
+    5: Result := S.HiRadius;
+    6: Result := S.Color;
+    7: Result := S.Midtone;
+    8: Result := S.BlackClip;
+  else
+    Result := S.WhiteClip;
+  end;
+end;
+
+procedure ShPut(var S: TShParams; I: Integer; V: Single);
+begin
+  case I of
+    0: S.ShAmount := V;
+    1: S.ShTone := V;
+    2: S.ShRadius := V;
+    3: S.HiAmount := V;
+    4: S.HiTone := V;
+    5: S.HiRadius := V;
+    6: S.Color := V;
+    7: S.Midtone := V;
+    8: S.BlackClip := V;
+  else
+    S.WhiteClip := V;
+  end;
+end;
+
+procedure ShRange(I: Integer; out AMin, AMax: Double);
+begin
+  case I of
+    2, 5: begin AMin := 0; AMax := ShRadiusMax; end;
+    6, 7: begin AMin := -100; AMax := 100; end;
+    8, 9: begin AMin := 0; AMax := ShClipMax; end;
+  else
+    begin AMin := 0; AMax := 100; end;
+  end;
+end;
+
+procedure GradMapToJson(N: TJsonNode; const P: TAdjustParams);
+var
+  X: TGradMapX;
+  A, Q: TJsonNode;
+  I: Integer;
+begin
+  X := GmEffective(P.GradX, P.GradStart, P.GradEnd);
+  N.AddStr('name', GmName(X));
+  for I := 0 to 3 do
+    if GmMethodIds[I] = X.Method then N.AddStr('method', GmMethodKeys[I]);
+  N.AddNum('smoothness', X.Smooth * 100 / 4096);
+  A := N.AddArray('stops');
+  for I := 0 to High(X.Stops) do
+  begin
+    Q := A.AddObject('');
+    Q.AddNum('location', X.Stops[I].Loc * 100 / 4096);
+    Q.AddInt('midpoint', X.Stops[I].Mid);
+    Q.AddStr('color', MacroColorStr(X.Stops[I].Color));
+  end;
+  A := N.AddArray('opacity_stops');
+  for I := 0 to High(X.Alphas) do
+  begin
+    Q := A.AddObject('');
+    Q.AddNum('location', X.Alphas[I].Loc * 100 / 4096);
+    Q.AddInt('midpoint', X.Alphas[I].Mid);
+    Q.AddNum('opacity', X.Alphas[I].Opacity * 100 / 255);
+  end;
+  N.AddBool('dither', X.Dither);
+  N.AddBool('noise', X.Noise);
+  N.AddInt('seed', X.Seed);
+  N.AddNum('roughness', X.Roughness * 100 / 4096);
+  for I := 0 to 2 do
+    if GmModelIds[I] = X.Model then N.AddStr('color_model', GmModelKeys[I]);
+  A := N.AddArray('min');
+  for I := 0 to 3 do A.Add(TJsonNode.NewNumber(X.MinC[I] * 100 / GmRangeMax));
+  A := N.AddArray('max');
+  for I := 0 to 3 do A.Add(TJsonNode.NewNumber(X.MaxC[I] * 100 / GmRangeMax));
+  N.AddBool('restrict_colors', X.RestrictColors);
+  N.AddBool('add_transparency', X.AddTransparency);
+end;
+(* ---- end adjmore ---- *)
+
 function AdjustParamsToJsonNode(const P: TAdjustParams; WithData: Boolean): TJsonNode;
 var
   N, A, Q: TJsonNode;
@@ -301,6 +421,7 @@ begin
           N.AddNum('exposure', SNum(P.Exposure));
           N.AddNum('offset', SNum(P.ExpOffset));
           N.AddNum('gamma', SNum(P.ExpGamma));
+          N.AddBool('linear', P.ExpLinear); (* adjmore *)
         end;
       akThreshold: N.AddInt('threshold', P.Threshold);
       akPosterize: N.AddInt('levels', P.PosterizeLevels);
@@ -309,6 +430,7 @@ begin
           N.AddStr('start', MacroColorStr(P.GradStart));
           N.AddStr('end', MacroColorStr(P.GradEnd));
           N.AddBool('reverse', P.GradReverse);
+          GradMapToJson(N, P); (* adjmore *)
         end;
       akChannelMixer:
         begin
@@ -334,6 +456,15 @@ begin
               Q.AddNum(MacroSlug(Info.Params[I].Name), SNum(P.FilterParams[I]));
           end;
           N.AddStr('color', MacroColorStr(P.FilterColor));
+          (* ---- adjmore ---- *)
+          if SameText(P.FilterName, ShFilterName) then
+          begin
+            Q := N.AddObject('shadows_highlights');
+            for I := 0 to 9 do
+              Q.AddNum(ShKeys[I], SNum(ShGet(ShWithFilterParams(P.ShX, P.FilterParams[0],
+                P.FilterParams[1], P.FilterParams[2]), I)));
+          end;
+          (* ---- end adjmore ---- *)
         end;
       akBlackWhite:
         begin
@@ -698,6 +829,144 @@ begin
 end;
 (* ---- end huesat ---- *)
 
+(* ---- adjmore: one key of the gradient map beyond start, end and reverse;
+   False when S is no such key ---- *)
+function PatchGradMap(var P: TAdjustParams; const S: string; V: TJsonNode): Boolean;
+const
+  K = akGradientMap;
+var
+  I, J, Idx: Integer;
+  Q: TJsonNode;
+  Key, T: string;
+  St: TGmStop;
+begin
+  Result := True;
+  if S = 'name' then GmSetName(P.GradX, JStr(K, S, V))
+  else if S = 'method' then
+  begin
+    T := LowerCase(JStr(K, S, V));
+    Idx := KeyIn(T, GmMethodKeys);
+    if Idx < 0 then Fail(K, '"method" must be "classic", "perceptual", "linear" or "smooth"');
+    P.GradX.Method := GmMethodIds[Idx];
+    if (P.GradX.Method <> GmMethodClassic) and (P.GradX.Version < 3) then P.GradX.Version := 3;
+  end
+  else if S = 'smoothness' then P.GradX.Smooth := Round(JFloat(K, S, V, 0, 100) * 40.96)
+  else if S = 'dither' then P.GradX.Dither := JBool(K, S, V)
+  else if S = 'noise' then P.GradX.Noise := JBool(K, S, V)
+  else if S = 'seed' then
+  begin
+    if (V.Kind <> jkNumber) or (Frac(V.Num) <> 0) or (V.Num < 0) or (V.Num > 4294967295.0) then
+      Fail(K, '"seed" must be a whole number from 0 to 4294967295');
+    P.GradX.Seed := Cardinal(Round(V.Num));
+  end
+  else if S = 'roughness' then P.GradX.Roughness := Round(JFloat(K, S, V, 0, 100) * 40.96)
+  else if S = 'color_model' then
+  begin
+    Idx := KeyIn(LowerCase(JStr(K, S, V)), GmModelKeys);
+    if Idx < 0 then Fail(K, '"color_model" must be "rgb", "hsb" or "lab"');
+    P.GradX.Model := GmModelIds[Idx];
+  end
+  else if (S = 'min') or (S = 'max') then
+  begin
+    if (V.Kind <> jkArray) or (V.Count <> 4) then
+      Fail(K, Format('"%s" must be an array of 4 numbers from 0 to 100 (%%)', [S]));
+    for I := 0 to 3 do
+      if S = 'min' then P.GradX.MinC[I] := Round(JFloat(K, S, V[I], 0, 100) * GmRangeMax / 100)
+      else P.GradX.MaxC[I] := Round(JFloat(K, S, V[I], 0, 100) * GmRangeMax / 100);
+  end
+  else if S = 'restrict_colors' then P.GradX.RestrictColors := JBool(K, S, V)
+  else if S = 'add_transparency' then P.GradX.AddTransparency := JBool(K, S, V)
+  else if S = 'stops' then
+  begin
+    if (V.Kind <> jkArray) or (V.Count < 2) or (V.Count > 256) then
+      Fail(K, '"stops" must be an array of 2 to 256 objects {"location","midpoint","color"}');
+    P.GradX.Stops := nil;
+    SetLength(P.GradX.Stops, V.Count);
+    for I := 0 to V.Count - 1 do
+    begin
+      Q := V[I];
+      Key := Format('stops[%d]', [I]);
+      if Q.Kind <> jkObject then Fail(K, Format('"%s" must be an object {"location","midpoint","color"}', [Key]));
+      St := GmStop(Round(I * 4096 / (V.Count - 1)), 50, clBlackPx);
+      for J := 0 to Q.Count - 1 do
+        if Q.Keys[J] = 'location' then St.Loc := Round(JFloat(K, Key + '.location', Q[J], 0, 100) * 40.96)
+        else if Q.Keys[J] = 'midpoint' then St.Mid := Round(JFloat(K, Key + '.midpoint', Q[J], 0, 100))
+        else if Q.Keys[J] = 'color' then St := GmStop(St.Loc, St.Mid, JColor(K, Key + '.color', Q[J]))
+        else Fail(K, Format('"%s" has no "%s"; it takes location, midpoint, color', [Key, Q.Keys[J]]));
+      P.GradX.Stops[I] := St;
+    end;
+    GmNormalize(P.GradX);
+    (* the older settings' alpha stays (it does not change the result) *)
+    St.Color := GmFirstColor(P.GradX);
+    St.Color.A := P.GradStart.A;
+    P.GradStart := St.Color;
+    St.Color := GmLastColor(P.GradX);
+    St.Color.A := P.GradEnd.A;
+    P.GradEnd := St.Color;
+  end
+  else if S = 'opacity_stops' then
+  begin
+    if (V.Kind <> jkArray) or (V.Count < 2) or (V.Count > 256) then
+      Fail(K, '"opacity_stops" must be an array of 2 to 256 objects {"location","midpoint","opacity"}');
+    P.GradX.Alphas := nil;
+    SetLength(P.GradX.Alphas, V.Count);
+    for I := 0 to V.Count - 1 do
+    begin
+      Q := V[I];
+      Key := Format('opacity_stops[%d]', [I]);
+      if Q.Kind <> jkObject then
+        Fail(K, Format('"%s" must be an object {"location","midpoint","opacity"}', [Key]));
+      P.GradX.Alphas[I].Loc := Round(I * 4096 / (V.Count - 1));
+      P.GradX.Alphas[I].Mid := 50;
+      P.GradX.Alphas[I].Opacity := 255;
+      for J := 0 to Q.Count - 1 do
+        if Q.Keys[J] = 'location' then
+          P.GradX.Alphas[I].Loc := Round(JFloat(K, Key + '.location', Q[J], 0, 100) * 40.96)
+        else if Q.Keys[J] = 'midpoint' then
+          P.GradX.Alphas[I].Mid := Round(JFloat(K, Key + '.midpoint', Q[J], 0, 100))
+        else if Q.Keys[J] = 'opacity' then
+          P.GradX.Alphas[I].Opacity := Round(JFloat(K, Key + '.opacity', Q[J], 0, 100) * 2.55)
+        else Fail(K, Format('"%s" has no "%s"; it takes location, midpoint, opacity', [Key, Q.Keys[J]]));
+    end;
+    GmNormalize(P.GradX);
+  end
+  else Result := False;
+end;
+
+procedure PatchShadowHigh(var P: TAdjustParams; V: TJsonNode);
+const
+  K = akFilter;
+var
+  I, J, Idx: Integer;
+  Lo, Hi: Double;
+  S: string;
+begin
+  if not SameText(P.FilterName, ShFilterName) then
+    Fail(K, '"shadows_highlights" is only for the Shadows/Highlights filter');
+  if V.Kind <> jkObject then Fail(K, '"shadows_highlights" must be an object');
+  P.ShX := ShWithFilterParams(P.ShX, P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]);
+  for I := 0 to V.Count - 1 do
+  begin
+    Idx := KeyIn(V.Keys[I], ShKeys);
+    if Idx < 0 then
+    begin
+      S := '';
+      for J := 0 to 9 do
+      begin
+        if S <> '' then S := S + ', ';
+        S := S + ShKeys[J];
+      end;
+      Fail(K, Format('"shadows_highlights" has no "%s"; it takes %s', [V.Keys[I], S]));
+    end;
+    ShRange(Idx, Lo, Hi);
+    ShPut(P.ShX, Idx, JFloat(K, 'shadows_highlights.' + V.Keys[I], V[I], Lo, Hi));
+  end;
+  P.FilterParams[0] := P.ShX.ShAmount;
+  P.FilterParams[1] := P.ShX.HiAmount;
+  P.FilterParams[2] := P.ShX.ShRadius;
+end;
+(* ---- end adjmore ---- *)
+
 procedure AdjustPatchFromJson(var P: TAdjustParams; N: TJsonNode);
 var
   K, K2: TAdjustKind;
@@ -746,6 +1015,7 @@ begin
         S := FilterInfo(Idx).Name;
         P.FilterName := S;
         for J := 0 to 2 do P.FilterParams[J] := AdjustFilterDefaults(S).FilterParams[J];
+        P.ShX := AdjustFilterDefaults(S).ShX; (* adjmore *)
       end;
     end;
   end;
@@ -791,6 +1061,7 @@ begin
         if S = 'exposure' then P.Exposure := JFloat(K, S, V, -20, 20)
         else if S = 'offset' then P.ExpOffset := JFloat(K, S, V, -1, 1)
         else if S = 'gamma' then P.ExpGamma := JFloat(K, S, V, MinGamma, MaxGamma)
+        else if S = 'linear' then P.ExpLinear := JBool(K, S, V) (* adjmore *)
         else Known := False;
       akThreshold:
         if S = 'threshold' then P.Threshold := JInt(K, S, V, 0, 255)
@@ -799,10 +1070,19 @@ begin
         if S = 'levels' then P.PosterizeLevels := JInt(K, S, V, 2, 64)
         else Known := False;
       akGradientMap:
-        if S = 'start' then P.GradStart := JColor(K, S, V)
-        else if S = 'end' then P.GradEnd := JColor(K, S, V)
+        (* adjmore: start / end are the first and last stop colours *)
+        if S = 'start' then
+        begin
+          P.GradStart := JColor(K, S, V);
+          P.GradX := GmEffective(P.GradX, P.GradStart, P.GradEnd);
+        end
+        else if S = 'end' then
+        begin
+          P.GradEnd := JColor(K, S, V);
+          P.GradX := GmEffective(P.GradX, P.GradStart, P.GradEnd);
+        end
         else if S = 'reverse' then P.GradReverse := JBool(K, S, V)
-        else Known := False;
+        else Known := PatchGradMap(P, S, V); (* adjmore *)
       akChannelMixer:
         if KeyIn(S, MixerKeys) >= 0 then
         begin
@@ -819,6 +1099,7 @@ begin
       akFilter:
         if S = 'filter' then (* done above *)
         else if S = 'color' then P.FilterColor := JColor(K, S, V)
+        else if S = 'shadows_highlights' then PatchShadowHigh(P, V) (* adjmore *)
         else if S = 'params' then
         begin
           Idx := FindFilter(P.FilterName);
@@ -899,6 +1180,10 @@ begin
       Fail(K, '"brightness" must be -100..100 (use_legacy true; -150..150 with use_legacy false)');
   end;
   (* ---- end curvesbc ---- *)
+  (* ---- adjmore: Shadows/Highlights keeps all its settings in ShX ---- *)
+  if (K = akFilter) and SameText(P.FilterName, ShFilterName) then
+    P.ShX := ShWithFilterParams(P.ShX, P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]);
+  (* ---- end adjmore ---- *)
 end;
 
 function ParseObject(const S: string): TJsonNode;
