@@ -490,7 +490,7 @@ begin
     Txt := ED.Path('Editor').StrOf('Text', '');
     if (Length(Txt) > 0) and (Txt[Length(Txt)] = #13) then SetLength(Txt, Length(Txt) - 1);
     for I := 1 to Length(Txt) do
-      if Txt[I] = #3 then Txt[I] := #13;
+      if Txt[I] = #3 then Txt[I] := TxLineBreak; (* text4: a forced line break, not a paragraph *)
     M.Text := Txt;
     (* character runs *)
     Base := NormalSheet(RD, FauxB, FauxI);
@@ -603,6 +603,17 @@ begin
 end;
 
 (* ---------------- model -> EngineData ---------------- *)
+
+(* text4: the text as Photoshop stores it: paragraphs end with CR (#13),
+   forced line breaks are U+0003 *)
+function PsdTextOf(M: TTxModel): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := M.Text;
+  for I := 1 to Length(Result) do
+    if Result[I] = TxLineBreak then Result[I] := #3;
+end;
 
 function FontIndexFor(Root: TEdNode; const PsName: string): Integer;
 var
@@ -737,7 +748,7 @@ var
 begin
   M.Normalize;
   ED := EnsureDict(Root, 'EngineDict');
-  EnsureDict(ED, 'Editor').SetStr('Text', M.Text + #13);
+  EnsureDict(ED, 'Editor').SetStr('Text', PsdTextOf(M) + #13);
   (* character runs *)
   SR := EnsureDict(ED, 'StyleRun');
   OldRA := SR.Get('RunArray');
@@ -1251,7 +1262,7 @@ begin
   Put32(O, N, 8);
   PutId(O, N, 'Txt ');
   PutKey4(O, N, 'TEXT');
-  PutBytes(O, N, PsdDescTextBytes(M.Text));
+  PutBytes(O, N, PsdDescTextBytes(PsdTextOf(M)));
   PutId(O, N, 'textGridding');
   PutKey4(O, N, 'enum');
   PutId(O, N, 'textGridding');
@@ -1343,7 +1354,7 @@ begin
   (* text *)
   K := PsdDescItemIndex(Orig.Items, 'Txt ');
   if (K >= 0) and (Orig.Items[K].TypeKey = 'TEXT') then
-    AddSplice(S, Orig.Items[K].Ofs, Orig.Items[K].Len, PsdDescTextBytes(M.Text));
+    AddSplice(S, Orig.Items[K].Ofs, Orig.Items[K].Len, PsdDescTextBytes(PsdTextOf(M)));
   (* bounds *)
   TextBounds(M, BL, BT, BR, BB, IL, IT, IR, IB);
   K := PsdDescItemIndex(Orig.Items, 'bounds');

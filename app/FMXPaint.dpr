@@ -168,6 +168,10 @@ uses
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',
   (* ---- end textplus ---- *)
+  (* ---- text4 ---- *)
+  ImgFontFiles in '..\src\ImgFontFiles.pas',
+  FPFontFiles in 'FPFontFiles.pas',
+  (* ---- end text4 ---- *)
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgFxBevel in '..\src\ImgFxBevel.pas', (* fxbevel *)
