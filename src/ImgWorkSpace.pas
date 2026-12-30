@@ -85,7 +85,9 @@ type
      a slot written by another thread while it is read) *)
   TWsToEntry = record
     Check: Cardinal;
-    V: array[0..3] of Single;
+    (* hifx16: Double, so that a hit gives what the miss gave (with
+       Single, the result depended on the order pixels were met in) *)
+    V: array[0..3] of Double;
   end;
   TWsToCache = array of TWsToEntry;
   TWsFromEntry = record
@@ -147,7 +149,8 @@ procedure WsLabEncToRgb(const V: TWsVec; out R, G, B: Double);
 implementation
 
 uses
-  ImgBlend, ImgIcc, ImgCmyk, ImgPsdLayers;
+  ImgBlend, ImgIcc, ImgCmyk, ImgPsdLayers,
+  ImgHiPar; (* hifx16: the CMYK inverse built on several threads *)
 
 type
   TSingles = array of Single;
@@ -181,6 +184,7 @@ type
     function BuildFromB2A(const UseIcc: TBytes): Boolean;
     procedure FwdEval(const V: TWsVec; out R, G, B: Double);
     function Solve(R, G, B, K: Double; var C, M, Y: Double; MaxIt: Integer = 14): Double;
+    procedure BuildInvRow(RG: Integer); (* hifx16 *)
   public
     (* the inverse came from the numeric search (no B2A table): ToSpace
        polishes colours the table interpolates poorly (gamut edges) *)
@@ -312,18 +316,24 @@ begin
   Result := H shr (32 - WsCacheBits);
 end;
 
-function SingleBits(V: Single): Cardinal;
-begin
-  Move(V, Result, 4);
-end;
+(* ---- hifx16 ---- the check of an entry: its key and the bits of its
+   four values (read in place: no copy of the entry) *)
+type
+  TWsVBits = array[0..7] of Cardinal;
+  PWsVBits = ^TWsVBits;
 
-function ToCheck(Key: Cardinal; const E: TWsToEntry): Cardinal;
+function ToCheck(Key: Cardinal; const V: TWsVec): Cardinal;
+var
+  Q: PWsVBits;
 begin
-  Result := ((Key + 1) * 2654435761) xor (SingleBits(E.V[0]) * 2246822519) xor
-    (SingleBits(E.V[1]) * 3266489917) xor (SingleBits(E.V[2]) * 668265263) xor
-    (SingleBits(E.V[3]) * 374761393);
+  Q := PWsVBits(@V[0]);
+  Result := ((Key + 1) * 2654435761) xor ((Q^[0] xor (Q^[1] * 2654435761)) * 2246822519) xor
+    ((Q^[2] xor (Q^[3] * 2654435761)) * 3266489917) xor
+    ((Q^[4] xor (Q^[5] * 2654435761)) * 668265263) xor
+    ((Q^[6] xor (Q^[7] * 2654435761)) * 374761393);
   if Result = 0 then Result := 1;
 end;
+(* ---- end hifx16 ---- *)
 
 function FromCheck(Key, Rgb: Cardinal): Cardinal;
 begin
@@ -343,22 +353,22 @@ end;
 
 procedure TWsBlender.ToSpace8(R, G, B: Byte; out V: TWsVec);
 var
-  Key, Slot: Cardinal;
-  E: TWsToEntry;
+  Key, Slot, Ck: Cardinal;
+  E: ^TWsToEntry; (* hifx16: read in place *)
   I: Integer;
 begin
   Key := (Cardinal(R) shl 16) or (Cardinal(G) shl 8) or B;
   Slot := WsSlot(Key);
-  E := FToC[Slot];
-  if E.Check = ToCheck(Key, E) then
-  begin
-    for I := 0 to 3 do V[I] := E.V[I];
-    Exit;
-  end;
+  E := @FToC[Slot];
+  (* the check first, then the values it must match (another thread may be
+     writing the slot) *)
+  Ck := E^.Check;
+  for I := 0 to 3 do V[I] := E^.V[I];
+  if Ck = ToCheck(Key, V) then Exit;
   ToSpaceQ(R / 255, G / 255, B / 255, V);
-  for I := 0 to 3 do E.V[I] := V[I];
-  E.Check := ToCheck(Key, E);
-  FToC[Slot] := E;
+  E^.Check := 0;
+  for I := 0 to 3 do E^.V[I] := V[I];
+  E^.Check := ToCheck(Key, V);
 end;
 
 procedure TWsBlender.FromSpace8(const V: TWsVec; out R, G, B: Byte);
@@ -368,12 +378,14 @@ var
   Q: TWsVec;
   I: Integer;
   RR, GG, BB: Double;
+  B8: Byte; (* hifx16 *)
 begin
   Key := 0;
   for I := 0 to 3 do
   begin
-    Q[I] := To8(V[I]) / 255;
-    Key := (Key shl 8) or Cardinal(To8(V[I]));
+    B8 := To8(V[I]); (* hifx16: once *)
+    Q[I] := B8 / 255;
+    Key := (Key shl 8) or Cardinal(B8);
   end;
   Slot := WsSlot(Key);
   E := FFromC[Slot];
@@ -576,6 +588,9 @@ begin
     Exit;
   end;
   if K <= 0 then Exit;
+  (* hifx16: the same colour mixed is itself (not its round trip through
+     the working space: a group's pixels then do not depend on its area) *)
+  if (B.R = T.R) and (B.G = T.G) and (B.B = T.B) and (B.A = T.A) then Exit;
   R := B.R / 255;
   G := B.G / 255;
   Bl := B.B / 255;
@@ -600,6 +615,7 @@ begin
     Exit;
   end;
   if K <= 0 then Exit;
+  if (BR = TR) and (BG = TG) and (BB = TB) and (BA = TA) then Exit; (* hifx16: as Mix8 *)
   R := BR / 65535;
   G := BG / 65535;
   B := BB / 65535;
@@ -1060,45 +1076,14 @@ begin
   end;
 end;
 
+procedure InvRowJob(Ctx: Pointer; I: Integer); forward; (* hifx16 *)
+
 procedure TCmykBlender.Build(const UseIcc: TBytes);
 var
   Src, Dst: TIccProfile;
   X: TIccTransform;
   Inp, Outp: TIccChanVec;
   C, M, Y, K, I, Ofs: Integer;
-  Ri, Gi, Bi: Integer;
-  R, G, B, Cc, Mm, Yy, Kk, Err, Err0, BestErr, Lo, Hi, Mid: Double;
-  SC, SM, SY: Double;
-  PrevC, PrevM, PrevY: Double;
-  Tol: Double;
-  Errs: array[0..8] of Double;
-
-  function TryK(KV: Double; out EC, EM, EY: Double): Double;
-  var
-    Rv, E2, TC, TM, TY: Double;
-  begin
-    EC := PrevC;
-    EM := PrevM;
-    EY := PrevY;
-    Rv := Solve(R, G, B, KV, EC, EM, EY);
-    if Rv > Tol then
-    begin
-      (* a cold start from the grey guess *)
-      TC := R;
-      TM := G;
-      TY := B;
-      E2 := Solve(R, G, B, KV, TC, TM, TY);
-      if E2 < Rv then
-      begin
-        Rv := E2;
-        EC := TC;
-        EM := TM;
-        EY := TY;
-      end;
-    end;
-    TryK := Rv;
-  end;
-
 begin
   SetLength(FFwd, FwdN * FwdN * FwdN * FwdN * 3);
   Src := TIccProfile.FromBytes(UseIcc);
@@ -1150,68 +1135,115 @@ begin
   if BuildFromB2A(UseIcc) then Exit;
   Refine := True;
   SetLength(FBad, InvN * InvN * InvN);
-  (* else the least K that reaches the colour (or comes as close as any K
-     does), warm-started from the neighbour along B *)
-  Tol := 0.5 / 255;
-  Ofs := 0;
-  for Ri := 0 to InvN - 1 do
-    for Gi := 0 to InvN - 1 do
+  (* hifx16: the rows along B are independent (each warm-starts from its
+     own start): at once on the threads of ImgHiPar *)
+  HiRunBands(InvRowJob, Self, InvN * InvN);
+end;
+
+(* ---- hifx16 ---- one row of the inverse (R, G fixed, B rising): the
+   least K that reaches the colour (or comes as close as any K does),
+   warm-started from the neighbour along B *)
+procedure InvRowJob(Ctx: Pointer; I: Integer);
+begin
+  TCmykBlender(Ctx).BuildInvRow(I);
+end;
+
+procedure TCmykBlender.BuildInvRow(RG: Integer);
+var
+  I, Ofs: Integer;
+  Ri, Gi, Bi: Integer;
+  R, G, B, Cc, Mm, Yy, Kk, Err, Err0, BestErr, Lo, Hi, Mid: Double;
+  SC, SM, SY: Double;
+  PrevC, PrevM, PrevY: Double;
+  Tol: Double;
+  Errs: array[0..8] of Double;
+
+  function TryK(KV: Double; out EC, EM, EY: Double): Double;
+  var
+    Rv, E2, TC, TM, TY: Double;
+  begin
+    EC := PrevC;
+    EM := PrevM;
+    EY := PrevY;
+    Rv := Solve(R, G, B, KV, EC, EM, EY);
+    if Rv > Tol then
     begin
-      PrevC := Ri / (InvN - 1);
-      PrevM := Gi / (InvN - 1);
-      PrevY := 0;
-      for Bi := 0 to InvN - 1 do
+      (* a cold start from the grey guess *)
+      TC := R;
+      TM := G;
+      TY := B;
+      E2 := Solve(R, G, B, KV, TC, TM, TY);
+      if E2 < Rv then
       begin
-        R := Ri / (InvN - 1);
-        G := Gi / (InvN - 1);
-        B := Bi / (InvN - 1);
-        Kk := 1; (* stored: no black *)
-        Err0 := TryK(1, Cc, Mm, Yy);
-        if Err0 > Tol then
-        begin
-          (* the best any black can do *)
-          BestErr := Err0;
-          for I := 1 to 8 do
-          begin
-            Errs[I] := TryK(1 - I / 8, SC, SM, SY);
-            if Errs[I] < BestErr then BestErr := Errs[I];
-          end;
-          (* the least black within tolerance of that *)
-          Lo := 0;          (* ink amount known not enough (or 0) *)
-          Hi := 1;
-          for I := 1 to 8 do
-          begin
-            Err := Errs[I];
-            if Err <= BestErr + Tol then
-            begin
-              Hi := I / 8;
-              Break;
-            end;
-            Lo := I / 8;
-          end;
-          if Err0 <= BestErr + Tol then Hi := 0;
-          if Hi > 0 then
-            for I := 1 to 6 do
-            begin
-              Mid := (Lo + Hi) / 2;
-              Err := TryK(1 - Mid, SC, SM, SY);
-              if Err <= BestErr + Tol then Hi := Mid else Lo := Mid;
-            end;
-          Kk := 1 - Hi;
-          Err0 := TryK(Kk, Cc, Mm, Yy);
-        end;
-        FBad[Ofs div 4] := Ord(Err0 > 1.5 / 255);
-        FInv[Ofs] := Cc;
-        FInv[Ofs + 1] := Mm;
-        FInv[Ofs + 2] := Yy;
-        FInv[Ofs + 3] := Kk;
-        Inc(Ofs, 4);
-        PrevC := Cc;
-        PrevM := Mm;
-        PrevY := Yy;
+        Rv := E2;
+        EC := TC;
+        EM := TM;
+        EY := TY;
       end;
     end;
+    TryK := Rv;
+  end;
+
+begin
+  Tol := 0.5 / 255;
+  Ri := RG div InvN;
+  Gi := RG mod InvN;
+  Ofs := RG * InvN * 4;
+  PrevC := Ri / (InvN - 1);
+  PrevM := Gi / (InvN - 1);
+  PrevY := 0;
+  for Bi := 0 to InvN - 1 do
+  begin
+    R := Ri / (InvN - 1);
+    G := Gi / (InvN - 1);
+    B := Bi / (InvN - 1);
+    Kk := 1; (* stored: no black *)
+    Err0 := TryK(1, Cc, Mm, Yy);
+    if Err0 > Tol then
+    begin
+      (* the best any black can do *)
+      BestErr := Err0;
+      for I := 1 to 8 do
+      begin
+        Errs[I] := TryK(1 - I / 8, SC, SM, SY);
+        if Errs[I] < BestErr then BestErr := Errs[I];
+      end;
+      (* the least black within tolerance of that *)
+      Lo := 0;          (* ink amount known not enough (or 0) *)
+      Hi := 1;
+      for I := 1 to 8 do
+      begin
+        Err := Errs[I];
+        if Err <= BestErr + Tol then
+        begin
+          Hi := I / 8;
+          Break;
+        end;
+        Lo := I / 8;
+      end;
+      if Err0 <= BestErr + Tol then Hi := 0;
+      if Hi > 0 then
+        for I := 1 to 6 do
+        begin
+          Mid := (Lo + Hi) / 2;
+          Err := TryK(1 - Mid, SC, SM, SY);
+          if Err <= BestErr + Tol then Hi := Mid else Lo := Mid;
+        end;
+      Kk := 1 - Hi;
+      Err0 := TryK(Kk, Cc, Mm, Yy);
+    end;
+    FBad[Ofs div 4] := Ord(Err0 > 1.5 / 255);
+    FInv[Ofs] := Cc;
+    FInv[Ofs + 1] := Mm;
+    FInv[Ofs + 2] := Yy;
+    FInv[Ofs + 3] := Kk;
+    Inc(Ofs, 4);
+    PrevC := Cc;
+    PrevM := Mm;
+    PrevY := Yy;
+  end;
 end;
+(* ---- end hifx16 ---- *)
 
 procedure TCmykBlender.ToSpace(R, G, B: Double; out V: TWsVec);
 var

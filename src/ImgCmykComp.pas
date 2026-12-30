@@ -98,7 +98,8 @@ implementation
 uses
   ImgBlend, ImgTone, ImgAdjust, ImgAdjustPs, ImgWorkSpace, ImgWorkSpaceAdj, ImgCmyk, ImgCmykPlane,
   ImgLayerFx, ImgBlendOpts, ImgVecMask, ImgPsdVector, ImgHiPar, ImgAdjustMore,
-  ImgMaskFx; (* maskfeather *)
+  ImgMaskFx, (* maskfeather *)
+  ImgFxPrep; (* hifx16: WarmAdjustments *)
 
 type
   TCPx = record
@@ -1251,9 +1252,13 @@ begin
     BJ.Icc := Doc.CmykBlendIcc;
     BJ.Bands := HiBandCount(RectHeight(R), Int64(RectWidth(R)) * RectHeight(R));
     (* adjustments that go through RGB use the objects' own (lazily built)
-       tables: one band *)
+       tables (hifx16: built here first, then any bands) *)
     for I := 0 to High(BJ.J.Adj) do
-      if BJ.J.Adj[I].Way = awRgb then BJ.Bands := 1;
+      if (BJ.J.Adj[I].Way = awRgb) and (BJ.Bands > 1) then
+      begin
+        WarmAdjustments(Doc); (* hifx16 *)
+        Break;
+      end;
     if BJ.Bands < 1 then BJ.Bands := 1;
     HiRunBands(RenderBand, @BJ, BJ.Bands);
   finally

@@ -388,10 +388,105 @@ begin
   PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
 end;
 
+(* ---- hifx16 ---- the Lab of an 8-bit colour, kept (direct-mapped, a
+   check word against a slot another thread is writing): as LinToLab of
+   its linear values, without the three cube roots each time *)
+type
+  TLab8Entry = record
+    Check: Cardinal;
+    V: array[0..2] of Double;
+  end;
+  TLab8Bits = array[0..5] of Cardinal;
+  PLab8Bits = ^TLab8Bits;
+
+var
+  GLab8: array of TLab8Entry;
+
+function Lab8Check(Key: Cardinal; const V: array of Double): Cardinal;
+var
+  Q: PLab8Bits;
+begin
+  Q := PLab8Bits(@V[0]);
+  Result := ((Key + 1) * 2654435761) xor ((Q^[0] xor (Q^[1] * 2654435761)) * 2246822519) xor
+    ((Q^[2] xor (Q^[3] * 2654435761)) * 3266489917) xor
+    ((Q^[4] xor (Q^[5] * 2654435761)) * 668265263);
+  if Result = 0 then Result := 1;
+end;
+
+procedure Lab8(R, G, B: Byte; out L, A, Bb: Double);
+var
+  Key, Ck, H: Cardinal;
+  E: ^TLab8Entry;
+  V: array[0..2] of Double;
+begin
+  Key := (Cardinal(R) shl 16) or (Cardinal(G) shl 8) or B;
+  H := Key * Cardinal(2654435761);
+  E := @GLab8[H shr 16];
+  Ck := E^.Check;
+  V[0] := E^.V[0];
+  V[1] := E^.V[1];
+  V[2] := E^.V[2];
+  if Ck <> Lab8Check(Key, V) then
+  begin
+    LinToLab(SrgbDecLut[R], SrgbDecLut[G], SrgbDecLut[B], V[0], V[1], V[2]);
+    E^.Check := 0;
+    E^.V[0] := V[0];
+    E^.V[1] := V[1];
+    E^.V[2] := V[2];
+    E^.Check := Lab8Check(Key, V);
+  end;
+  L := V[0];
+  A := V[1];
+  Bb := V[2];
+end;
+
+(* the same for a 16-bit colour (its own table; the entry keeps B, the
+   check R and G) *)
+type
+  TLab16Entry = record
+    Check: Cardinal;
+    B: Cardinal;
+    V: array[0..2] of Double;
+  end;
+
+var
+  GLab16: array of TLab16Entry;
+
+procedure Lab16(R, G, B: Word; out L, A, Bb: Double);
+var
+  Key, Ck, EB, H: Cardinal;
+  E: ^TLab16Entry;
+  V: array[0..2] of Double;
+begin
+  Key := (Cardinal(R) shl 16) or G;
+  H := (Key xor (Cardinal(B) * Cardinal(2246822519))) * Cardinal(2654435761);
+  E := @GLab16[H shr 16];
+  Ck := E^.Check;
+  EB := E^.B;
+  V[0] := E^.V[0];
+  V[1] := E^.V[1];
+  V[2] := E^.V[2];
+  if (EB <> B) or (Ck <> Lab8Check(Key, V)) then
+  begin
+    LinToLab(SrgbDecode(R / 65535), SrgbDecode(G / 65535), SrgbDecode(B / 65535), V[0], V[1], V[2]);
+    E^.Check := 0;
+    E^.B := B;
+    E^.V[0] := V[0];
+    E^.V[1] := V[1];
+    E^.V[2] := V[2];
+    E^.Check := Lab8Check(Key, V);
+  end;
+  L := V[0];
+  A := V[1];
+  Bb := V[2];
+end;
+(* ---- end hifx16 ---- *)
+
 procedure PsdLabMixPixel(var Dst: TPixel; const Src: TPixel; Cov: Integer);
 var
   WS, WD: Double;
   R, G, Bl: Double;
+  WO, L1, A1, B1, L2, A2, B2: Double; (* hifx16 *)
 begin
   WS := Src.A * Cov / (255.0 * 255.0);
   if WS <= 0 then Exit;
@@ -409,8 +504,11 @@ begin
     Exit;
   end;
   WD := Dst.A / 255 * (1 - WS);
-  MixLab(SrgbDecLut[Src.R], SrgbDecLut[Src.G], SrgbDecLut[Src.B],
-    SrgbDecLut[Dst.R], SrgbDecLut[Dst.G], SrgbDecLut[Dst.B], WS, WD, R, G, Bl);
+  (* hifx16: MixLab, the two colours' Lab kept *)
+  WO := WS + WD;
+  Lab8(Src.R, Src.G, Src.B, L1, A1, B1);
+  Lab8(Dst.R, Dst.G, Dst.B, L2, A2, B2);
+  PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
   Dst.R := ClampF255(R * 255);
   Dst.G := ClampF255(G * 255);
   Dst.B := ClampF255(Bl * 255);
@@ -421,6 +519,7 @@ procedure PsdLabMix16(var DR, DG, DB, DA: Word; SR, SG, SB, SA: Word; Cov: Integ
 var
   WS, WD: Double;
   R, G, Bl: Double;
+  WO, L1, A1, B1, L2, A2, B2: Double; (* hifx16 *)
 
   function W16(V: Double): Word;
   begin
@@ -439,8 +538,11 @@ begin
     Exit;
   end;
   WD := DA / 65535 * (1 - WS);
-  MixLab(SrgbDecode(SR / 65535), SrgbDecode(SG / 65535), SrgbDecode(SB / 65535),
-    SrgbDecode(DR / 65535), SrgbDecode(DG / 65535), SrgbDecode(DB / 65535), WS, WD, R, G, Bl);
+  (* hifx16: MixLab, the two colours' Lab kept *)
+  WO := WS + WD;
+  Lab16(SR, SG, SB, L1, A1, B1);
+  Lab16(DR, DG, DB, L2, A2, B2);
+  PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
   DR := W16(R);
   DG := W16(G);
   DB := W16(Bl);
@@ -1600,6 +1702,10 @@ end;
 
 initialization
   InitColour;
+  SetLength(GLab8, 65536); (* hifx16 *)
+  FillChar(GLab8[0], Length(GLab8) * SizeOf(TLab8Entry), 0); (* zero checks: none valid *)
+  SetLength(GLab16, 65536); (* hifx16 *)
+  FillChar(GLab16[0], Length(GLab16) * SizeOf(TLab16Entry), 0);
   PsdCmykToRgbHook := DefaultCmykHook;
   RegisterFxpChunk('PSDX', SavePsdxChunk, LoadPsdxChunk);
 
