@@ -91,6 +91,7 @@
         <DCCReference Include="..\..\src\ImgFile.pas"/>
         <DCCReference Include="..\..\src\ImgFilters.pas"/>
         <DCCReference Include="..\..\src\ImgFormatsExtra.pas"/>
+        <DCCReference Include="..\..\src\ImgFxEdge.pas"/>
         <DCCReference Include="..\..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\..\src\ImgGif.pas"/>
         <DCCReference Include="..\..\src\ImgGradMap.pas"/>

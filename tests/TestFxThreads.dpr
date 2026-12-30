@@ -382,6 +382,20 @@ begin
     E.Size := 12;
     SetOpts(O, 128, KnockNone);
     O.Opacity := 200;
+    (* ---- fxedge ---- soft shadows and glows in the special modes, spread,
+       a Precise glow *)
+    O := Blob(D, 'Soft modes', 70, 60, 200, 200, MakePixel(60, 120, 250));
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmColorBurn;
+    E.Size := 9;
+    E.Spread := 50;
+    E.Distance := 7;
+    E := AddFx(O, fxOuterGlow);
+    E.Mode := bmHardMix;
+    E.Size := 11;
+    E.Technique := 1;
+    E.Spread := 25;
+    (* ---- end fxedge ---- *)
     Finish(D);
     CheckDoc(D, 'plain');
   finally

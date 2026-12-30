@@ -323,6 +323,10 @@
           <UnitName Value="ImgExposure"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFxEdge.pas"/>
+          <UnitName Value="ImgFxEdge"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
           <UnitName Value="ImgFxPrep"/>
         </Item>

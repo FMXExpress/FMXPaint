@@ -12,7 +12,7 @@ uses
   ImgAnim, ImgAv1Dec, ImgAv1Enc, ImgAv1Image, ImgAv1Post, ImgAv1Recon, 
   ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgCmyk, ImgCmykComp, 
   ImgCmykPlane, ImgCore, ImgEngineData, ImgExposure, ImgFile, ImgFilters, 
-  ImgFormatsExtra, ImgFxPrep, ImgGif, ImgGradMap, ImgGradMapFx, ImgGuides, 
+  ImgFormatsExtra, ImgFxEdge, ImgFxPrep, ImgGif, ImgGradMap, ImgGradMapFx, ImgGuides, 
   ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgHueSat, ImgIcc, ImgIccIO, ImgIco, 
   ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgLayerFxPsd, 
   ImgLayers, ImgLayersHi, ImgMacro, ImgMask, ImgMaskFx, ImgPdf, ImgPdfCrypt, 
