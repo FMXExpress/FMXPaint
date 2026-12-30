@@ -509,7 +509,10 @@ var
 begin
   SetLength(L, 65536);
   for I := 0 to 65535 do
-    L[I] := ClampD65535(65535 * ExposureMap(I / 65535, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
+    if P.ExpGrey and not P.ExpLinear then (* greyadj: a greyscale document *)
+      L[I] := ClampD65535(65535 * ExposureMapGrey(I / 65535, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpTrc))
+    else
+      L[I] := ClampD65535(65535 * ExposureMap(I / 65535, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
@@ -772,6 +775,9 @@ begin
         Add(P.ExpGamma, SizeOf(Single));
         I := Ord(P.ExpLinear); (* adjmore *)
         Add(I, SizeOf(I));
+        I := Ord(P.ExpGrey) + 2 * Length(P.ExpTrc); (* greyadj *)
+        Add(I, SizeOf(I));
+        if Length(P.ExpTrc) > 0 then Add(P.ExpTrc[0], Length(P.ExpTrc) * SizeOf(Word));
       end;
     akPosterize: Add(P.PosterizeLevels, SizeOf(Integer));
     akColorBalance: Add(P.Balance, SizeOf(P.Balance));

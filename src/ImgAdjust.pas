@@ -126,6 +126,12 @@ type
     ShX: TShParams;
     ExpLinear: Boolean;
     (* ---- end adjmore ---- *)
+    (* ---- greyadj: akExposure in a greyscale document: linearised
+       through the grey profile's curve ExpTrc (empty = gamma 1.75), as
+       Photoshop does (ImgExposure.ExposureMapGrey); ExpLinear wins ---- *)
+    ExpGrey: Boolean;
+    ExpTrc: TExpTrc;
+    (* ---- end greyadj ---- *)
   end;
 
   { TAdjustmentObject }
@@ -287,6 +293,11 @@ function AdjustMoreKindOf(K: TAdjustKind; out MK: TMoreKind): Boolean;
 function AdjustStandIn(const P: TAdjustParams): TAdjustParams;
 (* ---- end smartadj ---- *)
 
+(* ---- greyadj: called by AddAdjustmentLayer once the object is in the
+   document (ImgGreyMode: an Exposure layer in a greyscale document) ---- *)
+var
+  AdjustNewLayerHook: procedure(Doc: TImgDocument; A: TAdjustmentObject) = nil;
+
 (* the compositor installed into ImgCore *)
 procedure AdjustComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
 
@@ -353,6 +364,8 @@ begin
   Result.ShX := ShDefaults;
   Result.ExpLinear := False;
   (* ---- end adjmore ---- *)
+  Result.ExpGrey := False; (* greyadj *)
+  Result.ExpTrc := nil;
 end;
 
 function AdjustBlackWhiteDefaults: TAdjustParams;
@@ -412,7 +425,10 @@ var
   I: Integer;
 begin
   for I := 0 to 255 do
-    L[I] := ClampF255(255 * ExposureMap(I / 255, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
+    if P.ExpGrey and not P.ExpLinear then (* greyadj *)
+      L[I] := ClampF255(255 * ExposureMapGrey(I / 255, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpTrc))
+    else
+      L[I] := ClampF255(255 * ExposureMap(I / 255, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; out L: TToneLuts);
@@ -1218,6 +1234,7 @@ begin
   Result := TAdjustmentObject.CreateAdjust(N, Doc.Width, Doc.Height, P);
   if Doc.HasSelection then AdjustMaskFromSelection(Doc, Result);
   Doc.AddObject(Result);
+  if Assigned(AdjustNewLayerHook) then AdjustNewLayerHook(Doc, Result); (* greyadj *)
 end;
 
 procedure BakeAdjustments(Doc: TImgDocument);
@@ -1447,6 +1464,21 @@ begin
     for I := 0 to High(XB) do WB(W, XB[I]);
   end;
   (* ---- end adjmore ---- *)
+  (* ---- greyadj: 'EXPG' + u16 count + count u16 (the grey curve; 0 =
+     gamma 1.75), only for a greyscale Exposure ---- *)
+  if (P0.Kind = akExposure) and P0.ExpGrey then
+  begin
+    WB(W, Ord('E')); WB(W, Ord('X')); WB(W, Ord('P')); WB(W, Ord('G'));
+    I := Min(Length(P0.ExpTrc), 4096);
+    if I < 2 then I := 0;
+    WB(W, I and 255); WB(W, I shr 8);
+    for J := 0 to I - 1 do
+    begin
+      WB(W, P0.ExpTrc[J] and 255);
+      WB(W, P0.ExpTrc[J] shr 8);
+    end;
+  end;
+  (* ---- end greyadj ---- *)
   SetLength(W.B, W.N);
   Result := W.B;
 end;
@@ -1692,6 +1724,29 @@ begin
   else
     P.ShX := ShDefaults;
   (* ---- end adjmore ---- *)
+  (* ---- greyadj ---- *)
+  if R.Ok and (R.P + 6 <= R.Lim) and (R.B[R.P] = Ord('E')) and (R.B[R.P + 1] = Ord('X')) and
+    (R.B[R.P + 2] = Ord('P')) and (R.B[R.P + 3] = Ord('G')) then
+  begin
+    N := R.B[R.P + 4] or (R.B[R.P + 5] shl 8);
+    if R.P + 6 + N * 2 > R.Lim then
+      R.Ok := False (* a cut short curve: the payload is damaged *)
+    else
+    begin
+      Inc(R.P, 6);
+      P.ExpGrey := True;
+      SetLength(P.ExpTrc, N);
+      for I := 0 to N - 1 do
+        P.ExpTrc[I] := R.B[R.P + I * 2] or (R.B[R.P + I * 2 + 1] shl 8);
+      Inc(R.P, N * 2);
+    end;
+  end;
+  if P.Kind <> akExposure then
+  begin
+    P.ExpGrey := False;
+    P.ExpTrc := nil;
+  end;
+  (* ---- end greyadj ---- *)
   (* later versions may append fields: they are ignored here *)
   Result := R.Ok;
 end;

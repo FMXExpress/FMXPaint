@@ -35,6 +35,7 @@ procedure CmdGrayscale(Host: TFPHost);
 procedure CmdBlackWhite(Host: TFPHost);
 procedure CmdIndexed(Host: TFPHost);
 procedure CmdSepia(Host: TFPHost);
+procedure CmdModeRGB(Host: TFPHost); (* greyadj *)
 
 (* ---- adjustment layers (FPAdjust): the Curves and Levels editors without
    touching pixels. Hist is drawn behind the graph, S is edited in place and
@@ -1460,6 +1461,20 @@ begin
   RunTone(Host, 'mode.sepia', [], 'Sepia');
 end;
 
+(* ---- greyadj: back to an RGB document (the pixels stay as they are) ---- *)
+procedure CmdModeRGB(Host: TFPHost);
+begin
+  if Host.Doc = nil then Exit;
+  if not Host.Doc.GreyMode then
+  begin
+    Host.SetStatus('The image is already an RGB image');
+    Exit;
+  end;
+  if RunTone(Host, 'mode.rgb', [], 'RGB Color') then
+    Host.SetStatus('RGB Color: the image is saved in colour from now on');
+end;
+(* ---- end greyadj ---- *)
+
 (* ---------- Black & White / Indexed Color dialog with a small preview ---------- *)
 
 type
@@ -1956,6 +1971,7 @@ initialization
   RegisterCommand('Image', 'Adjust', 'Curves...', scCtrl or Ord('M'), fnDoc, CmdCurves);
   RegisterCommand('Image', 'Adjust', 'Levels...', scCtrl or Ord('L'), fnDoc, CmdLevels);
   RegisterCommand('Image', 'Adjust', 'Auto Enhance', 0, fnDoc, CmdAutoEnhance);
+  RegisterCommand('Image', 'Mode', 'RGB Color', 0, fnDoc, CmdModeRGB); (* greyadj *)
   RegisterCommand('Image', 'Mode', 'Grayscale', 0, fnDoc, CmdGrayscale);
   RegisterCommand('Image', 'Mode', 'Black && White...', 0, fnDoc, CmdBlackWhite);
   RegisterCommand('Image', 'Mode', 'Indexed Color...', 0, fnDoc, CmdIndexed);

@@ -201,7 +201,8 @@ function CountColors(R: TRaster): Integer;
 implementation
 
 uses
-  ImgAdjustPs; (* curvesbc: Photoshop's curve spline *)
+  ImgAdjustPs, (* curvesbc: Photoshop's curve spline *)
+  ImgLevelsPs; (* greyadj: Photoshop's Levels midtone curve *)
 
 (* ====================================================================== *)
 (* histograms                                                              *)
@@ -772,7 +773,7 @@ begin
     T := (I - B) / (W - B);
     if T < 0 then T := 0;
     if T > 1 then T := 1;
-    if (T > 0) and (T < 1) and (G <> 1) then T := Power(T, 1 / G);
+    if (T > 0) and (T < 1) and (G <> 1) then T := PsLevelsGamma(T, G); (* greyadj: Photoshop's toe *)
     Lut[I] := ClampI(Round(P.OutBlack + T * (P.OutWhite - P.OutBlack)), 0, 255);
   end;
 end;

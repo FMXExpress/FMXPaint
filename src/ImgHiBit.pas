@@ -239,7 +239,8 @@ uses
   ImgBlend, (* blend modes added for Photoshop parity *)
   ImgHiFx, (* hifx: the other effects and resampling transforms at 16 bits *)
   ImgAdjustPs, (* curvesbc: Photoshop's curves and Brightness/Contrast *)
-  ImgHueSat; (* huesat: Photoshop's Hue/Saturation *)
+  ImgHueSat, (* huesat: Photoshop's Hue/Saturation *)
+  ImgLevelsPs; (* greyadj: Photoshop's Levels midtone curve *)
 
 type
   TSingleArr = array of Single;
@@ -1172,7 +1173,7 @@ begin
   T := (X / 257 - B) / (W - B);
   if T < 0 then T := 0;
   if T > 1 then T := 1;
-  if (T > 0) and (T < 1) and (G <> 1) then T := Power(T, 1 / G);
+  if (T > 0) and (T < 1) and (G <> 1) then T := PsLevelsGamma(T, G); (* greyadj: Photoshop's toe *)
   Result := (P.OutBlack + T * (P.OutWhite - P.OutBlack)) * 257;
   if Result < 0 then Result := 0;
   if Result > 65535 then Result := 65535;

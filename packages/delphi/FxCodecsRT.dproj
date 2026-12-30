@@ -88,6 +88,8 @@
         <DCCReference Include="..\..\src\ImgCore.pas"/>
         <DCCReference Include="..\..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\..\src\ImgExposure.pas"/>
+        <DCCReference Include="..\..\src\ImgLevelsPs.pas"/>
+        <DCCReference Include="..\..\src\ImgGreyMode.pas"/>
         <DCCReference Include="..\..\src\ImgFile.pas"/>
         <DCCReference Include="..\..\src\ImgFilters.pas"/>
         <DCCReference Include="..\..\src\ImgFormatsExtra.pas"/>
