@@ -176,6 +176,22 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
 | BMP, ICO, CUR, TGA, PCX, PPM / PGM / PBM | yes | yes | native |
 | QOI, DDS, XPM, XBM, SGI, Sun Raster, WBMP, Farbfeld | yes | yes | native |
 
+## Using the codecs in your own projects
+
+FMXPaint's AVIF, WebP, PSD / PSB, PNG, TIFF and other codecs are written in
+Object Pascal, and you can use them in other Delphi and Lazarus / Free
+Pascal programs:
+
+- `lib/FxCodecs.pas`: `FxLoadImage` and `FxSaveImage`, with format options.
+- `lib/FxPsd.pas`: `TFxPsdDocument`, to read the layers of a PSD or build
+  a new one.
+- FireMonkey, VCL and LCL units that add the formats to `TBitmap`,
+  `TPicture` and `TImage`.
+- Packages in `packages/delphi` and `packages/lazarus`.
+- Samples in `samples/`.
+
+See [docs/components.md](docs/components.md).
+
 ## Repository layout
 - `src/` – the engine (FPC and Delphi). Main units:
   - `ImgCore` rasters, objects, documents, compositing; `ImgBlend` blend

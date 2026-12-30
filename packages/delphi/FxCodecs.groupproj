@@ -1,0 +1,72 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{5C0E3F4B-2A51-4B6E-9D7C-1F0A2B3C4D5E}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="FxCodecsRT.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="FxCodecsFMX.dproj">
+            <Dependencies>FxCodecsRT.dproj</Dependencies>
+        </Projects>
+        <Projects Include="FxCodecsVCL.dproj">
+            <Dependencies>FxCodecsRT.dproj</Dependencies>
+        </Projects>
+        <Projects Include="FxCodecsDsgn.dproj">
+            <Dependencies>FxCodecsRT.dproj</Dependencies>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="FxCodecsRT">
+        <MSBuild Projects="FxCodecsRT.dproj"/>
+    </Target>
+    <Target Name="FxCodecsRT:Clean">
+        <MSBuild Projects="FxCodecsRT.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FxCodecsRT:Make">
+        <MSBuild Projects="FxCodecsRT.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="FxCodecsFMX" DependsOnTargets="FxCodecsRT">
+        <MSBuild Projects="FxCodecsFMX.dproj"/>
+    </Target>
+    <Target Name="FxCodecsFMX:Clean" DependsOnTargets="FxCodecsRT:Clean">
+        <MSBuild Projects="FxCodecsFMX.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FxCodecsFMX:Make" DependsOnTargets="FxCodecsRT:Make">
+        <MSBuild Projects="FxCodecsFMX.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="FxCodecsVCL" DependsOnTargets="FxCodecsRT">
+        <MSBuild Projects="FxCodecsVCL.dproj"/>
+    </Target>
+    <Target Name="FxCodecsVCL:Clean" DependsOnTargets="FxCodecsRT:Clean">
+        <MSBuild Projects="FxCodecsVCL.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FxCodecsVCL:Make" DependsOnTargets="FxCodecsRT:Make">
+        <MSBuild Projects="FxCodecsVCL.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="FxCodecsDsgn" DependsOnTargets="FxCodecsRT">
+        <MSBuild Projects="FxCodecsDsgn.dproj"/>
+    </Target>
+    <Target Name="FxCodecsDsgn:Clean" DependsOnTargets="FxCodecsRT:Clean">
+        <MSBuild Projects="FxCodecsDsgn.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FxCodecsDsgn:Make" DependsOnTargets="FxCodecsRT:Make">
+        <MSBuild Projects="FxCodecsDsgn.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="FxCodecsRT;FxCodecsFMX;FxCodecsVCL;FxCodecsDsgn"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="FxCodecsRT:Clean;FxCodecsFMX:Clean;FxCodecsVCL:Clean;FxCodecsDsgn:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="FxCodecsRT:Make;FxCodecsFMX:Make;FxCodecsVCL:Make;FxCodecsDsgn:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

@@ -1,0 +1,107 @@
+package FxCodecsRT;
+
+(* FMXPaint codecs runtime (AVIF, WebP, PSD/PSB and more)
+   Generated for FMXPaint's components; see docs/components.md. Licence: MIT. *)
+
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS OFF}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION ON}
+{$OVERFLOWCHECKS OFF}
+{$RANGECHECKS OFF}
+{$REFERENCEINFO OFF}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES OFF}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DESCRIPTION 'FMXPaint codecs runtime (AVIF, WebP, PSD/PSB and more)'}
+{$LIBSUFFIX AUTO}
+{$RUNONLY}
+{$IMPLICITBUILD OFF}
+(* ImgTiff's TiffLastCmyk is a threadvar: used inside this package only *)
+{$WARN PACKAGED_THREADVAR OFF}
+
+requires
+  rtl;
+
+contains
+  FxCodecs in '..\..\lib\FxCodecs.pas',
+  FxPsd in '..\..\lib\FxPsd.pas',
+  ImgAdjust in '..\..\src\ImgAdjust.pas',
+  ImgAdjustMore in '..\..\src\ImgAdjustMore.pas',
+  ImgAdjustPs in '..\..\src\ImgAdjustPs.pas',
+  ImgAnim in '..\..\src\ImgAnim.pas',
+  ImgAv1Dec in '..\..\src\ImgAv1Dec.pas',
+  ImgAv1Enc in '..\..\src\ImgAv1Enc.pas',
+  ImgAv1Image in '..\..\src\ImgAv1Image.pas',
+  ImgAv1Post in '..\..\src\ImgAv1Post.pas',
+  ImgAv1Recon in '..\..\src\ImgAv1Recon.pas',
+  ImgAv1Tables in '..\..\src\ImgAv1Tables.pas',
+  ImgAvif in '..\..\src\ImgAvif.pas',
+  ImgBlend in '..\..\src\ImgBlend.pas',
+  ImgBlendOpts in '..\..\src\ImgBlendOpts.pas',
+  ImgCmyk in '..\..\src\ImgCmyk.pas',
+  ImgCore in '..\..\src\ImgCore.pas',
+  ImgEngineData in '..\..\src\ImgEngineData.pas',
+  ImgFile in '..\..\src\ImgFile.pas',
+  ImgFilters in '..\..\src\ImgFilters.pas',
+  ImgFormatsExtra in '..\..\src\ImgFormatsExtra.pas',
+  ImgGif in '..\..\src\ImgGif.pas',
+  ImgGuides in '..\..\src\ImgGuides.pas',
+  ImgHeif in '..\..\src\ImgHeif.pas',
+  ImgHiBit in '..\..\src\ImgHiBit.pas',
+  ImgHiFx in '..\..\src\ImgHiFx.pas',
+  ImgHiPar in '..\..\src\ImgHiPar.pas',
+  ImgIcc in '..\..\src\ImgIcc.pas',
+  ImgIccIO in '..\..\src\ImgIccIO.pas',
+  ImgIco in '..\..\src\ImgIco.pas',
+  ImgJpegCmyk in '..\..\src\ImgJpegCmyk.pas',
+  ImgJpegDec in '..\..\src\ImgJpegDec.pas',
+  ImgJpegEnc in '..\..\src\ImgJpegEnc.pas',
+  ImgJson in '..\..\src\ImgJson.pas',
+  ImgLayerFx in '..\..\src\ImgLayerFx.pas',
+  ImgLayerFxPsd in '..\..\src\ImgLayerFxPsd.pas',
+  ImgLayers in '..\..\src\ImgLayers.pas',
+  ImgLayersHi in '..\..\src\ImgLayersHi.pas',
+  ImgMacro in '..\..\src\ImgMacro.pas',
+  ImgMask in '..\..\src\ImgMask.pas',
+  ImgPdf in '..\..\src\ImgPdf.pas',
+  ImgPdfCrypt in '..\..\src\ImgPdfCrypt.pas',
+  ImgPdfParser in '..\..\src\ImgPdfParser.pas',
+  ImgPng in '..\..\src\ImgPng.pas',
+  ImgPsd in '..\..\src\ImgPsd.pas',
+  ImgPsdAdjMore in '..\..\src\ImgPsdAdjMore.pas',
+  ImgPsdDesc in '..\..\src\ImgPsdDesc.pas',
+  ImgPsdLayers in '..\..\src\ImgPsdLayers.pas',
+  ImgPsdText in '..\..\src\ImgPsdText.pas',
+  ImgPsdVector in '..\..\src\ImgPsdVector.pas',
+  ImgSmartObj in '..\..\src\ImgSmartObj.pas',
+  ImgSvg in '..\..\src\ImgSvg.pas',
+  ImgSvgFilter in '..\..\src\ImgSvgFilter.pas',
+  ImgSvgRaster in '..\..\src\ImgSvgRaster.pas',
+  ImgTextLayer in '..\..\src\ImgTextLayer.pas',
+  ImgTiff in '..\..\src\ImgTiff.pas',
+  ImgTone in '..\..\src\ImgTone.pas',
+  ImgTransform in '..\..\src\ImgTransform.pas',
+  ImgUndo in '..\..\src\ImgUndo.pas',
+  ImgVecFill in '..\..\src\ImgVecFill.pas',
+  ImgVecMask in '..\..\src\ImgVecMask.pas',
+  ImgWarp in '..\..\src\ImgWarp.pas',
+  ImgWebP in '..\..\src\ImgWebP.pas',
+  ImgWebPLossless in '..\..\src\ImgWebPLossless.pas',
+  ImgWebPLossy in '..\..\src\ImgWebPLossy.pas',
+  ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
+  ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
+  ImgZlib in '..\..\src\ImgZlib.pas';
+
+end.

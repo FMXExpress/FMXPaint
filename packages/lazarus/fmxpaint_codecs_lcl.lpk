@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <Name Value="fmxpaint_codecs_lcl"/>
+    <Type Value="RunTimeOnly"/>
+    <Author Value="FMXPaint contributors"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <OtherUnitFiles Value="../../lib/lcl"/>
+        <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)/fmxpaint_codecs_lcl"/>
+      </SearchPaths>
+      <Parsing>
+        <SyntaxOptions>
+          <SyntaxMode Value="Delphi"/>
+        </SyntaxOptions>
+      </Parsing>
+      <Other>
+        <CompilerMessages>
+          <IgnoredMessages idx5024="True" idx5023="True" idx3123="True" idx3124="True" idx5036="True" idx5093="True"/>
+        </CompilerMessages>
+      </Other>
+    </CompilerOptions>
+    <Description Value="FMXPaint codecs for the LCL: TPicture / TImage support for AVIF, WebP, PSB, QOI and more."/>
+    <License Value="MIT (see LICENSE in the FMXPaint repository)"/>
+    <Version Major="1"/>
+    <Files>
+        <Item>
+          <Filename Value="../../lib/lcl/FxCodecs.LCL.pas"/>
+          <UnitName Value="FxCodecs.LCL"/>
+        </Item>
+    </Files>
+    <RequiredPkgs>
+      <Item>
+        <PackageName Value="fmxpaint_codecs"/>
+      </Item>
+      <Item>
+        <PackageName Value="LCL"/>
+      </Item>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>
