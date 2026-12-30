@@ -39,6 +39,8 @@ program TestFxThreads;
   band); an HDR document (LinearScale) in the linear space.
   (shapestroke) Strokes that knock the layer out under them, a Classic
   gradient stroke with a turning stop, a half-turn pattern scaled up.
+  (bevel11) Chisel hard and soft bevels with a contour and its range, a
+  corner point, a gloss contour, a bevel texture, soften, past the edge.
 
   Exit code 1 when a check fails.
 *)
@@ -472,6 +474,80 @@ begin
   end;
 end;
 (* ---- end fxbevel ---- *)
+
+(* ---- bevel11 ---- chisel hard and soft bevels with their own contour
+   and range, a gloss contour, a texture, soften, at the canvas edge *)
+procedure Curve3(var C: TFxContour; X1, Y1: Double; Corner: Boolean);
+begin
+  SetLength(C.Pts, 3);
+  C.Pts[0].X := 0; C.Pts[0].Y := 0; C.Pts[0].Corner := False;
+  C.Pts[1].X := X1; C.Pts[1].Y := Y1; C.Pts[1].Corner := Corner;
+  C.Pts[2].X := 255; C.Pts[2].Y := 255; C.Pts[2].Corner := False;
+end;
+
+procedure TestBevel11Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Chisel cone', 100, 80, -15, 10, MakePixel(200, 170, 60));
+    E := AddFx(O, fxBevel);
+    E.Technique := 1;
+    E.BevelStyle := 1;
+    E.Size := 16;
+    E.UseShape := True;
+    E.Range := 55;
+    SetLength(E.Contour.Pts, 3);
+    E.Contour.Pts[0].X := 0; E.Contour.Pts[0].Y := 0;
+    E.Contour.Pts[1].X := 128; E.Contour.Pts[1].Y := 255;
+    E.Contour.Pts[2].X := 255; E.Contour.Pts[2].Y := 0;
+    O := Blob(D, 'Chisel soft outer', 70, 60, 120, 15, MakePixel(60, 120, 200));
+    E := AddFx(O, fxBevel);
+    E.Technique := 2;
+    E.BevelStyle := 0;
+    E.Size := 7;
+    E.Soften := 4;
+    E.UseShape := True;
+    E.Range := 25;
+    Curve3(E.Contour, 159, 129, True);
+    O := Blob(D, 'Ring gloss pillow', 80, 70, 200, 120, MakePixel(150, 90, 60));
+    E := AddFx(O, fxBevel);
+    E.Technique := 1;
+    E.BevelStyle := 3;
+    E.Size := 10;
+    E.Depth := 282;
+    E.Up := False;
+    Curve3(E.Gloss, 128, 30, False);
+    O := Blob(D, 'Texture', 120, 70, 30, 125, MakePixel(220, 220, 200));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 5;
+    E.UseTexture := True;
+    E.TexDepth := 95;
+    E.TexScale := 162;
+    E.TexPattern := TRaster.Create(9, 7);
+    for Y := 0 to 6 do
+      for X := 0 to 8 do
+        E.TexPattern[X, Y] := MakePixel((X * 29 + Y * 61) mod 256, (X * 29 + Y * 61) mod 256, 128, 255);
+    O := Blob(D, 'Emboss contour', 70, 60, 160, 20, MakePixel(90, 200, 120));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 2;
+    E.Size := 16;
+    E.UseShape := True;
+    E.Range := 100;
+    Curve3(E.Contour, 80, 190, False);
+    E.Soften := 2;
+    Finish(D);
+    CheckDoc(D, 'bevel11 chisels, contours, gloss, texture');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end bevel11 ---- *)
 
 (* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
    contour), Precise and Center inner glows with a choke, inner glows and
@@ -1156,6 +1232,7 @@ begin
       TestShapeMaskDocs; (* shapemask *)
       TestCompose2Docs; (* compose2 *)
       TestShapeStrokeDocs; (* shapestroke *)
+      TestBevel11Docs; (* bevel11 *)
     end;
     TestRandom;
   except
