@@ -10,7 +10,7 @@ unit FPArtboard;
   Host.RunCommand, so it is one undo step and is recorded in macros.
   (frame12) The properties choose the size preset the artboard records
   (object.artboard-preset); the guides dialog adds, moves and deletes the
-  artboard's own guides (object.artboard-guide-*), each an undo step; the
+  artboard's own guides (object.artboard-guide-add / -move / -delete), each an undo step; the
   presets dialog defines and deletes the user's own size presets
   (object.artboard-preset-define / -delete), kept in the settings folder
   (artboard-presets.txt).
@@ -23,7 +23,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.SpinBox, FMX.EditBox, FMX.Edit, FMX.Objects,
   ImgCore, ImgFile, ImgMacro, ImgArtboard, ImgShapeMaskCmd, ImgSmartUiCmd, FPPlugins, FPDialogs,
-  ImgArtboardPresets, ImgArtboardCmd; (* frame12 *)
+  ImgUndo, ImgArtboardPresets, ImgArtboardCmd; (* frame12 *)
 
 (* the artboard of object I (I itself, or the top-level group holding it); -1 when none *)
 function ArtboardIndexFor(Doc: TImgDocument; I: Integer): Integer;
@@ -296,7 +296,7 @@ var
   A: TArtboard;
   I: Integer; (* frame12 *)
 begin
-  inherited CreateDlg('Artboard Properties', 420, 284); (* frame12: + preset *)
+  inherited CreateDlg('Artboard Properties', 420, 300); (* frame12: + preset *)
   A := ObjArtboard(Doc[Index]);
   BuildCommon(14, Doc[Index].Name, ArtRect(Doc[Index]), A.BgType, A.Color, A.Clip);
   (* ---- frame12 ---- the size preset it records *)
@@ -385,7 +385,7 @@ begin
     if A.Guides[I].Vertical then S := 'Vertical' else S := 'Horizontal';
     FList.Items.Add(Format('%d: %s at %s px', [I + 1, S, FloatToStrF(A.Guides[I].Pos, ffGeneral, 8, 2)]));
   end;
-  if K >= FList.Count then K := FList.Count - 1;
+  if K >= FList.Items.Count then K := FList.Items.Count - 1;
   FList.ItemIndex := K;
 end;
 
@@ -426,7 +426,7 @@ begin
     P.SetStr('orientation', OrientKey(FOrient.ItemIndex));
     P.SetFloat('position', FPos.Value);
     RunGuide(ArtGuideAddId, P, 'Add Artboard Guide');
-    FList.ItemIndex := FList.Count - 1;
+    FList.ItemIndex := FList.Items.Count - 1;
   finally
     P.Free;
   end;
@@ -466,7 +466,7 @@ procedure TArtGuidesDlg.DeleteAllClick(Sender: TObject);
 var
   P: TMacroParams;
 begin
-  if FList.Count = 0 then Exit;
+  if FList.Items.Count = 0 then Exit;
   P := TMacroParams.Create;
   try
     P.SetBool('all', True);

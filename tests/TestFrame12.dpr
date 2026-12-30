@@ -347,6 +347,13 @@ begin
     finally
       J.Free;
     end;
+    (* a second frame made while the content is active: beside the first, not in it *)
+    D.ActiveIndex := FindFrame(D) - 1;
+    Check(Run(D, U, FrameNewId, ['rect'], ['70,70,20,20']), 'a second frame');
+    G := FindFrame(D);
+    L := D.ActiveIndex;
+    Check((L > G) and (D[L].Depth = D[G].Depth) and (ObjFrame(D[L]) <> nil), 'frames do not nest');
+    U.Undo;
     (* a PNG file into the frame, fitted inside *)
     FN := OutDir + 'frame12_place.png';
     Png := TImgDocument.Create(30, 10, MakePixel(0, 0, 255));

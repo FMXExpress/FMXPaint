@@ -204,6 +204,8 @@ begin
   else
   begin
     I := EnsureRange(Doc.ActiveIndex, 0, Doc.Count - 1);
+    (* frames do not nest: above the frame holding the active object *)
+    if FrameIndexFor(Doc, I) >= 0 then I := FrameIndexFor(Doc, I);
     D := Doc[I].Depth;
     Inc(I);
   end;
@@ -271,7 +273,6 @@ begin
   if GO.Locked then raise EMacroError.Create('"' + GO.Name + '" is locked');
   Fit := LowerCase(Trim(P.Str('fit', 'fill')));
   if (Fit <> 'fill') and (Fit <> 'fit') and (Fit <> 'none') then raise EMacroError.Create('fit: fill, fit or none');
-  O := nil;
   if P.Has('file') then
   begin
     if not FileExists(P.Str('file')) then raise EMacroError.Create('No file ' + P.Str('file'));

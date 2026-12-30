@@ -260,7 +260,7 @@ var
   S, K: Integer;
   procedure Mix(D: Double);
   begin
-    H := (H xor UInt64(Round(D * 4096) and $FFFFFFFF)) * 1099511628211;
+    H := (H xor (UInt64(Round(D * 4096)) and UInt64($FFFFFFFF))) * UInt64(1099511628211);
   end;
 begin
   H := 14695981039346656037;
@@ -918,7 +918,7 @@ begin
       F.OrgY := Integer(RdU32(Data, P + 26));
       F.GroupType := Integer(RdU32(Data, P + 30));
       F.Color := MakePixel(Data[P + 34], Data[P + 35], Data[P + 36], Data[P + 37]);
-      if Data[P + 38] <= Ord(High(TBlendMode)) then F.Mode := TBlendMode(Data[P + 38]);
+      if Integer(Data[P + 38]) <= Ord(High(TBlendMode)) then F.Mode := TBlendMode(Data[P + 38]);
       P := P + 39;
       if not TakeBytes(F.Frgb) or not TakeBytes(F.Vstk) or not TakeBytes(T) then Exit;
       SetLength(U, Length(T));

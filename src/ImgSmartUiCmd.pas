@@ -241,7 +241,11 @@ begin
   SetArtRect(G, R);
   ApplyBackground(A, P);
   (* ---- frame12 ---- the preset it was made from *)
-  if From = 'preset' then A.PresetName := Copy(ArtboardPresetName(K), 1, Pos(' (', ArtboardPresetName(K)) - 1);
+  if From = 'preset' then
+  begin
+    Nm := ArtboardPresetName(ArtboardPresetFind(P.Str('preset', '')));
+    if Pos(' (', Nm) > 0 then A.PresetName := Copy(Nm, 1, Pos(' (', Nm) - 1) else A.PresetName := Nm;
+  end;
   (* ---- end frame12 ---- *)
   Doc.Changed;
 end;

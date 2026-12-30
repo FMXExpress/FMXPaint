@@ -1441,10 +1441,14 @@ begin
   A := ObjArtboard(O);
   if (A = nil) or (Length(A.Guides) = 0) then Exit;
   R := ArtRect(O);
-  X0 := Max(VR.Left, OriginX + R.Left * FZoom);
-  X1 := Min(VR.Right, OriginX + R.Right * FZoom);
-  Y0 := Max(VR.Top, OriginY + R.Top * FZoom);
-  Y1 := Min(VR.Bottom, OriginY + R.Bottom * FZoom);
+  X0 := OriginX + R.Left * FZoom;
+  if X0 < VR.Left then X0 := VR.Left;
+  X1 := OriginX + R.Right * FZoom;
+  if X1 > VR.Right then X1 := VR.Right;
+  Y0 := OriginY + R.Top * FZoom;
+  if Y0 < VR.Top then Y0 := VR.Top;
+  Y1 := OriginY + R.Bottom * FZoom;
+  if Y1 > VR.Bottom then Y1 := VR.Bottom;
   if (X1 <= X0) or (Y1 <= Y0) then Exit;
   Canvas.Stroke.Dash := TStrokeDash.Solid;
   for J := 0 to High(A.Guides) do

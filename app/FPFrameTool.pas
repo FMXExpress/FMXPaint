@@ -13,7 +13,7 @@ unit FPFrameTool;
     Frame Properties...       the same settings as New Frame, and opacity
     Remove Frame              back to a plain group
 
-  Every change is a macro command (object.frame-*) run through
+  Every change is a macro command (object.frame-new and the others) run through
   Host.RunCommand: one undo step, recorded in macros. Not to be confused
   with FPFrames (Effects > Frames: picture frames painted on the image).
 *)
@@ -24,7 +24,7 @@ uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.SpinBox, FMX.EditBox, FMX.Edit, FMX.Objects, FMX.Dialogs,
-  ImgCore, ImgFile, ImgMacro, ImgVecMask, ImgFrame, ImgFrameCmd, FPPlugins, FPDialogs;
+  ImgCore, ImgFile, ImgMacro, ImgPsdVector, ImgVecMask, ImgFrame, ImgFrameCmd, FPPlugins, FPDialogs;
 
 procedure ShowNewFrame(Host: TFPHost);
 procedure ShowFrameProps(Host: TFPHost);
@@ -278,7 +278,7 @@ begin
   begin
     W := V.Stroke.Width;
     Align := V.Stroke.Align;
-    Op := V.Stroke.Opacity;
+    Op := Round(V.Stroke.Opacity);
   end;
   P := TMacroParams.Create;
   try
