@@ -108,6 +108,7 @@
         <DCCReference Include="..\..\src\ImgJpegDec.pas"/>
         <DCCReference Include="..\..\src\ImgJpegEnc.pas"/>
         <DCCReference Include="..\..\src\ImgJson.pas"/>
+        <DCCReference Include="..\..\src\ImgFxBevel.pas"/>
         <DCCReference Include="..\..\src\ImgLayerFx.pas"/>
         <DCCReference Include="..\..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\..\src\ImgLayers.pas"/>

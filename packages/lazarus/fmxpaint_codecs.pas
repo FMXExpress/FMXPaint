@@ -14,7 +14,7 @@ uses
   ImgCmykPlane, ImgCore, ImgEngineData, ImgExposure, ImgFile, ImgFilters, 
   ImgFormatsExtra, ImgFxPrep, ImgGif, ImgGradMap, ImgGradMapFx, ImgGuides, 
   ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgHueSat, ImgIcc, ImgIccIO, ImgIco, 
-  ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgLayerFxPsd, 
+  ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgFxBevel, ImgLayerFxPsd, 
   ImgLayers, ImgLayersHi, ImgMacro, ImgMask, ImgMaskFx, ImgPdf, ImgPdfCrypt, 
   ImgPdfParser, ImgPng, ImgPsd, ImgPsdAdjMore, ImgPsdDesc, ImgPsdLayers, 
   ImgPsdText, ImgPsdVector, ImgShadowHigh, ImgSmartFx, ImgSmartObj, 

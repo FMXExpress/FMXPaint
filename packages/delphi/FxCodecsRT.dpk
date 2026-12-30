@@ -76,6 +76,7 @@ contains
   ImgJpegDec in '..\..\src\ImgJpegDec.pas',
   ImgJpegEnc in '..\..\src\ImgJpegEnc.pas',
   ImgJson in '..\..\src\ImgJson.pas',
+  ImgFxBevel in '..\..\src\ImgFxBevel.pas',
   ImgLayerFx in '..\..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\..\src\ImgLayerFxPsd.pas',
   ImgLayers in '..\..\src\ImgLayers.pas',

@@ -199,6 +199,7 @@
         <DCCReference Include="FPPdfSvg.pas"/>
         <!-- fxpsd: layer effects -->
         <DCCReference Include="..\src\ImgLayerFx.pas"/>
+        <DCCReference Include="..\src\ImgFxBevel.pas"/>
         <DCCReference Include="..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\src\ImgVecMask.pas"/>

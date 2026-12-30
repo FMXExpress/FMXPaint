@@ -171,6 +171,10 @@
           <UnitName Value="ImgLayerFx"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFxBevel.pas"/>
+          <UnitName Value="ImgFxBevel"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLayerFxPsd.pas"/>
           <UnitName Value="ImgLayerFxPsd"/>
         </Item>
