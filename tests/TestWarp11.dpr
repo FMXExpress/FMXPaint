@@ -281,7 +281,9 @@ begin
   W.VDist := 0.5;
   Pt(W, 0, 1, X, Y);
   Pt(W, 1, 1, X2, Y2);
-  Check(Near(X2 - X, 180 * (1 + TxWarpDistK * 0.5), 1e-6), 'vertical distortion: the bottom wider');
+  (* text12: the vertical distortion is a perspective of the flat box
+     (TxVDistMap): the bottom wider by A / (1 + C) *)
+  Check(Near(X2 - X, 180 * (1 - 0.222 * 0.5) / Exp(-1.339 * 0.5), 1e-6), 'vertical distortion: the bottom wider');
   (* the mesh of a preset: the corners of the straight styles stay *)
   TxPresetMesh(twSqueeze, 0.5, 0, 0, 90, 30, Q);
   Check(Near(Q[0].X, 0) and Near(Q[3].X, 90) and Near(Q[12].Y, 30) and Near(Q[15].Y, 30), 'squeeze mesh: corners stay');
