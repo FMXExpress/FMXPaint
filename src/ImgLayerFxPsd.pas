@@ -1164,23 +1164,24 @@ begin
     if IsShape and (E.Kind = fxStroke) and (ObjVecShape(O) = nil) then
       PsdAddReason(Reasons, 'layer effects: on a vector shape they follow its path, here its pixels');
     (* ---- end vecstroke ---- *)
-    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Spread > 0) and (E.Spread < 100) and
-      (E.Size > 0) then
-      PsdAddReason(Reasons, 'layer effects: shadow and glow spread is drawn approximately');
-    if (E.Kind = fxOuterGlow) and (E.Technique = 1) then
-      PsdAddReason(Reasons, 'layer effects: Precise glows are drawn approximately');
-    if (E.Kind = fxOuterGlow) and (E.Technique <> 1) and (E.Range < 40) then
-      PsdAddReason(Reasons, 'layer effects: a narrow glow range is drawn approximately');
-    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Size > 0) and
-      not (E.Mode in [bmNormal, bmMultiply, bmScreen]) then
-      PsdAddReason(Reasons, 'layer effects: soft shadows and glows mix slightly differently in this blend mode');
+    (* ---- fxedge ---- spread, Precise glows, the glow range and the soft
+       modes follow Photoshop now (ImgFxEdge); a soft Dissolve is unchecked *)
+    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Size > 0) and (E.Mode = bmDissolve) then
+      PsdAddReason(Reasons, 'layer effects: soft shadows and glows in Dissolve are unchecked');
+    (* ---- end fxedge ---- *)
     if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and (E.Method = 'Smoo') then
       PsdAddReason(Reasons, 'layer effects: Smooth gradients are interpolated approximately');
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (Abs(E.PatAngle) > 1e-9) and
       (Abs(E.Scale - 100) > 1e-9) then
       PsdAddReason(Reasons, 'layer effects: rotated, scaled patterns are resampled differently');
-    if (E.Kind = fxStroke) and (E.Position <> 1) and (E.Size <= 4) then
-      PsdAddReason(Reasons, 'layer effects: the corners of thin strokes are antialiased slightly differently');
+    (* ---- fxedge ---- raster strokes follow Photoshop's distance now
+       (ImgFxEdge); 1 - 2 px strokes along a vector shape's path and
+       gradient strokes on shapes still differ a little *)
+    if IsShape and (E.Kind = fxStroke) and (E.Size <= 2) then
+      PsdAddReason(Reasons, 'layer effects: 1-2 px strokes on vector shapes are antialiased slightly differently');
+    if IsShape and (E.Kind = fxStroke) and (E.FillType = 1) then
+      PsdAddReason(Reasons, 'layer effects: gradient strokes on vector shapes are interpolated slightly differently');
+    (* ---- end fxedge ---- *)
   end;
 end;
 

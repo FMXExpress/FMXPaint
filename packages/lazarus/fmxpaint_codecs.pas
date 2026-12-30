@@ -20,8 +20,8 @@ uses
   ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, ImgWarp, ImgWebP, 
   ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLinear32, 
   ImgZlib, ImgCmykComp, ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, 
-  ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
+  ImgFxEdge, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, 
+  ImgSmartFx2, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
 
 implementation
 

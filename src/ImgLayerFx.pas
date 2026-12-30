@@ -371,7 +371,8 @@ implementation
 uses
   ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone,
   ImgBlendOpts, (* blendopt *)
-  ImgPsdVector; (* vecstroke: strokes that follow a shape's path *)
+  ImgPsdVector, (* vecstroke: strokes that follow a shape's path *)
+  ImgFxEdge; (* fxedge: the edges of strokes, shadows and glows *)
 
 const
   BigDist = 1e9;
@@ -2192,6 +2193,7 @@ type
        follows a vector path: it paints where the fill is transparent too) *)
     AbsCov: Boolean;
     (* ---- end vecstroke ---- *)
+    Soft: Boolean; (* fxedge: a soft shadow or glow (FxEdgeSoftMode) *)
   end;
 
   TFxRender = class
@@ -2365,7 +2367,7 @@ begin
     end;
     Exit;
   end;
-  FxSignedDistance(Shape, W, H, D);
+  FxStrokeDistance(Shape, W, H, D); (* fxedge: Photoshop's chamfer distance *)
   for I := 0 to W * H - 1 do
   begin
     C := Band(D[I], Lo, Hi);
@@ -3042,13 +3044,11 @@ begin
     fxDropShadow:
       begin
         ShadowOffset(E.Distance * S, E.EffAngle(Doc), DX, DY);
-        if E.Size * S < 0.5 then
-        begin
-          (* a hard shadow moves by whole pixels (Photoshop) *)
-          DX := Round(DX);
-          DY := Round(DY);
-        end;
-        ShadowCoverage(Shape, W, H, False, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov);
+        (* ---- fxedge ---- a drop shadow moves by whole pixels (Photoshop) *)
+        DX := FxEdgeWhole(DX);
+        DY := FxEdgeWhole(DY);
+        (* ---- end fxedge ---- *)
+        FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov); (* fxedge *)
         if E.Knockout then Knock(Cov, Shape, Paint, Cut);
       end;
     fxInnerShadow:
@@ -3058,8 +3058,8 @@ begin
       end;
     fxOuterGlow:
       begin
-        if E.Technique = 1 then PreciseCoverage(Shape, W, H, False, E.Size * S, E.Spread, Gain, E.Contour, Cov)
-        else ShadowCoverage(Shape, W, H, False, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov);
+        if E.Technique = 1 then FxPreciseOuter(Shape, W, H, E.Size * S, E.Spread, Gain, E.Contour, Cov) (* fxedge *)
+        else FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov); (* fxedge *)
         Knock(Cov, Shape, Paint, Cut);
       end;
     fxInnerGlow:
@@ -3259,6 +3259,7 @@ begin
             FxRenderCoverage(Doc, Fx, E, Rd.Shape, Rd.WR, Cov, Rd.Paint, Cut);
             Outer := K in [fxDropShadow, fxOuterGlow];
             L := NewLayer(Outer, E.Mode, E.Opacity, E.Color);
+            L.Soft := Outer and FxEdgeSoftMode(E.Mode); (* fxedge *)
             if (K in [fxOuterGlow, fxInnerGlow]) and E.UseGradient and (Length(E.Gradient.Stops) > 0) then
             begin
               (* a gradient glow: the colour follows the falloff *)
@@ -3432,7 +3433,7 @@ begin
           if Shape[J] > Cv[J] then Cv[J] := Shape[J];
           Inc(J);
         end;
-      if NBad > 0 then FxSignedDistance(Cv, RectWidth(WR), RectHeight(WR), Result.VecD);
+      if NBad > 0 then FxStrokeDistance(Cv, RectWidth(WR), RectHeight(WR), Result.VecD); (* fxedge *)
     end;
     (* ---- end vecstroke ---- *)
     if Fx.Master then BuildLayers(Doc, O, Fx, Result);
@@ -3908,7 +3909,8 @@ begin
           else S := MakePixel(ClampF255(L.Col[I * 3] * 255), ClampF255(L.Col[I * 3 + 1] * 255),
             ClampF255(L.Col[I * 3 + 2] * 255));
           S.A := 255;
-          BlendPixelAt(D^, S, L.Mode, Min(Cov, 255), X, Y);
+          if L.Soft then FxEdgeSoft8(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
+          else BlendPixelAt(D^, S, L.Mode, Min(Cov, 255), X, Y);
         end;
         Inc(D);
       end;
@@ -4140,7 +4142,8 @@ begin
           if L.Solid then S := Px8To16(L.Color)
           else S := Px16(L.Col[I * 3], L.Col[I * 3 + 1], L.Col[I * 3 + 2]);
           S.A := 65535;
-          if L.Mode = bmDissolve then BlendPixel16(D^, S, bmNormal, Min(Cov, 65535))
+          if L.Soft then FxEdgeSoft16(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
+          else if L.Mode = bmDissolve then BlendPixel16(D^, S, bmNormal, Min(Cov, 65535))
           else BlendPixel16(D^, S, L.Mode, Min(Cov, 65535));
         end;
         Inc(D);
