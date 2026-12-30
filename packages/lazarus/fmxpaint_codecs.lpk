@@ -315,6 +315,10 @@
           <UnitName Value="ImgLinear32"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgChanBlend.pas"/>
+          <UnitName Value="ImgChanBlend"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgZlib.pas"/>
           <UnitName Value="ImgZlib"/>
         </Item>

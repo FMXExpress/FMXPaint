@@ -387,6 +387,11 @@ type
     GreyMode: Boolean;
     GreyIcc: TBytes;
     (* ---- end greyadj ---- *)
+    (* ---- compose2 ---- a 32-bit document with values above 1 (HDR): its
+       16-bit samples hold linear / LinearScale, sRGB-encoded (ImgLinear32);
+       0 or 1 = no scale. A power of 2. *)
+    LinearScale: Double;
+    (* ---- end compose2 ---- *)
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -1503,6 +1508,7 @@ begin
   LinearBlend := Source.LinearBlend; (* compose32 *)
   GreyMode := Source.GreyMode; (* greyadj *)
   GreyIcc := Source.GreyIcc; (* greyadj: shared, never written in place *)
+  LinearScale := Source.LinearScale; (* compose2 *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1559,6 +1565,7 @@ begin
   if LabBlend and (FObjects.Count > 1) then Exit;
   if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)
   if LinearBlend and (FObjects.Count > 1) then Exit; (* compose32 *)
+  if LinearScale > 1 then Exit; (* compose2: HDR: shown through the compositor's tone map *)
   Result := False;
 end;
 

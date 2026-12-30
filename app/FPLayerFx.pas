@@ -33,6 +33,7 @@ uses
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.ListBox,
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Menus,
   ImgCore, ImgMacro, ImgLayerFx, ImgLayerFxCmd, FPBridge, FPPlugins, FPDialogs,
+  ImgChanBlend, (* compose2 *)
   FPGradEdit, FPContourEdit; (* shapeedit *)
 
 (* the dialog for the active object; False when cancelled or impossible *)
@@ -64,6 +65,7 @@ type
     (* blending options *)
     fdFillOp, fdFxScale, fdInterior, fdGAngle, fdGAlt,
     fdKnockOpt, fdBlendClips, fdTransShapes, (* blendopt *)
+    fdChan0, fdChan1, fdChan2, fdChan3, (* compose2: the channel checkboxes *)
     (* shapeedit *)
     fdUseShape, fdUseTexture, fdTexScale, fdTexDepth, fdTexInvert, fdTexLink);
 
@@ -107,6 +109,7 @@ type
     procedure AddChoice(const ACaption: string; F: TFxField; const Items: array of string);
     procedure AddModeChoice(const ACaption: string; F: TFxField);
     procedure AddToggle(const ACaption: string; F: TFxField);
+    procedure AddChannels; (* compose2 *)
     procedure AddColor(const ACaption: string; F: TFxField);
     procedure AddPatternRow;
     procedure TrackChange(Sender: TObject);
@@ -317,6 +320,7 @@ begin
     fdBlendClips: Exit(Ord(not FFx.ClipsOver));
     fdTransShapes: Exit(Ord(FFx.TransShapes));
     (* ---- end blendopt ---- *)
+    fdChan0..fdChan3: Exit(Ord((FFx.ChanOff and (Cardinal(1) shl (Ord(F) - Ord(fdChan0)))) = 0)); (* compose2 *)
     fdGAngle: Exit(FDoc.FxGlobalAngle);
     fdGAlt: Exit(FDoc.FxGlobalAltitude);
   end;
@@ -379,6 +383,11 @@ begin
     fdBlendClips: FFx.ClipsOver := V = 0;
     fdTransShapes: FFx.TransShapes := V <> 0;
     (* ---- end blendopt ---- *)
+    (* ---- compose2 ---- checked = the channel blends *)
+    fdChan0..fdChan3:
+      if V <> 0 then FFx.ChanOff := FFx.ChanOff and not (Cardinal(1) shl (Ord(F) - Ord(fdChan0)))
+      else FFx.ChanOff := FFx.ChanOff or (Cardinal(1) shl (Ord(F) - Ord(fdChan0)));
+    (* ---- end compose2 ---- *)
     fdGAngle: FDoc.FxGlobalAngle := V;
     fdGAlt: FDoc.FxGlobalAltitude := V;
   else
@@ -588,6 +597,31 @@ begin
   FY := FY + RowH;
 end;
 
+(* ---- compose2 ---- Advanced Blending's channel checkboxes, on one row *)
+procedure TLayerFxDlg.AddChannels;
+var
+  L: TLabel;
+  C: TCheckBox;
+  I: Integer;
+begin
+  L := TLabel.Create(FPage);
+  L.Parent := FPage;
+  L.SetBounds(0, FY, LblW, 22);
+  L.Text := 'Channels';
+  for I := 0 to DocChanCount(FDoc) - 1 do
+  begin
+    C := TCheckBox.Create(FPage);
+    C.Parent := FPage;
+    C.SetBounds(TrackX + I * 52, FY, 50, 22);
+    C.Text := DocChanName(FDoc, I);
+    C.IsChecked := GetValue(TFxField(Ord(fdChan0) + I)) <> 0;
+    C.Tag := Ord(fdChan0) + I;
+    C.OnChange := CheckChange;
+  end;
+  FY := FY + RowH;
+end;
+(* ---- end compose2 ---- *)
+
 procedure TLayerFxDlg.AddColor(const ACaption: string; F: TFxField);
 var
   L: TLabel;
@@ -658,6 +692,7 @@ begin
       AddToggle('Blend clipped layers as group', fdBlendClips);
       AddToggle('Transparency shapes layer', fdTransShapes);
       (* ---- end blendopt ---- *)
+      AddChannels; (* compose2 *)
       Header('Global Light');
       AddSlider('Angle', fdGAngle, -180, 180);
       AddSlider('Altitude', fdGAlt, 0, 90);
@@ -1054,7 +1089,7 @@ begin
   for I := FFx.Count - 1 downto 0 do
     if (FCreated.IndexOf(FFx[I]) >= 0) and not FFx[I].Enabled then FFx.Delete(I);
   if (FFx.Count = 0) and (FFx.FillOpacity >= 255) and
-    (FFx.Knockout = 0) and not FFx.ClipsOver and FFx.TransShapes then Result := '' (* blendopt *)
+    (FFx.Knockout = 0) and not FFx.ClipsOver and FFx.TransShapes and (FFx.ChanOff = 0) then Result := '' (* blendopt; compose2: ChanOff *)
   else Result := LayerFxToJson(FFx, False);
 end;
 

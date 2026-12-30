@@ -171,6 +171,7 @@ uses
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
   ImgGradMapFx, (* adjmore: gradient maps drawn by the layer effects' gradient engine *)
   ImgHiPar, ImgFxPrep, (* hifx16: row bands, effects prepared before them *)
@@ -1047,6 +1048,10 @@ type
     FxPre: Pointer;
     FxCap: Integer;
     (* ---- end hifx16 ---- *)
+    (* ---- compose2 ---- the object drawn as if in Normal mode (its
+       backdrop-less half of a special fill, ImgChanBlend), or -1 *)
+    NormalK: Integer;
+    (* ---- end compose2 ---- *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
 
@@ -1235,6 +1240,7 @@ begin
   C.WsFill.Use := False;
   C.FxPre := nil; (* hifx16 *)
   C.FxCap := -1; (* hifx16 *)
+  C.NormalK := -1; (* compose2 *)
 end;
 
 (* the context for the children Doc[S..K - 1] of a group: where their
@@ -1446,7 +1452,14 @@ begin
   for I := 0 to A^.N - 1 do DrawUnit(A^.C^, A^.ClipS[I], A^.ClipK[I], NoClips, NoClips, 0, T);
 end;
 
-procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+(* ---- compose2 ---- the blend mode Doc[K] is drawn with *)
+function UnitMode(const C: TCtx; K: Integer): TBlendMode;
+begin
+  if C.NormalK = K then Result := bmNormal else Result := C.Doc[K].BlendMode;
+end;
+(* ---- end compose2 ---- *)
+
+procedure DrawUnitBody(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster);
 var
   AC: TAdjClipCtx;
@@ -1492,7 +1505,7 @@ begin
       (* ---- hifx16 ---- prepared before the bands *)
       if FxEntry(C, K) <> nil then
       begin
-        Mode := O.BlendMode;
+        Mode := UnitMode(C, K);
         if Mode = bmPassThrough then Mode := bmNormal;
         BlendFromPass(C, O, Buf, FxEntry(C, K), Mode, 0);
       end
@@ -1510,7 +1523,7 @@ begin
         GC := ChildCtx(GC, S, K, True, T, Own); (* blendopt *)
         try
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
-          Mode := O.BlendMode;
+          Mode := UnitMode(C, K);
           if Mode = bmPassThrough then Mode := bmNormal;
           BlendStyled(C, O, Buf, T, GC.CR.Left, GC.CR.Top, Mode, 0);
         finally
@@ -1527,7 +1540,7 @@ begin
         GC := ChildCtx(C, S, K, True, T, Own);
         try
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
-          DrawKnockout(C, O, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, 0);
+          DrawKnockout(C, O, Buf, T, C.CR.Left, C.CR.Top, UnitMode(C, K), 0);
         finally
           T.Free;
           Own.Free;
@@ -1535,7 +1548,7 @@ begin
       end
       else
       (* ---- end blendopt ---- *)
-      if (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
+      if (UnitMode(C, K) = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
       begin
         T := Buf.Clone;
         GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
@@ -1556,7 +1569,7 @@ begin
           if O.Artboard <> nil then ArtboardPaintBg8(O, T, C.CR.Left, C.CR.Top); (* shapemask *)
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           (* blendopt: with its fill opacity *)
-          DrawFilled(C, O, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, O.Opacity, MaskOn(O), 0);
+          DrawFilled(C, O, Buf, T, C.CR.Left, C.CR.Top, UnitMode(C, K), O.Opacity, MaskOn(O), 0);
         finally
           T.Free;
           Own.Free; (* blendopt *)
@@ -1565,16 +1578,16 @@ begin
     end
     else
     (* ---- hifx16 ---- *)
-    if FxEntry(C, K) <> nil then BlendFromPass(C, O, Buf, FxEntry(C, K), O.BlendMode, ObjGamma(C, O))
+    if FxEntry(C, K) <> nil then BlendFromPass(C, O, Buf, FxEntry(C, K), UnitMode(C, K), ObjGamma(C, O))
     else
     (* ---- end hifx16 ---- *)
     (* ---- fxpsd ---- *)
     if LayerFxActive(O) then
-      BlendStyled(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O))
+      BlendStyled(C, O, Buf, O.Raster, O.Left, O.Top, UnitMode(C, K), ObjGamma(C, O))
     else
     (* ---- end fxpsd ---- *)
       (* blendopt: fill opacity, knockout *)
-      DrawOwn(C, O, Buf, O.Raster, O.Left, O.Top, O.BlendMode, ObjGamma(C, O));
+      DrawOwn(C, O, Buf, O.Raster, O.Left, O.Top, UnitMode(C, K), ObjGamma(C, O));
     Exit;
   end;
   (* ---- blendopt ---- "Blend clipped layers as group" off: the base blends
@@ -1589,7 +1602,7 @@ begin
       (* "Transparency shapes layer" off: the base keeps its transparency
          here and does not shape the result *)
       if GetBlendOptions(O).TransShapes then OpaqueRaster8(PT) else OpaqueRaster8(T);
-      DrawFilled(C, O, Seed, PT, C.CR.Left, C.CR.Top, O.BlendMode, 255, nil, ObjGamma(C, O));
+      DrawFilled(C, O, Seed, PT, C.CR.Left, C.CR.Top, UnitMode(C, K), 255, nil, ObjGamma(C, O));
       for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
       if Assigned(VecClipStroke8Hook) then VecClipStroke8Hook(O, Seed, T, C.CR.Left, C.CR.Top);
       MixShape8(Buf, Seed, C.CR, T, C.CR.Left, C.CR.Top, O.Opacity, MaskOn(O));
@@ -1605,7 +1618,7 @@ begin
      composite, prepared before the bands *)
   if (FxEntry(C, K) <> nil) and not LayerFxClipsOver(O) then
   begin
-    Mode := O.BlendMode;
+    Mode := UnitMode(C, K);
     if Mode = bmPassThrough then Mode := bmNormal;
     BlendFromPass(C, O, Buf, FxEntry(C, K), Mode, 0);
     Exit;
@@ -1623,7 +1636,7 @@ begin
        onto the base with its interior effects in it *)
     if LayerFxClipsOver(O) then
     begin
-      Mode := O.BlendMode;
+      Mode := UnitMode(C, K);
       if Mode = bmPassThrough then Mode := bmNormal;
       (* ---- hifx16 ---- *)
       if FxEntry(C, K) <> nil then FX := LayerFxApply8(FxEntry(C, K), Buf, C.CR)
@@ -1649,7 +1662,7 @@ begin
     (* a Pass Through group as the base: its colour is what its contents
        make of the backdrop (Photoshop), taken back out of the backdrop by
        the group's own coverage *)
-    if O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
+    if O.IsGroup and (UnitMode(C, K) = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
     begin
       PT := Buf.Clone;
       try
@@ -1699,7 +1712,7 @@ begin
         Inc(Q);
       end;
     end;
-    Mode := O.BlendMode;
+    Mode := UnitMode(C, K);
     if Mode = bmPassThrough then Mode := bmNormal;
     (* ---- fxpsd ---- a base with effects: they go on the clipping group's
        composite (Photoshop) *)
@@ -1718,6 +1731,64 @@ begin
     FX.Free; (* fxpsd *)
   end;
 end;
+
+(* ---- compose2 ---- a special-mode fill with layer effects over a
+   backdrop that is not opaque (ImgChanBlend.FillSplitNeeded): drawn over
+   the backdrop made opaque and over transparency (as Normal: the layer
+   alone, its fill fading it), the two mixed by the backdrop's alpha *)
+procedure DrawUnitSplit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster);
+var
+  Op, Tr: TRaster;
+  C2: TCtx;
+begin
+  if (Buf = nil) or not FillSplitNeeded(C.Doc[K]) or FxCapturing(C, C.Doc[K]) or
+    not FillSplitBackdrop8(Buf) then
+  begin
+    DrawUnitBody(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  Op := Buf.Clone;
+  Tr := nil;
+  try
+    FillSplitOpaque8(Op);
+    DrawUnitBody(C, S, K, ClipS, ClipK, NClips, Op);
+    Tr := TRaster.Create(Buf.Width, Buf.Height);
+    C2 := C;
+    C2.NormalK := K;
+    DrawUnitBody(C2, S, K, ClipS, ClipK, NClips, Tr);
+    FillSplitMix8(C.Doc, Buf, Op, Tr);
+  finally
+    Op.Free;
+    Tr.Free;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
+(* ---- compose2 ---- the channels the unit's top object leaves out of the
+   blend (Advanced Blending's channel checkboxes, ImgChanBlend): drawn as
+   usual, then taken back from the backdrop *)
+procedure DrawUnit(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster);
+var
+  Off: Cardinal;
+  Snap: TRaster;
+begin
+  Off := ObjChanOff(C.Doc[K]);
+  if (Off = 0) or (Buf = nil) or not C.Doc[K].Visible or FxCapturing(C, C.Doc[K]) then
+  begin
+    DrawUnitSplit(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  Snap := Buf.Clone;
+  try
+    DrawUnitSplit(C, S, K, ClipS, ClipK, NClips, Buf);
+    ChanRestore8(C.Doc, Buf, Snap, Off);
+  finally
+    Snap.Free;
+  end;
+end;
+(* ---- end compose2 ---- *)
 
 (* the top index of the unit whose lowest object is I, within [I..Last] at Depth *)
 function UnitTopFrom(Doc: TImgDocument; I, Last, Depth: Integer): Integer;
@@ -1767,6 +1838,15 @@ begin
       Result := True;
       Exit;
     end;
+  (* ---- compose2 ---- a special fill drawn in two halves (DrawUnitSplit):
+     its effects are drawn live, not prepared *)
+  for I := 0 to Doc.Count - 1 do
+    if Doc[I].Visible and FillSplitNeeded(Doc[I]) and LayerFxActive(Doc[I]) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  (* ---- end compose2 ---- *)
   (* ---- fxpsd ---- effects of a group or a clipping base are computed from
      its composite: the composite must cover everything *)
   for I := 0 to Doc.Count - 1 do

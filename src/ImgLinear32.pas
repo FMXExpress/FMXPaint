@@ -27,10 +27,16 @@ unit ImgLinear32;
   16-bit), and Lin32Unmatte16 (takes the white matte out of a 32-bit
   file's merged image in linear light, as Photoshop put it in).
 
-  Values above 1 (HDR) are not kept: the 16-bit pixels hold 0..1 (clipped
-  on open), and a 32-bit document is saved as a 16-bit PSD whose FXPD
-  block marks it linear, so FMXPaint opens it in this working space
-  again. Layer effects' soft edges still mix in sRGB values.
+  ---- compose2 ---- values above 1 (HDR): a file whose float samples go
+  above 1 opens with TImgDocument.LinearScale S (the power of 2 at or above
+  its largest colour value): the 16-bit samples hold linear / S. Mixing
+  (opacity, masks, edges, Normal) does not depend on S; the blend modes'
+  formulas get the true values (the blender of Lin32BlenderFor multiplies
+  by S, blends, divides). Shown, and exported to 8 / 16-bit formats, with
+  the values above 1 clipped (Lin32ShowTable: no tone mapping, as
+  Photoshop's default 32-bit preview at exposure 0). A 32-bit document
+  is saved as a 32-bit PSD / PSB again (ImgPsd), its floats Decode(v) * S.
+  Layer effects' soft edges mix in linear light too (ImgLayerFx).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -51,7 +57,27 @@ type
     procedure FromSpace(const V: TWsVec; out R, G, B: Double); override;
     function Channels: Integer; override;
     procedure BlendVec(const D, S: TWsVec; Mode: TBlendMode; out Res: TWsVec); override;
+  public
+    Scale: Double; (* compose2: the document's LinearScale (1 = none) *)
   end;
+
+(* ---- compose2 ---- *)
+(* Doc's scale: 1, or its LinearScale above 1 *)
+function Lin32DocScale(Doc: TImgDocument): Double;
+(* the blender for a scale (cached; do not free) *)
+function Lin32BlenderScaled(Scale: Double): TLinBlender;
+function Lin32BlenderFor(Doc: TImgDocument): TLinBlender;
+type
+  TLin32Show = array[0..65535] of Byte;
+  PLin32Show = ^TLin32Show;
+(* 16-bit sample -> 8-bit shown value of a document with this scale:
+   sRGB-encoded min(1, Decode(v) * Scale) (cached; do not free) *)
+function Lin32ShowTable(Scale: Double): PLin32Show;
+(* the same for 16-bit output *)
+function Lin32Show16(V: Word; Scale: Double): Word;
+(* the power of 2 at or above V (1 for V <= 1), at most 65536 *)
+function Lin32ScaleFor(V: Double): Double;
+(* ---- end compose2 ---- *)
 
 (* sRGB-encoded 0..1 -> linear 0..1 and back (exact formulas) *)
 function Lin32DecodeExact(V: Double): Double;
@@ -67,14 +93,17 @@ function Lin32Enc16(V: Double): Word;
    matted over white by Photoshop) un-matted in place by the alpha plane A
    (same format): C := (C - (1 - A)) / A where 0 < A < 1. False (and
    nothing done) when the planes are short. *)
-function Lin32Unmatte16(var C: TBytes; const A: TBytes; N: Integer): Boolean;
+function Lin32Unmatte16(var C: TBytes; const A: TBytes; N: Integer): Boolean; overload;
+(* compose2: the samples hold linear / Scale *)
+function Lin32Unmatte16(var C: TBytes; const A: TBytes; N: Integer; Scale: Double): Boolean; overload;
 (* the blender (created once; do not free) *)
 function Lin32Blender: TLinBlender;
 
 implementation
 
 uses
-  ImgBlend;
+  ImgBlend,
+  ImgFile; (* compose2: the 'HDRS' .fxp chunk *)
 
 const
   EncN = 65536;
@@ -158,6 +187,7 @@ constructor TLinBlender.Create;
 begin
   inherited Create;
   Space := wsLinear;
+  Scale := 1; (* compose2 *)
 end;
 
 procedure TLinBlender.ToSpace(R, G, B: Double; out V: TWsVec);
@@ -190,7 +220,24 @@ begin
   Cs.R := S[0];
   Cs.G := S[1];
   Cs.B := S[2];
+  (* ---- compose2 ---- the true values (HDR) *)
+  if Scale > 1 then
+  begin
+    Cb.R := Cb.R * Scale;
+    Cb.G := Cb.G * Scale;
+    Cb.B := Cb.B * Scale;
+    Cs.R := Cs.R * Scale;
+    Cs.G := Cs.G * Scale;
+    Cs.B := Cs.B * Scale;
+  end;
   BlendRGBF(Mode, Cb, Cs, Cr);
+  if Scale > 1 then
+  begin
+    Cr.R := Cr.R / Scale;
+    Cr.G := Cr.G / Scale;
+    Cr.B := Cr.B / Scale;
+  end;
+  (* ---- end compose2 ---- *)
   Res[0] := Cr.R;
   Res[1] := Cr.G;
   Res[2] := Cr.B;
@@ -198,10 +245,16 @@ begin
 end;
 
 function Lin32Unmatte16(var C: TBytes; const A: TBytes; N: Integer): Boolean;
+begin
+  Result := Lin32Unmatte16(C, A, N, 1);
+end;
+
+function Lin32Unmatte16(var C: TBytes; const A: TBytes; N: Integer; Scale: Double): Boolean;
 var
   I, Av, Cv: Integer;
   V: Double;
 begin
+  if Scale < 1 then Scale := 1; (* compose2 *)
   Result := (Length(C) >= N * 2) and (Length(A) >= N * 2);
   if not Result then Exit;
   for I := 0 to N - 1 do
@@ -209,7 +262,7 @@ begin
     Av := (Integer(A[I * 2]) shl 8) or A[I * 2 + 1];
     if (Av = 0) or (Av = 65535) then Continue;
     Cv := (Integer(C[I * 2]) shl 8) or C[I * 2 + 1];
-    V := (Cv - (65535 - Av)) / Av * 65535;
+    V := (Cv - (65535 - Av) / Scale) / Av * 65535; (* compose2: / Scale *)
     if V <= 0 then Cv := 0 else if V >= 65535 then Cv := 65535 else Cv := Round(V);
     C[I * 2] := Cv shr 8;
     C[I * 2 + 1] := Cv and $FF;
@@ -230,11 +283,128 @@ begin
   Result := GBlender;
 end;
 
+(* ---- compose2 ---- *)
+var
+  GScaled: array[0..16] of TLinBlender;
+  GShow: array[0..16] of PLin32Show;
+
+function ScaleIndex(Scale: Double): Integer;
+begin
+  Result := 0;
+  while (Result < 16) and (Power(2, Result) < Scale - 1e-9) do Inc(Result);
+end;
+
+function Lin32ScaleFor(V: Double): Double;
+begin
+  if not (V > 1) then Result := 1
+  else Result := Power(2, ScaleIndex(V));
+end;
+
+function Lin32DocScale(Doc: TImgDocument): Double;
+begin
+  if (Doc = nil) or not (Doc.LinearScale > 1) then Result := 1
+  else Result := Doc.LinearScale;
+end;
+
+function Lin32BlenderScaled(Scale: Double): TLinBlender;
+var
+  I: Integer;
+begin
+  I := ScaleIndex(Scale);
+  if I = 0 then
+  begin
+    Result := Lin32Blender;
+    Exit;
+  end;
+  if GScaled[I] = nil then
+  begin
+    GLock.BeginWrite;
+    try
+      if GScaled[I] = nil then
+      begin
+        Result := TLinBlender.Create;
+        Result.Scale := Power(2, I);
+        GScaled[I] := Result;
+      end;
+    finally
+      GLock.EndWrite;
+    end;
+  end;
+  Result := GScaled[I];
+end;
+
+function Lin32BlenderFor(Doc: TImgDocument): TLinBlender;
+begin
+  Result := Lin32BlenderScaled(Lin32DocScale(Doc));
+end;
+
+function Lin32Show16(V: Word; Scale: Double): Word;
+begin
+  if not (Scale > 1) then Result := V
+  else Result := Lin32Enc16(GDec[V] * Scale);
+end;
+
+function Lin32ShowTable(Scale: Double): PLin32Show;
+var
+  I, K: Integer;
+  T: PLin32Show;
+begin
+  K := ScaleIndex(Scale);
+  if GShow[K] = nil then
+  begin
+    GLock.BeginWrite;
+    try
+      if GShow[K] = nil then
+      begin
+        New(T);
+        for I := 0 to 65535 do
+          T^[I] := (2 * Integer(Lin32Show16(I, Power(2, K))) + 257) div 514;
+        GShow[K] := T;
+      end;
+    finally
+      GLock.EndWrite;
+    end;
+  end;
+  Result := GShow[K];
+end;
+
+(* .fxp chunk 'HDRS': version byte 1, then the scale's power of 2 (byte) *)
+procedure SaveHdrChunk(Doc: TImgDocument; Data: TStream);
+var
+  B: array[0..1] of Byte;
+begin
+  if Lin32DocScale(Doc) <= 1 then Exit;
+  B[0] := 1;
+  B[1] := ScaleIndex(Lin32DocScale(Doc));
+  Data.WriteBuffer(B, 2);
+end;
+
+procedure LoadHdrChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+begin
+  if (Len < 2) or (Data[Ofs] < 1) or (Data[Ofs + 1] > 16) then Exit;
+  Doc.LinearScale := Power(2, Data[Ofs + 1]);
+end;
+
+procedure FreeScaled;
+var
+  I: Integer;
+begin
+  for I := 0 to 16 do
+  begin
+    FreeAndNil(GScaled[I]);
+    if GShow[I] <> nil then Dispose(GShow[I]);
+    GShow[I] := nil;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
 initialization
   GLock := TMultiReadExclusiveWriteSynchronizer.Create;
   BuildTables;
+  RegisterFxpChunk('HDRS', SaveHdrChunk, LoadHdrChunk); (* compose2 *)
 
 finalization
+  FreeScaled; (* compose2 *)
   FreeAndNil(GBlender);
   FreeAndNil(GLock);
 

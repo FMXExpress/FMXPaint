@@ -94,6 +94,7 @@ type
     CmykBlend: Boolean;      (* labmix *)
     CmykBlendIcc: TBytes;    (* labmix: shared with the document *)
     LinearBlend: Boolean;    (* compose32 *)
+    LinearScale: Double;     (* compose2 *)
     Objects: array of TUndoObjectState;
     MaskBuffer: TUndoBuffer;
   end;
@@ -401,6 +402,7 @@ begin
   Result.CmykBlend := FDoc.CmykBlend; (* labmix *)
   Result.CmykBlendIcc := FDoc.CmykBlendIcc; (* labmix *)
   Result.LinearBlend := FDoc.LinearBlend; (* compose32 *)
+  Result.LinearScale := FDoc.LinearScale; (* compose2 *)
   SetLength(Result.Objects, FDoc.Count);
   for I := 0 to FDoc.Count - 1 do
   begin
@@ -537,6 +539,7 @@ begin
     Tmp.CmykBlend := Snap.CmykBlend; (* labmix *)
     Tmp.CmykBlendIcc := Snap.CmykBlendIcc; (* labmix *)
     Tmp.LinearBlend := Snap.LinearBlend; (* compose32 *)
+    Tmp.LinearScale := Snap.LinearScale; (* compose2 *)
     Tmp.HiWarned := FDoc.HiWarned;
     Tmp.HiPrecisionLost := FDoc.HiPrecisionLost;
     FDoc.AssignFrom(Tmp);
