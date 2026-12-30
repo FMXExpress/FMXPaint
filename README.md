@@ -368,8 +368,9 @@ Each `tests/Test*.dpr` builds the same way.
     old and new, are read, drawn and written back, but the drawing is about
     2 levels off on average, so Photoshop's pixels are kept on open. Adaptive
     Wide Angle, Vanishing Point, Shake Reduction and other unmapped filters
-    keep Photoshop's pixels (the reason is listed on open). Lens Blur, Oil
-    Paint and preset warp styles are approximations, and split-grid warp
+    keep Photoshop's pixels (the reason is listed on open). Lens Blur and Oil
+    Paint are approximations; preset warp styles on smart objects use the
+    envelopes fitted for text warps, and split-grid warp
     meshes aren't drawn. Filter masks written back haven't been opened in
     Photoshop.
   - Adjustments: Vibrance is computed by a formula fitted to the few
