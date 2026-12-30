@@ -666,6 +666,50 @@ begin
   end;
 end;
 
+(* round10: a 32-bit grey file (written through the 32-bit writer) is saved
+   as a 32-bit greyscale PSD and reopens grey with the same layers *)
+procedure TestGrey32;
+var
+  Src, Dst: string;
+  D, E: TImgDocument;
+  F: TFileStream;
+  H: array[0..25] of Byte;
+begin
+  if CorpusDir = '' then
+  begin
+    Inc(Skipped);
+    Exit;
+  end;
+  Src := IncludeTrailingPathDelimiter(CorpusDir) + 'colormodes' + PathDelim + '4x4_32bit_grayscale.psd';
+  if not FileExists(Src) then
+  begin
+    Inc(Skipped);
+    Exit;
+  end;
+  Dst := OutDir + 'greyadj_32bit_grey.psd';
+  D := LoadImageFile(Src);
+  try
+    Check(D.GreyMode, 'grey32: opens as a grey document');
+    SaveImageFile(D, Dst);
+    F := TFileStream.Create(Dst, fmOpenRead or fmShareDenyNone);
+    try
+      F.ReadBuffer(H, SizeOf(H));
+    finally
+      F.Free;
+    end;
+    Check((H[22] shl 8 or H[23]) = 32, 'grey32: saved at 32 bits');
+    Check((H[24] shl 8 or H[25]) = 1, 'grey32: saved in greyscale mode');
+    E := LoadImageFile(Dst);
+    try
+      Check(E.GreyMode and (E.Count = D.Count), 'grey32: reopens grey with the same layers');
+    finally
+      E.Free;
+    end;
+  finally
+    D.Free;
+  end;
+end;
+
 begin
   Passed := 0;
   Failed := 0;
@@ -686,6 +730,7 @@ begin
   TestPsd(True, True, '16b');
   TestPsdTools;
   TestCorpus;
+  TestGrey32;
   WriteLn(Format('TestGreyAdj: %d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then Halt(1);
 end.

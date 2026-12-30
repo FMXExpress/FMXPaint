@@ -21,7 +21,7 @@ unit ImgGreyMode;
     grey channel's record, where Photoshop keeps them in a grey file
     (record 1 of 'levl', bit 1 of 'curv'; as psd-tools' levels_grayscale
     and curves_grayscale show). Everything else is kept byte for byte.
-    There is no 32-bit writer: a 32-bit grey file read is saved as 16 bits.
+    32-bit grey documents are written as 32-bit greyscale files (float samples).
   - Exposure layers use Photoshop's grey form (ImgExposure.ExposureMapGrey
     with the profile's curve; TAdjustParams.ExpGrey / ExpTrc): set when a
     grey file is read, when the mode changes and when a layer is added.
@@ -405,6 +405,26 @@ begin
   end;
 end;
 
+(* round10: big-endian 32-bit floats, for 32-bit files *)
+function GetBeFloat(const A: TBytes; I: Integer): Single;
+var
+  C: Cardinal;
+begin
+  C := (Cardinal(A[I]) shl 24) or (Cardinal(A[I + 1]) shl 16) or (Cardinal(A[I + 2]) shl 8) or A[I + 3];
+  Move(C, Result, 4);
+end;
+
+procedure PutBeFloat(var A: TBytes; I: Integer; V: Single);
+var
+  C: Cardinal;
+begin
+  Move(V, C, 4);
+  A[I] := C shr 24;
+  A[I + 1] := (C shr 16) and 255;
+  A[I + 2] := (C shr 8) and 255;
+  A[I + 3] := C and 255;
+end;
+
 (* grey from three planes of Count samples of Bps bytes (big-endian);
    False when they are all equal (R can be kept as it is) *)
 function GreyPlane(const R, G, B: TBytes; Bps: Integer; out Grey: TBytes): Boolean;
@@ -424,7 +444,18 @@ begin
     end;
   if not Result then Exit;
   SetLength(Grey, N);
-  if Bps = 2 then
+  if Bps = 4 then
+  begin
+    (* round10: 32-bit floats (big-endian), mixed with the same weights *)
+    I := 0;
+    while I + 3 < N do
+    begin
+      PutBeFloat(Grey, I, GetBeFloat(R, I) * (77 / 256) + GetBeFloat(G, I) * (150 / 256) +
+        GetBeFloat(B, I) * (29 / 256));
+      Inc(I, 4);
+    end;
+  end
+  else if Bps = 2 then
   begin
     I := 0;
     while I + 1 < N do
@@ -660,7 +691,7 @@ begin
   Mode := RU16(R);
   if Mode = 1 then Exit(D); (* greyscale already *)
   if (Mode <> 3) or (Channels < 3) then GFail('not an RGB file');
-  if not (Depth in [8, 16]) then GFail('unsupported depth');
+  if not (Depth in [8, 16, 32]) then GFail('unsupported depth'); (* round10: 32 *)
   Bps := Depth div 8;
   O := TMemoryStream.Create;
   LI := TMemoryStream.Create;
@@ -779,7 +810,18 @@ begin
             DecodeChannel(D, Recs[I].Chans[CG].Ofs, Recs[I].Chans[CG].Len, RowB, LH, Big, PG) and
             DecodeChannel(D, Recs[I].Chans[CB].Ofs, Recs[I].Chans[CB].Len, RowB, LH, Big, PB) then
             if GreyPlane(PR, PG, PB, Bps, PGrey) then
-              Recs[I].Chans[CR].NewData := EncodeChannel(PGrey, RowB, LH, Big);
+            begin
+              if Bps = 4 then
+              begin
+                (* round10: 32-bit channels stay uncompressed, as written *)
+                SetLength(Recs[I].Chans[CR].NewData, 2 + Length(PGrey));
+                Recs[I].Chans[CR].NewData[0] := 0;
+                Recs[I].Chans[CR].NewData[1] := 0;
+                if Length(PGrey) > 0 then Move(PGrey[0], Recs[I].Chans[CR].NewData[2], Length(PGrey));
+              end
+              else
+                Recs[I].Chans[CR].NewData := EncodeChannel(PGrey, RowB, LH, Big);
+            end;
         end;
         (* the records again, without channels 1 and 2 *)
         for I := 0 to NRec - 1 do
