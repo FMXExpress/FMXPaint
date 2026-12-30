@@ -30,6 +30,10 @@ program TestFxThreads;
   effects, fill opacity and "Transparency shapes layer" off.
   Bevels lit in special modes (the neutral mix), pillow and outer bevels,
   inner shadows and satin near the canvas edge (fxbevel).
+  (compose2) Per-channel blending (Advanced Blending's channel boxes) on
+  layers with effects, an adjustment and a group; a special-mode fill with
+  effects over a half-transparent backdrop (drawn in two halves, so in one
+  band); an HDR document (LinearScale) in the linear space.
 
   Exit code 1 when a check fails.
 *)
@@ -662,6 +666,101 @@ begin
   end;
 end;
 
+(* ---- compose2 ---- *)
+procedure SetChans(O: TImgObject; Off: Cardinal);
+var
+  B: TBlendOptions;
+begin
+  B := GetBlendOptions(O);
+  B.ChanOff := Off;
+  SetBlendOptions(O, B);
+end;
+
+procedure TestCompose2Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+  N, X, Y: Integer;
+  B: TBlendOptions;
+begin
+  (* channels left out *)
+  D := NewDoc(240, 180);
+  try
+    O := Blob(D, 'Chan fx', 150, 110, 20, 20, MakePixel(40, 200, 90));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    SetChans(O, 2);
+    O := Blob(D, 'Chan multiply', 120, 100, 90, 50, MakePixel(250, 60, 30));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    SetChans(O, 5);
+    O := Blob(D, 'In group', 80, 70, 40, 90, MakePixel(0, 90, 250));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 8;
+    SetChans(O, 1);
+    N := D.Count - 1;
+    GroupRange(D, N, N, 'Chan group');
+    SetChans(D[D.Count - 1], 4);
+    D.ActiveIndex := D.Count - 1;
+    P := AdjustDefaults(akInvert);
+    SetChans(AddAdjustmentLayer(D, P), 2);
+    Finish(D);
+    CheckDoc(D, 'channels off');
+  finally
+    D.Free;
+  end;
+  (* a special fill with effects over a half-transparent backdrop *)
+  D := NewDoc(200, 150);
+  try
+    for Y := 0 to 149 do
+      for X := 0 to 199 do
+        D[0].Raster[X, Y] := MakePixel(200, 120 + X div 4, 60, 64 + (Y * 191) div 149);
+    O := Blob(D, 'Dodge fill', 140, 100, 30, 25, MakePixel(90, 140, 200));
+    O.BlendMode := bmAdd;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 6;
+    E := AddFx(O, fxStroke);
+    E.Size := 4;
+    B := GetBlendOptions(O);
+    B.Fill := 128;
+    B.TransShapes := True;
+    SetBlendOptions(O, B);
+    O := Blob(D, 'Burn fill', 90, 80, 90, 60, MakePixel(200, 90, 40));
+    O.BlendMode := bmColorDodge;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 9;
+    SetOpts(O, 100, 0);
+    Finish(D);
+    CheckDoc(D, 'special fill over transparency');
+  finally
+    D.Free;
+  end;
+  (* HDR: a scaled linear document *)
+  if (Space = wsLinear) and (Bits = 16) then
+  begin
+    D := NewDoc(200, 150);
+    try
+      O := Blob(D, 'HDR screen', 140, 100, 30, 25, MakePixel(90, 140, 200));
+      O.BlendMode := bmScreen;
+      E := AddFx(O, fxDropShadow);
+      E.Distance := 10;
+      O := Blob(D, 'HDR add', 90, 80, 90, 60, MakePixel(200, 90, 40));
+      O.BlendMode := bmAdd;
+      E := AddFx(O, fxBevel);
+      E.Size := 6;
+      Finish(D);
+      D.LinearScale := 4;
+      CheckDoc(D, 'HDR scale 4');
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end compose2 ---- *)
+
 procedure TestFillLayer;
 var
   D: TImgDocument;
@@ -885,6 +984,9 @@ begin
       ObjFx(Result[I]).ClipsOver := True;
       ObjFx(Result[I]).BlendInterior := Rnd(2) = 0;
     end;
+  (* compose2: channels left out of the blend *)
+  for I := 1 to Result.Count - 1 do
+    if Rnd(6) = 0 then SetChans(Result[I], 1 + Rnd(6));
   Finish(Result);
 end;
 
@@ -934,6 +1036,7 @@ begin
       TestFillLayer;
       TestNewAdjustments;
       TestShapeMaskDocs; (* shapemask *)
+      TestCompose2Docs; (* compose2 *)
     end;
     TestRandom;
   except

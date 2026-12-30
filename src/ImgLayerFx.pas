@@ -185,6 +185,11 @@ type
     Knockout: Byte;
     TransShapes: Boolean;
     (* ---- end blendopt ---- *)
+    (* ---- compose2 ---- Advanced Blending's channel checkboxes: bit I set =
+       channel I of the document's colour space (R, G, B / C, M, Y, K /
+       L, a, b) is left out of the blend (PSD 'brst'; ImgChanBlend) *)
+    ChanOff: Cardinal;
+    (* ---- end compose2 ---- *)
     HasRef: Boolean;          (* the effects reference point, relative to the object *)
     RefX, RefY: Double;
     (* PSD round trip: the raw effect blocks as read (4-byte key, u32 length,
@@ -243,7 +248,9 @@ function DocHasLayerFx(Doc: TImgDocument): Boolean;
    (ImgBlendOpts), written when not at their defaults: "blend-interior"
    (false), "clips-over" (false: "Blend clipped layers as group" on),
    "knockout" (0 none, 1 shallow, 2 deep), "transparency-shapes" (true).
-   ---- end blendopt ---- *)
+   ---- end blendopt ----
+   ---- compose2 ---- "channels-off" (0): bit I = channel I left out of
+   the blend (ImgChanBlend). ---- end compose2 ---- *)
 function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean = True): string;
 (* raises an exception on malformed text *)
 function LayerFxFromJson(const S: string): TLayerFx;
@@ -373,10 +380,28 @@ uses
   ImgBlendOpts, (* blendopt *)
   ImgPsdVector, (* vecstroke: strokes that follow a shape's path *)
   ImgFxEdge, (* fxedge: the edges of strokes, shadows and glows *)
-  ImgFxBevel; (* fxbevel *)
+  ImgFxBevel, (* fxbevel *)
+  ImgWorkSpace, ImgLinear32; (* compose2: effects in linear light *)
 
 const
   BigDist = 1e9;
+
+(* ---- compose2 ---- an effect's colour mixed with the content in linear
+   light (a 32-bit document): the values decoded, the mode's formula on the
+   true values (the document's scale), encoded back by the caller *)
+procedure LinBlendF(LinB: TObject; Mode: TBlendMode; const Bk, Sr: TBlendRGB; out Bl: TBlendRGB);
+var
+  Sc: Double;
+  B2, S2: TBlendRGB;
+begin
+  Sc := TLinBlender(LinB).Scale;
+  if Sc < 1 then Sc := 1;
+  B2.R := Bk.R * Sc; B2.G := Bk.G * Sc; B2.B := Bk.B * Sc;
+  S2.R := Sr.R * Sc; S2.G := Sr.G * Sc; S2.B := Sr.B * Sc;
+  BlendRGBF(Mode, B2, S2, Bl);
+  Bl.R := Bl.R / Sc; Bl.G := Bl.G / Sc; Bl.B := Bl.B / Sc;
+end;
+(* ---- end compose2 ---- *)
 
 { ====================================================================== }
 { model                                                                  }
@@ -692,7 +717,8 @@ end;
 function TLayerFx.IsActive: Boolean;
 begin
   Result := (Master and (EnabledCount > 0)) or (FillOpacity < 255)
-    (* ---- blendopt ---- *) or (Knockout <> 0) or ClipsOver or not TransShapes;
+    (* ---- blendopt ---- *) or (Knockout <> 0) or ClipsOver or not TransShapes
+    or (ChanOff <> 0); (* compose2 *)
 end;
 
 procedure TLayerFx.Assign(Src: TLayerFx);
@@ -709,6 +735,7 @@ begin
   ClipsOver := Src.ClipsOver;
   Knockout := Src.Knockout;       (* blendopt *)
   TransShapes := Src.TransShapes; (* blendopt *)
+  ChanOff := Src.ChanOff; (* compose2 *)
   HasRef := Src.HasRef;
   RefX := Src.RefX;
   RefY := Src.RefY;
@@ -735,12 +762,13 @@ begin
   (* ---- blendopt ---- the blending options are not part of the effects'
      signature (it tells whether the effect blocks read from a PSD file
      still hold) *)
-  if (Knockout <> 0) or not TransShapes then
+  if (Knockout <> 0) or not TransShapes or (ChanOff <> 0) then (* compose2: ChanOff *)
   begin
     T := Clone;
     try
       T.Knockout := 0;
       T.TransShapes := True;
+      T.ChanOff := 0; (* compose2 *)
       Result := LayerFxToJson(T, False);
     finally
       T.Free;
@@ -1388,6 +1416,7 @@ begin
     if Fx.Knockout <> 0 then J.AddInt('knockout', Fx.Knockout);
     if not Fx.TransShapes then J.AddBool('transparency-shapes', False);
     (* ---- end blendopt ---- *)
+    if Fx.ChanOff <> 0 then J.AddInt('channels-off', Fx.ChanOff and $F); (* compose2 *)
     if Fx.HasRef then
     begin
       J.AddNum('ref-x', Fx.RefX);
@@ -1422,6 +1451,7 @@ begin
     Result.ClipsOver := J.GetBool('clips-over', False);
     Result.Knockout := EnsureRange(J.GetInt('knockout', 0), 0, 2);           (* blendopt *)
     Result.TransShapes := J.GetBool('transparency-shapes', True);          (* blendopt *)
+    Result.ChanOff := Cardinal(EnsureRange(J.GetInt('channels-off', 0), 0, 15)); (* compose2 *)
     Result.HasRef := J.Has('ref-x');
     Result.RefX := J.GetNum('ref-x', 0);
     Result.RefY := J.GetNum('ref-y', 0);
@@ -2216,6 +2246,10 @@ type
     VX0, VY0, VX1, VY1: Double;
     HasAbs: Boolean;
     (* ---- end vecstroke ---- *)
+    (* ---- compose2 ---- a linear-light document's blender (ImgLinear32):
+       the effects' soft edges and blend modes mix linear values; nil else *)
+    LinB: TObject;
+    (* ---- end compose2 ---- *)
     constructor Create;
     destructor Destroy; override;
   end;
@@ -3437,6 +3471,7 @@ begin
   Key := Fx.Signature + Format('|%d,%d,%d,%d|%g,%g|%d,%d|%d|', [WR.Left, WR.Top, WR.Right, WR.Bottom,
     Doc.FxGlobalAngle, Doc.FxGlobalAltitude, O.Left, O.Top, Opacity]) + HashShape(Shape);
   if Vec <> nil then Key := Key + '|vec' + IntToHex(Int64(Vec.Sig), 16); (* vecstroke *)
+  if DocWorkSpace(Doc) = wsLinear then Key := Key + Format('|lin%g', [Lin32DocScale(Doc)]); (* compose2 *)
   if (Fx.Cache is TFxRender) and (TFxRender(Fx.Cache).Key = Key) then
   begin
     Result := TFxRender(Fx.Cache);
@@ -3448,6 +3483,7 @@ begin
     Result.Key := Key;
     Result.WR := WR;
     Result.Shape := Shape;
+    if DocWorkSpace(Doc) = wsLinear then Result.LinB := Lin32BlenderFor(Doc); (* compose2 *)
     Result.Paint := Fx.FillOpacity / 255 * Opacity / 255;
     (* ---- vecstroke ---- the stroke follows the shape Photoshop draws
        the layer with: the filled path (through the layer mask) and the
@@ -3562,9 +3598,17 @@ var
   L: TFxLayer;
   W, ER, EG, EB, NR, NG, NB, A2: Double;
   BkC, SrC, Bl: TBlendRGB;
+  Lin: Boolean; (* compose2 *)
 begin
   ARel := Fill;
   if Separate then Exit;
+  Lin := Rd.LinB <> nil; (* compose2 *)
+  if Lin then
+  begin
+    R := Lin32Decode(R);
+    G := Lin32Decode(G);
+    B := Lin32Decode(B);
+  end;
   for K := 0 to Rd.Layers.Count - 1 do
   begin
     L := TFxLayer(Rd.Layers[K]);
@@ -3584,6 +3628,12 @@ begin
       EB := L.Col[I * 3 + 2];
     end;
     if L.Neutral and (ARel >= 1 - 1e-6) then FxNeutralMix(L.Mode, ER, EG, EB, W); (* fxbevel *)
+    if Lin then (* compose2 *)
+    begin
+      ER := Lin32Decode(ER);
+      EG := Lin32Decode(EG);
+      EB := Lin32Decode(EB);
+    end;
     if (ARel <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
     begin
       NR := ER;
@@ -3594,6 +3644,7 @@ begin
     begin
       BkC.R := R; BkC.G := G; BkC.B := B;
       SrC.R := ER; SrC.G := EG; SrC.B := EB;
+      if Lin then LinBlendF(Rd.LinB, L.Mode, BkC, SrC, Bl) else (* compose2 *)
       BlendRGBF(L.Mode, BkC, SrC, Bl);
       NR := (1 - ARel) * ER + ARel * Bl.R;
       NG := (1 - ARel) * EG + ARel * Bl.G;
@@ -3609,6 +3660,12 @@ begin
     end;
     ARel := A2;
   end;
+  if Lin then (* compose2 *)
+  begin
+    R := Lin32Encode(R);
+    G := Lin32Encode(G);
+    B := Lin32Encode(B);
+  end;
 end;
 
 (* ---- vecstroke ----
@@ -3622,9 +3679,17 @@ var
   L: TFxLayer;
   W, Wa, Keep, Fr, ER, EG, EB, NR, NG, NB, A2: Double;
   BkC, SrC, Bl: TBlendRGB;
+  Lin: Boolean; (* compose2 *)
 begin
   A := Fill * SA;
   if Separate then Exit;
+  Lin := Rd.LinB <> nil; (* compose2 *)
+  if Lin then
+  begin
+    R := Lin32Decode(R);
+    G := Lin32Decode(G);
+    B := Lin32Decode(B);
+  end;
   for K := 0 to Rd.Layers.Count - 1 do
   begin
     L := TFxLayer(Rd.Layers[K]);
@@ -3666,6 +3731,12 @@ begin
       Keep := 0;
     end;
     (* ---- end fxbevel ---- *)
+    if Lin then (* compose2 *)
+    begin
+      ER := Lin32Decode(ER);
+      EG := Lin32Decode(EG);
+      EB := Lin32Decode(EB);
+    end;
     if (Fr <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
     begin
       NR := ER;
@@ -3676,6 +3747,7 @@ begin
     begin
       BkC.R := R; BkC.G := G; BkC.B := B;
       SrC.R := ER; SrC.G := EG; SrC.B := EB;
+      if Lin then LinBlendF(Rd.LinB, L.Mode, BkC, SrC, Bl) else (* compose2 *)
       BlendRGBF(L.Mode, BkC, SrC, Bl);
       NR := (1 - Fr) * ER + Fr * Bl.R;
       NG := (1 - Fr) * EG + Fr * Bl.G;
@@ -3689,6 +3761,12 @@ begin
       B := (Wa * NB + Keep * A * B) / A2;
     end;
     A := A2;
+  end;
+  if Lin then (* compose2 *)
+  begin
+    R := Lin32Encode(R);
+    G := Lin32Encode(G);
+    B := Lin32Encode(B);
   end;
 end;
 
@@ -4256,6 +4334,16 @@ begin
           if L.Solid then S := Px8To16(L.Color)
           else S := Px16(L.Col[I * 3], L.Col[I * 3 + 1], L.Col[I * 3 + 2]);
           S.A := 65535;
+          (* ---- compose2 ---- linear light: the edge's coverage mixes linear values *)
+          if Rd.LinB <> nil then
+          begin
+            if L.Mode = bmDissolve then
+              TLinBlender(Rd.LinB).Blend16(D^.R, D^.G, D^.B, D^.A, S.R, S.G, S.B, S.A, bmNormal, Min(Cov, 65535))
+            else
+              TLinBlender(Rd.LinB).Blend16(D^.R, D^.G, D^.B, D^.A, S.R, S.G, S.B, S.A, L.Mode, Min(Cov, 65535));
+          end
+          else
+          (* ---- end compose2 ---- *)
           if L.Soft then FxEdgeSoft16(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
           else if L.Mode = bmDissolve then BlendPixel16(D^, S, bmNormal, Min(Cov, 65535))
           else BlendPixel16(D^, S, L.Mode, Min(Cov, 65535));

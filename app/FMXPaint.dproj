@@ -97,6 +97,7 @@
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgLinear32.pas"/>
+        <DCCReference Include="..\src\ImgChanBlend.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
         <DCCReference Include="..\src\ImgFormatsExtra.pas"/>

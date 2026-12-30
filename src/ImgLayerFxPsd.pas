@@ -1282,11 +1282,9 @@ begin
         if (Key = 'clbl') and (Len >= 1) then Fx.ClipsOver := Keep[Ofs] = 0;
       end;
       AddReasons(O, Fx, (O.PsdKind = 3) and (PsdKeepHas(Keep, 'vmsk') or PsdKeepHas(Keep, 'vsms')), Reasons);
-      (* ---- fxbevel ---- blending kept to some channels (Advanced
-         Blending's R, G, B checkboxes) is not drawn *)
-      if PsdKeepHas(Keep, 'brst') and (Fx.Count > 0) then
-        PsdAddReason(Reasons, 'blending restricted to some channels is not drawn');
-      (* ---- end fxbevel ---- *)
+      (* ---- compose2 ---- blending kept to some channels ('brst', Advanced
+         Blending's channel checkboxes) is drawn now (ImgBlendOpts reads it,
+         ImgChanBlend draws it) *)
       Fx.PsdRaw := Raw;
       Fx.PsdSig := Fx.Signature;
     except

@@ -19,10 +19,10 @@ uses
   ImgPsdDesc, ImgPsdLayers, ImgPsdText, ImgPsdVector, ImgSmartObj, ImgSvg, 
   ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, ImgTone, ImgTransform, 
   ImgUndo, ImgVecFill, ImgVecMask, ImgWarp, ImgWebP, ImgWebPLossless, 
-  ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLinear32, ImgZlib, 
-  ImgCmykComp, ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, ImgFxEdge, 
-  ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
+  ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLinear32, ImgChanBlend, 
+  ImgZlib, ImgCmykComp, ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, 
+  ImgFxEdge, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, 
+  ImgSmartFx2, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
 
 implementation
 

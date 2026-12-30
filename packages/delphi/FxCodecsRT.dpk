@@ -122,6 +122,7 @@ contains
   ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
   ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
+  ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';
 
 end.
