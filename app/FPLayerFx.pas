@@ -53,7 +53,8 @@ type
     fdShOpacity, fdInvert, fdGradStyle, fdReverse, fdAlign, fdScale, fdPosition, fdFill,
     fdGradA, fdGradB, fdUseGradient, fdPatAngle, fdLink,
     (* blending options *)
-    fdFillOp, fdFxScale, fdInterior, fdGAngle, fdGAlt);
+    fdFillOp, fdFxScale, fdInterior, fdGAngle, fdGAlt,
+    fdKnockOpt, fdBlendClips, fdTransShapes); (* blendopt *)
 
   TModeArray = array of TBlendMode;
 
@@ -283,6 +284,11 @@ begin
     fdFillOp: Exit(Round(FFx.FillOpacity * 100 / 255));
     fdFxScale: Exit(FFx.ScaleFx);
     fdInterior: Exit(Ord(FFx.BlendInterior));
+    (* ---- blendopt ---- *)
+    fdKnockOpt: Exit(FFx.Knockout);
+    fdBlendClips: Exit(Ord(not FFx.ClipsOver));
+    fdTransShapes: Exit(Ord(FFx.TransShapes));
+    (* ---- end blendopt ---- *)
     fdGAngle: Exit(FDoc.FxGlobalAngle);
     fdGAlt: Exit(FDoc.FxGlobalAltitude);
   end;
@@ -332,6 +338,11 @@ begin
     fdFillOp: FFx.FillOpacity := EnsureRange(Round(V * 255 / 100), 0, 255);
     fdFxScale: FFx.ScaleFx := V;
     fdInterior: FFx.BlendInterior := V <> 0;
+    (* ---- blendopt ---- *)
+    fdKnockOpt: FFx.Knockout := EnsureRange(Round(V), 0, 2);
+    fdBlendClips: FFx.ClipsOver := V = 0;
+    fdTransShapes: FFx.TransShapes := V <> 0;
+    (* ---- end blendopt ---- *)
     fdGAngle: FDoc.FxGlobalAngle := V;
     fdGAlt: FDoc.FxGlobalAltitude := V;
   else
@@ -597,6 +608,11 @@ begin
       AddSlider('Fill opacity (%)', fdFillOp, 0, 100);
       AddSlider('Scale effects (%)', fdFxScale, 1, 1000);
       AddToggle('Blend interior effects as group', fdInterior);
+      (* ---- blendopt ---- Advanced Blending (ImgBlendOpts) *)
+      AddChoice('Knockout', fdKnockOpt, ['None', 'Shallow', 'Deep']);
+      AddToggle('Blend clipped layers as group', fdBlendClips);
+      AddToggle('Transparency shapes layer', fdTransShapes);
+      (* ---- end blendopt ---- *)
       Header('Global Light');
       AddSlider('Angle', fdGAngle, -180, 180);
       AddSlider('Altitude', fdGAlt, 0, 90);
@@ -809,7 +825,8 @@ begin
   (* effects added here and never turned on are dropped *)
   for I := FFx.Count - 1 downto 0 do
     if (FCreated.IndexOf(FFx[I]) >= 0) and not FFx[I].Enabled then FFx.Delete(I);
-  if (FFx.Count = 0) and (FFx.FillOpacity >= 255) then Result := ''
+  if (FFx.Count = 0) and (FFx.FillOpacity >= 255) and
+    (FFx.Knockout = 0) and not FFx.ClipsOver and FFx.TransShapes then Result := '' (* blendopt *)
   else Result := LayerFxToJson(FFx, False);
 end;
 

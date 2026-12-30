@@ -103,7 +103,8 @@ uses
   ImgSmartObj, (* smartadj *)
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
   ImgPsdVector, (* vecstroke: vector paths of shape layers *)
-  ImgVecMask, ImgVecFill; (* vecshape: vector masks, fill layers drawn from their path *)
+  ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
+  ImgBlendOpts; (* blendopt: Advanced Blending *)
 
 type
   TIntArray = array of Integer;
@@ -827,10 +828,8 @@ begin
       FOpLen := BlkLen;
       Keep := False; (* added back below unless folded into the opacity *)
     end
-    else if (Key = 'knko') and (BlkLen >= 1) and (R.D[R.P] <> 0) then
-      PsdAddReason(Result.Reasons, 'knockout')
-    else if (Key = 'clbl') and (BlkLen >= 1) and (R.D[R.P] = 0) then
-      PsdAddReason(Result.Reasons, 'clipped layers not blended as a group')
+    (* ---- blendopt ---- 'knko', 'clbl', 'infx', 'tsly' stay with the
+       layer's blocks; ImgBlendOpts reads them (PsdBlendOptsAttach) *)
     else if (Key = 'artb') or (Key = 'artd') or (Key = 'abdd') then
       PsdAddReason(Result.Reasons, 'artboards')
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
@@ -852,23 +851,22 @@ begin
      named when they are attached *)
   if FillOp < 255 then
   begin
-    Special := (Result.Blend = 'idiv') or (Result.Blend = 'lbrn') or (Result.Blend = 'div ') or
-      (Result.Blend = 'lddg') or (Result.Blend = 'lLit') or (Result.Blend = 'hMix') or
-      (Result.Blend = 'diff') or (Result.Blend = 'vLit');
-    if Special or (Result.Section in [1, 2]) then PsdAddReason(Result.Reasons, 'fill opacity')
-    (* ---- fxpsd ---- with effects: fill opacity fades the pixels only *)
-    else if HasEffects then
+    (* ---- blendopt ---- fill opacity is the object's own (ImgBlendOpts:
+       the compositor draws it, the special modes their way); an
+       adjustment layer's is plain opacity *)
+    Special := Result.Blend = 'hMix';
+    if Result.AdjKey <> '' then
     begin
-      Result.FxFill := FillOp;
-      FOpLen := -1;
-    end
-    (* ---- end fxpsd ---- *)
-    else
-    begin
-      (* without effects fill opacity is plain opacity *)
       Result.Opacity := (Result.Opacity * FillOp + 127) div 255;
       FOpLen := -1;
+    end
+    else
+    begin
+      if Special then PsdAddReason(Result.Reasons, 'fill opacity (Hard Mix)');
+      Result.FxFill := FillOp;
+      FOpLen := -1;
     end;
+    (* ---- end blendopt ---- *)
     if FOpLen >= 0 then PsdKeepAdd(Result.Keep, FOpSig, 'iOpa', R.D, FOpOfs, FOpLen);
   end;
   Result.IsFill := IsFill;
@@ -1507,6 +1505,7 @@ var
   Planes, Planes16: TBytesArray;
   P8, P16: TPsdPlanes;
   Obj, Preview: TImgObject;
+  Pt: TImgObject; (* blendopt: the bottom layer *)
   Doc: TImgDocument;
   V, Added, D: Integer;
   Objs: array of TImgObject;
@@ -1894,6 +1893,10 @@ begin
             end;
           end;
         (* ---- end fxpsd ---- *)
+        (* ---- blendopt ---- knockout, clipped layers, transparency shapes *)
+        if I > 0 then Pt := Objs[0] else Pt := nil;
+        PsdBlendOptsAttach(Obj, Layers[I].Keep, (Mode = 4) or FileCmyk, Bps = 4, Pt, W, H, Reasons);
+        (* ---- end blendopt ---- *)
         Obj.PsdKeep := Layers[I].Keep;
         PsdKeepSeal(Obj);
         (* planes are no longer needed *)
@@ -2600,7 +2603,7 @@ begin
         if Length(A.WsAdjust) > 0 then WriteBlock(Extra, 'fxWS', A.WsAdjust, Big);
         (* ---- end labmix ---- *)
       end;
-      if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
+      if KeepOk then WriteKept(Extra, PsdBlendPatchKeep(O, O.PsdKeep), Big, OwnAdj); (* blendopt *)
       (* ---- vecstroke ---- a moved or re-kept shape keeps its path as a
          vector mask (not when its own stroke reaches past the path) *)
       if not KeepOk and not Recs[I].Divider and (ObjVecMask(O) = nil) and (ObjVecShape(O) <> nil) and
@@ -2624,6 +2627,15 @@ begin
           Inc(K);
           WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
         end;
+        (* ---- blendopt ---- the blending options the kept blocks do not hold *)
+        if KeepOk then FxB := PsdBlendBlocks(O, O.PsdKeep) else FxB := PsdBlendBlocks(O, nil);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+        (* ---- end blendopt ---- *)
       end;
       (* ---- end fxpsd ---- *)
       (* ---- smartadj: an edited or new smart object (ImgSmartObj) ---- *)

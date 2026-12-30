@@ -107,6 +107,13 @@ type
     FObjList: TListBox;
     FObjOpacity: TTrackBar;
     FObjOpacityLbl: TLabel;
+    (* ---- blendopt ---- the Fill slider: previews while dragged, runs
+       object.fill-opacity once released *)
+    FObjFill: TTrackBar;
+    FObjFillLbl: TLabel;
+    FFillDragObj: TImgObject;
+    FFillDragOrig: Byte;
+    (* ---- end blendopt ---- *)
     FObjBlend: TComboBox;
     FHistList: TListBox;
     FBottomTabs: TTabControl;
@@ -298,6 +305,8 @@ type
     procedure ObjRowDragEnd(Drop: Boolean);
     procedure ReassignObjRows(D: TImgDocument);
     procedure ObjOpacityChange(Sender: TObject);
+    procedure ObjFillTracking(Sender: TObject); (* blendopt *)
+    procedure ObjFillChange(Sender: TObject); (* blendopt *)
     procedure ObjBlendChange(Sender: TObject);
     procedure HistListChange(Sender: TObject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -462,6 +471,7 @@ uses
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
   ImgMaskCmd, (* maskcmd: layer masks as commands *)
+  ImgBlendOpts, ImgBlendOptsCmd, (* blendopt: fill opacity, knockout *)
   FPTextEdit, (* ---- livetext: editing text objects ---- *)
   (* ---- fxpsd ---- *)
   ImgLayerFx, FPLayerFx;
@@ -1312,7 +1322,7 @@ begin
   Bar := TLayout.Create(Self);
   Bar.Parent := FObjPanel;
   Bar.Align := TAlignLayout.Bottom;
-  Bar.Height := 56;
+  Bar.Height := 84; (* blendopt: 56 + the Fill row *)
   L := TLabel.Create(Self);
   L.Parent := Bar;
   L.SetBounds(6, 2, 60, 22);
@@ -1338,6 +1348,28 @@ begin
   FObjBlend.SetBounds(66, 28, 140, 24);
   FillBlendCombo(False); (* layers: Photoshop's order, Pass Through for groups *)
   FObjBlend.OnChange := ObjBlendChange;
+  (* ---- blendopt ---- fill opacity (ImgBlendOpts) *)
+  L := TLabel.Create(Self);
+  L.Parent := Bar;
+  L.SetBounds(6, 58, 60, 22);
+  L.Text := 'Fill';
+  FObjFill := TTrackBar.Create(Self);
+  FObjFill.Parent := Bar;
+  FObjFill.SetBounds(66, 60, 140, 20);
+  FObjFill.Min := 0;
+  FObjFill.Max := 100;
+  FObjFill.Frequency := 1;
+  FObjFill.Value := 100;
+  FObjFill.Hint := 'Fill opacity: fades the object''s own pixels, not its layer effects';
+  FObjFill.ShowHint := True;
+  FObjFill.Tracking := False; (* OnChange once released; OnTracking while dragged *)
+  FObjFill.OnTracking := ObjFillTracking;
+  FObjFill.OnChange := ObjFillChange;
+  FObjFillLbl := TLabel.Create(Self);
+  FObjFillLbl.Parent := Bar;
+  FObjFillLbl.SetBounds(212, 58, 44, 22);
+  FObjFillLbl.Text := '100%';
+  (* ---- end blendopt ---- *)
   (* the selection mask, shown under the object rows while a mask exists *)
   FMaskRow := TRectangle.Create(Self);
   FMaskRow.Parent := FObjPanel;
@@ -2736,6 +2768,60 @@ begin
   FNeedStatus := True;
 end;
 
+(* ---- blendopt ---- the Fill slider *)
+procedure TMainForm.ObjFillTracking(Sender: TObject);
+var
+  D: TImgDocument;
+  O: TImgObject;
+  B: TBlendOptions;
+begin
+  FObjFillLbl.Text := Format('%d%%', [Round(FObjFill.Value)]);
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if (D = nil) or (D.ActiveLayer = nil) then Exit;
+  O := D.ActiveLayer;
+  if O.IsAdjustment and not O.IsGroup then Exit;
+  (* a preview: no undo, not recorded; ObjFillChange puts it back and runs
+     the command *)
+  if FFillDragObj <> O then
+  begin
+    FFillDragObj := O;
+    FFillDragOrig := ObjFillOpacity(O);
+  end;
+  B := GetBlendOptions(O);
+  B.Fill := EnsureRange(Round(FObjFill.Value * 2.55), 0, 255);
+  SetBlendOptions(O, B);
+  Current.View.InvalidateAll;
+end;
+
+procedure TMainForm.ObjFillChange(Sender: TObject);
+var
+  D: TImgDocument;
+  O: TImgObject;
+  B: TBlendOptions;
+  V: Integer;
+begin
+  FObjFillLbl.Text := Format('%d%%', [Round(FObjFill.Value)]);
+  if FFillingObj then Exit;
+  D := CurDoc;
+  if (D = nil) or (D.ActiveLayer = nil) then Exit;
+  O := D.ActiveLayer;
+  if FFillDragObj = O then
+  begin
+    B := GetBlendOptions(O);
+    B.Fill := FFillDragOrig;
+    SetBlendOptions(O, B);
+  end;
+  FFillDragObj := nil;
+  if O.IsAdjustment and not O.IsGroup then Exit;
+  V := EnsureRange(Round(FObjFill.Value * 2.55), 0, 255);
+  if V <> ObjFillOpacity(O) then
+    RunCmd(FillOpacityId, MacroParams(['fill', IntToStr(V)]), 'Fill Opacity');
+  Current.View.InvalidateAll;
+  FNeedStatus := True;
+end;
+(* ---- end blendopt ---- *)
+
 procedure TMainForm.ObjBlendChange(Sender: TObject);
 var
   D: TImgDocument;
@@ -3296,6 +3382,11 @@ begin
     begin
       FObjOpacity.Value := Round(D.ActiveLayer.Opacity * 100 / 255);
       FObjOpacityLbl.Text := Format('%d%%', [Round(FObjOpacity.Value)]);
+      (* ---- blendopt ---- *)
+      FObjFill.Value := Round(ObjFillOpacity(D.ActiveLayer) * 100 / 255);
+      FObjFillLbl.Text := Format('%d%%', [Round(FObjFill.Value)]);
+      FObjFill.Enabled := not (D.ActiveLayer.IsAdjustment and not D.ActiveLayer.IsGroup);
+      (* ---- end blendopt ---- *)
       (* layers: Pass Through is offered for groups only *)
       if D.ActiveLayer.IsGroup <> FBlendForGroup then FillBlendCombo(D.ActiveLayer.IsGroup);
       FObjBlend.ItemIndex := BlendComboIndex(D.ActiveLayer.BlendMode);
