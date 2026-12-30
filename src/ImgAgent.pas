@@ -55,7 +55,8 @@ type
   EAgentError = class(Exception);
 
   TAgentToolKind = (atCommand, atGetDocument, atListObjects, atGetSelection,
-    atSelectObject, atEffect);
+    atSelectObject, atEffect,
+    atQuery); (* adjmacro: a read-only macro query (RegisterMacroQuery) *)
 
   TAgentToolStatus = (tsOk, tsError, tsDeclined);
 
@@ -64,7 +65,7 @@ type
   TAgentTool = class
   public
     Name: string;          (* what the model calls *)
-    CommandId: string;     (* atCommand: the macro command *)
+    CommandId: string;     (* atCommand: the macro command; atQuery: the query *)
     Kind: TAgentToolKind;
     Description: string;
     Schema: TJsonNode;     (* JSON Schema of the arguments (owned) *)
@@ -479,6 +480,11 @@ begin
     Result := Result + ' Converts every object of the image.'
   else if Pos('mask.', Cmd.Id) = 1 then
     Result := Result + ' Changes the selection (mask).';
+  (* ---- adjmacro ---- *)
+  if Assigned(Cmd.Query) then
+    Result := Cmd.Caption + ' (read-only, changes nothing; query ' + Cmd.Id + ').';
+  if Cmd.Help <> '' then Result := Result + ' ' + Cmd.Help;
+  (* ---- end adjmacro ---- *)
 end;
 
 { TAgentTool }
@@ -652,6 +658,14 @@ begin
       AddTool(AgentToolName(Cmd.Id), atCommand, AgentCommandDescription(Cmd),
         AgentCommandSchema(Cmd), Cmd.Id);
     end;
+    (* ---- adjmacro: read-only queries ---- *)
+    for I := 0 to MacroQueryCount - 1 do
+    begin
+      Cmd := MacroQueryAt(I);
+      AddTool(AgentToolName(Cmd.Id), atQuery, AgentCommandDescription(Cmd),
+        AgentCommandSchema(Cmd), Cmd.Id);
+    end;
+    (* ---- end adjmacro ---- *)
     if EffNames.Count > 0 then
       AddTool('effect', atEffect, 'Applies an effect (Effects menu) to the active object, ' +
         'inside the selection when there is one. Effects and parameters:' + Desc,
@@ -843,6 +857,9 @@ begin
             S := ObjectToParamText(N)
           else if N.Kind in [jkString, jkNumber, jkBool] then
             S := N.AsText
+          (* ---- adjmacro: a JSON parameter (settings, fx) given as an object ---- *)
+          else if N.Kind in [jkObject, jkArray] then
+            S := N.ToJson
           else
           begin
             Err := Format('"%s" must be a string', [Key]);
@@ -1159,6 +1176,45 @@ begin
   end;
 end;
 
+(* ---- adjmacro: a read-only query; its JSON text goes back as is ---- *)
+function RunQueryTool(Doc: TImgDocument; const Id: string; Args: TJsonNode;
+  out Status: TAgentToolStatus; out Summary: string): string;
+var
+  Q: TMacroCommand;
+  P: TMacroParams;
+  Err: string;
+begin
+  Status := tsError;
+  Q := FindMacroQuery(Id);
+  if Q = nil then
+  begin
+    Summary := Id;
+    Exit(ToolError('the query ' + Id + ' is no longer available'));
+  end;
+  Summary := Q.Caption;
+  P := TMacroParams.Create;
+  try
+    if not AgentArgsToParams(Q, Args, P, Err) then
+    begin
+      Summary := Q.Caption + ': ' + Err;
+      Exit(ToolError(Id + ': ' + Err));
+    end;
+    try
+      Result := RunMacroQuery(Doc, Id, P);
+    except
+      on E: Exception do
+      begin
+        Summary := Q.Caption + ': ' + E.Message;
+        Exit(ToolError(E.Message));
+      end;
+    end;
+    Status := tsOk;
+  finally
+    P.Free;
+  end;
+end;
+(* ---- end adjmacro ---- *)
+
 function SelectObjectTool(Host: TAgentHost; Args: TJsonNode; out Status: TAgentToolStatus;
   out Summary: string): string;
 var
@@ -1282,6 +1338,10 @@ begin
               Exit(ToolError('"params" must be an object'));
             Result := RunMacroTool(Host, Cmd, Sub, Status, Summary);
           end;
+        (* ---- adjmacro ---- *)
+        atQuery:
+          Result := RunQueryTool(Doc, T.CommandId, A, Status, Summary);
+        (* ---- end adjmacro ---- *)
       else
         begin
           Cmd := FindMacroCommand(T.CommandId);
@@ -1439,6 +1499,12 @@ begin
     '- Colours are "#RRGGBB"; rectangles are {"x","y","w","h"} in document pixels.' + #10 +
     '- When a tool fails, read the error and fix the call. When you are done, say in one ' +
     'or two sentences what you changed.';
+  (* ---- adjmacro ---- *)
+  if (FindMacroCommand('adjust.add') <> nil) and (FindMacroQuery('adjust.get') <> nil) then
+    Result := Result + #10 + '- For tone and colour changes that stay editable, add an ' +
+      'adjustment layer (adjust_add); read its settings with adjust_get and change them with ' +
+      'adjust_set.';
+  (* ---- end adjmacro ---- *)
 end;
 
 { TAgentSession }
