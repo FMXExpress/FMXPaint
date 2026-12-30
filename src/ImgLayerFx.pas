@@ -372,7 +372,8 @@ uses
   ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone,
   ImgBlendOpts, (* blendopt *)
   ImgPsdVector, (* vecstroke: strokes that follow a shape's path *)
-  ImgFxEdge; (* fxedge: the edges of strokes, shadows and glows *)
+  ImgFxEdge, (* fxedge: the edges of strokes, shadows and glows *)
+  ImgFxBevel; (* fxbevel *)
 
 const
   BigDist = 1e9;
@@ -2194,6 +2195,10 @@ type
     AbsCov: Boolean;
     (* ---- end vecstroke ---- *)
     Soft: Boolean; (* fxedge: a soft shadow or glow (FxEdgeSoftMode) *)
+    (* ---- fxbevel ---- a special blend mode mixes by moving the colour to
+       its neutral colour (ImgFxBevel.FxNeutralMix) *)
+    Neutral: Boolean;
+    (* ---- end fxbevel ---- *)
   end;
 
   TFxRender = class
@@ -2306,6 +2311,30 @@ begin
   FxShift(Cov, W, H, DX, DY, Outside);
   for I := 0 to W * H - 1 do Cov[I] := EnsureRange(Cov[I], 0, 1);
 end;
+
+(* ---- fxbevel ---- an inner shadow: ShadowCoverage on a plane padded
+   past WR by the shadow's offset and size, so that what moves in from
+   beyond WR is the blurred outside, not a flat edge (Photoshop: the shadow
+   of text 41 px soft, 18 px down, layer_effects.psd) *)
+procedure InnerShadowCoverage(const Shape: TFxSingleArray; W, H: Integer;
+  Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; out Cov: TFxSingleArray);
+var
+  M, PW, PH, X, Y: Integer;
+  P, PC: TFxSingleArray;
+begin
+  M := Ceil(Max(Abs(DX), Abs(DY)) + EnsureRange(Size, 0, 250)) + 2;
+  PW := W + 2 * M;
+  PH := H + 2 * M;
+  SetLength(P, PW * PH);
+  for X := 0 to PW * PH - 1 do P[X] := 0;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do P[(Y + M) * PW + X + M] := Shape[Y * W + X];
+  ShadowCoverage(P, PW, PH, True, Size, SpreadPct, DX, DY, Contour, 1, PC);
+  SetLength(Cov, W * H);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do Cov[Y * W + X] := PC[(Y + M) * PW + X + M];
+end;
+(* ---- end fxbevel ---- *)
 
 (* Precise glow: linear in the exact distance from the shape (or, inner,
    from the outside) *)
@@ -2893,23 +2922,27 @@ end;
 (* ---- end shapeedit ---- *)
 
 procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
-  W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double);
+  W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double;
+  out OutHi, OutSh: TFxSingleArray); (* fxbevel: OutHi, OutSh *)
 var
   D, Ht, Tx: TFxSingleArray;
-  I, X, Y: Integer;
-  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V, TK, Rg: Double;
-
-  function HAt(AX, AY: Integer): Double;
-  begin
-    AX := EnsureRange(AX, 0, W - 1);
-    AY := EnsureRange(AY, 0, H - 1);
-    HAt := Ht[AY * W + AX];
-  end;
-
+  I: Integer;
+  Size, K, V, TK, Rg: Double;
 begin
-  SetLength(HiCov, W * H);
-  SetLength(ShCov, W * H);
   Size := Max(E.Size * S, 1);
+  (* ---- fxbevel ---- Smooth: Photoshop's blurred alpha (ImgFxBevel) *)
+  if E.Technique = 0 then
+  begin
+    FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
+    if E.UseShape and not FxContourIsLinear(E.Contour) then
+    begin
+      Rg := EnsureRange(E.Range, 1, 100) / 100;
+      for I := 0 to W * H - 1 do Ht[I] := FxContourEval(E.Contour, Min(1, Ht[I] / (2 * Rg)));
+    end;
+  end
+  else
+  (* ---- end fxbevel ---- *)
+  begin
   FxSignedDistance(Shape, W, H, D);
   SetLength(Ht, W * H);
   for I := 0 to W * H - 1 do
@@ -2933,16 +2966,10 @@ begin
     (* ---- end shapeedit ---- *)
     Ht[I] := V;
   end;
-  if E.Technique = 0 then FxBlur(Ht, W, H, Size / 2, 0);
-  if E.Soften > 0 then FxBlur(Ht, W, H, E.Soften * S, 0);
-  Th := E.EffAngle(Doc) * Pi / 180;
-  Ph := EnsureRange(E.EffAltitude(Doc), 0, 90) * Pi / 180;
-  LX := Cos(Ph) * Cos(Th);
-  LY := -Cos(Ph) * Sin(Th);
-  LZ := Sin(Ph);
-  Flat := LZ;
   K := Size * E.Depth / 100;
   if not E.Up then K := -K;
+  end; (* fxbevel *)
+  if E.Soften > 0 then FxBlur(Ht, W, H, E.Soften * S, 0);
   (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
   Tx := nil;
   TK := 0;
@@ -2953,59 +2980,56 @@ begin
     if not E.Up then TK := -TK;
   end;
   (* ---- end shapeedit ---- *)
-  for Y := 0 to H - 1 do
-    for X := 0 to W - 1 do
-    begin
-      I := Y * W + X;
-      GX := (HAt(X + 1, Y) - HAt(X - 1, Y)) / 2 * K;
-      GY := (HAt(X, Y + 1) - HAt(X, Y - 1)) / 2 * K;
-      (* ---- shapeedit ---- *)
-      if Tx <> nil then
-      begin
-        GX := GX + (Tx[Y * W + Min(X + 1, W - 1)] - Tx[Y * W + Max(X - 1, 0)]) / 2 * TK;
-        GY := GY + (Tx[Min(Y + 1, H - 1) * W + X] - Tx[Max(Y - 1, 0) * W + X]) / 2 * TK;
-      end;
-      (* ---- end shapeedit ---- *)
-      NX := -GX;
-      NY := -GY;
-      NZ := 1;
-      Len := Sqrt(NX * NX + NY * NY + NZ * NZ);
-      Shade := (NX * LX + NY * LY + NZ * LZ) / Len;
-      if not FxContourIsLinear(E.Gloss) then Shade := FxContourEval(E.Gloss, (Shade + 1) / 2) * 2 - 1;
-      if Shade > Flat then
-      begin
-        if Flat < 1 then HiCov[I] := EnsureRange((Shade - Flat) / (1 - Flat), 0, 1) else HiCov[I] := 0;
-        ShCov[I] := 0;
-      end
-      else
-      begin
-        HiCov[I] := 0;
-        ShCov[I] := EnsureRange((Flat - Shade) / (Flat + 1), 0, 1);
-      end;
-    end;
+  (* ---- fxbevel ---- Photoshop's lighting (ImgFxBevel); OutHi / OutSh go
+     beside the layer: the same, but for a smooth pillow emboss, lit turned
+     over (the chisels' profile already turns over) *)
+  FxBevelLight(Ht, Tx, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+    E.Technique = 0, False, HiCov, ShCov);
+  if (E.BevelStyle = 3) and (E.Technique = 0) then
+    FxBevelLight(Ht, Tx, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+      True, True, OutHi, OutSh)
+  else
+  begin
+    OutHi := HiCov;
+    OutSh := ShCov;
+  end;
+  (* ---- end fxbevel ---- *)
 end;
 
 procedure SatinCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
   W, H: Integer; out Cov: TFxSingleArray);
 var
   A1, A2: TFxSingleArray;
-  I: Integer;
+  I, X, Y, M, PW, PH: Integer;
   DX, DY, V: Double;
 begin
-  A1 := Copy(Shape, 0, Length(Shape));
-  if E.Size > 0 then FxBlur(A1, W, H, E.Size * S, 0);
-  A2 := Copy(A1, 0, Length(A1));
+  (* ---- fxbevel ---- on a plane padded by the offset and the blur, so
+     that what moves in from beyond WR is the blurred shape, not a flat
+     edge (layer_effects.psd: Gaussian of Size, shifted by Distance both
+     ways, the difference through the contour) *)
   ShadowOffset(E.Distance * S, E.Angle, DX, DY);
-  FxShift(A1, W, H, DX, DY, 0);
-  FxShift(A2, W, H, -DX, -DY, 0);
+  M := Ceil(Max(Abs(DX), Abs(DY)) + EnsureRange(E.Size * S, 0, 250)) + 2;
+  PW := W + 2 * M;
+  PH := H + 2 * M;
+  SetLength(A1, PW * PH);
+  for I := 0 to PW * PH - 1 do A1[I] := 0;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do A1[(Y + M) * PW + X + M] := Shape[Y * W + X];
+  if E.Size > 0 then FxBlur(A1, PW, PH, E.Size * S, 0);
+  A2 := Copy(A1, 0, Length(A1));
+  FxShift(A1, PW, PH, DX, DY, 0);
+  FxShift(A2, PW, PH, -DX, -DY, 0);
   SetLength(Cov, W * H);
-  for I := 0 to W * H - 1 do
-  begin
-    V := Abs(A1[I] - A2[I]);
-    V := FxContourEval(E.Contour, V);
-    if E.Invert then V := 1 - V;
-    Cov[I] := V;
-  end;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      I := (Y + M) * PW + X + M;
+      V := Abs(A1[I] - A2[I]);
+      V := FxContourEval(E.Contour, V);
+      if E.Invert then V := 1 - V;
+      Cov[Y * W + X] := V;
+    end;
+  (* ---- end fxbevel ---- *)
 end;
 
 (* what is left of a shadow or glow under a layer that knocks it out: the
@@ -3035,6 +3059,7 @@ var
   W, H, I: Integer;
   S, DX, DY, Gain: Double;
   Ins, HiC, ShC: TFxSingleArray;
+  OHi, OSh: TFxSingleArray; (* fxbevel *)
 begin
   W := RectWidth(WR);
   H := RectHeight(WR);
@@ -3054,7 +3079,7 @@ begin
     fxInnerShadow:
       begin
         ShadowOffset(E.Distance * S, E.EffAngle(Doc), DX, DY);
-        ShadowCoverage(Shape, W, H, True, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov);
+        InnerShadowCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, Cov); (* fxbevel *)
       end;
     fxOuterGlow:
       begin
@@ -3073,9 +3098,10 @@ begin
     fxBevel:
       begin
         BevelTexAnchor(E, Fx, nil, Shape, WR, DX, DY); (* shapeedit *)
-        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC, WR, DX, DY);
+        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC, WR, DX, DY, OHi, OSh); (* fxbevel: OHi, OSh *)
         SetLength(Cov, W * H);
-        for I := 0 to W * H - 1 do Cov[I] := HiC[I] - ShC[I];
+        for I := 0 to W * H - 1 do
+          if Shape[I] > 0 then Cov[I] := HiC[I] - ShC[I] else Cov[I] := OHi[I] - OSh[I]; (* fxbevel *)
       end;
     fxStroke:
       StrokeBand(Shape, W, H, E.Size * S, E.Position, Cov, Ins);
@@ -3123,9 +3149,12 @@ begin
     if E.Align then Box := ShapeBounds(Shape, WR)
     else Box := IntRect(0, 0, Doc.Width, Doc.Height);
     (* ---- vecstroke ---- a shape's box is its path's, out to whole pixels *)
+    (* ---- fxbevel ---- both sides floored (Photoshop: effects/shape-fx2,
+       a path from 0.92 to 29.61 makes the box 0..29) *)
     if E.Align and (Rd.Vec <> nil) then
       Box := IntRect(Floor(Rd.VX0 + 1e-4), Floor(Rd.VY0 + 1e-4),
-        Ceil(Rd.VX1 - 1e-4), Ceil(Rd.VY1 - 1e-4));
+        Floor(Rd.VX1 + 1e-4), Floor(Rd.VY1 + 1e-4));
+    (* ---- end fxbevel ---- *)
     (* ---- end vecstroke ---- *)
     if RectIsEmpty(Box) then Box := WR;
     if E.Kind = fxStroke then
@@ -3215,6 +3244,7 @@ var
   CutDone: Boolean;
   OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
   TAX, TAY: Double; (* shapeedit *)
+  OHi, OSh: TFxSingleArray; (* fxbevel *)
 begin
   Cut := nil;
   CutDone := False;
@@ -3328,28 +3358,40 @@ begin
         fxBevel:
           begin
             BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
-            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY);
+            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY, OHi, OSh); (* fxbevel *)
             (* the outside of the bevel goes on the backdrop *)
             if E.BevelStyle <> 1 then
             begin
               SetLength(Out_, W * H);
-              for I := 0 to W * H - 1 do Out_[I] := ShC[I] * (1 - Rd.Shape[I]);
+              (* ---- fxbevel ---- in full beside the layer: its edge's own
+                 alpha already lets the backdrop show by 1 - alpha *)
+              for I := 0 to W * H - 1 do
+                if Rd.Shape[I] < 1 then Out_[I] := OSh[I] else Out_[I] := 0;
+              (* ---- end fxbevel ---- *)
               L := NewLayer(True, E.ShMode, E.ShOpacity, E.ShColor);
               L.Cov := Out_;
+              L.Neutral := True; (* fxbevel *)
               Rd.Layers.Add(L);
               SetLength(Out_, W * H);
-              for I := 0 to W * H - 1 do Out_[I] := HiC[I] * (1 - Rd.Shape[I]);
+              (* ---- fxbevel ---- in full beside the layer: its edge's own
+                 alpha already lets the backdrop show by 1 - alpha *)
+              for I := 0 to W * H - 1 do
+                if Rd.Shape[I] < 1 then Out_[I] := OHi[I] else Out_[I] := 0;
+              (* ---- end fxbevel ---- *)
               L := NewLayer(True, E.HiMode, E.HiOpacity, E.HiColor);
               L.Cov := Out_;
+              L.Neutral := True; (* fxbevel *)
               Rd.Layers.Add(L);
             end;
             if E.BevelStyle <> 0 then
             begin
               L := NewLayer(False, E.ShMode, E.ShOpacity, E.ShColor);
               L.Cov := Copy(ShC, 0, Length(ShC));
+              L.Neutral := True; (* fxbevel *)
               Rd.Layers.Add(L);
               L := NewLayer(False, E.HiMode, E.HiOpacity, E.HiColor);
               L.Cov := Copy(HiC, 0, Length(HiC));
+              L.Neutral := True; (* fxbevel *)
               Rd.Layers.Add(L);
             end;
           end;
@@ -3541,6 +3583,7 @@ begin
       EG := L.Col[I * 3 + 1];
       EB := L.Col[I * 3 + 2];
     end;
+    if L.Neutral and (ARel >= 1 - 1e-6) then FxNeutralMix(L.Mode, ER, EG, EB, W); (* fxbevel *)
     if (ARel <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
     begin
       NR := ER;
@@ -3615,6 +3658,14 @@ begin
       EG := L.Col[I * 3 + 1];
       EB := L.Col[I * 3 + 2];
     end;
+    (* ---- fxbevel ---- *)
+    if L.Neutral and (Fr >= 1 - 1e-6) and (A >= 1 - 1e-6) and (L.AbsCov or (SA >= 1 - 1e-6)) and
+      FxNeutralMix(L.Mode, ER, EG, EB, W) then
+    begin
+      Wa := 1;
+      Keep := 0;
+    end;
+    (* ---- end fxbevel ---- *)
     if (Fr <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
     begin
       NR := ER;
@@ -3868,6 +3919,34 @@ begin
   Res.B := (Alpha * Own.B + (1 - Alpha) * BdA * Bd.B) / ResA;
 end;
 
+(* ---- fxbevel ---- an outer layer in a special mode over an opaque
+   backdrop pixel: its colour moved to the neutral colour by W, blended in
+   full, faded by the object's opacity *)
+procedure NeutralOuter8(L: TFxLayer; I: Integer; W: Double; Opacity: Byte; var D: TPixel);
+var
+  R, G, B: Double;
+  S: TPixel;
+begin
+  if L.Solid then
+  begin
+    R := L.Color.R / 255;
+    G := L.Color.G / 255;
+    B := L.Color.B / 255;
+  end
+  else
+  begin
+    R := L.Col[I * 3];
+    G := L.Col[I * 3 + 1];
+    B := L.Col[I * 3 + 2];
+  end;
+  FxNeutralMix(L.Mode, R, G, B, W);
+  S := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255));
+  S.A := 255;
+  if Opacity > 0 then BlendPixel(D, S, L.Mode, Opacity);
+end;
+
+(* ---- end fxbevel ---- *)
+
 (* the outer layers onto Buf; Covered(x) = the object's final alpha *)
 procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 var
@@ -3903,6 +3982,11 @@ begin
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity);
+        (* ---- fxbevel ---- *)
+        if L.Neutral and FillIsSpecial(L.Mode) and (D^.A = 255) and (C * L.Opacity > 0) then
+          NeutralOuter8(L, I, C * L.Opacity, P.Opacity, D^)
+        else
+        (* ---- end fxbevel ---- *)
         if Cov > 0 then
         begin
           if L.Solid then S := L.Color
@@ -4104,6 +4188,31 @@ begin
   Result.A := 65535;
 end;
 
+(* ---- fxbevel ---- *)
+procedure NeutralOuter16(L: TFxLayer; I: Integer; W: Double; Opacity: Byte; var D: TPixel16);
+var
+  R, G, B: Double;
+  S: TPixel16;
+begin
+  if L.Solid then
+  begin
+    R := L.Color.R / 255;
+    G := L.Color.G / 255;
+    B := L.Color.B / 255;
+  end
+  else
+  begin
+    R := L.Col[I * 3];
+    G := L.Col[I * 3 + 1];
+    B := L.Col[I * 3 + 2];
+  end;
+  FxNeutralMix(L.Mode, R, G, B, W);
+  S := Px16(R, G, B);
+  S.A := 65535;
+  if Opacity > 0 then BlendPixel16(D, S, L.Mode, Round(Opacity / 255 * 65535));
+end;
+(* ---- end fxbevel ---- *)
+
 procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 var
   Rd: TFxRender;
@@ -4137,6 +4246,11 @@ begin
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity / 255 * 65535);
+        (* ---- fxbevel ---- *)
+        if L.Neutral and FillIsSpecial(L.Mode) and (D^.A = 65535) and (C * L.Opacity > 0) then
+          NeutralOuter16(L, I, C * L.Opacity, P.Opacity, D^)
+        else
+        (* ---- end fxbevel ---- *)
         if Cov > 0 then
         begin
           if L.Solid then S := Px8To16(L.Color)

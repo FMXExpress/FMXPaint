@@ -170,6 +170,7 @@ uses
   (* ---- end textplus ---- *)
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
+  ImgFxBevel in '..\src\ImgFxBevel.pas', (* fxbevel *)
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
   ImgPsdVector in '..\src\ImgPsdVector.pas',
   ImgVecMask in '..\src\ImgVecMask.pas', (* vecshape *)

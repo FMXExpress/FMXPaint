@@ -28,6 +28,8 @@ program TestFxThreads;
   32-bit file, with a Pass Through group whose fill opacity is under 100 %
   around an adjustment (drawn isolated) and a Color Dodge layer with
   effects, fill opacity and "Transparency shapes layer" off.
+  Bevels lit in special modes (the neutral mix), pillow and outer bevels,
+  inner shadows and satin near the canvas edge (fxbevel).
 
   Exit code 1 when a check fails.
 *)
@@ -409,6 +411,58 @@ begin
     D.Free;
   end;
 end;
+
+(* ---- fxbevel ---- bevels lit in the special modes (the neutral
+   colour mix), pillow and outer bevels beside the layer, inner shadows
+   and satin on padded planes, at the canvas edge *)
+procedure TestBevelModes;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Linear bevel', 100, 80, -20, 10, MakePixel(220, 180, 30));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 0;
+    E.Size := 14;
+    E.HiMode := bmAdd;
+    E.ShMode := bmLinearBurn;
+    E.ShColor := MakePixel(240, 200, 20);
+    E.ShOpacity := 70;
+    O := Blob(D, 'Pillow', 90, 70, 120, 20, MakePixel(40, 120, 220));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 3;
+    E.Size := 10;
+    E.HiMode := bmColorDodge;
+    E.ShMode := bmColorBurn;
+    O := Blob(D, 'Outer', 80, 80, 200, 130, MakePixel(200, 60, 160));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 9;
+    E.HiMode := bmVividLight;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 30;
+    E.Size := 20;
+    E.Mode := bmAdd;
+    E.Color := MakePixel(255, 255, 255);
+    O := Blob(D, 'Satin', 120, 60, 40, 130, MakePixel(90, 200, 90));
+    E := AddFx(O, fxSatin);
+    E.Size := 25;
+    E.Distance := 15;
+    E.Angle := -60;
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 2;
+    E.Size := 16;
+    E.Up := False;
+    Finish(D);
+    CheckDoc(D, 'bevel modes');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end fxbevel ---- *)
 
 procedure TestGroups;
 var
@@ -873,6 +927,7 @@ begin
       if I = 3 then Space := wsCmyk;
       if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
       TestPlain;
+      TestBevelModes; (* fxbevel *)
       TestGroups;
       TestClipping;
       TestKnockout;
