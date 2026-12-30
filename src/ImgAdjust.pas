@@ -304,7 +304,8 @@ procedure AdjustComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; C
 implementation
 
 uses
-  ImgAdjustPs; (* curvesbc *)
+  ImgAdjustPs, (* curvesbc *)
+  ImgPhotoFilter, ImgColorBalancePs; (* comp12 *)
 
 type
   TIntArray = array of Integer;
@@ -432,30 +433,33 @@ begin
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; out L: TToneLuts);
+(* ---- comp12 ---- Photoshop's Color Balance: one Levels record per
+   channel (ImgColorBalancePs), Preserve Luminosity included *)
 var
-  I, C, Rg: Integer;
-  X, S: Double;
-  W: array[0..2] of Double;
-  Res: array[0..2] of Byte;
+  I, C: Integer;
+  Rec: TCbRecord;
+  B: TCbBalance;
+  V: Byte;
 begin
   IdentityLuts(L);
-  for I := 0 to 255 do
+  for I := 0 to 2 do
+    for C := 0 to 2 do B[I, C] := P.Balance[I][C];
+  for C := 0 to 2 do
   begin
-    X := I / 255;
-    W[0] := Sqr(1 - X);          (* shadows *)
-    W[2] := Sqr(X);              (* highlights *)
-    W[1] := 1 - W[0] - W[2];     (* midtones *)
-    for C := 0 to 2 do
+    CbChannelRecord(B, P.BalancePreserveLum, C, Rec);
+    for I := 0 to 255 do
     begin
-      S := 0;
-      for Rg := 0 to 2 do S := S + P.Balance[Rg][C] * W[Rg];
-      Res[C] := ClampF255(I + 1.28 * S);
+      V := EnsureRange(Floor(CbTransfer(I, Rec, True) + 0.5), 0, 255);
+      case C of
+        0: L.R[I] := V;
+        1: L.G[I] := V;
+      else
+        L.B[I] := V;
+      end;
     end;
-    L.R[I] := Res[0];
-    L.G[I] := Res[1];
-    L.B[I] := Res[2];
   end;
 end;
+(* ---- end comp12 ---- *)
 
 procedure TAdjustmentObject.Compile;
 var
@@ -558,39 +562,35 @@ begin
 end;
 
 procedure KernelPhotoFilter(R: TRaster; const P: TAdjustParams);
+(* ---- comp12 ---- Photoshop's Photo Filter: a filter in D50 XYZ
+   (ImgPhotoFilter) *)
 var
-  I, N, D, L0, L1: Integer;
+  I, N: Integer;
   Q: PPixel;
-  T: TPixel;
+  F: TPhotoFilterPs;
+  VR, VG, VB: Double;
 begin
-  D := Round(EnsureRange(P.PhotoDensity, 0, 100) * 2.55);
   N := R.Width * R.Height;
   if N = 0 then Exit;
+  PhotoFilterPrepare(F, P.PhotoColor.R, P.PhotoColor.G, P.PhotoColor.B, P.PhotoDensity, P.PhotoPreserveLum);
   Q := R.PixelPtr(0, 0);
   for I := 0 to N - 1 do
   begin
-    T := Q^;
-    T.R := (Q^.R * P.PhotoColor.R + 127) div 255;
-    T.G := (Q^.G * P.PhotoColor.G + 127) div 255;
-    T.B := (Q^.B * P.PhotoColor.B + 127) div 255;
-    T := LerpPixel(Q^, T, D);
-    if P.PhotoPreserveLum then
-    begin
-      L0 := Luminance(Q^);
-      L1 := Luminance(T);
-      T.R := Clamp255(T.R + L0 - L1);
-      T.G := Clamp255(T.G + L0 - L1);
-      T.B := Clamp255(T.B + L0 - L1);
-    end;
-    T.A := Q^.A;
-    Q^ := T;
+    VR := Q^.R;
+    VG := Q^.G;
+    VB := Q^.B;
+    PhotoFilterPixel(F, True, VR, VG, VB);
+    Q^.R := EnsureRange(Floor(VR + 0.5), 0, 255);
+    Q^.G := EnsureRange(Floor(VG + 0.5), 0, 255);
+    Q^.B := EnsureRange(Floor(VB + 0.5), 0, 255);
     Inc(Q);
   end;
 end;
+(* ---- end comp12 ---- *)
 
 procedure KernelBalance(R: TRaster; const P: TAdjustParams; const L: TToneLuts);
 var
-  I, N, L0, L1: Integer;
+  I, N: Integer;
   Q: PPixel;
   T: TPixel;
 begin
@@ -603,14 +603,7 @@ begin
     T.R := L.R[Q^.R];
     T.G := L.G[Q^.G];
     T.B := L.B[Q^.B];
-    if P.BalancePreserveLum then
-    begin
-      L0 := Luminance(Q^);
-      L1 := Luminance(T);
-      T.R := Clamp255(T.R + L0 - L1);
-      T.G := Clamp255(T.G + L0 - L1);
-      T.B := Clamp255(T.B + L0 - L1);
-    end;
+    (* comp12: Preserve Luminosity is in the tables (ImgColorBalancePs) *)
     Q^ := T;
     Inc(Q);
   end;

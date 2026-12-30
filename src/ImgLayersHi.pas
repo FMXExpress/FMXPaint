@@ -75,6 +75,7 @@ uses
   ImgAdjustPs, (* curvesbc *)
   ImgHueSat, (* huesat *)
   ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
+  ImgPhotoFilter, ImgColorBalancePs, ImgClipFill, (* comp12 *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgLinear32, (* compose2: HDR view *)
   ImgVecMask, (* vecshape: vector masks *)
@@ -525,37 +526,34 @@ begin
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
+(* ---- comp12 ---- Photoshop's Color Balance (ImgColorBalancePs), without
+   the 8-bit point rounding *)
 var
   L: array[0..2] of THiLut;
-  I, C, Rg: Integer;
-  X, S: Double;
-  W: array[0..2] of Double;
+  I, C: Integer;
+  Rec: TCbRecord;
+  B: TCbBalance;
 begin
-  for C := 0 to 2 do SetLength(L[C], 65536);
-  for I := 0 to 65535 do
+  for I := 0 to 2 do
+    for C := 0 to 2 do B[I, C] := P.Balance[I][C];
+  for C := 0 to 2 do
   begin
-    X := I / 65535;
-    W[0] := Sqr(1 - X);
-    W[2] := Sqr(X);
-    W[1] := 1 - W[0] - W[2];
-    for C := 0 to 2 do
-    begin
-      S := 0;
-      for Rg := 0 to 2 do S := S + P.Balance[Rg][C] * W[Rg];
-      L[C][I] := ClampD65535(I + 1.28 * S * 257);
-    end;
+    SetLength(L[C], 65536);
+    CbChannelRecord(B, P.BalancePreserveLum, C, Rec);
+    for I := 0 to 65535 do
+      L[C][I] := ClampD65535(CbTransfer(I / 257, Rec, False) * 257);
   end;
   LR := L[0];
   LG := L[1];
   LB := L[2];
 end;
+(* ---- end comp12 ---- *)
 
 procedure KernelBalance(R: TRaster16; const P: TAdjustParams; const L: THiLuts);
 var
   I, N: Integer;
   Q: PPixel16;
   T: TPixel16;
-  L0, L1: Integer;
 begin
   N := R.Width * R.Height;
   if N = 0 then Exit;
@@ -566,14 +564,7 @@ begin
     T.R := L.R[Q^.R];
     T.G := L.G[Q^.G];
     T.B := L.B[Q^.B];
-    if P.BalancePreserveLum then
-    begin
-      L0 := Luminance16(Q^);
-      L1 := Luminance16(T);
-      T.R := EnsureRange(T.R + L0 - L1, 0, 65535);
-      T.G := EnsureRange(T.G + L0 - L1, 0, 65535);
-      T.B := EnsureRange(T.B + L0 - L1, 0, 65535);
-    end;
+    (* comp12: Preserve Luminosity is in the tables (ImgColorBalancePs) *)
     Q^ := T;
     Inc(Q);
   end;
@@ -613,39 +604,30 @@ begin
 end;
 
 procedure KernelPhotoFilter(R: TRaster16; const P: TAdjustParams);
+(* ---- comp12 ---- Photoshop's Photo Filter (ImgPhotoFilter), unrounded *)
 var
-  I, N, L0, L1: Integer;
-  D: Int64;
+  I, N: Integer;
   Q: PPixel16;
-  T, F: TPixel16;
+  F: TPhotoFilterPs;
+  VR, VG, VB: Double;
 begin
-  D := Round(EnsureRange(P.PhotoDensity, 0, 100) * 2.55) * 257;
-  F := Px8To16(P.PhotoColor);
   N := R.Width * R.Height;
   if N = 0 then Exit;
+  PhotoFilterPrepare(F, P.PhotoColor.R, P.PhotoColor.G, P.PhotoColor.B, P.PhotoDensity, P.PhotoPreserveLum);
   Q := R.PixelPtr(0, 0);
   for I := 0 to N - 1 do
   begin
-    T := Q^;
-    T.R := (Int64(Q^.R) * F.R + 32767) div 65535;
-    T.G := (Int64(Q^.G) * F.G + 32767) div 65535;
-    T.B := (Int64(Q^.B) * F.B + 32767) div 65535;
-    T.R := Lerp16(Q^.R, T.R, D);
-    T.G := Lerp16(Q^.G, T.G, D);
-    T.B := Lerp16(Q^.B, T.B, D);
-    if P.PhotoPreserveLum then
-    begin
-      L0 := Luminance16(Q^);
-      L1 := Luminance16(T);
-      T.R := EnsureRange(T.R + L0 - L1, 0, 65535);
-      T.G := EnsureRange(T.G + L0 - L1, 0, 65535);
-      T.B := EnsureRange(T.B + L0 - L1, 0, 65535);
-    end;
-    T.A := Q^.A;
-    Q^ := T;
+    VR := Q^.R / 257;
+    VG := Q^.G / 257;
+    VB := Q^.B / 257;
+    PhotoFilterPixel(F, False, VR, VG, VB);
+    Q^.R := EnsureRange(Round(VR * 257), 0, 65535);
+    Q^.G := EnsureRange(Round(VG * 257), 0, 65535);
+    Q^.B := EnsureRange(Round(VB * 257), 0, 65535);
     Inc(Q);
   end;
 end;
+(* ---- end comp12 ---- *)
 
 (* an ImgFilters effect at 16 bits (8 bits, widened, when it has no 16-bit
    version) *)
@@ -1473,7 +1455,7 @@ begin
       else if FxCapturing(C, O) then
       begin
         FxStore(C, LayerFxPrepare16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity,
-          PFxJobs(C.FxPre)^.Limit));
+          PFxJobs(C.FxPre)^.Limit, True)); (* comp12: True, LayerFxOverClips16 *)
         Exit;
       end
       else
@@ -1485,11 +1467,13 @@ begin
           GFxLock.EndWrite;
         end;
       (* ---- end hifx16 ---- *)
-      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR, True); (* comp12 *)
       end; (* hifx16 *)
       if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
       if FX.Styled16 <> nil then
         T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+      (* comp12: the clipped layers masked by the base's shape, not its Fill *)
+      if (Mode = bmNormal) and not O.IsGroup and (FX.FoldFill > 0) then ClipFillPremix16(T, Buf, FX.FoldFill);
     end;
     (* ---- end fxpsd ---- *)
     Seed := T.Clone;
@@ -1531,6 +1515,7 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    if FX <> nil then LayerFxOverClips16(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
     (* ---- end vecshape ---- *)

@@ -11,8 +11,9 @@ program TestAdjExact;
     weights (whites, neutrals, blacks, the hue ranges) and their limits;
   - Vibrance: the four colours of smart-complex-four-10.psd (vibrance +25)
     exactly; grey and fully saturated colours stay; the largest channel
-    and the hue stay; dull skin colours move less than dull blues; the
-    Saturation slider (-100: grey); 8 and 16 bits agree;
+    and the hue stay; dull skin colours move less than dull blues; a
+    reduction and the Saturation slider (-100: grey; comp12: Patchy's
+    model); 8 and 16 bits agree;
   - Vibrance round trips: JSON (adjust.add / adjust.get), the .fxp
     payload and a whole .fxp document, a PSD 'vibA' block (read back as a
     live layer, also without this program's 'FMXv' key, as Photoshop
@@ -181,16 +182,23 @@ begin
   Q := Apply8(akVibrance, M, 150, 170, 200);
   BlueGain := (200 - Q.R) / 50;
   Check(SkinGain - 1 < (BlueGain - 1) * 0.5, Format('Vibrance: dull skin protected (%.3f against %.3f)', [SkinGain, BlueGain]));
+  (* ---- comp12 ---- a reduction and the Saturation slider follow
+     Patchy's fitted model (ImgVibrance), in linear light about the grey
+     0.288 R + 0.712 G: the largest channel is not held *)
   M.Vibrance := -100;
   Px := Apply8(akVibrance, M, 100, 140, 180);
-  Check((Px.B = 180) and (Px.R > 100), 'Vibrance -100 lowers the saturation: ' + PxStr(Px));
+  Check((Px.B - Px.R < 80) and (Px.R > 100) and (Px.B > Px.G) and (Px.G > Px.R),
+    'Vibrance -100 lowers the saturation, the hue order kept: ' + PxStr(Px));
   M.Vibrance := 0;
   M.VibSaturation := -100;
   Px := Apply8(akVibrance, M, 30, 140, 220);
-  Check(Is3(Px, 220, 220, 220), 'Vibrance: Saturation -100 gives the grey of the largest channel: ' + PxStr(Px));
+  Check((Px.R = Px.G) and (Px.G = Px.B) and (Px.R > 30) and (Px.R < 220),
+    'Vibrance: Saturation -100 gives a grey: ' + PxStr(Px));
   M.VibSaturation := 50;
   Px := Apply8(akVibrance, M, 110, 140, 220);
-  Check((Px.B = 220) and (Px.R = 55), 'Vibrance: Saturation +50 scales the saturation by 1.5: ' + PxStr(Px));
+  Check((Px.B - Px.R > 110) and (Px.B >= 220) and (Px.R < 110),
+    'Vibrance: Saturation +50 raises the saturation: ' + PxStr(Px));
+  (* ---- end comp12 ---- *)
   (* 8 and 16 bits *)
   M.Vibrance := 60;
   M.VibSaturation := 10;

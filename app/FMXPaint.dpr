@@ -64,6 +64,10 @@ uses
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
+  ImgVibrance in '..\src\ImgVibrance.pas', (* comp12 *)
+  ImgPhotoFilter in '..\src\ImgPhotoFilter.pas', (* comp12 *)
+  ImgColorBalancePs in '..\src\ImgColorBalancePs.pas', (* comp12 *)
+  ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',

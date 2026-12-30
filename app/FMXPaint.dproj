@@ -118,6 +118,10 @@
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
         <DCCReference Include="..\src\ImgAdjustPs.pas"/>
+        <DCCReference Include="..\src\ImgVibrance.pas"/>
+        <DCCReference Include="..\src\ImgPhotoFilter.pas"/>
+        <DCCReference Include="..\src\ImgColorBalancePs.pas"/>
+        <DCCReference Include="..\src\ImgClipFill.pas"/>
         <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgGradMap.pas"/>
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>

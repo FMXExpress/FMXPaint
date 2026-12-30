@@ -313,14 +313,25 @@ type
     SR: TIntRect;
     Shared: Boolean;
     (* ---- end hifx16 ---- *)
+    (* ---- comp12 ---- Styled leaves out the effects that paint over the
+       layers clipped to this one (TFxLayer.OverClips): LayerFxOverClips8 /
+       16 draws them on the clipping group *)
+    SkipOver: Boolean;
+    (* the Fill that faded folded interior effects (TFxLayer.Fold) in
+       Styled, else 1: the clipped layers of a SkipOver pass are masked by
+       the base's shape, not its Fill (ImgClipFill) *)
+    FoldFill: Double;
+    (* ---- end comp12 ---- *)
     destructor Destroy; override;
   end;
 
 function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect;
+  SkipOver: Boolean = False): TLayerFxPass; (* comp12: SkipOver *)
 procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect;
+  SkipOver: Boolean = False): TLayerFxPass; (* comp12: SkipOver *)
 procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 
 (* ---- hifx16 ---- the same in two steps, so that threads can share the
@@ -333,10 +344,20 @@ procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
    must outlive the passes applied from it. LayerFxBegin8 / 16 =
    Prepare (Limit = everything) + Apply. *)
 function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect;
+  SkipOver: Boolean = False): TLayerFxPass; (* comp12: SkipOver *)
 function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+(* ---- comp12 ---- "Blend clipped layers as group" off with "Blend
+   interior effects as group" on: the Inner Shadow paints over the clipped
+   layers (Photoshop; Patchy's docs/ps-compat.md, smart-complex-four-10.psd).
+   Seed: the base with its other interior effects and the clipped layers on
+   it, CR-sized; P prepared with SkipOver *)
+procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
+procedure LayerFxOverClips16(P: TLayerFxPass; Seed: TRaster16; const CR: TIntRect);
+(* ---- end comp12 ---- *)
 function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect;
+  SkipOver: Boolean = False): TLayerFxPass; (* comp12: SkipOver *)
 function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
 (* how far past the object's pixels its effects can paint (pixels; a fill
    layer's twice as far); 0 without active effects *)
@@ -2269,6 +2290,12 @@ type
        Cov (no colour): under an inside or centred stroke (ImgFxStroke) *)
     Cut: Boolean;
     (* ---- end shapestroke ---- *)
+    OverClips: Boolean; (* comp12: an Inner Shadow (LayerFxOverClips8) *)
+    (* ---- comp12 ---- "Blend interior effects as group": an overlay,
+       Satin or Inner Glow folded into the layer's colour before its Fill
+       (Photoshop; Patchy's docs/ps-compat.md, advanced-blending.psd) *)
+    Fold: Boolean;
+    (* ---- end comp12 ---- *)
   end;
 
   TFxRender = class
@@ -2285,6 +2312,7 @@ type
     VecD: TFxSingleArray;
     VX0, VY0, VX1, VY1: Double;
     HasAbs: Boolean;
+    HasFold: Boolean; (* comp12: a TFxLayer.Fold *)
     (* ---- end vecstroke ---- *)
     (* ---- compose2 ---- a linear-light document's blender (ImgLinear32):
        the effects' soft edges and blend modes mix linear values; nil else *)
@@ -3309,6 +3337,7 @@ begin
         L.Solid := False;
         L.Col := OwnCol;
         L.Cov := OwnCov;
+        L.Fold := Fx.BlendInterior; (* comp12 *)
         Rd.Layers.Add(L);
       end;
     end;
@@ -3344,6 +3373,11 @@ begin
               (* ---- end fxglow ---- *)
             end;
             L.Cov := Cov;
+            L.OverClips := K = fxInnerShadow; (* comp12 *)
+            (* ---- comp12 ---- *)
+            L.Fold := Fx.BlendInterior and (K in [fxInnerGlow, fxSatin]);
+            if L.Fold then Rd.HasFold := True;
+            (* ---- end comp12 ---- *)
             Rd.Layers.Add(L);
           end;
         fxColorOverlay, fxGradientOverlay, fxPatternOverlay:
@@ -3357,6 +3391,10 @@ begin
             else E.FillType := 0;
             PaintOf(E, Fx, O, Doc, Rd, L, Cov);
             L.Cov := Cov;
+            (* ---- comp12 ---- *)
+            L.Fold := Fx.BlendInterior;
+            if L.Fold then Rd.HasFold := True;
+            (* ---- end comp12 ---- *)
             Rd.Layers.Add(L);
           end;
         fxStroke:
@@ -3626,16 +3664,22 @@ end;
 (* the object's own canvas: its colour (0..1) with fill opacity, the interior
    effects composited into it; ARel = alpha as a share of the content *)
 procedure CanvasPixel(Rd: TFxRender; I: Integer; Fill: Double; Separate: Boolean;
-  var R, G, B: Double; out ARel: Double);
+  var R, G, B: Double; out ARel: Double; Filter: Integer = 0); (* comp12: Filter *)
 var
   K: Integer;
   L: TFxLayer;
   W, ER, EG, EB, NR, NG, NB, A2: Double;
   BkC, SrC, Bl: TBlendRGB;
   Lin: Boolean; (* compose2 *)
+  Folding: Boolean; (* comp12 *)
 begin
   ARel := Fill;
   if Separate then Exit;
+  (* ---- comp12 ---- the folded effects (the lowest in the panel) go on
+     the layer's colour as if opaque; Fill then fades them with it *)
+  Folding := Rd.HasFold and (Filter <> 2);
+  if Folding then ARel := 1;
+  (* ---- end comp12 ---- *)
   Lin := Rd.LinB <> nil; (* compose2 *)
   if Lin then
   begin
@@ -3647,6 +3691,15 @@ begin
   begin
     L := TFxLayer(Rd.Layers[K]);
     if L.Outer then Continue;
+    (* ---- comp12 ---- 1: without the OverClips layers, 2: only them *)
+    if (Filter = 1) and L.OverClips then Continue;
+    if (Filter = 2) and not L.OverClips then Continue;
+    if Folding and not L.Fold then
+    begin
+      ARel := ARel * Fill;
+      Folding := False;
+    end;
+    (* ---- end comp12 ---- *)
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
     (* ---- shapestroke ---- *)
@@ -3701,6 +3754,7 @@ begin
     end;
     ARel := A2;
   end;
+  if Folding then ARel := ARel * Fill; (* comp12 *)
   if Lin then (* compose2 *)
   begin
     R := Lin32Encode(R);
@@ -3714,7 +3768,7 @@ end;
    result's), for renders with Abs layers: a share layer paints over the
    content's footprint, an Abs layer over its own share of the pixel *)
 procedure CanvasPixelAbs(Rd: TFxRender; I: Integer; Fill, SA: Double; Separate: Boolean;
-  var R, G, B: Double; out A: Double);
+  var R, G, B: Double; out A: Double; Filter: Integer = 0); (* comp12: Filter *)
 var
   K: Integer;
   L: TFxLayer;
@@ -3734,6 +3788,10 @@ begin
   for K := 0 to Rd.Layers.Count - 1 do
   begin
     L := TFxLayer(Rd.Layers[K]);
+    (* ---- comp12 ---- see CanvasPixel *)
+    if (Filter = 1) and L.OverClips then Continue;
+    if (Filter = 2) and not L.OverClips then Continue;
+    (* ---- end comp12 ---- *)
     if L.Outer then Continue;
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
@@ -4140,7 +4198,8 @@ end;
 
 (* ---- hifx16 ---- LayerFxBegin8 in two steps (see the interface) *)
 function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect;
+  SkipOver: Boolean): TLayerFxPass; (* comp12: SkipOver *)
 var
   TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
@@ -4154,19 +4213,24 @@ begin
   Sub := FillShapesContent8(O, Content, CL, CT, Mode);
   if Sub <> nil then
   try
-    Result := LayerFxPrepare8(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit);
+    Result := LayerFxPrepare8(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit, SkipOver); (* comp12 *)
     Exit;
   finally
     Sub.Free;
   end;
   (* ---- end compose32 ---- *)
   Result := PrepPass(Doc, O, Content, nil, CL, CT, Mask, Mode, Opacity, TB);
+  Result.SkipOver := SkipOver and not Result.Separate; (* comp12 *)
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
   Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- comp12 ---- *)
+  Result.FoldFill := 1;
+  if Result.SkipOver and Rd.HasFold then Result.FoldFill := Fill;
+  (* ---- end comp12 ---- *)
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
      towards the mode's neutral colour (ImgBlendOpts) *)
   Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
@@ -4202,7 +4266,7 @@ begin
           G := Src.G / 255;
           B := Src.B / 255;
           if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
-          CanvasPixelAbs(Rd, I, Fill, Src.A / 255, Result.Separate, R, G, B, ARel);
+          CanvasPixelAbs(Rd, I, Fill, Src.A / 255, Result.Separate, R, G, B, ARel, Ord(Result.SkipOver)); (* comp12 *)
           D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
             ClampF255(ARel * 255));
         end
@@ -4218,7 +4282,7 @@ begin
         G := Src.G / 255;
         B := Src.B / 255;
         if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
-        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
+        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel, Ord(Result.SkipOver)); (* comp12 *)
         D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
           ClampF255(ARel * Src.A));
       end
@@ -4266,14 +4330,17 @@ begin
   Result.SpecFill := Prep.SpecFill;
   Result.SpecN := Prep.SpecN;
   Result.SpecF := Prep.SpecF;
+  Result.SkipOver := Prep.SkipOver; (* comp12 *)
+  Result.FoldFill := Prep.FoldFill; (* comp12 *)
   PaintPass8(Result, Buf, CR);
 end;
 
 function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect;
+  SkipOver: Boolean): TLayerFxPass; (* comp12: SkipOver *)
 begin
   Result := LayerFxPrepare8(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
-    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29), SkipOver); (* comp12: SkipOver *)
   try
     PaintPass8(Result, Buf, CR);
   except
@@ -4414,7 +4481,8 @@ end;
 
 (* ---- hifx16 ---- LayerFxBegin16 in two steps (see the interface) *)
 function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect;
+  SkipOver: Boolean): TLayerFxPass; (* comp12: SkipOver *)
 var
   TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
@@ -4428,19 +4496,24 @@ begin
   Sub := FillShapesContent16(O, Content, CL, CT, Mode);
   if Sub <> nil then
   try
-    Result := LayerFxPrepare16(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit);
+    Result := LayerFxPrepare16(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit, SkipOver); (* comp12 *)
     Exit;
   finally
     Sub.Free;
   end;
   (* ---- end compose32 ---- *)
   Result := PrepPass(Doc, O, nil, Content, CL, CT, Mask, Mode, Opacity, TB);
+  Result.SkipOver := SkipOver and not Result.Separate; (* comp12 *)
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
   Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- comp12 ---- *)
+  Result.FoldFill := 1;
+  if Result.SkipOver and Rd.HasFold then Result.FoldFill := Fill;
+  (* ---- end comp12 ---- *)
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
      towards the mode's neutral colour (ImgBlendOpts) *)
   Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
@@ -4476,7 +4549,7 @@ begin
           G := Src.G / 65535;
           B := Src.B / 65535;
           if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
-          CanvasPixelAbs(Rd, I, Fill, Src.A / 65535, Result.Separate, R, G, B, ARel);
+          CanvasPixelAbs(Rd, I, Fill, Src.A / 65535, Result.Separate, R, G, B, ARel, Ord(Result.SkipOver)); (* comp12 *)
           D^ := Px16(R, G, B);
           D^.A := ClampD65535(ARel * 65535);
         end
@@ -4494,7 +4567,7 @@ begin
         G := Src.G / 65535;
         B := Src.B / 65535;
         if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
-        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
+        CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel, Ord(Result.SkipOver)); (* comp12 *)
         D^ := Px16(R, G, B);
         D^.A := ClampD65535(ARel * Src.A);
       end
@@ -4506,6 +4579,74 @@ begin
     end;
   end;
 end;
+
+(* ---- comp12 ---- the effects that paint over the clipped layers *)
+procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
+var
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  R, G, B, ARel: Double;
+  D: PPixel;
+  BR: TIntRect;
+begin
+  if (P = nil) or not P.SkipOver or (P.Render = nil) or RectIsEmpty(P.TB) then Exit;
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  BR := IntersectIntRect(IntersectIntRect(P.TB, Rd.WR), CR);
+  for Y := BR.Top to BR.Bottom - 1 do
+  begin
+    D := Seed.PixelPtr(BR.Left - CR.Left, Y - CR.Top);
+    for X := BR.Left to BR.Right - 1 do
+    begin
+      if D^.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        R := D^.R / 255;
+        G := D^.G / 255;
+        B := D^.B / 255;
+        CanvasPixel(Rd, I, 1, False, R, G, B, ARel, 2);
+        D^.R := ClampF255(R * 255);
+        D^.G := ClampF255(G * 255);
+        D^.B := ClampF255(B * 255);
+      end;
+      Inc(D);
+    end;
+  end;
+end;
+
+procedure LayerFxOverClips16(P: TLayerFxPass; Seed: TRaster16; const CR: TIntRect);
+var
+  Rd: TFxRender;
+  X, Y, W, I: Integer;
+  R, G, B, ARel: Double;
+  D: PPixel16;
+  BR: TIntRect;
+begin
+  if (P = nil) or not P.SkipOver or (P.Render = nil) or RectIsEmpty(P.TB) then Exit;
+  Rd := TFxRender(P.Render);
+  W := RectWidth(Rd.WR);
+  BR := IntersectIntRect(IntersectIntRect(P.TB, Rd.WR), CR);
+  for Y := BR.Top to BR.Bottom - 1 do
+  begin
+    D := Seed.PixelPtr(BR.Left - CR.Left, Y - CR.Top);
+    for X := BR.Left to BR.Right - 1 do
+    begin
+      if D^.A <> 0 then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        R := D^.R / 65535;
+        G := D^.G / 65535;
+        B := D^.B / 65535;
+        CanvasPixel(Rd, I, 1, False, R, G, B, ARel, 2);
+        D^.R := ClampD65535(R * 65535);
+        D^.G := ClampD65535(G * 65535);
+        D^.B := ClampD65535(B * 65535);
+      end;
+      Inc(D);
+    end;
+  end;
+end;
+(* ---- end comp12 ---- *)
 
 (* what goes below the object, onto Buf; the backdrop it goes over on its own *)
 procedure PaintPass16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
@@ -4544,14 +4685,17 @@ begin
   Result.SpecFill := Prep.SpecFill;
   Result.SpecN := Prep.SpecN;
   Result.SpecF := Prep.SpecF;
+  Result.SkipOver := Prep.SkipOver; (* comp12 *)
+  Result.FoldFill := Prep.FoldFill; (* comp12 *)
   PaintPass16(Result, Buf, CR);
 end;
 
 function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect;
+  SkipOver: Boolean): TLayerFxPass; (* comp12: SkipOver *)
 begin
   Result := LayerFxPrepare16(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
-    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29), SkipOver); (* comp12: SkipOver *)
   try
     PaintPass16(Result, Buf, CR);
   except
