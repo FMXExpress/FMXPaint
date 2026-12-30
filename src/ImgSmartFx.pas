@@ -2108,7 +2108,7 @@ begin
     case K of
       sfBrightCon:
         begin
-          A.BcModern := not Fltr.GetBool('useLegacy', False);
+          A.BcModern := not Fltr.GetBool('useLegacy', True); (* ---- adj11 ---- no key: Photoshop renders the legacy form *)
           A.Brightness := Round(NumOf(Fltr, 'Brgh', 0));
           A.Contrast := Round(NumOf(Fltr, 'Cntr', 0));
         end;

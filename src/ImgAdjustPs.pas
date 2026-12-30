@@ -44,29 +44,25 @@ unit ImgAdjustPs;
     Brightness/Contrast (layers and the destructive command): the 'brit'
     block FMXPaint writes is what Photoshop reads as legacy.
 
-  BRIGHTNESS/CONTRAST, modern (NOT exact: an approximation fitted to the
-  four settings of brightnesscontrast_rgb.psd; per table rms 1.7 .. 4.9
-  levels, max 17, where the legacy formula is off by rms 32 .. 65)
-    u = in / 255
-    v = 1 - (1 - u)^k,              k = exp(0.00842 * Brightness)
-    out = 255 * S(v),               q = 0.0737 * Contrast
-    S(v) = (s(v) - s(0)) / (s(1) - s(0)),  s(v) = 1 / (1 + exp(-q (v - 0.5)))
-    for q > 0, and the inverse of that curve (for -q) when q < 0.
-  Photoshop's modern form is a per-channel table that leaves 0 and 255 in
-  place, is smooth (no clipping) and pivots on no fixed point; neither a
-  natural spline through a few points, nor brightness and contrast as
-  two such curves, nor gamma/power/logit families fit it to within the
-  rounding (all tried while deriving this unit); the remaining difference is listed as
-  "Brightness/Contrast is computed differently".
-  (adjexact, checked against the corpus: the modern form is NOT image
-  dependent - the four tables of brightnesscontrast_rgb.psd are the same
-  for R, G and B, and brightnesscontrast_grayscale.psd, a different image,
-  gives the same four tables exactly; the stored 'means' is 127 in every
-  file. Also tried without an exact fit: the Lightroom-style curve of
-  psd-tools (contrast spline through 63 / 191, brightness along the
-  anti-diagonal; max 13), rational and exponential brightness curves,
-  either order, a free contrast pivot (max 9 .. 16).) Ranges: Brightness
-  -150..150, Contrast -50..100 (legacy: -100..100 each).
+  BRIGHTNESS/CONTRAST, modern (adj11: exact on every Photoshop-made
+  reference we have - the four tables of brightnesscontrast_rgb.psd and
+  brightnesscontrast_grayscale.psd, Patchy's photoshop-brightness-contrast-
+  modern.psd (40 / 25, 23 input values) and psd-zoo adjustment/brightness.psd
+  (50 / 25); the model is the one documented by the MIT-licensed Patchy
+  project (docs/adjustments-calibration.md), written here from that
+  description). It does not depend on the image: four different images
+  give the same tables; the stored 'means' is not used.
+    on 0..1: out = contrast(brightness(in)), one rounding at the end
+    brightness b in 1..100: sigma = 2^(b/110) (multiplied out in 110th
+      roots of 2), f(v) = sigma * v while that stays <= 0.5, then a cubic
+      Hermite from (0.5/sigma, 0.5, slope sigma) to (1, 1, slope tau),
+      tau = max(0.1, 1 / (1 + 12 (sigma - 1))), clamped to 1;
+      b in 101..150: f_(b-100) after f_100; b < 0: the inverse of f_(-b)
+      (64 bisection steps).
+    contrast c: beta = 1 - 0.0076 c; y = (2 - 2 beta) v^2 + beta v for
+      v <= 0.5, mirrored through (0.5, 0.5) above.
+  Ranges: Brightness -150..150, Contrast -50..100 (legacy: -100..100 each).
+  (Before adj11 an approximate logistic fit was used here, off by up to 17.)
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -321,37 +317,85 @@ begin
   end;
 end;
 
-(* the contrast curve of the modern form on 0..1 *)
-function ModernS(Q, V: Double): Double;
+(* ---- adj11 ---- the modern form (see the unit header) *)
+const
+  PsBCGainStep = 1.006321233202252; (* 2^(1/110) *)
+
+(* sigma = 2^(B/110), multiplied out step by step *)
+function ModernGain(B: Integer): Double;
 var
-  S0, S1, W, A: Double;
+  I: Integer;
 begin
-  if Abs(Q) < 1E-4 then Exit(V);
-  if Q > 0 then
+  Result := 1;
+  for I := 1 to B do Result := Result * PsBCGainStep;
+end;
+
+(* brightness 0..100 on 0..1: a ray of slope sigma up to output 0.5, then
+   one cubic Hermite to (1, 1) with end slope tau *)
+function ModernBrightCore(B: Integer; V: Double): Double;
+var
+  S, R0, H, T, Tau: Double;
+begin
+  S := ModernGain(B);
+  R0 := 0.5 / S;
+  if V <= R0 then Exit(S * V);
+  H := 1 - R0;
+  T := (V - R0) / H;
+  Tau := 1 / (1 + 12 * (S - 1));
+  if Tau < 0.1 then Tau := 0.1;
+  Result := ((2 * T - 3) * T * T + 1) * 0.5 + ((T - 2) * T + 1) * T * H * S +
+    (3 - 2 * T) * T * T + (T - 1) * T * T * H * Tau;
+  if Result > 1 then Result := 1;
+end;
+
+function ModernBrightPos(B: Integer; V: Double): Double;
+begin
+  if B <= 100 then Result := ModernBrightCore(B, V)
+  else Result := ModernBrightCore(B - 100, ModernBrightCore(100, V));
+end;
+
+(* negative brightness: the inverse of the positive curve (bisection) *)
+function ModernBright(B: Integer; V: Double): Double;
+var
+  I: Integer;
+  Lo, Hi, Mid: Double;
+begin
+  if B = 0 then Exit(V);
+  if B > 0 then Exit(ModernBrightPos(B, V));
+  if V <= 0 then Exit(0);
+  if V >= 1 then Exit(1);
+  Lo := 0;
+  Hi := 1;
+  for I := 1 to 64 do
   begin
-    S0 := 1 / (1 + Exp(Q / 2));
-    S1 := 1 / (1 + Exp(-Q / 2));
-    Result := (1 / (1 + Exp(-Q * (V - 0.5))) - S0) / (S1 - S0);
-  end
+    Mid := 0.5 * (Lo + Hi);
+    if ModernBrightPos(-B, Mid) < V then Lo := Mid else Hi := Mid;
+  end;
+  Result := 0.5 * (Lo + Hi);
+end;
+
+(* contrast: a parabola in each half through (0.5, 0.5), slope beta at 0 *)
+function ModernContrast(C: Integer; V: Double): Double;
+var
+  Beta, Alpha, W: Double;
+begin
+  Beta := 1 - 0.0076 * C;
+  Alpha := 2 - 2 * Beta;
+  if V <= 0.5 then Result := (Alpha * V + Beta) * V
   else
   begin
-    A := -Q;
-    S0 := 1 / (1 + Exp(A / 2));
-    S1 := 1 / (1 + Exp(-A / 2));
-    W := S0 + V * (S1 - S0);
-    if W < 1E-12 then W := 1E-12;
-    if W > 1 - 1E-12 then W := 1 - 1E-12;
-    Result := 0.5 + Ln(W / (1 - W)) / A;
+    W := 1 - V;
+    Result := 1 - (Alpha * W + Beta) * W;
   end;
 end;
 
 function PsBCModernF(Brightness, Contrast: Integer; X: Double): Double;
 var
-  U, V: Double;
+  B, C: Integer;
 begin
-  U := EnsureRange(X / 255, 0, 1);
-  V := 1 - Power(1 - U, Exp(0.00842 * Brightness));
-  Result := EnsureRange(255 * ModernS(0.0737 * Contrast, V), 0, 255);
+  B := EnsureRange(Brightness, PsBrightMinModern, PsBrightMaxModern);
+  C := EnsureRange(Contrast, PsContrastMinModern, PsContrastMaxModern);
+  Result := EnsureRange(255 * ModernContrast(C, ModernBright(B, EnsureRange(X / 255, 0, 1))), 0, 255);
 end;
 
 procedure PsBCModernLut(Brightness, Contrast: Integer; out Lut: TToneLut);
@@ -360,6 +404,7 @@ var
 begin
   for I := 0 to 255 do Lut[I] := EnsureRange(Trunc(PsBCModernF(Brightness, Contrast, I) + 0.5), 0, 255);
 end;
+(* ---- end adj11 ---- *)
 
 function PsBCF(Brightness, Contrast: Integer; Modern: Boolean; X: Double): Double;
 begin
