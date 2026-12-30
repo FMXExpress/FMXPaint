@@ -148,6 +148,10 @@ uses
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
   ImgMaskCmd in '..\src\ImgMaskCmd.pas', (* maskcmd *)
+  (* ---- maskfeather ---- *)
+  ImgMaskFx in '..\src\ImgMaskFx.pas',
+  FPMaskProps in 'FPMaskProps.pas',
+  (* ---- end maskfeather ---- *)
   (* ---- blendopt ---- *)
   ImgBlendOpts in '..\src\ImgBlendOpts.pas',
   ImgBlendOptsCmd in '..\src\ImgBlendOptsCmd.pas',
