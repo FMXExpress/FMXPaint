@@ -30,9 +30,6 @@ procedure ShowLiquifyLayer(Host: TFPHost);
    end, added on OK); True when OK changed it *)
 function ShowLiquifySmart(Host: TFPHost; K: Integer): Boolean;
 
-(* ---- for the screenshot harness: the open dialog makes one stroke ---- *)
-procedure LiquifyTestStroke(const Pts: array of Single);
-
 implementation
 
 const
@@ -509,11 +506,6 @@ begin
   EndStroke;
   FFrzDirty := True;
   Render;
-end;
-
-procedure LiquifyTestStroke(const Pts: array of Single);
-begin
-  if OpenDlg <> nil then OpenDlg.Stroke(Pts);
 end;
 
 { ---- running ---- }
