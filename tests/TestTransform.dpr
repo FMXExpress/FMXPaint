@@ -549,7 +549,7 @@ var
 
 begin
   WriteLn('--- Spatial flags');
-  Check(FilterCount = 55, Format('55 filters (%d)', [FilterCount]));
+  Check(FilterCount = 56, Format('56 filters (%d)', [FilterCount])); (* adjmore: + Shadows/Highlights *)
   NSp := 0;
   for I := 0 to FilterCount - 1 do
   begin
@@ -558,7 +558,7 @@ begin
       if Info.Params[J].Spatial then Inc(NSp);
   end;
   WriteLn(Format('      %d spatial params', [NSp]));
-  Check(NSp = 24, Format('24 spatial params in total (%d)', [NSp]));
+  Check(NSp = 25, Format('25 spatial params in total (%d)', [NSp])); (* adjmore: + its radius *)
   Check(Flag('Gaussian Blur', 'Radius') = 1, 'Gaussian Radius spatial');
   Check(Flag('Box Blur', 'Radius') = 1, 'Box Blur Radius spatial');
   Check((Flag('Motion Blur', 'Angle') = 0) and (Flag('Motion Blur', 'Distance') = 1), 'Motion Blur angle/distance');

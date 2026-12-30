@@ -47,7 +47,8 @@ uses
   ImgMaskCmd, (* maskcmd *)
   FPAdjustMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
-  FPHueSat; (* huesat *)
+  FPHueSat, (* huesat *)
+  ImgShadowHigh, FPGradMap, FPShadowHigh; (* adjmore *)
 
 (* the plain commands (no dialog): for macros and scripts *)
 procedure AdjustNewLayer(Host: TFPHost; const P: TAdjustParams);
@@ -438,7 +439,7 @@ begin
           Row(0, 'Exposure (stops)', -5, 5, 2);
           Row(1, 'Offset', -0.5, 0.5, 3);
           Row(2, 'Gamma', MinGamma, 5, 2);
-          FCheck.Visible := False;
+          FCheck.Text := '32-bit (linear light)'; (* adjmore *)
         end;
       akThreshold:
         begin
@@ -599,6 +600,7 @@ begin
       akChannelMixer: FCheck.IsChecked := FP.Monochrome;
       akPhotoFilter: FCheck.IsChecked := FP.PhotoPreserveLum;
       akBrightContrast: FCheck.IsChecked := not FP.BcModern; (* curvesbc *)
+      akExposure: FCheck.IsChecked := FP.ExpLinear; (* adjmore *)
     end;
   finally
     FUpdating := False;
@@ -699,6 +701,7 @@ begin
         BuildRows;
       end;
     akPhotoFilter: FP.PhotoPreserveLum := FCheck.IsChecked;
+    akExposure: FP.ExpLinear := FCheck.IsChecked; (* adjmore *)
     (* ---- curvesbc ---- the legacy form's ranges are -100..100 *)
     akBrightContrast:
       begin
@@ -819,6 +822,24 @@ begin
         akHueSat:
           Result := EditHueSat(P, Sess.Preview);
       (* ---- end huesat ---- *)
+      (* ---- adjmore: the gradient editor; Shadows/Highlights' ten settings ---- *)
+        akGradientMap:
+          Result := EditGradientMap(P, Sess.Preview);
+        akFilter:
+          if SameText(P.FilterName, ShFilterName) then
+            Result := EditShadowHighLayer(P, Sess.Preview)
+          else
+          begin
+            Dlg := TAdjParamDlg.CreateFor(P, Sess.Preview);
+            try
+              Result := Dlg.Execute;
+              Dlg.FTimer.Enabled := False;
+              if Result then P := Dlg.Params;
+            finally
+              Dlg.Free;
+            end;
+          end;
+      (* ---- end adjmore ---- *)
       else
         Dlg := TAdjParamDlg.CreateFor(P, Sess.Preview);
         try

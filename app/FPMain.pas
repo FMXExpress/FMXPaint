@@ -477,7 +477,8 @@ uses
   (* ---- fxpsd ---- *)
   ImgLayerFx, FPLayerFx,
   (* ---- end fxpsd ---- *)
-  FPMaskProps; (* maskfeather: mask density and feather *)
+  FPMaskProps, (* maskfeather: mask density and feather *)
+  ImgShadowHigh, FPShadowHigh; (* adjmore: Shadows/Highlights *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -4553,10 +4554,25 @@ var
   Info: TFilterInfo;
   P: TSingleArray;
   C: TPixel;
+  ShMP: TMacroParams; (* adjmore *)
 begin
   if not RequirePaintable then Exit;
   Idx := Round(TMenuItem(Sender).TagFloat);
   Info := FilterInfo(Idx);
+  (* ---- adjmore: Shadows/Highlights has its own dialog (ten settings) ---- *)
+  if SameText(Info.Name, ShFilterName) then
+  begin
+    ShMP := TMacroParams.Create;
+    try
+      if DlgShadowHighEffect(CurDoc, ShMP) and
+        RunCmd(EffectCommandId(Idx), ShMP, 'Effect: ' + Info.Name, True) then
+        Msg('Applied ' + Info.Name);
+    finally
+      ShMP.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end adjmore ---- *)
   C := FLastColor;
   if (Info.ParamCount > 0) or Info.UsesColor then
   begin

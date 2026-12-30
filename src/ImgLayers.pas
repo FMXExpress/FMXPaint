@@ -171,7 +171,8 @@ uses
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
-  ImgCmykComp;  (* cmykdata: CMYK documents from their inks *)
+  ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
+  ImgGradMapFx; (* adjmore: gradient maps drawn by the layer effects' gradient engine *)
 
 type
   TIntArr = array of Integer;

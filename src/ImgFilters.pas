@@ -77,7 +77,8 @@ implementation
 
 uses
   ImgTone, ImgAdjustPs, (* curvesbc: Photoshop's Brightness/Contrast *)
-  ImgHueSat; (* huesat: Photoshop's Hue/Saturation *)
+  ImgHueSat, (* huesat: Photoshop's Hue/Saturation *)
+  ImgShadowHigh; (* adjmore: Shadows/Highlights *)
 
 type
   TFParams = array[0..2] of Single;
@@ -448,6 +449,15 @@ begin
   GInfos[N].Params[K].Spatial := True;
 end;
 
+(* ---- adjmore: Shadows/Highlights (ImgShadowHigh; the other seven
+   settings at Photoshop's defaults here, all ten through the
+   effect.shadows-highlights command and the Filter layer) ---- *)
+procedure FltShadowHigh(R: TRaster; const P: TFParams; const C: TPixel);
+begin
+  ShApply8(R, ShFilterSettings(P[0], P[1], P[2]));
+end;
+(* ---- end adjmore ---- *)
+
 procedure RegisterFilters;
 begin
   (* Adjust *)
@@ -573,6 +583,11 @@ begin
   AddSParam('Width', 1, 100, 10); AddParam('Depth', 0, 100, 60);
   AddFilter('Web-safe Palette', 'Web', FltWebSafe);
   AddParam('Dither', 0, 1, 0);
+  (* ---- adjmore (last, so the indices of the others stay) ---- *)
+  AddFilter(ShFilterName, 'Adjust', FltShadowHigh);
+  AddParam('Shadows', 0, 100, 35); AddParam('Highlights', 0, 100, 0);
+  AddSParam('Radius', 0, ShRadiusMax, 30);
+  (* ---- end adjmore ---- *)
 end;
 
 (* ======================================================================

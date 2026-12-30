@@ -51,7 +51,8 @@ interface
 uses
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgBlend,
   ImgAdjustMore, (* smartadj: Black & White, Selective Color, Vibrance, Color Lookup *)
-  ImgHueSat; (* huesat: Photoshop's Hue/Saturation (colorize, ranges) *)
+  ImgHueSat, (* huesat: Photoshop's Hue/Saturation (colorize, ranges) *)
+  ImgGradMap, ImgShadowHigh, ImgExposure; (* adjmore *)
 
 type
   TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akColorBalance,
@@ -114,6 +115,17 @@ type
        colorize and the six colour ranges (ImgHueSat) ---- *)
     HueSatX: THueSatExtra;
     (* ---- end huesat ---- *)
+    (* ---- adjmore: akGradientMap: every setting of Photoshop's gradient
+       (stops, midpoints, opacity stops, smoothness, method, dither, noise;
+       ImgGradMap); GradStart / GradEnd set its first and last stop colours.
+       akFilter 'Shadows/Highlights': all ten settings (ImgShadowHigh;
+       FilterParams hold shadows, highlights and the shadow radius and win
+       over ShX). akExposure: ExpLinear = Photoshop's 32-bit form (linear
+       light, ImgExposure) ---- *)
+    GradX: TGradMapX;
+    ShX: TShParams;
+    ExpLinear: Boolean;
+    (* ---- end adjmore ---- *)
   end;
 
   { TAdjustmentObject }
@@ -140,6 +152,11 @@ type
     FFiltOut: TRaster;
     FFiltGen, FFiltRev: Cardinal;
     FFiltValid: Boolean;
+    (* ---- adjmore: the gradient map's table, and the document position of
+       the raster ApplyKernel works on (the dither pattern) ---- *)
+    FGmMap: TGmMap8;
+    FOrgX, FOrgY: Integer;
+    (* ---- end adjmore ---- *)
     procedure Compile;
     procedure ApplyKernel(R: TRaster);
     procedure BlendBack(Dest, Adj: TRaster; AdjOffX, AdjOffY, DestLeft, DestTop: Integer;
@@ -305,6 +322,11 @@ begin
   Result.More := AdjustMoreDefaults; (* smartadj *)
   Result.BcModern := False; (* curvesbc *)
   Result.HueSatX := HueSatExtraDefaults; (* huesat *)
+  (* ---- adjmore ---- *)
+  Result.GradX := GmDefaults;
+  Result.ShX := ShDefaults;
+  Result.ExpLinear := False;
+  (* ---- end adjmore ---- *)
 end;
 
 function AdjustBlackWhiteDefaults: TAdjustParams;
@@ -329,6 +351,11 @@ begin
     D := FilterDefaults(Idx);
     for I := 0 to Min(2, High(D)) do Result.FilterParams[I] := D[I];
   end;
+  (* ---- adjmore ---- *)
+  if SameText(FilterName, ShFilterName) then
+    Result.ShX := ShFromFilterParams(Result.FilterParams[0], Result.FilterParams[1],
+      Result.FilterParams[2]);
+  (* ---- end adjmore ---- *)
 end;
 
 function AdjustParamsCopy(const P: TAdjustParams): TAdjustParams;
@@ -338,6 +365,7 @@ begin
   Result := P;
   for C := Low(TToneChannel) to High(TToneChannel) do
     Result.Curves.Points[C] := Copy(P.Curves.Points[C]);
+  Result.GradX := GmCopy(P.GradX); (* adjmore *)
 end;
 
 function AdjustParamsCaption(const P: TAdjustParams): string;
@@ -351,19 +379,14 @@ end;
 (* compiled kernels                                                        *)
 (* ====================================================================== *)
 
+(* adjmore: the formula is ImgExposure's (8 / 16 bits as before; 32-bit
+   documents in linear light) *)
 procedure ExposureLut(const P: TAdjustParams; out L: TToneLut);
 var
   I: Integer;
-  V, M, G: Double;
 begin
-  M := Power(2, EnsureRange(P.Exposure, -20, 20));
-  G := EnsureRange(P.ExpGamma, MinGamma, MaxGamma);
   for I := 0 to 255 do
-  begin
-    V := Power(I / 255, 2.2) * M + P.ExpOffset;
-    if V <= 0 then L[I] := 0
-    else L[I] := ClampF255(255 * Power(Power(V, 1 / 2.2), 1 / G));
-  end;
+    L[I] := ClampF255(255 * ExposureMap(I / 255, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; out L: TToneLuts);
@@ -430,6 +453,10 @@ begin
         FLuts.B := FLuts.R;
       end;
     (* ---- end curvesbc ---- *)
+    (* ---- adjmore ---- *)
+    akGradientMap:
+      GmBuildMap8(GmEffective(P.GradX, P.GradStart, P.GradEnd), P.GradReverse, FGmMap);
+    (* ---- end adjmore ---- *)
   end;
   FN := '';
   case P.Kind of
@@ -457,30 +484,6 @@ begin
       end;
   end;
   if FN <> '' then FFilterIndex := FindFilter(FN);
-end;
-
-procedure KernelGradientMap(R: TRaster; const P: TAdjustParams);
-var
-  I, N, L: Integer;
-  Q: PPixel;
-  Map: array[0..255] of TPixel;
-begin
-  for I := 0 to 255 do
-  begin
-    if P.GradReverse then L := 255 - I else L := I;
-    Map[I] := LerpPixel(P.GradStart, P.GradEnd, L);
-  end;
-  N := R.Width * R.Height;
-  if N = 0 then Exit;
-  Q := R.PixelPtr(0, 0);
-  for I := 0 to N - 1 do
-  begin
-    L := Luminance(Q^);
-    Q^.R := Map[L].R;
-    Q^.G := Map[L].G;
-    Q^.B := Map[L].B;
-    Inc(Q);
-  end;
 end;
 
 procedure KernelMixer(R: TRaster; const P: TAdjustParams);
@@ -589,8 +592,8 @@ begin
       ApplyToneLuts(R, nil, 0, 0, FLuts);
     akColorBalance:
       KernelBalance(R, FParams, FLuts);
-    akGradientMap:
-      KernelGradientMap(R, FParams);
+    akGradientMap: (* adjmore: every gradient setting (ImgGradMap) *)
+      GmApplyMap8(R, FGmMap, FParams.GradX.Dither, FOrgX, FOrgY);
     akChannelMixer:
       KernelMixer(R, FParams);
     akPhotoFilter:
@@ -598,6 +601,12 @@ begin
     akHueSat: (* huesat *)
       HueSatApply8(R, FParams.Hue, FParams.Saturation, FParams.Lightness, FParams.HueSatX);
   else
+    (* ---- adjmore: Shadows/Highlights with all its settings ---- *)
+    if (FParams.Kind = akFilter) and SameText(FParams.FilterName, ShFilterName) then
+      ShApply8(R, ShWithFilterParams(FParams.ShX, FParams.FilterParams[0], FParams.FilterParams[1],
+        FParams.FilterParams[2]))
+    else
+    (* ---- end adjmore ---- *)
     if FFilterIndex >= 0 then
       ApplyFilter(FFilterIndex, R, nil, 0, 0, FFilterP, FParams.FilterColor, nil);
   end;
@@ -779,6 +788,8 @@ begin
     T := TRaster.Create(RectWidth(CR), RectHeight(CR));
     try
       T.CopyRect(Dest, CR, 0, 0);
+      FOrgX := CR.Left + DestLeft; (* adjmore *)
+      FOrgY := CR.Top + DestTop;
       ApplyKernel(T);
       BlendBack(Dest, T, CR.Left, CR.Top, DestLeft, DestTop, CR);
     finally
@@ -789,6 +800,8 @@ begin
   begin
     T := Dest.Clone;
     try
+      FOrgX := DestLeft; (* adjmore *)
+      FOrgY := DestTop;
       ApplyKernel(T);
       BlendBack(Dest, T, 0, 0, DestLeft, DestTop, CR);
     finally
@@ -807,6 +820,8 @@ begin
   if Opacity = 0 then Exit;
   T := Dest.Clone;
   try
+    FOrgX := DestLeft; (* adjmore *)
+    FOrgY := DestTop;
     ApplyKernel(T);
     N := T.Width * T.Height;
     if N > 0 then
@@ -849,6 +864,8 @@ begin
   begin
     if FFiltOut = nil then FFiltOut := TRaster.Create(0, 0);
     FFiltOut.Assign(FBelow);
+    FOrgX := 0; (* adjmore *)
+    FOrgY := 0;
     ApplyKernel(FFiltOut);
     FFiltGen := FBelowGen;
     FFiltRev := FRev;
@@ -1339,6 +1356,30 @@ begin
     for I := 0 to High(XB) do WB(W, XB[I]);
   end;
   (* ---- end huesat ---- *)
+  (* ---- adjmore: 'GMX1' + u32 length + ImgGradMap payload (every gradient
+     setting); 'EXPL' + u8 1 (32-bit exposure, written only then); 'SHX1' +
+     u32 length + ImgShadowHigh payload (Shadows/Highlights filter layers) ---- *)
+  if P0.Kind = akGradientMap then
+  begin
+    WB(W, Ord('G')); WB(W, Ord('M')); WB(W, Ord('X')); WB(W, Ord('1'));
+    XB := GmToBytes(GmEffective(P0.GradX, P0.GradStart, P0.GradEnd)); (* canonical *)
+    W32(W, Length(XB));
+    for I := 0 to High(XB) do WB(W, XB[I]);
+  end;
+  if (P0.Kind = akExposure) and P0.ExpLinear then
+  begin
+    WB(W, Ord('E')); WB(W, Ord('X')); WB(W, Ord('P')); WB(W, Ord('L'));
+    WB(W, 1);
+  end;
+  if (P0.Kind = akFilter) and SameText(P0.FilterName, ShFilterName) then
+  begin
+    WB(W, Ord('S')); WB(W, Ord('H')); WB(W, Ord('X')); WB(W, Ord('1'));
+    XB := ShToBytes(ShWithFilterParams(P0.ShX, P0.FilterParams[0], P0.FilterParams[1],
+      P0.FilterParams[2])); (* canonical: the filter's three values win *)
+    W32(W, Length(XB));
+    for I := 0 to High(XB) do WB(W, XB[I]);
+  end;
+  (* ---- end adjmore ---- *)
   SetLength(W.B, W.N);
   Result := W.B;
 end;
@@ -1429,6 +1470,7 @@ var
   I, J, N, Id: Integer;
   K, Found: TAdjustKind;
   HasKind: Boolean;
+  GmHas, ShHas: Boolean; (* adjmore *)
 begin
   P := AdjustDefaults(akLevels);
   Result := False;
@@ -1543,6 +1585,46 @@ begin
   end;
   if P.Kind <> akHueSat then P.HueSatX := HueSatExtraDefaults;
   (* ---- end huesat ---- *)
+  (* ---- adjmore ---- *)
+  GmHas := False;
+  if R.Ok and (R.P + 8 <= R.Lim) and (R.B[R.P] = Ord('G')) and (R.B[R.P + 1] = Ord('M')) and
+    (R.B[R.P + 2] = Ord('X')) and (R.B[R.P + 3] = Ord('1')) then
+  begin
+    Inc(R.P, 4);
+    N := R32(R);
+    if (N < 0) or (N > R.Lim - R.P) then Exit;
+    if not GmFromBytes(R.B, R.P, N, P.GradX) then Exit;
+    Inc(R.P, N);
+    GmHas := True;
+  end;
+  if (P.Kind = akGradientMap) and not GmHas then P.GradX := GmTwoStops(P.GradStart, P.GradEnd)
+  else if P.Kind <> akGradientMap then P.GradX := GmDefaults;
+  if R.Ok and (R.P + 5 <= R.Lim) and (R.B[R.P] = Ord('E')) and (R.B[R.P + 1] = Ord('X')) and
+    (R.B[R.P + 2] = Ord('P')) and (R.B[R.P + 3] = Ord('L')) then
+  begin
+    Inc(R.P, 4);
+    P.ExpLinear := RB(R) = 1;
+  end;
+  if P.Kind <> akExposure then P.ExpLinear := False;
+  ShHas := False;
+  if R.Ok and (R.P + 8 <= R.Lim) and (R.B[R.P] = Ord('S')) and (R.B[R.P + 1] = Ord('H')) and
+    (R.B[R.P + 2] = Ord('X')) and (R.B[R.P + 3] = Ord('1')) then
+  begin
+    Inc(R.P, 4);
+    N := R32(R);
+    if (N < 0) or (N > R.Lim - R.P) then Exit;
+    if not ShFromBytes(R.B, R.P, N, P.ShX) then Exit;
+    Inc(R.P, N);
+    ShHas := True;
+  end;
+  if (P.Kind = akFilter) and SameText(P.FilterName, ShFilterName) then
+  begin
+    if not ShHas then
+      P.ShX := ShFromFilterParams(P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]);
+  end
+  else
+    P.ShX := ShDefaults;
+  (* ---- end adjmore ---- *)
   (* later versions may append fields: they are ignored here *)
   Result := R.Ok;
 end;

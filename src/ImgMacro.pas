@@ -352,6 +352,7 @@ const
 implementation
 
 uses
+  ImgShadowHigh, (* adjmore *)
   ImgHiFx, (* hifx: 16-bit resampling *)
   ImgLayers; (* layers: groups, layer masks, clipping *)
 
@@ -2450,13 +2451,29 @@ var
   V: TFilterParamArray;
   C: TPixel;
   Obj: TImgObject;
+  I: Integer; (* adjmore *)
 begin
   NeedActive(Doc, True);
   if not ParamsToEffect(Cmd, P, Idx, V, C) then
     raise EMacroError.CreateFmt('Effect "%s" is not available', [Cmd.Data]);
   Obj := Doc.Active;
+  (* ---- adjmore: Shadows/Highlights with all its settings ---- *)
+  if SameText(Cmd.Data, ShFilterName) and (Length(V) >= 3) then
+  begin
+    ShFilterOverride := ShFromFilterParams(V[0], V[1], V[2]);
+    for I := 0 to High(ShExtraKeys) do
+      if P.Has(ShExtraKeys[I]) then ShSetExtra(ShFilterOverride, I, P.Float(ShExtraKeys[I]));
+    ShFilterOverrideOn := True;
+  end;
+  try
+  (* ---- end adjmore ---- *)
   if not (HiDocIs16(Doc) and HiApplyFilter(Doc, Obj, Idx, V, C, Ctx.Progress)) then (* hibit: 16-bit effects *)
     ApplyFilter(Idx, Obj.Raster, Doc.Mask, Obj.Left, Obj.Top, V, C, Ctx.Progress);
+  (* ---- adjmore ---- *)
+  finally
+    ShFilterOverrideOn := False;
+  end;
+  (* ---- end adjmore ---- *)
 end;
 
 (* ---------- tone and modes ---------- *)
@@ -2644,6 +2661,15 @@ begin
       Defs[J] := MPFloat(MacroSlug(Info.Params[J].Name), Info.Params[J].Name,
         Info.Params[J].DefValue, Info.Params[J].MinValue, Info.Params[J].MaxValue);
     if Info.UsesColor then Defs[N] := MPColor('color', 'Colour', clBlackPx);
+    (* ---- adjmore: Shadows/Highlights takes Photoshop's other settings ---- *)
+    if SameText(Info.Name, ShFilterName) then
+    begin
+      SetLength(Defs, N + Length(ShExtraKeys));
+      for J := 0 to High(ShExtraKeys) do
+        Defs[N + J] := MPOptional(MPFloat(ShExtraKeys[J], ShExtraCaptions[J], ShExtraDef[J],
+          ShExtraMin[J], ShExtraMax[J]));
+    end;
+    (* ---- end adjmore ---- *)
     Cmd := RegisterMacroCommand(EffectCommandId(I), Info.Name, 'Effects/' + Info.Category,
       Defs, ExecEffect);
     Cmd.Data := Info.Name;
