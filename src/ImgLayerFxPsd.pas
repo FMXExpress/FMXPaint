@@ -925,6 +925,7 @@ begin
         E.ShColor := ColorOf(D.GetObj('sdwC'), MakePixel(0, 0, 0));
         E.ShOpacity := Pct(D, 'sdwO', 75);
         E.Gloss := ContourOf(D.GetObj('TrnS'));
+        E.GlossAA := D.GetBool('antialiasGloss', False); (* bevel12 *)
         E.UseTexture := D.GetBool('useTexture', False);
         (* ---- shapeedit ---- the bevel's contour and texture *)
         E.UseShape := D.GetBool('useShape', False);
@@ -1382,6 +1383,7 @@ begin
         D.SetUnit('blur', '#Pxl', E.Size);
         if E.Up then D.SetEnum('bvlD', 'BESs', 'In  ') else D.SetEnum('bvlD', 'BESs', 'Out ');
         SetContour(D, 'TrnS', E.Gloss);
+        if E.GlossAA or (D.Find('antialiasGloss') <> nil) then D.SetBool('antialiasGloss', E.GlossAA); (* bevel12 *)
         D.SetUnit('Sftn', '#Pxl', E.Soften);
         D.SetBool('AntA', E.AntiAlias);
         SetContour(D, 'MpgS', E.Contour);

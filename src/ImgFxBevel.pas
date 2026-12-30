@@ -22,6 +22,16 @@ unit ImgFxBevel;
     edge).
   - the surface's slope is the height's central difference times
     k = (r1 + r2 + 1) d (S d for a whole size). Down turns it over.
+  - (bevel12) contoured and chisel bevels take the slope over 3 x 3
+    pixels (Prewitt: the central differences of the three rows or
+    columns, averaged). On a straight edge it is the same; at convex
+    corners the pixels beside the mitre mix both faces as Photoshop's do.
+    photoshop-bevel-contour.psd (Patchy, MIT) worst pixels: inner-cone-r100
+    81 -> 13 levels, inner-chisel-cone 115 -> 6, outer-linear-r25 86 -> 12,
+    pillow-cone 99 -> 24 (weights 1/4 (Sobel) and 3/16 (Scharr) fit worse).
+    Plain smooth bevels (no contour) keep the central difference: there
+    the evidence is mixed (photoshop-gloss-contour.psd s10 / s10a60 get a
+    few levels worse, and psd-tools' layer_params.psd one level).
 
   Contour (the bevel's own, "Contour" with its Range R; bevel11)
   - the profile q runs over the bevel from its far end: inner
@@ -63,6 +73,13 @@ unit ImgFxBevel;
   - pillow emboss: the part drawn on the backdrop (beside the layer) is lit
     with the surface turned over: it dips into the backdrop where emboss
     would rise from it; the part on the layer is lit as emboss.
+  - (bevel12) an anti-aliased gloss contour ('antialiasGloss') is the
+    curve's mean over its input +- 0.27, clamped to 0..1 at the ends
+    (FxBevelGlossAA). Fitted on the one reference with the flag,
+    photoshop-bevel-gloss.psd (outer, size 7, soften 7, a notched curve):
+    mean error 2.63 -> 0.23 levels, max 70 -> 14. A box of +- 0.25 - 0.30,
+    a triangle of +- 0.4 or a gaussian of sigma 0.16 - 0.2 fit about as
+    well; the kernel's shape is not pinned down by one file.
   - with a gloss contour and soften, beside the layer the bevel ends where
     its unsoftened profile ends (photoshop-bevel-gloss.psd and the pillow
     bar of photoshop-gloss-contour.psd; with a linear gloss the softened
@@ -74,7 +91,14 @@ unit ImgFxBevel;
     the layer only (Shape times the slope: the layer's edge and the canvas
     edge make no step); photoshop-bevel-texture-clouds.psd / -ramp.psd
     (Photoshop's Clouds, scale 162 %, depth 95 %): mean 2.7 / 1.1 levels.
-    Beside the layer (outer bevels) the texture is not drawn.
+  - (bevel12) beside the layer (outer bevel, emboss, pillow emboss) the
+    texture's slope counts wherever the bevel reaches (its height before
+    the contour above zero), and an unlinked texture ('Algn' off) is drawn
+    from the document's origin, its phase not applied:
+    photoshop-bevel-subs.psd textureSub (outer, size 7, scale 152 %,
+    depth -37 %, inverted, phase (-3, 5), unlinked): mean 5.47 -> 2.24
+    levels, max 100 -> 56. How the phase moves a linked texture is not
+    shown by any reference (all others have phase 0).
 
   Special blend modes (Color Burn, Linear Burn, Color Dodge, Linear Dodge,
   Vivid Light, Linear Light, Difference): an effect's coverage times its
@@ -141,6 +165,19 @@ function FxNeutralMix(Mode: TBlendMode; var R, G, B, W: Double): Boolean;
    (per pixel; nil: 1) *)
 procedure FxBevelLightTex(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
   const Gloss: TFxContour; Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
+
+(* ---- bevel12 ---- the same, GlossAA: the gloss contour anti-aliased
+   (FxBevelGlossAA); Normals3: the height's slope over 3 x 3 pixels
+   (Prewitt) instead of the central difference *)
+procedure FxBevelLightTexAA(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
+  const Gloss: TFxContour; GlossAA, Normals3, Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
+
+(* ---- bevel12 ---- an anti-aliased gloss contour at V (0..1): the
+   curve's mean over V +- FxGlossAAWidth (clamped to 0..1) *)
+function FxBevelGlossAA(const Gloss: TFxContour; V: Double): Double;
+
+const
+  FxGlossAAWidth = 0.27; (* bevel12: fitted on photoshop-bevel-gloss.psd *)
 
 implementation
 
@@ -318,8 +355,12 @@ var
 begin
   SetLength(Tab, 256);
   for I := 0 to 255 do Tab[I] := FxContourEval(Contour, I / 255);
-  (* AntiAlias: kept, not told apart (the corpus shows it only on curves
-     too small to fit) *)
+  (* AntiAlias: kept, not told apart. bevel12 tried on
+     photoshop-bevel-subs.psd contourSub and inner-bent-r55-aa: the
+     gloss's mean over a window, supersampling the lookup over the pixel
+     (+- 0.5 - 1 px), smoothing the contoured height, a range scale:
+     none fits both (best contourSub 5.07 -> 4.4 levels while
+     inner-bent-r55-aa gets worse), so none is used *)
 end;
 
 function TabEval(const Tab: TFxSingleArray; X: Double): Double;
@@ -366,11 +407,45 @@ end;
 
 procedure FxBevelLightTex(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
   const Gloss: TFxContour; Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
+begin
+  FxBevelLightTexAA(Ht, Tx, TxMask, W, H, K, TK, AngleDeg, AltDeg, Gloss, False, False, Fitted, Flip, HiCov, ShCov);
+end;
+
+function FxBevelGlossAA(const Gloss: TFxContour; V: Double): Double;
+const
+  N = 64;
 var
-  M: Double;
-  X, Y, I, XL, XR, YT, YB: Integer;
+  K: Integer;
+  S: Double;
+begin
+  S := 0;
+  for K := 0 to N - 1 do
+    S := S + FxContourEval(Gloss, EnsureRange(V + ((K + 0.5) / N - 0.5) * 2 * FxGlossAAWidth, 0, 1));
+  Result := S / N;
+end;
+
+(* ---- bevel12 ---- the slope of P at (X, Y) over a 3 x 3 neighbourhood
+   (Prewitt: the central differences of the three rows / columns,
+   averaged): Photoshop's bevel normals (photoshop-bevel-contour.psd's
+   corners) *)
+procedure Slope3(const P: TFxSingleArray; W, X, Y, XL, XR, YT, YB: Integer; out GX, GY: Double);
+begin
+  GX := ((P[YT * W + XR] - P[YT * W + XL]) + (P[Y * W + XR] - P[Y * W + XL]) +
+    (P[YB * W + XR] - P[YB * W + XL])) / 6;
+  GY := ((P[YB * W + XL] - P[YT * W + XL]) + (P[YB * W + X] - P[YT * W + X]) +
+    (P[YB * W + XR] - P[YT * W + XR])) / 6;
+end;
+
+procedure FxBevelLightTexAA(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
+  const Gloss: TFxContour; GlossAA, Normals3, Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
+const
+  NT = 1024;
+var
+  M, SX, SY, F: Double;
+  X, Y, I, J, XL, XR, YT, YB: Integer;
   Th, Ph, LX, LY, LZ, GX, GY, Len, Shade: Double;
   Lin: Boolean;
+  GTab: TFxSingleArray;
 begin
   SetLength(HiCov, W * H);
   SetLength(ShCov, W * H);
@@ -380,6 +455,13 @@ begin
   LY := -Cos(Ph) * Sin(Th);
   LZ := Sin(Ph);
   Lin := FxContourIsLinear(Gloss);
+  (* ---- bevel12 ---- the anti-aliased gloss, tabulated *)
+  GTab := nil;
+  if GlossAA and not Lin then
+  begin
+    SetLength(GTab, NT + 1);
+    for J := 0 to NT do GTab[J] := FxBevelGlossAA(Gloss, J / NT);
+  end;
   for Y := 0 to H - 1 do
   begin
     YT := Max(Y - 1, 0);
@@ -389,8 +471,17 @@ begin
       I := Y * W + X;
       XL := Max(X - 1, 0);
       XR := Min(X + 1, W - 1);
-      GX := (Ht[Y * W + XR] - Ht[Y * W + XL]) / 2 * K;
-      GY := (Ht[YB * W + X] - Ht[YT * W + X]) / 2 * K;
+      if Normals3 then (* bevel12 *)
+      begin
+        Slope3(Ht, W, X, Y, XL, XR, YT, YB, SX, SY);
+        GX := SX * K;
+        GY := SY * K;
+      end
+      else
+      begin
+        GX := (Ht[Y * W + XR] - Ht[Y * W + XL]) / 2 * K;
+        GY := (Ht[YB * W + X] - Ht[YT * W + X]) / 2 * K;
+      end;
       if Tx <> nil then
       begin
         if Length(TxMask) = W * H then M := TK * TxMask[I] else M := TK;
@@ -404,7 +495,13 @@ begin
       end;
       Len := Sqrt(GX * GX + GY * GY + 1);
       Shade := (-GX * LX - GY * LY + LZ) / Len;
-      if not Lin then Shade := FxContourEval(Gloss, EnsureRange(Shade, 0, 1)); (* bevel11 *)
+      if Length(GTab) > 0 then (* bevel12 *)
+      begin
+        F := EnsureRange(Shade, 0, 1) * NT;
+        J := Min(Trunc(F), NT - 1);
+        Shade := GTab[J] + (GTab[J + 1] - GTab[J]) * (F - J);
+      end
+      else if not Lin then Shade := FxContourEval(Gloss, EnsureRange(Shade, 0, 1)); (* bevel11 *)
       HiCov[I] := 0;
       ShCov[I] := 0;
       if Shade > LZ then

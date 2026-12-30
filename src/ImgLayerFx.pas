@@ -139,6 +139,7 @@ type
     TexInvert, TexLink: Boolean;
     TexPhaseX, TexPhaseY: Double;
     (* ---- end shapeedit ---- *)
+    GlossAA: Boolean;         (* bevel12: the gloss contour's "Anti-aliased" ('antialiasGloss') *)
     (* satin *)
     Invert: Boolean;
     (* gradient overlay / stroke *)
@@ -444,6 +445,7 @@ begin
   Jitter := 0;
   Knockout := True;
   AntiAlias := False;
+  GlossAA := False; (* bevel12 *)
   Contour.Name := 'Linear';
   Contour.Pts := nil;
   Technique := 0;
@@ -565,6 +567,7 @@ begin
   Result.Jitter := Jitter;
   Result.Knockout := Knockout;
   Result.AntiAlias := AntiAlias;
+  Result.GlossAA := GlossAA; (* bevel12 *)
   Result.Contour.Name := Contour.Name;
   Result.Contour.Pts := Copy(Contour.Pts, 0, Length(Contour.Pts));
   Result.Technique := Technique;
@@ -1182,6 +1185,7 @@ begin
         J.AddNum('angle', E.Angle);
         J.AddNum('altitude', E.Altitude);
         J.AddStr('gloss-contour', ContourText(E.Gloss));
+        if E.GlossAA then J.AddBool('gloss-anti-alias', True); (* bevel12 *)
         J.AddBool('anti-alias', E.AntiAlias);
         J.AddStr('highlight-mode', FxBlendId(E.HiMode));
         J.AddStr('highlight-color', ColorText(E.HiColor));
@@ -1310,6 +1314,7 @@ begin
     AntiAlias := J.GetBool('anti-alias', AntiAlias);
     if J.Has('contour') then Contour := FxTextToContour(J.GetStr('contour'));
     if J.Has('gloss-contour') then Gloss := FxTextToContour(J.GetStr('gloss-contour'));
+    GlossAA := J.GetBool('gloss-anti-alias', GlossAA); (* bevel12 *)
     UseGradient := J.GetBool('use-gradient', UseGradient);
     if J.Has('gradient') then Gradient := JsonToGradient(J.Find('gradient'));
     if Kind = fxBevel then
@@ -2870,7 +2875,11 @@ begin
     P.Pattern := E.TexPattern;
     P.Scale := E.TexScale;
     P.PatAngle := 0;
-    PatternFill(P, AX + E.TexPhaseX, AY + E.TexPhaseY, WR, Col, Alpha);
+    (* bevel12: the phase moves the texture only when it is linked with
+       the layer (photoshop-bevel-subs.psd textureSub, unlinked, phase
+       (-3, 5): drawn at the document's origin) *)
+    if E.TexLink then PatternFill(P, AX + E.TexPhaseX, AY + E.TexPhaseY, WR, Col, Alpha)
+    else PatternFill(P, AX, AY, WR, Col, Alpha);
   finally
     P.Pattern := nil;
     P.Free;
@@ -2914,12 +2923,30 @@ begin
 end;
 (* ---- end shapeedit ---- *)
 
+(* ---- bevel12 ---- where the texture's slope counts: on the layer
+   (Shape) and, beside it (not for an inner bevel), wherever the bevel
+   reaches: its height Ht, before the contour, above zero
+   (photoshop-bevel-subs.psd textureSub) *)
+procedure BevelTexMask(E: TLayerEffect; const Shape, Ht: TFxSingleArray; W, H: Integer;
+  out TxM: TFxSingleArray);
+var
+  I: Integer;
+begin
+  TxM := Shape;
+  if (E.BevelStyle = 1) or not BevelTextured(E) or (Length(Shape) <> W * H) then Exit;
+  SetLength(TxM, W * H);
+  for I := 0 to W * H - 1 do
+    if (Shape[I] > 0) or (Ht[I] <= 1e-6) then TxM[I] := Shape[I] else TxM[I] := 1;
+end;
+(* ---- end bevel12 ---- *)
+
 procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
   W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double;
   out OutHi, OutSh: TFxSingleArray); (* fxbevel: OutHi, OutSh *)
 var
   D, Ht, Tx: TFxSingleArray;
   Ht0: TFxSingleArray; (* bevel11 *)
+  TxM: TFxSingleArray; (* bevel12 *)
   I: Integer;
   Size, K, TK: Double;
 begin
@@ -2928,6 +2955,7 @@ begin
   if E.Technique = 0 then
   begin
     FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
+    BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
   end
   else
@@ -2937,6 +2965,7 @@ begin
   begin
     FxSignedDistance(Shape, W, H, D);
     FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
+    BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
   end; (* fxbevel *)
   (* ---- bevel11 ---- softened (the unsoftened height kept, see below) *)
@@ -2962,11 +2991,11 @@ begin
      over (the chisels' profile already turns over) *)
   (* ---- bevel11 ---- the texture's slope only on the layer (its edge
      makes no step); the chisels lit as the smooth bevel *)
-  FxBevelLightTex(Ht, Tx, Shape, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
-    True, False, HiCov, ShCov);
+  FxBevelLightTexAA(Ht, Tx, TxM, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+    E.GlossAA, E.UseShape or (E.Technique <> 0), True, False, HiCov, ShCov); (* bevel12: TxM, GlossAA, normals *)
   if E.BevelStyle = 3 then (* every technique *)
-    FxBevelLightTex(Ht, Tx, Shape, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
-      True, True, OutHi, OutSh)
+    FxBevelLightTexAA(Ht, Tx, TxM, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
+      E.GlossAA, E.UseShape or (E.Technique <> 0), True, True, OutHi, OutSh)
   else
   begin
     OutHi := HiCov;
