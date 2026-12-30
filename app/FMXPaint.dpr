@@ -52,6 +52,7 @@ uses
   ImgAdjust in '..\src\ImgAdjust.pas',
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
+  ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',

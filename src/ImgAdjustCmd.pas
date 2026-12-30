@@ -41,7 +41,11 @@ unit ImgAdjustCmd;
                          "out_white":0..255}
     curves               "rgb","red","green","blue","alpha": [[x,y],...] 0..255,
                          2..256 points (sorted, one per x)
-    brightness-contrast  "brightness","contrast": -100..100
+    brightness-contrast  "brightness","contrast": -100..100; "use_legacy":
+                         bool (default true: Photoshop's legacy formula,
+                         exact); false = Photoshop's modern form
+                         (approximated; brightness -150..150, contrast
+                         -50..100) (curvesbc)
     hue-saturation       "hue": -180..180, "saturation","lightness": -100..100
     color-balance        "shadows","midtones","highlights": [cyan-red,
                          magenta-green, yellow-blue] -100..100;
@@ -113,7 +117,8 @@ const
 implementation
 
 uses
-  ImgLayers;
+  ImgLayers,
+  ImgAdjustPs; (* curvesbc *)
 
 var
   GFS: TFormatSettings;
@@ -244,6 +249,7 @@ begin
         begin
           N.AddInt('brightness', P.Brightness);
           N.AddInt('contrast', P.Contrast);
+          N.AddBool('use_legacy', not P.BcModern); (* curvesbc *)
         end;
       akHueSat:
         begin
@@ -671,8 +677,11 @@ begin
         if ChanOf(S, C) then P.Curves.Points[C] := ReadCurve(K, S, V)
         else Known := False;
       akBrightContrast:
-        if S = 'brightness' then P.Brightness := JInt(K, S, V, -100, 100)
+        (* curvesbc: use_legacy false = Photoshop's modern form (brightness
+           -150..150, contrast -50..100); legacy: -100..100 each *)
+        if S = 'brightness' then P.Brightness := JInt(K, S, V, -150, 150)
         else if S = 'contrast' then P.Contrast := JInt(K, S, V, -100, 100)
+        else if S = 'use_legacy' then P.BcModern := not JBool(K, S, V)
         else Known := False;
       akHueSat:
         if S = 'hue' then P.Hue := JInt(K, S, V, -180, 180)
@@ -787,6 +796,18 @@ begin
       Fail(K, Format('there is no setting "%s"; the settings are: %s', [N.Keys[I], S]));
     end;
   end;
+  (* ---- curvesbc ---- the ranges of the form *)
+  if K = akBrightContrast then
+  begin
+    if P.BcModern then
+    begin
+      if (P.Contrast < PsContrastMinModern) or (P.Contrast > PsContrastMaxModern) then
+        Fail(K, Format('"contrast" must be %d..%d (use_legacy false)', [PsContrastMinModern, PsContrastMaxModern]));
+    end
+    else if (P.Brightness < -100) or (P.Brightness > 100) then
+      Fail(K, '"brightness" must be -100..100 (use_legacy true; -150..150 with use_legacy false)');
+  end;
+  (* ---- end curvesbc ---- *)
 end;
 
 function ParseObject(const S: string): TJsonNode;
@@ -1111,7 +1132,7 @@ procedure AddTyped(var Defs: TMacroParamDefs);
   end;
 
 begin
-  Put(MPInt('brightness', 'Brightness (brightness-contrast)', 0, -100, 100));
+  Put(MPInt('brightness', 'Brightness (brightness-contrast; -150..150 with use_legacy false)', 0, -150, 150));
   Put(MPInt('contrast', 'Contrast (brightness-contrast)', 0, -100, 100));
   Put(MPInt('hue', 'Hue (hue-saturation)', 0, -180, 180));
   Put(MPInt('saturation', 'Saturation (hue-saturation, vibrance)', 0, -100, 100));

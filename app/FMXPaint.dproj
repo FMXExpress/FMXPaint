@@ -106,6 +106,7 @@
         <DCCReference Include="..\src\ImgAdjust.pas"/>
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
+        <DCCReference Include="..\src\ImgAdjustPs.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>

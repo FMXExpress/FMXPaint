@@ -72,6 +72,7 @@ uses
   ImgBlend, ImgTone, ImgFilters, ImgAdjust, ImgLayers, ImgPsdLayers, ImgHiPar,
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgAdjustMore, (* smartadj *)
+  ImgAdjustPs, (* curvesbc *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask; (* vecshape: vector masks *)
 
@@ -663,7 +664,8 @@ end;
 
 function HasLutKind(K: TAdjustKind): Boolean;
 begin
-  Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize];
+  Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize,
+    akBrightContrast]; (* curvesbc *)
 end;
 
 (* the tables of a Levels, Curves, Exposure, Color Balance or Posterize
@@ -691,6 +693,17 @@ begin
         L.B := L.R;
       end;
     akColorBalance: BalanceLuts(P, L.R, L.G, L.B);
+    (* ---- curvesbc ---- Photoshop's Brightness/Contrast at every 16-bit
+       value (legacy or modern form, ImgAdjustPs) *)
+    akBrightContrast:
+      begin
+        SetLength(L.R, 65536);
+        for I := 0 to 65535 do
+          L.R[I] := ClampD65535(PsBCF(P.Brightness, P.Contrast, P.BcModern, I / 257) * 257);
+        L.G := L.R;
+        L.B := L.R;
+      end;
+    (* ---- end curvesbc ---- *)
   end;
   SetLength(L.A, 65536);
   for I := 0 to 65535 do L.A[I] := I;
@@ -745,6 +758,15 @@ begin
       end;
     akPosterize: Add(P.PosterizeLevels, SizeOf(Integer));
     akColorBalance: Add(P.Balance, SizeOf(P.Balance));
+    (* ---- curvesbc ---- *)
+    akBrightContrast:
+      begin
+        Add(P.Brightness, SizeOf(Integer));
+        Add(P.Contrast, SizeOf(Integer));
+        I := Ord(P.BcModern);
+        Add(I, SizeOf(I));
+      end;
+    (* ---- end curvesbc ---- *)
   end;
   Result := string(B);
 end;
@@ -857,7 +879,7 @@ begin
     akChannelMixer: KernelMixer(R, P);
     akPhotoFilter: KernelPhotoFilter(R, P);
     akPosterize: KernelLuts(R, P);
-    akBrightContrast: KernelFilter(R, 'Brightness/Contrast', [P.Brightness, P.Contrast], P.FilterColor);
+    akBrightContrast: KernelLuts(R, P); (* curvesbc: the tables come from CachedLuts *)
     akHueSat: KernelFilter(R, 'Hue/Saturation/Lightness', [P.Hue, P.Saturation, P.Lightness], P.FilterColor);
     akInvert: KernelFilter(R, 'Invert', [0], P.FilterColor);
     akThreshold: KernelThreshold(R, Round(P.Threshold));
