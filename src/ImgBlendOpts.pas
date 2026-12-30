@@ -121,8 +121,28 @@ procedure FillNeutralize(N, F: Double; var R, G, B: Double);
    S' (the caller frees it) *)
 function FillSource8(O: TImgObject; Src: TRaster; Mode: TBlendMode; var Opacity: Byte): TRaster;
 function FillSource16(O: TImgObject; Src: TRaster16; Mode: TBlendMode; var Opacity: Byte): TRaster16;
+(* ---- compose32 ---- "Transparency shapes layer" off with effects in a
+   special mode (fitted: the inner-effect-blend-mode files with flag0): the layer
+   counts as opaque over its whole extent, for the fill rule and for its
+   effects. ImgLayerFx draws the effects of Content as returned here: the
+   colour moved towards the neutral colour N by the alpha, S'' = N + (S -
+   N) * a, alpha 1 (the effects' fill rule then gives S' = N + (S - N) * f
+   * a). nil when that does not apply (Content is not O's own pixels, or
+   is opaque already). The caller frees the result. *)
+function FillShapesContent8(O: TImgObject; Content: TRaster; CL, CT: Integer; Mode: TBlendMode): TRaster;
+function FillShapesContent16(O: TImgObject; Content: TRaster16; CL, CT: Integer; Mode: TBlendMode): TRaster16;
+(* ---- end compose32 ---- *)
 (* Opacity times the fill (Pass Through groups, plain modes) *)
 function FillTimes(O: TImgObject; Opacity: Byte): Byte;
+(* ---- compose32 ---- a Pass Through group (Doc[K]) whose fill opacity
+   is under 100 % and that holds an adjustment layer composites as an
+   isolated (Normal) group at opacity x fill: the adjustment acts on the
+   group's own layers only (fitted: passthrough_fill_adjustment.psd). One
+   without adjustments keeps mixing its pass-through composite by opacity
+   x fill (passthrough_fill_blendmode.psd is closer that way; a soft-edged
+   Lighter Color layer there is not matched by either) *)
+function PassFillIsolated(Doc: TImgDocument; K: Integer): Boolean;
+(* ---- end compose32 ---- *)
 
 (* ---- compositor helpers ---- *)
 procedure OpaqueRaster8(R: TRaster);
@@ -293,8 +313,12 @@ end;
 function FillSpecialFor(Fx: TLayerFx; Mode: TBlendMode; out N: Double): Boolean;
 begin
   N := FillNeutral(Mode);
-  Result := (Fx <> nil) and (Fx.FillOpacity < 255) and Fx.TransShapes and FillIsSpecial(Mode);
+  (* compose32: also without "Transparency shapes layer" (the content
+     comes through FillShapesContent8 / 16 then) *)
+  Result := (Fx <> nil) and (Fx.FillOpacity < 255) and FillIsSpecial(Mode);
 end;
+
+
 
 procedure FillNeutralize(N, F: Double; var R, G, B: Double);
 begin
@@ -317,6 +341,80 @@ begin
   else Result := Trunc(V + 0.5);
 end;
 
+(* ---- compose32 ---- *)
+function ShapesApplies(O: TImgObject; W, H, CL, CT: Integer; Mode: TBlendMode): Boolean;
+var
+  Fx: TLayerFx;
+begin
+  Fx := ObjFx(O);
+  Result := (Fx <> nil) and (Fx.FillOpacity < 255) and not Fx.TransShapes and FillIsSpecial(Mode) and
+    not O.IsAdjustment and not O.IsGroup and (CL = O.Left) and (CT = O.Top) and
+    (W = O.Raster.Width) and (H = O.Raster.Height) and (W * H > 0);
+end;
+
+function FillShapesContent8(O: TImgObject; Content: TRaster; CL, CT: Integer; Mode: TBlendMode): TRaster;
+var
+  I: Integer;
+  N, A: Double;
+  P: PPixel;
+  Any: Boolean;
+begin
+  Result := nil;
+  if (Content = nil) or not ShapesApplies(O, Content.Width, Content.Height, CL, CT, Mode) then Exit;
+  Any := False;
+  for I := 0 to Length(Content.Data) - 1 do
+    if Content.Data[I].A < 255 then
+    begin
+      Any := True;
+      Break;
+    end;
+  if not Any then Exit;
+  N := FillNeutral(Mode) * 255;
+  Result := Content.Clone;
+  P := Result.PixelPtr(0, 0);
+  for I := 0 to Result.Width * Result.Height - 1 do
+  begin
+    A := P^.A / 255;
+    P^.R := Byte255(N + (P^.R - N) * A);
+    P^.G := Byte255(N + (P^.G - N) * A);
+    P^.B := Byte255(N + (P^.B - N) * A);
+    P^.A := 255;
+    Inc(P);
+  end;
+end;
+
+function FillShapesContent16(O: TImgObject; Content: TRaster16; CL, CT: Integer; Mode: TBlendMode): TRaster16;
+var
+  I: Integer;
+  N, A: Double;
+  P: PPixel16;
+  Any: Boolean;
+begin
+  Result := nil;
+  if (Content = nil) or not ShapesApplies(O, Content.Width, Content.Height, CL, CT, Mode) then Exit;
+  Any := False;
+  for I := 0 to Length(Content.Data) - 1 do
+    if Content.Data[I].A < 65535 then
+    begin
+      Any := True;
+      Break;
+    end;
+  if not Any then Exit;
+  N := FillNeutral(Mode) * 65535;
+  Result := Content.Clone;
+  P := Result.PixelPtr(0, 0);
+  for I := 0 to Result.Width * Result.Height - 1 do
+  begin
+    A := P^.A / 65535;
+    P^.R := Word65535(N + (P^.R - N) * A);
+    P^.G := Word65535(N + (P^.G - N) * A);
+    P^.B := Word65535(N + (P^.B - N) * A);
+    P^.A := 65535;
+    Inc(P);
+  end;
+end;
+(* ---- end compose32 ---- *)
+
 function FillTimes(O: TImgObject; Opacity: Byte): Byte;
 var
   F: Integer;
@@ -324,6 +422,28 @@ begin
   F := ObjFillOpacity(O);
   if F >= 255 then Result := Opacity else Result := (Opacity * F + 127) div 255;
 end;
+
+(* ---- compose32 ---- *)
+function PassFillIsolated(Doc: TImgDocument; K: Integer): Boolean;
+var
+  O: TImgObject;
+  I: Integer;
+begin
+  Result := False;
+  O := Doc[K];
+  if not (O.IsGroup and (O.BlendMode = bmPassThrough) and (ObjFillOpacity(O) < 255)) then Exit;
+  I := K - 1;
+  while (I >= 0) and (Doc[I].Depth > O.Depth) do
+  begin
+    if Doc[I].Visible and Doc[I].IsAdjustment and not Doc[I].IsGroup then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Dec(I);
+  end;
+end;
+(* ---- end compose32 ---- *)
 
 function FillSource8(O: TImgObject; Src: TRaster; Mode: TBlendMode; var Opacity: Byte): TRaster;
 var
@@ -603,9 +723,11 @@ begin
   Result.N := FillNeutral(Mode);
   Result.F := ObjFillOpacity(O) / 255;
   Result.TransShapes := GetBlendOptions(O).TransShapes;
-  if (Result.F >= 1) or not FillIsSpecial(Mode) or (DocWorkSpace(Doc) <> wsCmyk) then Exit;
+  (* compose32: and in linear light (a 32-bit document) *)
+  if (Result.F >= 1) or not FillIsSpecial(Mode) or
+    not (DocWorkSpace(Doc) in [wsCmyk, wsLinear]) then Exit;
   W := WsBlenderFor(Doc, Mode);
-  Result.Use := (W <> nil) and (W.Space = wsCmyk);
+  Result.Use := (W <> nil) and (W.Space in [wsCmyk, wsLinear]);
 end;
 
 function To8(V: Double): Byte; inline;
@@ -757,8 +879,10 @@ begin
   Fx := ObjFx(O);
   Same := (Fx <> nil) and (Fx.PsdSig <> '') and (Fx.PsdSig = Fx.Signature);
   (* a special fill without a model: kept, not drawn *)
+  (* compose32: "Transparency shapes layer" off has its model now
+     (FillShapesContent8 / 16) *)
   if (B.Fill < 255) and FillIsSpecial(O.BlendMode) and LayerFxActive(O) and
-    (not B.TransShapes or HasTransparency(Bottom, DocW, DocH)) then
+    B.TransShapes and HasTransparency(Bottom, DocW, DocH) then
   begin
     PsdAddReason(Reasons, 'fill opacity');
     SetLength(V, 4);
@@ -779,10 +903,10 @@ begin
     if not B.BlendClips and not B.BlendInterior and (O.BlendMode <> bmNormal) then
       PsdAddReason(Reasons, 'clipped layers not blended as a group');
   end;
-  (* a 32-bit file: Photoshop blends in linear light (the fill itself
-     fits there exactly), FMXPaint in sRGB *)
-  if Bits32 and (B.Fill < 255) and FillIsSpecial(O.BlendMode) then
-    PsdAddReason(Reasons, 'blend modes in 32-bit files (Photoshop blends in linear light)');
+  (* ---- compose32 ---- a 32-bit file: Photoshop blends in linear light,
+     and so does FMXPaint now (ImgLinear32; the special fill moves the
+     linear colour, WsFillFor) *)
+  (* ---- end compose32 ---- *)
   (* a CMYK file: the fill moves the inks, which FMXPaint rebuilds from
      the RGB pixels (their black generation differs) *)
   if Cmyk and (B.Fill < 255) and FillIsSpecial(O.BlendMode) then
@@ -790,6 +914,8 @@ begin
   (* a Pass Through group's fill: drawn as its opacity, which the test
      files with soft-edged Lighter Color layers and with adjustment layers
      inside do not quite match *)
+  (* ---- compose32 ---- with an adjustment inside: drawn as Photoshop
+     does (PassFillIsolated); without: its opacity times the fill *)
   if O.IsGroup and (O.BlendMode = bmPassThrough) and (B.Fill < 255) then
     PsdAddReason(Reasons, 'fill opacity of Pass Through groups');
   (* a Pass Through group as a clipping base, its clipped layers not blended

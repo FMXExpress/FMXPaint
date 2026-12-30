@@ -41,6 +41,7 @@ uses
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
+  ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
   ImgIco in '..\src\ImgIco.pas',
   ImgTiff in '..\src\ImgTiff.pas',
   ImgFormatsExtra in '..\src\ImgFormatsExtra.pas',

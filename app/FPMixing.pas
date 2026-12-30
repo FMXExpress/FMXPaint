@@ -133,7 +133,7 @@ end;
 
 const
   WsSubMenu = 'Mode|Working Space';
-  WsCaptions: array[TWorkSpace] of string = ('RGB', 'Lab', 'CMYK');
+  WsCaptions: array[TWorkSpace] of string = ('RGB', 'Lab', 'CMYK', 'RGB in Linear Light'); (* compose32 *)
 
 procedure SetWorkSpace(Host: TFPHost; const W: TWorkSpaceParams);
 var
@@ -155,6 +155,7 @@ begin
       case W.Space of
         wsLab: Host.SetStatus('Layers composite in Lab (blend modes, semi-transparent pixels, adjustments)');
         wsCmyk: Host.SetStatus('Layers composite in CMYK (blend modes, semi-transparent pixels, adjustments)');
+        wsLinear: Host.SetStatus('Layers composite in linear light (blend modes, opacity, masks, soft edges), as Photoshop does 32-bit images'); (* compose32 *)
       else
         Host.SetStatus('Layers composite in RGB');
       end;
@@ -190,6 +191,17 @@ begin
   W.ProfileFile := '';
   SetWorkSpace(Host, W);
 end;
+
+(* ---- compose32 ---- *)
+procedure CmdWsLinear(Host: TFPHost);
+var
+  W: TWorkSpaceParams;
+begin
+  W.Space := wsLinear;
+  W.ProfileFile := '';
+  SetWorkSpace(Host, W);
+end;
+(* ---- end compose32 ---- *)
 
 procedure CmdWsCmykProfile(Host: TFPHost);
 var
@@ -267,5 +279,6 @@ initialization
   RegisterCommand('Image', WsSubMenu, WsCaptions[wsLab], 0, fnDoc, CmdWsLab);
   RegisterCommand('Image', WsSubMenu, WsCaptions[wsCmyk], 0, fnDoc, CmdWsCmyk);
   RegisterCommand('Image', WsSubMenu, 'CMYK with Profile...', 0, fnDoc, CmdWsCmykProfile);
+  RegisterCommand('Image', WsSubMenu, WsCaptions[wsLinear], 0, fnDoc, CmdWsLinear); (* compose32 *)
   RegisterCommand('Image', 'Mode', 'Text Gamma...', 0, fnNone, CmdTextGamma);
 end.

@@ -22,6 +22,10 @@ program TestFxThreads;
   composite, or under the clipped layers) and on clipped layers, a group
   as a base, a clipped adjustment; knockout next to effects; a fill layer
   with a shadow; and random structured documents with random effects.
+  (compose32) Every set also runs in the linear-light working space of a
+  32-bit file, with a Pass Through group whose fill opacity is under 100 %
+  around an adjustment (drawn isolated) and a Color Dodge layer with
+  effects, fill opacity and "Transparency shapes layer" off.
 
   Exit code 1 when a check fails.
 *)
@@ -396,6 +400,7 @@ var
   E: TLayerEffect;
   P: TAdjustParams;
   N: Integer;
+  BO: TBlendOptions; (* compose32 *)
 begin
   D := NewDoc(360, 260);
   try
@@ -422,6 +427,23 @@ begin
     N := D.Count - 1;
     GroupRange(D, N - 1, N, 'Pass');
     D[D.Count - 1].BlendMode := bmPassThrough;
+    (* compose32: its fill under 100 % (drawn isolated) *)
+    BO := GetBlendOptions(D[D.Count - 1]);
+    BO.Fill := 150;
+    SetBlendOptions(D[D.Count - 1], BO);
+    (* compose32: Color Dodge with fill, effects, transparency shapes off *)
+    O := Blob(D, 'Dodge', 70, 60, 150, 90, MakePixel(90, 60, 200));
+    O.BlendMode := bmColorDodge;
+    E := AddFx(O, fxColorOverlay);
+    E.Opacity := 150;
+    E.Color := MakePixel(255, 0, 0);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 12;
+    E.Size := 6;
+    BO := GetBlendOptions(O);
+    BO.Fill := 128;
+    BO.TransShapes := False;
+    SetBlendOptions(O, BO);
     (* a group with effects holding a group with effects *)
     O := Blob(D, 'Deep 1', 60, 60, 120, 150, MakePixel(200, 200, 40));
     E := AddFx(O, fxInnerShadow);
@@ -750,6 +772,7 @@ begin
     if I mod 2 = 0 then Bits := 16 else Bits := 8;
     case (I div 2) mod 4 of
       1: Space := wsLab;
+      2: if Bits = 16 then Space := wsLinear else Space := wsRGB; (* compose32 *)
       3: Space := wsCmyk;
     else
       Space := wsRGB;
@@ -770,11 +793,12 @@ begin
   NFail := 0;
   HiBandMinPixels := 1;
   try
-    for I := 0 to 3 do
+    for I := 0 to 4 do
     begin
       if I mod 2 = 0 then Bits := 16 else Bits := 8;
       if I < 2 then Space := wsRGB else Space := wsLab;
       if I = 3 then Space := wsCmyk;
+      if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
       TestPlain;
       TestGroups;
       TestClipping;

@@ -115,6 +115,7 @@ contains
   ImgWebPLossy in '..\..\src\ImgWebPLossy.pas',
   ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
   ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
+  ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';
 
 end.

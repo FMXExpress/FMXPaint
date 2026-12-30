@@ -406,6 +406,7 @@ begin
   Result := False;
   K.Space := DocWorkSpace(Doc);
   if K.Space = wsRGB then Exit;
+  if K.Space = wsLinear then Exit; (* compose32: adjustments as in RGB *)
   if K.Space = wsCmyk then K.NCh := 4 else K.NCh := 3;
   K.Kind := A.Kind;
   P := A.Params;
@@ -699,7 +700,7 @@ begin
   N := 0;
   for I := 0 to Doc.Count - 1 do
     if Length(Doc[I].WsAdjust) > 0 then Inc(N);
-  if (WS <> wsCmyk) and (N = 0) then Exit;
+  if (WS <> wsCmyk) and (WS <> wsLinear) and (N = 0) then Exit; (* compose32: wsLinear *)
   PutU8(Data, 1);
   PutU8(Data, WorkSpaceIds[WS]);
   if WS = wsCmyk then
@@ -736,7 +737,8 @@ begin
   Inc(P, L);
   (* Lab comes from 'LMIX' too; RGB here leaves it alone *)
   if WS = wsCmyk then SetDocWorkSpace(Doc, wsCmyk, Icc)
-  else if WS = wsLab then SetDocWorkSpace(Doc, wsLab, nil);
+  else if WS = wsLab then SetDocWorkSpace(Doc, wsLab, nil)
+  else if WS = wsLinear then SetDocWorkSpace(Doc, wsLinear, nil); (* compose32 *)
   if not GetU32LE(Data, P, Lim, N) then Exit;
   for I := 1 to Integer(N) do
   begin

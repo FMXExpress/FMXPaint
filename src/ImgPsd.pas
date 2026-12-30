@@ -112,7 +112,8 @@ uses
   ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: Advanced Blending *)
-  ImgCmykPlane, ImgCmykComp; (* cmykdata: the file's own CMYK channels *)
+  ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
+  ImgLinear32; (* compose32 *)
 
 type
   TIntArray = array of Integer;
@@ -1296,7 +1297,7 @@ end;
 
 (* the merged image (planes already converted to RGB / grey) as an object *)
 function MergedToObject(const Planes, Planes16: TBytesArray; W, H, NOut, NAlpha: Integer;
-  Mode: Integer; const Pal: array of Byte): TImgObject;
+  Mode: Integer; const Pal: array of Byte; Unmatted: Boolean = False): TImgObject;
 var
   I, J, K, V, A16: Integer;
   P: PPixel;
@@ -1334,7 +1335,7 @@ begin
       begin
         P^.A := Planes[NAlpha][K];
         (* Photoshop stores the merged image composited over white *)
-        if (P^.A > 0) and (P^.A < 255) then
+        if (P^.A > 0) and (P^.A < 255) and not Unmatted then (* compose32: Unmatted *)
         begin
           P^.R := Unmatte(P^.R, P^.A);
           P^.G := Unmatte(P^.G, P^.A);
@@ -1376,7 +1377,7 @@ begin
           if Length(Planes16[NAlpha]) >= W * H * 2 then A16 := BE16(Planes16[NAlpha], K)
           else A16 := Planes[NAlpha][K] * 257;
           Q^.A := A16;
-          if (A16 > 0) and (A16 < 65535) then
+          if (A16 > 0) and (A16 < 65535) and not Unmatted then (* compose32: Unmatted *)
           begin
             Q^.R := Unmatte16(Q^.R, A16);
             Q^.G := Unmatte16(Q^.G, A16);
@@ -1533,6 +1534,8 @@ function LoadPsdBytes(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
   FileCmyk: Boolean;     (* labmix *)
+  FileLinear: Boolean;   (* compose32 *)
+  MergedMarked: Boolean; (* compose32: an 'Mtrn' / 'Mt16' / 'Mt32' block *)
   FileCmykIcc: TBytes;   (* labmix *)
   Flags: Integer;        (* labmix *)
   FileGamma: Single;
@@ -1570,8 +1573,36 @@ var
   procedure BuildMerged(out M: TImgObject);
   var
     II: Integer;
+    LinUnmatted: Boolean; (* compose32 *)
   begin
     ReadMerged(R, Channels, W, H, Bps, Planes, Planes16);
+    (* without layers the first extra channel is taken as transparency
+       (as PIL and psd-tools do); Photoshop marks it with a negative
+       layer count. CMYK / Lab: only when marked. *)
+    NAlpha := -1;
+    if (Added > 0) and (Channels > NColor) then
+    begin
+      (* Photoshop names its saved channels (resources 1006 / 1045); the
+         transparency channel is called "Transparency", and a file that
+         names none has nothing but transparency there *)
+      if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames or
+        MergedMarked then NAlpha := NColor; (* compose32: MergedMarked *)
+    end
+    else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
+    else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
+    (* ---- compose32 ---- a 32-bit file's merged image is matted over
+       white in linear light: undone there, before the sRGB encoding *)
+    LinUnmatted := False;
+    if (Depth = 32) and (Mode in [1, 3]) then
+    begin
+      if (NAlpha >= 0) and (Length(Planes16[NAlpha]) >= W * H * 2) then
+      begin
+        LinUnmatted := True;
+        for II := 0 to NColor - 1 do
+          if not Lin32Unmatte16(Planes16[II], Planes16[NAlpha], W * H) then LinUnmatted := False;
+      end;
+    end;
+    (* ---- end compose32 ---- *)
     NOut := 1;
     if Mode <> 2 then
     begin
@@ -1589,20 +1620,7 @@ var
         Planes16[II] := P16[II];
       end;
     end;
-    (* without layers the first extra channel is taken as transparency
-       (as PIL and psd-tools do); Photoshop marks it with a negative
-       layer count. CMYK / Lab: only when marked. *)
-    NAlpha := -1;
-    if (Added > 0) and (Channels > NColor) then
-    begin
-      (* Photoshop names its saved channels (resources 1006 / 1045); the
-         transparency channel is called "Transparency", and a file that
-         names none has nothing but transparency there *)
-      if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames then NAlpha := NColor;
-    end
-    else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
-    else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
-    M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal);
+    M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal, LinUnmatted);
   end;
 
 begin
@@ -1624,6 +1642,8 @@ begin
   Merged := nil;
   FileLab := False;
   FileCmyk := False; (* labmix *)
+  FileLinear := False; (* compose32 *)
+  MergedMarked := False; (* compose32 *)
   FileCmykIcc := nil; (* labmix *)
   FileGamma := 0;
   PsdLastUsedPreview := False;
@@ -1702,6 +1722,7 @@ begin
         Flags := U8(Sub);
         FileLab := (Flags and 1) <> 0;
         FileCmyk := (Flags and 2) <> 0; (* labmix: CMYK working space *)
+        FileLinear := (Flags and 4) <> 0; (* compose32: linear light *)
         FileGamma := U16(Sub) / 100;
       end;
     end
@@ -1789,6 +1810,12 @@ begin
         LRd := SubReader(Sub, Sub.P, BlkLen);
         ReadLayerInfo(LRd, Bps, Layers, MergedAlpha);
       end
+      (* ---- compose32 ---- Photoshop marks a merged image with
+         transparency by these blocks (whatever the channel's name, which
+         is translated: e.g. a Japanese Photoshop's) *)
+      else if (Key = 'Mtrn') or (Key = 'Mt16') or (Key = 'Mt32') then
+        MergedMarked := True
+      (* ---- end compose32 ---- *)
       else if (Key <> 'Lr16') and (Key <> 'Lr32') and (Key <> 'Layr') and (Key <> 'Mt16') and
         (Key <> 'Mt32') and (Key <> 'Mtrn') and (Key <> 'Alph') then
         PsdKeepAdd(GlobalKeep, Sig, Key, Sub.D, Sub.P, BlkLen);
@@ -2042,6 +2069,10 @@ begin
       if (Mode = 4) and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, Icc)
       else if FileCmyk and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, FileCmykIcc);
       (* ---- end labmix ---- *)
+      (* ---- compose32 ---- a 32-bit RGB / grey file composites in linear light *)
+      if ((Bps = 4) and (Mode in [1, 3]) or FileLinear) and not Doc.LabBlend and not Doc.CmykBlend then
+        SetDocWorkSpace(Doc, wsLinear, nil);
+      (* ---- end compose32 ---- *)
       (* text gamma: the setting's value is not in the file; the one that
          matches the file's flattened image (the Photoshop that saved it),
          else the default *)
@@ -2477,6 +2508,7 @@ begin
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info; FMXPaint's mixing options *)
   DocOpts := Doc.LabBlend or Doc.CmykBlend or (Abs(Doc.TextGamma - 1) > 0.001); (* labmix: CmykBlend *)
+  DocOpts := DocOpts or Doc.LinearBlend; (* compose32 *)
   FxRes := PsdFxResources(Doc); (* fxpsd: global light *)
   (* ---- labmix ---- *)
   CmykRes := Doc.CmykBlend and (Length(Doc.CmykBlendIcc) > 0);
@@ -2503,7 +2535,7 @@ begin
     W32(S, 8);
     WKey(S, 'FXPD');
     W8(S, 1);
-    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1)); (* labmix: 2 = CMYK working space *)
+    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1) or (Ord(Doc.LinearBlend) shl 2)); (* labmix: 2 = CMYK working space; compose32: 4 = linear *)
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
   WBuf(S, FxRes); (* fxpsd *)

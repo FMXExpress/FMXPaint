@@ -21,7 +21,7 @@ uses
   ImgSmartWarp, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextBidi, ImgTextLayer, 
   ImgTextWarp, ImgTiff, ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, 
   ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, 
-  ImgWorkSpaceAdj, ImgZlib;
+  ImgWorkSpaceAdj, ImgZlib, ImgLinear32;
 
 implementation
 

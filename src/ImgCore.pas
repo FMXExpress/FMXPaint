@@ -370,6 +370,12 @@ type
     CmykBlend: Boolean;
     CmykBlendIcc: TBytes;
     (* ---- end labmix ---- *)
+    (* ---- compose32 ---- the linear-light working space (ImgWorkSpace,
+       a 32-bit file): the pixels stay sRGB-encoded; blending, opacity,
+       masks and semi-transparent pixels mix in linear light. Never
+       together with LabBlend / CmykBlend. *)
+    LinearBlend: Boolean;
+    (* ---- end compose32 ---- *)
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -1474,6 +1480,7 @@ begin
   FxGlobalAltitude := Source.FxGlobalAltitude; (* fxpsd *)
   CmykBlend := Source.CmykBlend; (* labmix *)
   CmykBlendIcc := Source.CmykBlendIcc; (* labmix: shared, never written in place *)
+  LinearBlend := Source.LinearBlend; (* compose32 *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1529,6 +1536,7 @@ begin
   end;
   if LabBlend and (FObjects.Count > 1) then Exit;
   if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)
+  if LinearBlend and (FObjects.Count > 1) then Exit; (* compose32 *)
   Result := False;
 end;
 

@@ -3926,7 +3926,18 @@ var
   Src: TPixel;
   D: PPixel;
   R, G, B, ARel, Fill: Double;
+  Sub: TRaster; (* compose32 *)
 begin
+  (* ---- compose32 ---- "Transparency shapes layer" off (ImgBlendOpts) *)
+  Sub := FillShapesContent8(O, Content, CL, CT, Mode);
+  if Sub <> nil then
+  try
+    Result := LayerFxPrepare8(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit);
+    Exit;
+  finally
+    Sub.Free;
+  end;
+  (* ---- end compose32 ---- *)
   Result := PrepPass(Doc, O, Content, nil, CL, CT, Mask, Mode, Opacity, TB);
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
@@ -4148,7 +4159,18 @@ var
   Src: TPixel16;
   D: PPixel16;
   R, G, B, ARel, Fill: Double;
+  Sub: TRaster16; (* compose32 *)
 begin
+  (* ---- compose32 ---- "Transparency shapes layer" off (ImgBlendOpts) *)
+  Sub := FillShapesContent16(O, Content, CL, CT, Mode);
+  if Sub <> nil then
+  try
+    Result := LayerFxPrepare16(Doc, O, Sub, CL, CT, Mask, Mode, Opacity, Limit);
+    Exit;
+  finally
+    Sub.Free;
+  end;
+  (* ---- end compose32 ---- *)
   Result := PrepPass(Doc, O, nil, Content, CL, CT, Mask, Mode, Opacity, TB);
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
