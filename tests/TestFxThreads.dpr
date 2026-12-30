@@ -30,6 +30,8 @@ program TestFxThreads;
   effects, fill opacity and "Transparency shapes layer" off.
   Bevels lit in special modes (the neutral mix), pillow and outer bevels,
   inner shadows and satin near the canvas edge (fxbevel).
+  (shapestroke) Strokes that knock the layer out under them, a Classic
+  gradient stroke with a turning stop, a half-turn pattern scaled up.
 
   Exit code 1 when a check fails.
 *)
@@ -800,6 +802,66 @@ begin
 end;
 (* ---- end shapemask ---- *)
 
+(* ---- shapestroke ---- strokes that knock the layer out (inside, not
+   opaque Normal; centred), a Classic gradient stroke whose middle stop
+   turns the colour back, a pattern overlay at a half turn scaled up *)
+procedure TestShapeStrokeDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Inside multiply', 90, 80, 10, 10, MakePixel(240, 240, 240));
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    E.Position := 1;
+    E.Mode := bmMultiply;
+    E.Opacity := 45;
+    E.Color := MakePixel(20, 40, 200);
+    O := Blob(D, 'Centre thin', 80, 70, 120, 20, MakePixel(250, 250, 250));
+    O.Opacity := 180;
+    E := AddFx(O, fxStroke);
+    E.Size := 1;
+    E.Position := 2;
+    E.Opacity := 30;
+    O := Blob(D, 'Turning gradient', 90, 90, 30, 100, MakePixel(60, 160, 60));
+    E := AddFx(O, fxStroke);
+    E.Size := 6;
+    E.Position := 0;
+    E.FillType := 1;
+    E.GradStyle := 0;
+    E.Angle := 90;
+    E.Gradient.Smooth := 100;
+    SetLength(E.Gradient.Stops, 3);
+    E.Gradient.Stops[0].Loc := 410;
+    E.Gradient.Stops[0].Mid := 50;
+    E.Gradient.Stops[0].Color := MakePixel(10, 0, 180);
+    E.Gradient.Stops[1].Loc := 2048;
+    E.Gradient.Stops[1].Mid := 50;
+    E.Gradient.Stops[1].Color := MakePixel(250, 250, 0);
+    E.Gradient.Stops[2].Loc := 3686;
+    E.Gradient.Stops[2].Mid := 50;
+    E.Gradient.Stops[2].Color := MakePixel(10, 0, 170);
+    O := Blob(D, 'Half-turn pattern', 100, 80, 150, 110, MakePixel(200, 80, 40));
+    E := AddFx(O, fxPatternOverlay);
+    E.Pattern := TRaster.Create(13, 11);
+    for Y := 0 to 10 do
+      for X := 0 to 12 do
+        E.Pattern[X, Y] := MakePixel((X * 37 + Y * 11) mod 256, (X * 7 + Y * 53) mod 256, 90, 255);
+    E.Scale := 200;
+    E.PatAngle := 180;
+    E.Opacity := 80;
+    Finish(D);
+    CheckDoc(D, 'shapestroke strokes and patterns');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end shapestroke ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -934,6 +996,7 @@ begin
       TestFillLayer;
       TestNewAdjustments;
       TestShapeMaskDocs; (* shapemask *)
+      TestShapeStrokeDocs; (* shapestroke *)
     end;
     TestRandom;
   except

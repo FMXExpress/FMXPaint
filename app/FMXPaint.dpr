@@ -32,6 +32,7 @@ uses
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgHiPar in '..\src\ImgHiPar.pas',  (* hiperf: row-band threads for the 16-bit compositor *)
   ImgFxEdge in '..\src\ImgFxEdge.pas',  (* fxedge: the edges of strokes, shadows and glows *)
+  ImgFxStroke in '..\src\ImgFxStroke.pas',  (* shapestroke: stroke knockout, Classic turning stops, half-turn patterns *)
   ImgFxPrep in '..\src\ImgFxPrep.pas',  (* hifx16: layer effects prepared before the row bands *)
   ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
