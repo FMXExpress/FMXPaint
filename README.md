@@ -21,7 +21,14 @@ The engine (`src/`) has no UI dependencies and builds with both
   mode (Pass Through by default). Object > Group (Ctrl+G) / Ungroup
   (Ctrl+Shift+G).
 - **Layer masks**: reveal / hide all or from the selection, paint on the
-  mask, disable (Shift-click), view alone (Alt-click), link, apply, delete.
+  mask, invert, reset, disable (Shift-click), view alone (Alt-click), link,
+  apply, delete, load as selection. Every mask operation is a recordable
+  command (`object.mask-*`, with an optional `index=` to target any
+  object) on layers, groups and adjustment layers.
+- **Vector masks and shapes** (PSD): vector masks on layers and groups are
+  applied with density, feather and invert; shape and fill layers are drawn
+  from their path, fill (solid, gradient, pattern) and stroke when the file
+  has no pixels for them; layer-effect strokes on shapes follow the path.
 - **Clipping masks**: Object > Create Clipping Mask (Ctrl+Alt+G), or
   Alt-click the line between two rows. Ctrl- and Shift-click select several
   rows to group them at once.
@@ -220,14 +227,17 @@ Each `tests/Test*.dpr` builds the same way.
 - **PSD**:
   - Layer effects: bevel and emboss, satin, inner shadows and glows,
     contours, noise, Precise glows, spread and rotated, scaled patterns are
-    drawn approximately. On shape layers, strokes follow the vector path
-    (overlays use its box, but their edges follow the pixels); a shape's own
-    stroke on a clipping base isn't drawn over the clipped layers. Fill and
-    shape layers stored without pixels aren't drawn from their path, and
-    vector masks on pixel layers aren't applied. Painting on or transforming
-    a shape turns it into plain pixels. The dialog doesn't edit contours,
+    drawn approximately. Overlays on shapes follow the pixels' edges rather
+    than the path. Painting on or transforming a shape turns it into plain
+    pixels, and a shape's fill and stroke can't be edited yet. Shape
+    strokes: dash start and direction, and strokes about 1 px wide, differ
+    slightly from Photoshop. Fill layers without pixels in CMYK or Lab
+    16-bit files aren't drawn; gradient fills in greyscale files and soft
+    edges in 32-bit files are approximate. The dialog doesn't edit contours,
     textures or the middle stops of a gradient (they are kept from the
     file).
+  - Masks: density and feather from PSD files are applied and saved, but
+    can't be edited in FMXPaint.
   - Smart filters: Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur,
     Median, High Pass, Invert, Box Blur, Find Edges, Mosaic, Solarize,
     Emboss and Despeckle are redrawn. Other filters, smart filter masks and
