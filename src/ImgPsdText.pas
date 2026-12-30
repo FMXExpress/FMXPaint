@@ -21,6 +21,14 @@ unit ImgPsdText;
   anti-aliasing; the transform comes from the block and warp from the
   warp descriptor. The pixels stay Photoshop's until the text is edited.
 
+  textplus: the kerning of each run (AutoKerning: the font's pairs or
+  none; Kerning: manual kerning) and the warp's style, bend (warpValue),
+  distortions (warpPerspective, warpPerspectiveOther) and orientation
+  (warpRotate) are read and written; so is the warp box after the warp
+  descriptor (four big-endian 32-bit floats: left, top, right, bottom of
+  the text's bounds, zero when not warped). Optical kerning is written as
+  AutoKerning true (the classic EngineData has no optical flag).
+
   Writing (PsdTextBeforeWrite, run by ImgPsd before a file is written):
     - unchanged objects keep their original TySh bytes;
     - moved but not edited ones get the new translation only;
@@ -81,7 +89,7 @@ procedure PsdTextUpdateKeep(T: TImgTextObject);
 implementation
 
 uses
-  ImgPsd, ImgPsdLayers;
+  ImgPsd, ImgPsdLayers, ImgTextWarp;
 
 (* ---------------- helpers ---------------- *)
 
@@ -357,6 +365,16 @@ begin
   Result.HScale := SSD.NumOf('HorizontalScale', Result.HScale);
   Result.VScale := SSD.NumOf('VerticalScale', Result.VScale);
   Result.Color := ColorFromNode(SSD.Get('FillColor'), Result.Color);
+  (* textplus: kerning *)
+  if SSD.Get('AutoKerning') <> nil then
+  begin
+    if SSD.BoolOf('AutoKerning', True) then
+    begin
+      if Result.KernMode = tkNone then Result.KernMode := tkMetrics;
+    end
+    else Result.KernMode := tkNone;
+  end;
+  Result.Kern := SSD.IntOf('Kerning', Result.Kern);
 end;
 
 function ParaFromProps(Pr: TEdNode; const Base: TTxPara): TTxPara;
@@ -566,6 +584,15 @@ begin
       W := PsdDescEnum(T.D, T.WarpItems[K]);
       M.WarpStyle := W;
       M.Warped := (W <> '') and (W <> 'warpNone');
+      (* textplus *)
+      K := PsdDescItemIndex(T.WarpItems, 'warpValue');
+      if (K >= 0) and (T.WarpItems[K].TypeKey = 'doub') then M.WarpBend := PsdDescDoub(T.D, T.WarpItems[K]);
+      K := PsdDescItemIndex(T.WarpItems, 'warpPerspective');
+      if (K >= 0) and (T.WarpItems[K].TypeKey = 'doub') then M.WarpHDist := PsdDescDoub(T.D, T.WarpItems[K]);
+      K := PsdDescItemIndex(T.WarpItems, 'warpPerspectiveOther');
+      if (K >= 0) and (T.WarpItems[K].TypeKey = 'doub') then M.WarpVDist := PsdDescDoub(T.D, T.WarpItems[K]);
+      K := PsdDescItemIndex(T.WarpItems, 'warpRotate');
+      if K >= 0 then M.WarpVertical := PsdDescEnum(T.D, T.WarpItems[K]) = 'Vrtc';
     end;
     M.Normalize;
     Result := True;
@@ -660,6 +687,8 @@ begin
   SSD.SetBool('Strikethrough', S.Strike);
   SSD.SetNum('HorizontalScale', S.HScale);
   SSD.SetNum('VerticalScale', S.VScale);
+  SSD.SetBool('AutoKerning', S.KernMode <> tkNone); (* textplus *)
+  SSD.SetInt('Kerning', S.Kern);
   if (Orig = nil) or not SameColorNode(Orig.Get('FillColor'), S.Color) then
     SetColorNode(SSD, 'FillColor', S.Color);
 end;
@@ -1123,6 +1152,80 @@ begin
   end;
 end;
 
+(* textplus: the warp box after the warp descriptor: 4 big-endian floats
+   (left, top, right, bottom), zero when the text is not warped *)
+function WarpBoxBytes(M: TTxModel): TBytes;
+var
+  F: TTxFlow;
+  W: TTxWarp;
+  V: array[0..3] of Single;
+  I: Integer;
+  C: Cardinal;
+begin
+  SetLength(Result, 16);
+  FillChar(Result[0], 16, 0);
+  if not M.Warped then Exit;
+  F := LayoutText(M, ActiveRasterizer, 1);
+  try
+    W := TxModelWarp(M, F);
+  finally
+    F.Free;
+  end;
+  if W.Style = twNone then Exit;
+  V[0] := W.L;
+  V[1] := W.T;
+  V[2] := W.R;
+  V[3] := W.B;
+  for I := 0 to 3 do
+  begin
+    Move(V[I], C, 4);
+    Result[I * 4] := (C shr 24) and $FF;
+    Result[I * 4 + 1] := (C shr 16) and $FF;
+    Result[I * 4 + 2] := (C shr 8) and $FF;
+    Result[I * 4 + 3] := C and $FF;
+  end;
+end;
+
+(* textplus: splices for the warp descriptor's items and the warp box *)
+procedure SpliceWarp(const Orig: TPsdTySh; M: TTxModel; var S: TSpliceArray);
+var
+  K, I: Integer;
+  B: TBytes;
+begin
+  if Orig.WarpDescOfs < 0 then Exit;
+  K := PsdDescItemIndex(Orig.WarpItems, 'warpStyle');
+  if (K >= 0) and (Orig.WarpItems[K].TypeKey = 'enum') then
+  begin
+    I := 0;
+    SetLength(B, 128);
+    PutId(B, I, 'warpStyle');
+    PutId(B, I, TxWarpPsdNames[M.WarpStyleId]);
+    SetLength(B, I);
+    AddSplice(S, Orig.WarpItems[K].Ofs, Orig.WarpItems[K].Len, B);
+  end;
+  K := PsdDescItemIndex(Orig.WarpItems, 'warpValue');
+  if (K >= 0) and (Orig.WarpItems[K].TypeKey = 'doub') then
+    AddSplice(S, Orig.WarpItems[K].Ofs, 8, DoubleBytes(M.WarpBend));
+  K := PsdDescItemIndex(Orig.WarpItems, 'warpPerspective');
+  if (K >= 0) and (Orig.WarpItems[K].TypeKey = 'doub') then
+    AddSplice(S, Orig.WarpItems[K].Ofs, 8, DoubleBytes(M.WarpHDist));
+  K := PsdDescItemIndex(Orig.WarpItems, 'warpPerspectiveOther');
+  if (K >= 0) and (Orig.WarpItems[K].TypeKey = 'doub') then
+    AddSplice(S, Orig.WarpItems[K].Ofs, 8, DoubleBytes(M.WarpVDist));
+  K := PsdDescItemIndex(Orig.WarpItems, 'warpRotate');
+  if (K >= 0) and (Orig.WarpItems[K].TypeKey = 'enum') then
+  begin
+    I := 0;
+    SetLength(B, 64);
+    PutId(B, I, 'Ornt');
+    if M.WarpVertical then PutId(B, I, 'Vrtc') else PutId(B, I, 'Hrzn');
+    SetLength(B, I);
+    AddSplice(S, Orig.WarpItems[K].Ofs, Orig.WarpItems[K].Len, B);
+  end;
+  if (Orig.WarpDescEnd >= 0) and (Orig.WarpDescEnd + 16 <= Length(Orig.D)) then
+    AddSplice(S, Orig.WarpDescEnd, 16, WarpBoxBytes(M));
+end;
+
 function NewTySh(M: TTxModel): TBytes;
 var
   O: TBytes;
@@ -1188,26 +1291,24 @@ begin
   Put32(O, N, 5);
   PutId(O, N, 'warpStyle');
   PutKey4(O, N, 'enum');
+  (* textplus: the model's warp *)
   PutId(O, N, 'warpStyle');
-  PutId(O, N, 'warpNone');
+  PutId(O, N, TxWarpPsdNames[M.WarpStyleId]);
   PutId(O, N, 'warpValue');
   PutKey4(O, N, 'doub');
-  PutDouble(O, N, 0);
+  PutDouble(O, N, M.WarpBend);
   PutId(O, N, 'warpPerspective');
   PutKey4(O, N, 'doub');
-  PutDouble(O, N, 0);
+  PutDouble(O, N, M.WarpHDist);
   PutId(O, N, 'warpPerspectiveOther');
   PutKey4(O, N, 'doub');
-  PutDouble(O, N, 0);
+  PutDouble(O, N, M.WarpVDist);
   PutId(O, N, 'warpRotate');
   PutKey4(O, N, 'enum');
   PutId(O, N, 'Ornt');
-  PutId(O, N, 'Hrzn');
+  if M.WarpVertical then PutId(O, N, 'Vrtc') else PutId(O, N, 'Hrzn');
   (* left, top, right, bottom *)
-  Put32(O, N, 0);
-  Put32(O, N, 0);
-  Put32(O, N, 0);
-  Put32(O, N, 0);
+  PutBytes(O, N, WarpBoxBytes(M));
   while N mod 4 <> 0 do
   begin
     if N + 1 > Length(O) then SetLength(O, N + 16);
@@ -1274,6 +1375,7 @@ begin
     end;
     AddSplice(S, Orig.Items[K].Ofs, Orig.Items[K].Len, PsdDescRawBytes(ED));
   end;
+  SpliceWarp(Orig, M, S); (* textplus *)
   Result := ApplySplices(Orig.D, S);
   (* padding to 4 *)
   K := Length(Result);

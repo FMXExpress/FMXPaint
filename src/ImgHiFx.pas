@@ -33,7 +33,8 @@ unit ImgHiFx;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgTransform, ImgWarp, ImgHiBit;
+  SysUtils, Classes, Math, ImgCore, ImgFilters, ImgTransform, ImgWarp, ImgHiBit,
+  ImgShadowHigh; (* adjmore *)
 
 (* True when ImgFilters effect Index has a 16-bit kernel in this unit *)
 function HiFxSupported(Index: Integer): Boolean;
@@ -193,6 +194,14 @@ begin
   GHiProcs[I] := Proc;
 end;
 
+(* ---- adjmore: Shadows/Highlights at 16 bits ---- *)
+procedure FltShadowHigh16(R: TRaster16; const P: TFParams; const C: TPixel);
+begin
+  if R.Width * R.Height > 0 then
+    ShApply16(R.PixelPtr(0, 0), R.Width, R.Height, ShFilterSettings(P[0], P[1], P[2]));
+end;
+(* ---- end adjmore ---- *)
+
 procedure RegisterHiFilters;
 var
   I: Integer;
@@ -250,6 +259,7 @@ begin
   (* Web *)
   Reg('Button Bevel', FltButtonBevel);
   Reg('Web-safe Palette', FltWebSafe);
+  Reg(ShFilterName, FltShadowHigh16); (* adjmore *)
 end;
 
 function HiFxSupported(Index: Integer): Boolean;
@@ -375,6 +385,7 @@ var
   NL, NT: Integer;
 begin
   if (Obj = nil) or (Obj.Raster = nil) then Exit;
+  if Assigned(ObjTransformHook) and ObjTransformHook(Doc, Obj, T) then Exit; (* textplus *)
   if Doc <> nil then Doc.SyncHi;
   Hi := ObjHi(Obj);
   if Hi = nil then

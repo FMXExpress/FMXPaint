@@ -1,0 +1,795 @@
+program TestFxThreads;
+
+(*
+  FMXPaint - 16-bit compositing of documents with layer effects in row
+  bands on several threads (ImgLayersHi: the effects prepared before the
+  bands, units with effects drawn inside their bounds).
+
+  Every document is rendered the way it was drawn before the effects were
+  prepared (HiFxPrepare off: one band, groups and clipping bases with
+  effects over the whole document) and must come out bit for bit the
+  same:
+  - prepared, on one thread, with and without unit bounds;
+  - in bands of a few rows on four threads (HiBandMinPixels = 1), with and
+    without bounds;
+  - inside sub-rectangles (HiLayersRender and the 8-bit display path
+    LayersComposite), equal to the whole render there.
+  Documents: drop shadows at a large distance past the canvas, glows,
+  strokes, bevel / emboss, satin, overlays, inner effects in a mode other
+  than Normal, layer masks, fill opacity (also in a special mode);
+  effects inside isolated and Pass Through groups, groups with effects
+  (nested too); clipping groups with effects on the base (on the
+  composite, or under the clipped layers) and on clipped layers, a group
+  as a base, a clipped adjustment; knockout next to effects; a fill layer
+  with a shadow; and random structured documents with random effects.
+
+  Exit code 1 when a check fails.
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+{$IFNDEF FPC}{$APPTYPE CONSOLE}{$ENDIF}
+{$R-}{$Q-}
+
+uses
+  {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
+  SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
+  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd;
+
+var
+  NPass, NFail: Integer;
+  Seed: Cardinal = 4242;
+  RandKo: Boolean;
+  Bits: Integer = 16;             (* the documents' depth *)
+  Space: TWorkSpace = wsRGB;      (* and working space *)
+
+procedure Check(Cond: Boolean; const Msg: string);
+begin
+  if Cond then Inc(NPass)
+  else
+  begin
+    Inc(NFail);
+    WriteLn('FAIL ', Msg);
+  end;
+end;
+
+function Rnd(N: Integer): Integer;
+begin
+  Seed := Seed * 1103515245 + 12345;
+  Result := Integer((Seed shr 8) mod Cardinal(N));
+end;
+
+(* an elliptic blob with a soft edge and a colour ramp *)
+function Blob(D: TImgDocument; const Name: string; W, H, L, T: Integer; const C: TPixel): TImgObject;
+var
+  X, Y: Integer;
+  FX, FY, R: Double;
+  A: Integer;
+begin
+  Result := TImgObject.Create(Name, W, H);
+  Result.Left := L;
+  Result.Top := T;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      FX := (X + 0.5) / W * 2 - 1;
+      FY := (Y + 0.5) / H * 2 - 1;
+      R := Sqrt(FX * FX + FY * FY);
+      if R >= 1 then A := 0
+      else if R < 0.75 then A := 255
+      else A := Round((1 - R) / 0.25 * 255);
+      Result.Raster[X, Y] := MakePixel(EnsureRange(C.R + X mod 40 - 20, 0, 255),
+        EnsureRange(C.G + Y mod 30 - 15, 0, 255), C.B, A);
+    end;
+  D.AddObject(Result);
+end;
+
+function AddFx(O: TImgObject; K: TFxKind): TLayerEffect;
+begin
+  Result := EnsureObjFx(O).AddNew(K);
+  Result.UseGlobal := False;
+end;
+
+procedure SetOpts(O: TImgObject; Fill, Ko: Byte);
+var
+  B: TBlendOptions;
+begin
+  B := GetBlendOptions(O);
+  B.Fill := Fill;
+  B.Knockout := Ko;
+  SetBlendOptions(O, B);
+end;
+
+function NewDoc(W, H: Integer): TImgDocument;
+var
+  X, Y: Integer;
+begin
+  Result := TImgDocument.Create(W, H, MakePixel(230, 230, 220));
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+      Result[0].Raster[X, Y] := MakePixel(200 + (X * 50) div W, 180 + (Y * 60) div H, 160);
+end;
+
+(* the document as the tests want it: working space, depth *)
+procedure Finish(D: TImgDocument);
+var
+  Icc: TBytes;
+begin
+  Icc := nil;
+  if Space <> wsRGB then SetDocWorkSpace(D, Space, Icc);
+  if Bits = 16 then HiSetDocumentDepth(D, 16);
+end;
+
+function Tag: string;
+begin
+  Result := Format(' [%d-bit %s]', [Bits, WorkSpaceNames[Space]]);
+end;
+
+{ ---------- the comparisons ---------- }
+
+procedure Render(D: TImgDocument; Threads: Integer; Bounds, Prep: Boolean; const R: TIntRect;
+  Dest: TRaster16);
+begin
+  HiParallelInstall(Threads);
+  HiLayersBounds := Bounds;
+  HiFxPrepare := Prep;
+  try
+    HiLayersRender(D, Dest, R);
+  finally
+    HiParallelInstall(1);
+    HiLayersBounds := True;
+    HiFxPrepare := True;
+  end;
+end;
+
+function SameRect(Whole, Part: TRaster16; const R: TIntRect): Boolean;
+var
+  Y: Integer;
+begin
+  Result := (Part.Width = RectWidth(R)) and (Part.Height = RectHeight(R));
+  if not Result then Exit;
+  for Y := 0 to Part.Height - 1 do
+    if not CompareMem(Whole.PixelPtr(R.Left, R.Top + Y), Part.PixelPtr(0, Y),
+      Part.Width * SizeOf(TPixel16)) then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function Same(A, B: TRaster16): Boolean;
+begin
+  Result := (A.Width = B.Width) and (A.Height = B.Height) and
+    ((Length(A.Data) = 0) or CompareMem(@A.Data[0], @B.Data[0], Length(A.Data) * SizeOf(TPixel16)));
+end;
+
+function Same8(A, B: TRaster; const R: TIntRect): Boolean;
+var
+  Y: Integer;
+begin
+  Result := True;
+  for Y := R.Top to R.Bottom - 1 do
+    if not CompareMem(A.PixelPtr(R.Left, Y), B.PixelPtr(R.Left, Y), RectWidth(R) * SizeOf(TPixel)) then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+(* an 8-bit document: LayersComposite in bands against one band *)
+procedure CheckDoc8(D: TImgDocument; const What: string; Quick: Boolean);
+var
+  Ref, B: TRaster;
+  Whole, R: TIntRect;
+  I: Integer;
+  Rects: array[0..3] of TIntRect;
+
+  procedure Comp(Threads: Integer; Prep: Boolean; const R: TIntRect; Dest: TRaster);
+  begin
+    Dest.SetSize(D.Width, D.Height);
+    Dest.Clear(clTransparentPx);
+    HiParallelInstall(Threads);
+    HiFxPrepare := Prep;
+    try
+      LayersComposite(D, Dest, R, False);
+    finally
+      HiParallelInstall(1);
+      HiFxPrepare := True;
+    end;
+  end;
+
+begin
+  D.Changed;
+  Whole := IntRect(0, 0, D.Width, D.Height);
+  Ref := TRaster.Create(0, 0);
+  B := TRaster.Create(0, 0);
+  try
+    Comp(1, False, Whole, Ref);
+    Comp(1, True, Whole, B);
+    Check(Same8(Ref, B, Whole), What + Tag + ': prepared, one thread');
+    HiFxMisses := 0;
+    Comp(4, True, Whole, B);
+    Check(Same8(Ref, B, Whole), What + Tag + ': four threads');
+    Check(HiFxMisses = 0, What + Tag + ': every object with effects prepared');
+    if Quick then Exit;
+    Rects[0] := IntRect(13, 7, D.Width - 20, D.Height div 2);
+    Rects[1] := IntRect(D.Width div 3, D.Height div 3, D.Width div 3 + 57, D.Height div 3 + 41);
+    Rects[2] := IntRect(0, D.Height - 9, D.Width, D.Height);
+    Rects[3] := IntRect(D.Width div 2, 0, D.Width, D.Height);
+    for I := 0 to High(Rects) do
+    begin
+      R := IntersectIntRect(Rects[I], Whole);
+      if RectIsEmpty(R) then Continue;
+      Comp(4, True, R, B);
+      Check(Same8(Ref, B, R), What + Tag + Format(': four threads inside %d,%d-%d,%d',
+        [R.Left, R.Top, R.Right, R.Bottom]));
+    end;
+  finally
+    Ref.Free;
+    B.Free;
+  end;
+end;
+
+procedure CheckDoc(D: TImgDocument; const What: string; Quick: Boolean = False);
+var
+  Ref, B: TRaster16;
+  Old8, New8: TRaster;
+  Whole, R: TIntRect;
+  I: Integer;
+  Rects: array[0..4] of TIntRect;
+begin
+  if not D.IsHiBit then
+  begin
+    CheckDoc8(D, What, Quick);
+    Exit;
+  end;
+  D.Changed;
+  Whole := IntRect(0, 0, D.Width, D.Height);
+  Ref := TRaster16.Create(0, 0);
+  B := TRaster16.Create(0, 0);
+  Old8 := TRaster.Create(0, 0);
+  New8 := TRaster.Create(0, 0);
+  try
+    Render(D, 1, True, False, Whole, Ref);
+    Render(D, 1, True, True, Whole, B);
+    Check(Same(Ref, B), What + Tag + ': prepared, one thread');
+    HiFxMisses := 0;
+    Render(D, 4, True, True, Whole, B);
+    Check(Same(Ref, B), What + Tag + ': four threads, bounds');
+    Check(HiFxMisses = 0, What + Tag + ': every object with effects prepared');
+    if not Quick then
+    begin
+      Render(D, 1, False, True, Whole, B);
+      Check(Same(Ref, B), What + Tag + ': prepared, one thread, no bounds');
+      Render(D, 4, False, True, Whole, B);
+      Check(Same(Ref, B), What + Tag + ': four threads, no bounds');
+      Render(D, 1, False, False, Whole, B);
+      Check(Same(Ref, B), What + Tag + ': as before, no bounds');
+    end;
+    Rects[0] := IntRect(13, 7, D.Width - 20, D.Height div 2);
+    Rects[1] := IntRect(D.Width div 3, D.Height div 3, D.Width div 3 + 57, D.Height div 3 + 41);
+    Rects[2] := IntRect(0, D.Height - 9, D.Width, D.Height);
+    Rects[3] := IntRect(5, 5, 6, 6);
+    Rects[4] := IntRect(D.Width div 2, 0, D.Width, D.Height);
+    for I := 0 to High(Rects) do
+    begin
+      R := IntersectIntRect(Rects[I], Whole);
+      if RectIsEmpty(R) then Continue;
+      Render(D, 4, True, True, R, B);
+      Check(SameRect(Ref, B, R), What + Tag + Format(': four threads inside %d,%d-%d,%d',
+        [R.Left, R.Top, R.Right, R.Bottom]));
+    end;
+    (* the 8-bit display path: inside a rectangle, as the whole picture *)
+    HiFxPrepare := False;
+    LayersComposite(D, Old8, Whole, False);
+    HiFxPrepare := True;
+    HiParallelInstall(4);
+    try
+      R := IntersectIntRect(Rects[1], Whole);
+      New8.SetSize(D.Width, D.Height);
+      LayersComposite(D, New8, R, False);
+      Check(Same8(Old8, New8, R), What + Tag + ': 8-bit display, four threads, a rectangle');
+      LayersComposite(D, New8, Whole, False);
+      Check(Same8(Old8, New8, Whole), What + Tag + ': 8-bit display, four threads');
+    finally
+      HiParallelInstall(1);
+    end;
+  finally
+    Ref.Free;
+    B.Free;
+    Old8.Free;
+    New8.Free;
+  end;
+end;
+
+{ ---------- documents ---------- }
+
+procedure TestPlain;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(400, 300);
+  try
+    (* a shadow far away, off the canvas past the left edge *)
+    O := Blob(D, 'Far shadow', 90, 70, 250, 20, MakePixel(220, 40, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 160;
+    E.Angle := 15;
+    E.Size := 14;
+    E.Spread := 20;
+    (* glows *)
+    O := Blob(D, 'Glow', 80, 80, 20, 150, MakePixel(40, 200, 60));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 24;
+    E.Spread := 10;
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 9;
+    E.Color := MakePixel(255, 0, 0);
+    (* strokes *)
+    O := Blob(D, 'Stroke', 70, 100, 120, 160, MakePixel(40, 40, 220));
+    E := AddFx(O, fxStroke);
+    E.Size := 7;
+    E.Position := 0;
+    E.Color := MakePixel(255, 255, 0);
+    O := Blob(D, 'Centre stroke', 60, 60, 340, 250, MakePixel(120, 40, 220));
+    E := AddFx(O, fxStroke);
+    E.Size := 9;
+    E.Position := 2;
+    (* bevel, emboss and satin *)
+    O := Blob(D, 'Bevel', 90, 60, 200, 110, MakePixel(160, 160, 40));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 0;
+    E.Size := 12;
+    E.Angle := 60;
+    E := AddFx(O, fxSatin);
+    E.Size := 10;
+    E.Distance := 8;
+    O := Blob(D, 'Emboss', 60, 60, 60, 20, MakePixel(160, 90, 40));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 2;
+    E.Size := 8;
+    (* overlays and inner shadow, in Multiply: interior effects on their own *)
+    O := Blob(D, 'Overlays', 110, 80, 270, 160, MakePixel(90, 200, 200));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxColorOverlay);
+    E.Color := MakePixel(255, 128, 0);
+    E.Opacity := 40;
+    E := AddFx(O, fxGradientOverlay);
+    E.Opacity := 50;
+    E.GradStyle := 1;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 6;
+    E.Size := 8;
+    (* a layer mask *)
+    O := Blob(D, 'Masked', 100, 90, 150, 0, MakePixel(250, 250, 250));
+    AddLayerMask(D, D.Count - 1, miRevealAll);
+    for Y := 0 to O.LayerMask.Raster.Height - 1 do
+      for X := 0 to O.LayerMask.Raster.Width - 1 do
+        if (X div 13 + Y div 17) mod 2 = 0 then O.LayerMask.Raster[X, Y] := MakePixel(60, 60, 60);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 25;
+    E.Size := 6;
+    (* fill opacity: plain and in a special mode *)
+    O := Blob(D, 'Fill 40', 80, 50, 10, 240, MakePixel(250, 30, 120));
+    E := AddFx(O, fxStroke);
+    E.Size := 4;
+    SetOpts(O, 102, KnockNone);
+    O := Blob(D, 'Dodge fill', 90, 90, 300, 60, MakePixel(120, 120, 250));
+    O.BlendMode := bmColorDodge;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 12;
+    SetOpts(O, 128, KnockNone);
+    O.Opacity := 200;
+    Finish(D);
+    CheckDoc(D, 'plain');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestGroups;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+  N: Integer;
+begin
+  D := NewDoc(360, 260);
+  try
+    (* an isolated group: two layers with effects *)
+    O := Blob(D, 'In 1', 80, 70, 20, 20, MakePixel(220, 40, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 40;
+    E.Size := 10;
+    O := Blob(D, 'In 2', 70, 60, 70, 60, MakePixel(40, 40, 220));
+    O.BlendMode := bmScreen;
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    GroupRange(D, 1, 2, 'Isolated');
+    D[3].BlendMode := bmNormal;
+    D[3].Opacity := 210;
+    (* a Pass Through group with an adjustment *)
+    O := Blob(D, 'PT 1', 90, 60, 200, 20, MakePixel(40, 200, 60));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 18;
+    P := AdjustDefaults(akHueSat);
+    P.Hue := 30;
+    D.ActiveIndex := D.Count - 1;
+    AddAdjustmentLayer(D, P, 'Hue');
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'Pass');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    (* a group with effects holding a group with effects *)
+    O := Blob(D, 'Deep 1', 60, 60, 120, 150, MakePixel(200, 200, 40));
+    E := AddFx(O, fxInnerShadow);
+    E.Size := 5;
+    O := Blob(D, 'Deep 2', 50, 70, 170, 170, MakePixel(200, 60, 200));
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'Inner');
+    N := D.Count - 1;
+    E := AddFx(D[N], fxStroke);
+    E.Size := 4;
+    E.Color := MakePixel(0, 0, 255);
+    O := Blob(D, 'Deep 3', 60, 40, 240, 200, MakePixel(60, 200, 200));
+    GroupRange(D, N - 2, N + 1, 'Outer');
+    N := D.Count - 1;
+    D[N].BlendMode := bmNormal;
+    E := AddFx(D[N], fxDropShadow);
+    E.Distance := 30;
+    E.Angle := 135;
+    E.Size := 8;
+    E := AddFx(D[N], fxOuterGlow);
+    E.Size := 10;
+    (* a Pass Through group with effects (drawn as Normal) *)
+    O := Blob(D, 'PTfx', 80, 80, 270, 150, MakePixel(250, 120, 0));
+    N := D.Count - 1;
+    GroupRange(D, N, N, 'PassFx');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    E := AddFx(D[D.Count - 1], fxBevel);
+    E.Size := 6;
+    Finish(D);
+    CheckDoc(D, 'groups');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestClipping;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+  N: Integer;
+begin
+  D := NewDoc(380, 280);
+  try
+    (* a base whose effects go on the clipping group's composite *)
+    O := Blob(D, 'Base 1', 120, 100, 10, 10, MakePixel(40, 40, 220));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 50;
+    E.Size := 12;
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    O := Blob(D, 'Clip 1a', 200, 50, 0, 40, MakePixel(250, 250, 0));
+    SetClipped(D, D.Count - 1, True);
+    O := Blob(D, 'Clip 1b', 60, 160, 60, 0, MakePixel(0, 250, 0));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxInnerShadow);
+    E.Size := 6;
+    SetClipped(D, D.Count - 1, True);
+    (* a base whose effects go under the clipped layers *)
+    O := Blob(D, 'Base 2', 110, 90, 200, 20, MakePixel(220, 40, 40));
+    E := AddFx(O, fxColorOverlay);
+    E.Color := MakePixel(255, 255, 255);
+    E.Opacity := 30;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 15;
+    EnsureObjFx(O).ClipsOver := True;
+    EnsureObjFx(O).BlendInterior := True;
+    O := Blob(D, 'Clip 2', 150, 40, 190, 50, MakePixel(0, 200, 250));
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    SetClipped(D, D.Count - 1, True);
+    (* a clipped adjustment *)
+    P := AdjustDefaults(akInvert);
+    D.ActiveIndex := D.Count - 1;
+    AddAdjustmentLayer(D, P, 'Invert');
+    SetClipped(D, D.Count - 1, True);
+    (* a group as a base, with effects *)
+    O := Blob(D, 'GB 1', 70, 70, 60, 160, MakePixel(200, 100, 50));
+    O := Blob(D, 'GB 2', 70, 70, 110, 190, MakePixel(50, 100, 200));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'Group base');
+    N := D.Count - 1;
+    D[N].BlendMode := bmNormal;
+    E := AddFx(D[N], fxStroke);
+    E.Size := 6;
+    O := Blob(D, 'Clip 3', 200, 60, 40, 190, MakePixel(250, 0, 250));
+    O.Opacity := 160;
+    SetClipped(D, D.Count - 1, True);
+    (* a base without effects, a clipped layer with them *)
+    O := Blob(D, 'Base 4', 100, 80, 260, 180, MakePixel(100, 250, 100));
+    O := Blob(D, 'Clip 4', 80, 80, 290, 170, MakePixel(100, 0, 0));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 15;
+    SetClipped(D, D.Count - 1, True);
+    Finish(D);
+    CheckDoc(D, 'clipping');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestKnockout;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  N: Integer;
+begin
+  D := NewDoc(300, 220);
+  try
+    O := Blob(D, 'Under', 200, 150, 40, 30, MakePixel(40, 40, 220));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 30;
+    (* a shallow knockout in a Pass Through group, beside effects *)
+    O := Blob(D, 'KO shallow', 90, 80, 60, 50, MakePixel(250, 250, 0));
+    SetOpts(O, 60, KnockShallow);
+    O := Blob(D, 'Fx in', 70, 60, 120, 90, MakePixel(250, 0, 0));
+    E := AddFx(O, fxStroke);
+    E.Size := 4;
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'KO group');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    (* a deep knockout with effects of its own *)
+    O := Blob(D, 'KO deep fx', 80, 80, 190, 100, MakePixel(0, 250, 0));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 10;
+    SetOpts(O, 255, KnockDeep);
+    (* a group with effects holding a knockout *)
+    O := Blob(D, 'In fx', 80, 60, 20, 140, MakePixel(250, 120, 0));
+    O := Blob(D, 'KO in fx group', 50, 50, 50, 150, MakePixel(0, 120, 250));
+    SetOpts(O, 255, KnockShallow);
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'Fx group');
+    N := D.Count - 1;
+    D[N].BlendMode := bmNormal;
+    E := AddFx(D[N], fxDropShadow);
+    E.Distance := 12;
+    Finish(D);
+    CheckDoc(D, 'knockout');
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestFillLayer;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := NewDoc(200, 160);
+  try
+    O := TImgObject.Create('Fill', 200, 160);
+    O.Raster.Clear(MakePixel(30, 120, 200));
+    O.PsdKind := 3;
+    D.AddObject(O);
+    AddLayerMask(D, D.Count - 1, miRevealAll);
+    for Y := 0 to 159 do
+      for X := 0 to 199 do
+        if (X > 40) and (X < 150) and (Y > 30) and (Y < 120) then
+          O.LayerMask.Raster[X, Y] := MakePixel(0, 0, 0);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    E.Size := 10;
+    Finish(D);
+    CheckDoc(D, 'fill layer');
+  finally
+    D.Free;
+  end;
+end;
+
+(* this round's adjustment types under the banded compositors: a gradient
+   map, Hue/Saturation with colour ranges, and filter layers that read
+   neighbouring pixels (Gaussian Blur, Shadows/Highlights) over layers with
+   effects *)
+procedure AddAdj(D: TImgDocument; const Kind, Settings: string);
+var
+  MP: TMacroParams;
+begin
+  MP := TMacroParams.Create;
+  try
+    MP.SetStr('kind', Kind);
+    MP.SetStr('settings', Settings);
+    ExecuteMacroCommand(D, AdjustAddId, MP);
+  finally
+    MP.Free;
+  end;
+end;
+
+procedure TestNewAdjustments;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  Step: Integer;
+begin
+  for Step := 0 to 3 do
+  begin
+    D := NewDoc(260, 200);
+    try
+      O := Blob(D, 'Red', 90, 70, 30, 40, MakePixel(220, 40, 40));
+      E := AddFx(O, fxDropShadow);
+      E.Distance := 30;
+      E.Size := 12;
+      O := Blob(D, 'Green', 80, 90, 140, 80, MakePixel(40, 200, 60));
+      E := AddFx(O, fxOuterGlow);
+      E.Size := 16;
+      case Step of
+        0: AddAdj(D, 'gradient-map', '{"stops":[{"location":0,"color":"#200040"},' +
+             '{"location":40,"color":"#E04020"},{"location":100,"color":"#FFF0C0"}],"smoothness":80}');
+        1: AddAdj(D, 'hue-saturation', '{"hue":10,"ranges":{"reds":{"hue":60,"saturation":-30},' +
+             '"greens":{"lightness":20}}}');
+        2: AddAdj(D, 'filter', '{"filter":"Gaussian Blur","params":{"radius":6}}');
+        3: AddAdj(D, 'filter', '{"filter":"Shadows/Highlights","shadows_highlights":{"shadow_amount":60,' +
+             '"highlight_amount":25,"midtone":10}}');
+      end;
+      Check(D[D.Count - 1].IsAdjustment, Format('new adjustment %d added', [Step]));
+      Finish(D);
+      CheckDoc(D, Format('new adjustment %d', [Step]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+
+(* random structured documents with random effects *)
+function RandomDoc: TImgDocument;
+const
+  Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
+    akPosterize);
+  FxKinds: array[0..9] of TFxKind = (fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow, fxBevel,
+    fxSatin, fxColorOverlay, fxGradientOverlay, fxStroke, fxDropShadow);
+var
+  I, N, K, J: Integer;
+  O: TImgObject;
+  P: TAdjustParams;
+  E: TLayerEffect;
+  W, H: Integer;
+begin
+  W := 40 + Rnd(60);
+  H := 30 + Rnd(50);
+  Result := NewDoc(W, H);
+  N := 3 + Rnd(6);
+  for I := 1 to N do
+  begin
+    if Rnd(5) = 0 then
+    begin
+      P := AdjustDefaults(Kinds[Rnd(Length(Kinds))]);
+      if P.Kind = akHueSat then P.Hue := 40;
+      if P.Kind = akPosterize then P.PosterizeLevels := 5;
+      Result.ActiveIndex := Result.Count - 1;
+      AddAdjustmentLayer(Result, P).Opacity := 128 + Rnd(128);
+      Continue;
+    end;
+    O := Blob(Result, 'L' + IntToStr(I), 8 + Rnd(W), 8 + Rnd(H), Rnd(W) - 10, Rnd(H) - 10,
+      MakePixel(Rnd(256), Rnd(256), Rnd(256)));
+    O.BlendMode := TBlendMode(Rnd(Ord(bmLuminosity) + 1));
+    if O.BlendMode = bmPassThrough then O.BlendMode := bmNormal;
+    O.Opacity := 100 + Rnd(156);
+    if Rnd(2) = 0 then
+      for J := 0 to Rnd(3) do
+      begin
+        E := AddFx(O, FxKinds[Rnd(Length(FxKinds))]);
+        E.Size := 1 + Rnd(10);
+        E.Distance := Rnd(30);
+        E.Angle := Rnd(360);
+        if E.Kind = fxStroke then E.Position := Rnd(3);
+        if E.Kind = fxBevel then E.BevelStyle := Rnd(4);
+      end;
+    if Rnd(4) = 0 then
+      if RandKo then SetOpts(O, 60 + Rnd(196), Rnd(3)) else SetOpts(O, 60 + Rnd(196), KnockNone);
+    if Rnd(4) = 0 then
+    begin
+      AddLayerMask(Result, Result.Count - 1, miRevealAll);
+      O.LayerMask.Raster[Rnd(O.LayerMask.Raster.Width), Rnd(O.LayerMask.Raster.Height)] :=
+        MakePixel(0, 0, 0);
+    end;
+    if (Result.Count > 2) and (Rnd(3) = 0) then SetClipped(Result, Result.Count - 1, True);
+  end;
+  for K := 0 to Rnd(3) do
+  begin
+    I := 1 + Rnd(Max(1, Result.Count - 2));
+    if GroupRange(Result, I, Min(Result.Count - 1, I + Rnd(3)), 'G' + IntToStr(K)) then
+      for I := 0 to Result.Count - 1 do
+        if Result[I].IsGroup and (Result[I].Name = 'G' + IntToStr(K)) then
+        begin
+          O := Result[I];
+          if Rnd(2) = 0 then O.BlendMode := bmPassThrough
+          else O.BlendMode := TBlendMode(Rnd(Ord(bmLuminosity) + 1));
+          O.Opacity := 120 + Rnd(136);
+          if Rnd(2) = 0 then
+          begin
+            E := AddFx(O, FxKinds[Rnd(Length(FxKinds))]);
+            E.Size := 1 + Rnd(8);
+            E.Distance := Rnd(20);
+          end;
+          if Rnd(4) = 0 then
+          begin
+            EnsureObjFx(O).ClipsOver := Rnd(2) = 0;
+            EnsureObjFx(O).BlendInterior := Rnd(2) = 0;
+          end;
+          if (I + 1 < Result.Count) and (Rnd(2) = 0) then SetClipped(Result, I + 1, True);
+        end;
+  end;
+  for I := 1 to Result.Count - 1 do
+    if (ObjFx(Result[I]) <> nil) and (Rnd(4) = 0) then
+    begin
+      ObjFx(Result[I]).ClipsOver := True;
+      ObjFx(Result[I]).BlendInterior := Rnd(2) = 0;
+    end;
+  Finish(Result);
+end;
+
+procedure TestRandom;
+var
+  I: Integer;
+  D: TImgDocument;
+begin
+  for I := 0 to 149 do
+  begin
+    RandKo := I mod 3 = 0;
+    if I mod 2 = 0 then Bits := 16 else Bits := 8;
+    case (I div 2) mod 4 of
+      1: Space := wsLab;
+      3: Space := wsCmyk;
+    else
+      Space := wsRGB;
+    end;
+    D := RandomDoc;
+    try
+      CheckDoc(D, 'random ' + IntToStr(I), I mod 4 <> 0);
+    finally
+      D.Free;
+    end;
+  end;
+end;
+
+var
+  I: Integer;
+begin
+  NPass := 0;
+  NFail := 0;
+  HiBandMinPixels := 1;
+  try
+    for I := 0 to 3 do
+    begin
+      if I mod 2 = 0 then Bits := 16 else Bits := 8;
+      if I < 2 then Space := wsRGB else Space := wsLab;
+      if I = 3 then Space := wsCmyk;
+      TestPlain;
+      TestGroups;
+      TestClipping;
+      TestKnockout;
+      TestFillLayer;
+      TestNewAdjustments;
+    end;
+    TestRandom;
+  except
+    on E: Exception do
+    begin
+      Inc(NFail);
+      WriteLn('FAIL exception: ', E.ClassName, ': ', E.Message);
+    end;
+  end;
+  WriteLn(Format('TestFxThreads: %d passed, %d failed', [NPass, NFail]));
+  if NFail > 0 then Halt(1);
+end.

@@ -58,6 +58,10 @@ type
     (* ---- agent: shows (and builds) the registered panel Caption;
        the default does nothing ---- *)
     procedure ShowPanel(const Caption: string); virtual;
+    (* ---- smartplus ---- *)
+    procedure AfterConstruction; override; (* the first host becomes FirstHost *)
+    procedure BeforeDestruction; override;
+    (* ---- end smartplus ---- *)
   end;
 
   (* what must be true for a command to be enabled *)
@@ -103,8 +107,26 @@ var
      raises (after the document is restored) instead of showing a message,
      so the agent can tell the model *)
   HostCommandErrorsRaise: Boolean = False;
+  (* ---- smartplus: the first host made (the main window's), for code that
+     runs outside a command, such as a tool's prompt; nil when none ---- *)
+  FirstHost: TFPHost = nil;
+  (* ---- end smartplus ---- *)
 
 implementation
+
+(* ---- smartplus ---- *)
+procedure TFPHost.AfterConstruction;
+begin
+  inherited AfterConstruction;
+  if FirstHost = nil then FirstHost := Self;
+end;
+
+procedure TFPHost.BeforeDestruction;
+begin
+  if FirstHost = Self then FirstHost := nil;
+  inherited BeforeDestruction;
+end;
+(* ---- end smartplus ---- *)
 
 procedure TFPHost.RefreshView;
 begin

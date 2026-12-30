@@ -28,7 +28,7 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgPng, ImgPsd, ImgPsdLayers, ImgLayers,
   ImgAdjust, ImgHiBit, ImgFilters, ImgWarp, ImgTransform, ImgUndo, ImgMacro,
-  ImgPsdDesc, ImgSmartObj;
+  ImgPsdDesc, ImgSmartObj, ImgSmartFx;
 
 var
   Passed, Failed: Integer;
@@ -295,7 +295,8 @@ begin
   Ok := True;
   for X := 0 to SmartFilterChoiceCount - 1 do
     if not SmartFilterNew(SmartFilterChoice(X), F) or (F.FilterName = '') or (F.PsClass = '') then Ok := False
-    else if not SameText(F.FilterName, 'High Pass') and (FindFilter(F.FilterName) < 0) then Ok := False;
+    else if not SameText(F.FilterName, 'High Pass') and (FindFilter(F.FilterName) < 0) and
+      (SmartFxFindId(F.FilterName) < 0) then Ok := False;
   Check(Ok, 'every choice maps to an FMXPaint filter and a Photoshop class');
 end;
 
@@ -646,14 +647,14 @@ begin
     (* a filter FMXPaint does not draw *)
     S.Render;
     SetLength(S.Filters, 1);
-    S.Filters[0].Name := 'Twirl';
-    S.Filters[0].PsClass := 'Twrl';
+    S.Filters[0].Name := 'Liquify';
+    S.Filters[0].PsClass := 'LqFy';
     S.Filters[0].FilterName := '';
     D := PsdDescNew('filterFX');
     try
-      D.SetStr('Nm  ', 'Twirl...');
+      D.SetStr('Nm  ', 'Liquify...');
       D.SetBool('enab', True);
-      D.AddObj('Fltr', 'Twrl').SetInt('Angl', 50);
+      D.AddObj('Fltr', 'LqFy').SetInt('Angl', 50);
       S.Filters[0].PsDesc := PsdDescWrite(D);
     finally
       D.Free;
@@ -661,9 +662,9 @@ begin
     L := SaveLoadPsd(Doc, Why);
     try
       T := LastSmart(L);
-      Check((T <> nil) and not T.Live and (Length(T.Filters) = 1) and (T.Filters[0].Name = 'Twirl') and
+      Check((T <> nil) and not T.Live and (Length(T.Filters) = 1) and (T.Filters[0].Name = 'Liquify') and
         (T.Filters[0].FilterName = ''), 'PSD: an unsupported filter is listed but not drawn');
-      Check(Pos('smart filter Twirl', Why) > 0, 'PSD: the reason names it ("smart filter Twirl")');
+      Check(Pos('smart filter Liquify', Why) > 0, 'PSD: the reason names it ("smart filter Liquify")');
       if (T <> nil) and (Length(T.Filters) = 1) then
       begin
         D := PsdDescParse(T.Filters[0].PsDesc, 0, Length(T.Filters[0].PsDesc), Used);

@@ -31,6 +31,7 @@ uses
   ImgLayers in '..\src\ImgLayers.pas',  (* layers: groups, masks, clipping *)
   ImgLayersHi in '..\src\ImgLayersHi.pas',  (* layers: the compositor at 16 bits *)
   ImgHiPar in '..\src\ImgHiPar.pas',  (* hiperf: row-band threads for the 16-bit compositor *)
+  ImgFxPrep in '..\src\ImgFxPrep.pas',  (* hifx16: layer effects prepared before the row bands *)
   ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
   ImgHealMacro in '..\src\ImgHealMacro.pas',  (* hiperf: Content-Aware Fill macro command *)
@@ -56,8 +57,19 @@ uses
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
+  (* ---- adjmore ---- *)
+  ImgGradMap in '..\src\ImgGradMap.pas',
+  ImgGradMapFx in '..\src\ImgGradMapFx.pas',
+  ImgShadowHigh in '..\src\ImgShadowHigh.pas',
+  ImgExposure in '..\src\ImgExposure.pas',
+  (* ---- end adjmore ---- *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
+  (* ---- smartplus ---- *)
+  ImgSmartFx in '..\src\ImgSmartFx.pas',
+  ImgSmartWarp in '..\src\ImgSmartWarp.pas',
+  ImgSelCmd in '..\src\ImgSelCmd.pas',
+  (* ---- end smartplus ---- *)
   ImgHiBit in '..\src\ImgHiBit.pas',
   ImgHiPaint in '..\src\ImgHiPaint.pas',
   ImgHiHeal in '..\src\ImgHiHeal.pas',
@@ -116,6 +128,8 @@ uses
   FPAdjust in 'FPAdjust.pas',
   FPAdjustMore in 'FPAdjustMore.pas', (* smartadj *)
   FPHueSat in 'FPHueSat.pas', (* huesat *)
+  FPGradMap in 'FPGradMap.pas', (* adjmore *)
+  FPShadowHigh in 'FPShadowHigh.pas', (* adjmore *)
   FPSmartObj in 'FPSmartObj.pas', (* smartadj *)
   FPHiBit in 'FPHiBit.pas',
   FPMixing in 'FPMixing.pas', (* layers: Lab mixing, text gamma *)
@@ -143,6 +157,12 @@ uses
   FPTextRender in 'FPTextRender.pas',
   FPTextEdit in 'FPTextEdit.pas',
   (* ---- end livetext ---- *)
+  (* ---- textplus ---- *)
+  ImgTextBidi in '..\src\ImgTextBidi.pas',
+  ImgTextWarp in '..\src\ImgTextWarp.pas',
+  ImgTextGeom in '..\src\ImgTextGeom.pas',
+  FPTextWarp in 'FPTextWarp.pas',
+  (* ---- end textplus ---- *)
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
@@ -160,6 +180,12 @@ uses
   ImgBlendOpts in '..\src\ImgBlendOpts.pas',
   ImgBlendOptsCmd in '..\src\ImgBlendOptsCmd.pas',
   (* ---- end blendopt ---- *)
+  (* ---- shapeedit ---- *)
+  ImgShapeEdit in '..\src\ImgShapeEdit.pas',
+  FPGradEdit in 'FPGradEdit.pas',
+  FPContourEdit in 'FPContourEdit.pas',
+  FPShapeProps in 'FPShapeProps.pas',
+  (* ---- end shapeedit ---- *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';

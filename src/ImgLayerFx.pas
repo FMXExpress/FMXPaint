@@ -120,7 +120,21 @@ type
     HiColor, ShColor: TPixel;
     HiOpacity, ShOpacity: Double;
     Gloss: TFxContour;
-    UseTexture: Boolean;      (* kept, not drawn *)
+    UseTexture: Boolean;
+    (* ---- shapeedit ---- bevel: its own contour (Photoshop's "Contour"
+       item, 'useShape' / 'MpgS', its range 'Inpr') shapes the bevel's
+       profile when UseShape; the texture ('useTexture', 'Ptrn', 'Scl ',
+       'textureDepth', 'InvT', 'Algn', 'phase'): the pattern's lightness
+       raises the surface by TexDepth % (Invert: its darkness), tiled at
+       TexScale % from the layer's reference point (TexLink) or the
+       document's origin, plus the phase *)
+    UseShape: Boolean;
+    TexPattern: TRaster;      (* owned, nil = none *)
+    TexPatternId, TexPatternName: string;
+    TexScale, TexDepth: Double;
+    TexInvert, TexLink: Boolean;
+    TexPhaseX, TexPhaseY: Double;
+    (* ---- end shapeedit ---- *)
     (* satin *)
     Invert: Boolean;
     (* gradient overlay / stroke *)
@@ -244,6 +258,10 @@ procedure FxGradientAt(const G: TFxGradient; const Method: string; Z: Double;
 (* N + 1 entries of R, G, B, A (0..1) along the gradient *)
 procedure FxGradientTable(const G: TFxGradient; const Method: string; N: Integer; out T: TFxSingleArray);
 function FxContourEval(const C: TFxContour; V: Double): Double;  (* 0..1 -> 0..1 *)
+(* ---- shapeedit ---- an effect alone as JSON (one item of "effects") *)
+function FxEffectToJsonText(E: TLayerEffect): string;
+function FxEffectFromJsonText(const S: string): TLayerEffect;
+(* ---- end shapeedit ---- *)
 function FxContourIsLinear(const C: TFxContour): Boolean;
 
 (* ---- compositor hooks (ImgLayers / ImgLayersHi) ----
@@ -277,6 +295,12 @@ type
     SpecFill: Boolean;
     SpecN, SpecF: Double;
     (* ---- end blendopt ---- *)
+    (* ---- hifx16 ---- SR: the part of TB that Styled / Styled16 hold (TB
+       inside the rectangle the pass was prepared for); Shared: Styled /
+       Styled16 belong to the prepared pass this one was applied from *)
+    SR: TIntRect;
+    Shared: Boolean;
+    (* ---- end hifx16 ---- *)
     destructor Destroy; override;
   end;
 
@@ -286,6 +310,26 @@ procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
   Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
 procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+
+(* ---- hifx16 ---- the same in two steps, so that threads can share the
+   work: LayerFxPrepare8 / 16 compute the effects and the object's styled
+   pixels (only inside Limit, document coordinates) once, without a
+   backdrop; LayerFxApply8 / 16 then paint what goes below the object onto
+   Buf (covering CR, inside Limit) and return a pass for the caller to
+   blend and to end as from LayerFxBegin8 / 16. The prepared pass is only
+   read: several threads may apply it at once to different bands, and it
+   must outlive the passes applied from it. LayerFxBegin8 / 16 =
+   Prepare (Limit = everything) + Apply. *)
+function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+(* how far past the object's pixels its effects can paint (pixels; a fill
+   layer's twice as far); 0 without active effects *)
+function LayerFxExtent(O: TImgObject): Integer;
+(* ---- end hifx16 ---- *)
 
 (* ---- rendering, exposed for tests ---- *)
 (* the coverage (0..1) of one effect over WR for a shape plane (WR sized,
@@ -346,6 +390,7 @@ end;
 destructor TLayerEffect.Destroy;
 begin
   Pattern.Free;
+  TexPattern.Free; (* shapeedit *)
   inherited;
 end;
 
@@ -385,6 +430,18 @@ begin
   Gloss.Name := 'Linear';
   Gloss.Pts := nil;
   UseTexture := False;
+  (* ---- shapeedit ---- *)
+  UseShape := False;
+  FreeAndNil(TexPattern);
+  TexPatternId := '';
+  TexPatternName := '';
+  TexScale := 100;
+  TexDepth := 100;
+  TexInvert := False;
+  TexLink := True;
+  TexPhaseX := 0;
+  TexPhaseY := 0;
+  (* ---- end shapeedit ---- *)
   Invert := True;
   GradStyle := 0;
   Reverse := False;
@@ -496,6 +553,18 @@ begin
   Result.Gloss.Name := Gloss.Name;
   Result.Gloss.Pts := Copy(Gloss.Pts, 0, Length(Gloss.Pts));
   Result.UseTexture := UseTexture;
+  (* ---- shapeedit ---- *)
+  Result.UseShape := UseShape;
+  if TexPattern <> nil then Result.TexPattern := TexPattern.Clone;
+  Result.TexPatternId := TexPatternId;
+  Result.TexPatternName := TexPatternName;
+  Result.TexScale := TexScale;
+  Result.TexDepth := TexDepth;
+  Result.TexInvert := TexInvert;
+  Result.TexLink := TexLink;
+  Result.TexPhaseX := TexPhaseX;
+  Result.TexPhaseY := TexPhaseY;
+  (* ---- end shapeedit ---- *)
   Result.Invert := Invert;
   Result.GradStyle := GradStyle;
   Result.Reverse := Reverse;
@@ -1086,6 +1155,34 @@ begin
         J.AddNum('shadow-opacity', E.ShOpacity);
         J.AddStr('contour', ContourText(E.Contour));
         if E.UseTexture then J.AddBool('texture', True);
+        (* ---- shapeedit ---- the bevel's contour and texture *)
+        if E.UseShape then
+        begin
+          J.AddBool('use-contour', True);
+          J.AddNum('range', E.Range);
+        end;
+        if E.UseTexture or (E.TexPattern <> nil) then
+        begin
+          if E.TexPattern <> nil then
+          begin
+            P := J.AddObject('texture-pattern');
+            P.AddStr('id', E.TexPatternId);
+            P.AddStr('name', E.TexPatternName);
+            P.AddInt('width', E.TexPattern.Width);
+            P.AddInt('height', E.TexPattern.Height);
+            P.AddStr('data', RasterToB64(E.TexPattern));
+          end;
+          J.AddNum('texture-scale', E.TexScale);
+          J.AddNum('texture-depth', E.TexDepth);
+          J.AddBool('texture-invert', E.TexInvert);
+          J.AddBool('texture-link', E.TexLink);
+          if (E.TexPhaseX <> 0) or (E.TexPhaseY <> 0) then
+          begin
+            J.AddNum('texture-phase-x', E.TexPhaseX);
+            J.AddNum('texture-phase-y', E.TexPhaseY);
+          end;
+        end;
+        (* ---- end shapeedit ---- *)
       end;
     fxSatin:
       begin
@@ -1226,8 +1323,52 @@ begin
     PhaseX := J.GetNum('phase-x', PhaseX);
     PhaseY := J.GetNum('phase-y', PhaseY);
     if J.Has('psd') then PsdDesc := B64Decode(J.GetStr('psd'));
+    (* ---- shapeedit ---- *)
+    UseShape := J.GetBool('use-contour', False);
+    P := J.Find('texture-pattern');
+    if (P <> nil) and (P.Kind = jkObject) then
+    begin
+      TexPatternId := P.GetStr('id', '');
+      TexPatternName := P.GetStr('name', '');
+      if P.Has('data') then
+        TexPattern := B64ToRaster(P.GetStr('data'), P.GetInt('width', 0), P.GetInt('height', 0));
+    end;
+    TexScale := EnsureRange(J.GetNum('texture-scale', TexScale), 1, 1000);
+    TexDepth := EnsureRange(J.GetNum('texture-depth', TexDepth), -1000, 1000);
+    TexInvert := J.GetBool('texture-invert', TexInvert);
+    TexLink := J.GetBool('texture-link', TexLink);
+    TexPhaseX := J.GetNum('texture-phase-x', 0);
+    TexPhaseY := J.GetNum('texture-phase-y', 0);
+    (* ---- end shapeedit ---- *)
   end;
 end;
+
+(* ---- shapeedit ---- *)
+function FxEffectToJsonText(E: TLayerEffect): string;
+var
+  J: TJsonNode;
+begin
+  J := EffectToJson(E, False);
+  try
+    Result := J.ToJson(False);
+  finally
+    J.Free;
+  end;
+end;
+
+function FxEffectFromJsonText(const S: string): TLayerEffect;
+var
+  J: TJsonNode;
+begin
+  J := JsonParse(S);
+  try
+    if J.Kind <> jkObject then raise EJsonError.Create('layer effects: an object expected');
+    Result := JsonToEffect(J);
+  finally
+    J.Free;
+  end;
+end;
+(* ---- end shapeedit ---- *)
 
 function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean): string;
 var
@@ -2125,6 +2266,16 @@ begin
   Result := Ceil(R) + 3;
 end;
 
+(* ---- hifx16 ---- *)
+function LayerFxExtent(O: TImgObject): Integer;
+begin
+  Result := 0;
+  if not LayerFxActive(O) then Exit;
+  Result := LayerFxReach(ObjFx(O));
+  if O.PsdKind = 3 then Result := 2 * Result; (* FillPastCanvas *)
+end;
+(* ---- end hifx16 ---- *)
+
 (* a glow / shadow: Inv = shadow of the inside (inner effects) *)
 procedure ShadowCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
   Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; Gain: Double; out Cov: TFxSingleArray);
@@ -2680,12 +2831,71 @@ begin
 end;
 
 (* bevel and emboss: highlight and shadow coverages (shares inside, absolute outside) *)
-procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
-  W, H: Integer; out HiCov, ShCov: TFxSingleArray);
+(* ---- shapeedit ---- the bevel's texture: the height (0..1, times the
+   shape) of its pattern's lightness over WR, tiled from (AX, AY) *)
+procedure BevelTexture(E: TLayerEffect; const Shape: TFxSingleArray; const WR: TIntRect;
+  AX, AY: Double; out T: TFxSingleArray);
 var
-  D, Ht: TFxSingleArray;
+  P: TLayerEffect;
+  Col, Alpha: TFxSingleArray;
+  I: Integer;
+  L: Double;
+begin
+  P := TLayerEffect.Create(fxPatternOverlay);
+  try
+    P.Pattern := E.TexPattern;
+    P.Scale := E.TexScale;
+    P.PatAngle := 0;
+    PatternFill(P, AX + E.TexPhaseX, AY + E.TexPhaseY, WR, Col, Alpha);
+  finally
+    P.Pattern := nil;
+    P.Free;
+  end;
+  SetLength(T, Length(Shape));
+  for I := 0 to High(T) do
+  begin
+    L := (0.299 * Col[I * 3] + 0.587 * Col[I * 3 + 1] + 0.114 * Col[I * 3 + 2]) * Alpha[I];
+    if E.TexInvert then L := 1 - L;
+    T[I] := L * Shape[I];
+  end;
+end;
+
+function BevelTextured(E: TLayerEffect): Boolean;
+begin
+  Result := E.UseTexture and (E.TexPattern <> nil) and (E.TexPattern.Width > 0) and
+    (E.TexPattern.Height > 0) and (Abs(E.TexDepth) > 1e-9);
+end;
+
+(* where the texture starts: the layer's reference point when linked, else
+   the document's origin; O may be nil (then the shape's box) *)
+procedure BevelTexAnchor(E: TLayerEffect; Fx: TLayerFx; O: TImgObject; const Shape: TFxSingleArray;
+  const WR: TIntRect; out AX, AY: Double);
+var
+  B: TIntRect;
+begin
+  AX := 0;
+  AY := 0;
+  if not E.TexLink then Exit;
+  if (O <> nil) and (Fx <> nil) and Fx.HasRef then
+  begin
+    AX := Fx.RefX + O.Left;
+    AY := Fx.RefY + O.Top;
+  end
+  else
+  begin
+    B := ShapeBounds(Shape, WR);
+    AX := B.Left;
+    AY := B.Top;
+  end;
+end;
+(* ---- end shapeedit ---- *)
+
+procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
+  W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double);
+var
+  D, Ht, Tx: TFxSingleArray;
   I, X, Y: Integer;
-  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V: Double;
+  Size, Th, Ph, LX, LY, LZ, NX, NY, NZ, Len, Shade, Flat, K, GX, GY, V, TK, Rg: Double;
 
   function HAt(AX, AY: Integer): Double;
   begin
@@ -2711,6 +2921,14 @@ begin
     end;
     if (E.BevelStyle = 3) and (D[I] < 0) then V := 1 - V;
     if E.Technique = 2 then V := V * V * (3 - 2 * V);
+    (* ---- shapeedit ---- the bevel's own contour shapes its profile; the
+       range sets how much of the profile it spans (50 %: all of it) *)
+    if E.UseShape and not FxContourIsLinear(E.Contour) then
+    begin
+      Rg := EnsureRange(E.Range, 1, 100) / 100;
+      V := FxContourEval(E.Contour, Min(1, V / (2 * Rg)));
+    end;
+    (* ---- end shapeedit ---- *)
     Ht[I] := V;
   end;
   if E.Technique = 0 then FxBlur(Ht, W, H, Size / 2, 0);
@@ -2723,12 +2941,29 @@ begin
   Flat := LZ;
   K := Size * E.Depth / 100;
   if not E.Up then K := -K;
+  (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
+  Tx := nil;
+  TK := 0;
+  if BevelTextured(E) and (Length(Shape) = W * H) and (RectWidth(WR) = W) and (RectHeight(WR) = H) then
+  begin
+    BevelTexture(E, Shape, WR, TexAX, TexAY, Tx);
+    TK := 4 * E.TexDepth / 100;
+    if not E.Up then TK := -TK;
+  end;
+  (* ---- end shapeedit ---- *)
   for Y := 0 to H - 1 do
     for X := 0 to W - 1 do
     begin
       I := Y * W + X;
       GX := (HAt(X + 1, Y) - HAt(X - 1, Y)) / 2 * K;
       GY := (HAt(X, Y + 1) - HAt(X, Y - 1)) / 2 * K;
+      (* ---- shapeedit ---- *)
+      if Tx <> nil then
+      begin
+        GX := GX + (Tx[Y * W + Min(X + 1, W - 1)] - Tx[Y * W + Max(X - 1, 0)]) / 2 * TK;
+        GY := GY + (Tx[Min(Y + 1, H - 1) * W + X] - Tx[Max(Y - 1, 0) * W + X]) / 2 * TK;
+      end;
+      (* ---- end shapeedit ---- *)
       NX := -GX;
       NY := -GY;
       NZ := 1;
@@ -2837,7 +3072,8 @@ begin
     fxSatin: SatinCoverage(Doc, E, S, Shape, W, H, Cov);
     fxBevel:
       begin
-        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC);
+        BevelTexAnchor(E, Fx, nil, Shape, WR, DX, DY); (* shapeedit *)
+        BevelCoverage(Doc, E, S, Shape, W, H, HiC, ShC, WR, DX, DY);
         SetLength(Cov, W * H);
         for I := 0 to W * H - 1 do Cov[I] := HiC[I] - ShC[I];
       end;
@@ -2978,6 +3214,7 @@ var
   Cut: TFxSingleArray;
   CutDone: Boolean;
   OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
+  TAX, TAY: Double; (* shapeedit *)
 begin
   Cut := nil;
   CutDone := False;
@@ -3089,7 +3326,8 @@ begin
           end;
         fxBevel:
           begin
-            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC);
+            BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
+            BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY);
             (* the outside of the bevel goes on the backdrop *)
             if E.BevelStyle <> 1 then
             begin
@@ -3126,8 +3364,11 @@ end;
 
 destructor TLayerFxPass.Destroy;
 begin
-  Styled.Free;
-  Styled16.Free;
+  if not Shared then (* hifx16 *)
+  begin
+    Styled.Free;
+    Styled16.Free;
+  end;
   Backdrop.Free;
   Backdrop16.Free;
   inherited;
@@ -3627,7 +3868,7 @@ begin
 end;
 
 (* the outer layers onto Buf; Covered(x) = the object's final alpha *)
-procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect; const TB: TIntRect);
+procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 var
   Rd: TFxRender;
   K, X, Y, W, I: Integer;
@@ -3656,8 +3897,8 @@ begin
         if (C > 0) and L.Band then
         begin
           Cv := 0;
-          if (P.Styled <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
-            Cv := P.Styled.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if (P.Styled <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+            Cv := P.Styled.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity);
@@ -3675,10 +3916,11 @@ begin
   end;
 end;
 
-function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+(* ---- hifx16 ---- LayerFxBegin8 in two steps (see the interface) *)
+function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
 var
-  TB: TIntRect;
+  TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
   X, Y, W, I: Integer;
   Src: TPixel;
@@ -3689,6 +3931,7 @@ begin
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
+  Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
@@ -3700,12 +3943,20 @@ begin
     Fill := 1;
   end;
   (* ---- end blendopt ---- *)
+  (* ---- hifx16 ---- the styled pixels only inside Limit *)
+  SR := IntersectIntRect(TB, Limit);
+  if RectIsEmpty(SR) then SR := IntRect(TB.Left, TB.Top, TB.Left, TB.Top);
+  Result.SR := SR;
+  Result.OutL := SR.Left;
+  Result.OutT := SR.Top;
+  if RectIsEmpty(SR) then Exit;
+  (* ---- end hifx16 ---- *)
   W := RectWidth(Rd.WR);
-  Result.Styled := TRaster.Create(RectWidth(TB), RectHeight(TB));
-  for Y := TB.Top to TB.Bottom - 1 do
+  Result.Styled := TRaster.Create(RectWidth(SR), RectHeight(SR)); (* hifx16: SR *)
+  for Y := SR.Top to SR.Bottom - 1 do
   begin
-    D := Result.Styled.PixelPtr(0, Y - TB.Top);
-    for X := TB.Left to TB.Right - 1 do
+    D := Result.Styled.PixelPtr(0, Y - SR.Top);
+    for X := SR.Left to SR.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
       (* ---- vecstroke ---- *)
@@ -3743,18 +3994,61 @@ begin
       Inc(D);
     end;
   end;
-  PaintOuter8(Result, Buf, CR, TB);
-  if Result.Separate then
+end;
+
+(* what goes below the object, onto Buf; the backdrop it goes over on its own *)
+procedure PaintPass8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
+begin
+  if RectIsEmpty(P.TB) then Exit;
+  PaintOuter8(P, Buf, CR);
+  if P.Separate then
   begin
-    Result.BR := IntersectIntRect(TB, CR);
-    if not RectIsEmpty(Result.BR) then
+    P.BR := IntersectIntRect(P.SR, CR);
+    if not RectIsEmpty(P.BR) then
     begin
-      Result.Backdrop := TRaster.Create(RectWidth(Result.BR), RectHeight(Result.BR));
-      Result.Backdrop.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
-        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+      P.Backdrop := TRaster.Create(RectWidth(P.BR), RectHeight(P.BR));
+      P.Backdrop.CopyRect(Buf, IntRect(P.BR.Left - CR.Left, P.BR.Top - CR.Top,
+        P.BR.Right - CR.Left, P.BR.Bottom - CR.Top), 0, 0);
     end;
   end;
 end;
+
+function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := TLayerFxPass.Create;
+  Result.Shared := True;
+  Result.Styled := Prep.Styled;
+  Result.Styled16 := Prep.Styled16;
+  Result.OutL := Prep.OutL;
+  Result.OutT := Prep.OutT;
+  Result.Render := Prep.Render;
+  Result.Fx := Prep.Fx;
+  Result.Doc := Prep.Doc;
+  Result.Opacity := Prep.Opacity;
+  Result.Mask := Prep.Mask;
+  Result.Separate := Prep.Separate;
+  Result.Mode := Prep.Mode;
+  Result.TB := Prep.TB;
+  Result.SR := Prep.SR;
+  Result.SpecFill := Prep.SpecFill;
+  Result.SpecN := Prep.SpecN;
+  Result.SpecF := Prep.SpecF;
+  PaintPass8(Result, Buf, CR);
+end;
+
+function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := LayerFxPrepare8(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+  try
+    PaintPass8(Result, Buf, CR);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+(* ---- end hifx16 ---- *)
 
 procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 var
@@ -3773,7 +4067,7 @@ begin
     D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
-      S := P.Styled.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      S := P.Styled.PixelPtr(X - P.OutL, Y - P.OutT)^; (* hifx16: OutL / OutT *)
       I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
       if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin
@@ -3797,7 +4091,7 @@ begin
   Result.A := 65535;
 end;
 
-procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect; const TB: TIntRect);
+procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 var
   Rd: TFxRender;
   K, X, Y, W, I, Cov: Integer;
@@ -3825,8 +4119,8 @@ begin
         if (C > 0) and L.Band then
         begin
           Cv := 0;
-          if (P.Styled16 <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
-            Cv := P.Styled16.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if (P.Styled16 <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+            Cv := P.Styled16.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity / 255 * 65535);
@@ -3844,10 +4138,11 @@ begin
   end;
 end;
 
-function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+(* ---- hifx16 ---- LayerFxBegin16 in two steps (see the interface) *)
+function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
 var
-  TB: TIntRect;
+  TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
   X, Y, W, I: Integer;
   Src: TPixel16;
@@ -3858,6 +4153,7 @@ begin
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
+  Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
@@ -3869,12 +4165,20 @@ begin
     Fill := 1;
   end;
   (* ---- end blendopt ---- *)
+  (* ---- hifx16 ---- the styled pixels only inside Limit *)
+  SR := IntersectIntRect(TB, Limit);
+  if RectIsEmpty(SR) then SR := IntRect(TB.Left, TB.Top, TB.Left, TB.Top);
+  Result.SR := SR;
+  Result.OutL := SR.Left;
+  Result.OutT := SR.Top;
+  if RectIsEmpty(SR) then Exit;
+  (* ---- end hifx16 ---- *)
   W := RectWidth(Rd.WR);
-  Result.Styled16 := TRaster16.Create(RectWidth(TB), RectHeight(TB));
-  for Y := TB.Top to TB.Bottom - 1 do
+  Result.Styled16 := TRaster16.Create(RectWidth(SR), RectHeight(SR)); (* hifx16: SR *)
+  for Y := SR.Top to SR.Bottom - 1 do
   begin
-    D := Result.Styled16.PixelPtr(0, Y - TB.Top);
-    for X := TB.Left to TB.Right - 1 do
+    D := Result.Styled16.PixelPtr(0, Y - SR.Top);
+    for X := SR.Left to SR.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
       (* ---- vecstroke ---- *)
@@ -3916,18 +4220,61 @@ begin
       Inc(D);
     end;
   end;
-  PaintOuter16(Result, Buf, CR, TB);
-  if Result.Separate then
+end;
+
+(* what goes below the object, onto Buf; the backdrop it goes over on its own *)
+procedure PaintPass16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+begin
+  if RectIsEmpty(P.TB) then Exit;
+  PaintOuter16(P, Buf, CR);
+  if P.Separate then
   begin
-    Result.BR := IntersectIntRect(TB, CR);
-    if not RectIsEmpty(Result.BR) then
+    P.BR := IntersectIntRect(P.SR, CR);
+    if not RectIsEmpty(P.BR) then
     begin
-      Result.Backdrop16 := TRaster16.Create(RectWidth(Result.BR), RectHeight(Result.BR));
-      Result.Backdrop16.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
-        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+      P.Backdrop16 := TRaster16.Create(RectWidth(P.BR), RectHeight(P.BR));
+      P.Backdrop16.CopyRect(Buf, IntRect(P.BR.Left - CR.Left, P.BR.Top - CR.Top,
+        P.BR.Right - CR.Left, P.BR.Bottom - CR.Top), 0, 0);
     end;
   end;
 end;
+
+function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := TLayerFxPass.Create;
+  Result.Shared := True;
+  Result.Styled := Prep.Styled;
+  Result.Styled16 := Prep.Styled16;
+  Result.OutL := Prep.OutL;
+  Result.OutT := Prep.OutT;
+  Result.Render := Prep.Render;
+  Result.Fx := Prep.Fx;
+  Result.Doc := Prep.Doc;
+  Result.Opacity := Prep.Opacity;
+  Result.Mask := Prep.Mask;
+  Result.Separate := Prep.Separate;
+  Result.Mode := Prep.Mode;
+  Result.TB := Prep.TB;
+  Result.SR := Prep.SR;
+  Result.SpecFill := Prep.SpecFill;
+  Result.SpecN := Prep.SpecN;
+  Result.SpecF := Prep.SpecF;
+  PaintPass16(Result, Buf, CR);
+end;
+
+function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := LayerFxPrepare16(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+  try
+    PaintPass16(Result, Buf, CR);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+(* ---- end hifx16 ---- *)
 
 procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 var
@@ -3946,7 +4293,7 @@ begin
     D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
-      S := P.Styled16.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      S := P.Styled16.PixelPtr(X - P.OutL, Y - P.OutT)^; (* hifx16: OutL / OutT *)
       I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
       if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin

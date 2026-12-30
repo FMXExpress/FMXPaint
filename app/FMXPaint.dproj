@@ -85,6 +85,7 @@
         <DCCReference Include="..\src\ImgLayers.pas"/>
         <DCCReference Include="..\src\ImgLayersHi.pas"/>
         <DCCReference Include="..\src\ImgHiPar.pas"/>
+        <DCCReference Include="..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\src\ImgBatchHi.pas"/>
         <DCCReference Include="..\src\Img8bfHi.pas"/>
         <DCCReference Include="..\src\ImgHealMacro.pas"/>
@@ -110,8 +111,17 @@
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
         <DCCReference Include="..\src\ImgAdjustPs.pas"/>
         <DCCReference Include="..\src\ImgHueSat.pas"/>
+        <DCCReference Include="..\src\ImgGradMap.pas"/>
+        <DCCReference Include="..\src\ImgGradMapFx.pas"/>
+        <DCCReference Include="..\src\ImgShadowHigh.pas"/>
+        <DCCReference Include="..\src\ImgExposure.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
+        <!-- smartplus -->
+        <DCCReference Include="..\src\ImgSmartFx.pas"/>
+        <DCCReference Include="..\src\ImgSmartWarp.pas"/>
+        <DCCReference Include="..\src\ImgSelCmd.pas"/>
+        <!-- end smartplus -->
         <DCCReference Include="..\src\ImgHiBit.pas"/>
         <DCCReference Include="..\src\ImgHiPaint.pas"/>
         <DCCReference Include="..\src\ImgHiHeal.pas"/>
@@ -169,6 +179,8 @@
         <DCCReference Include="FPAdjust.pas"/>
         <DCCReference Include="FPAdjustMore.pas"/>
         <DCCReference Include="FPHueSat.pas"/>
+        <DCCReference Include="FPGradMap.pas"/>
+        <DCCReference Include="FPShadowHigh.pas"/>
         <DCCReference Include="FPSmartObj.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
@@ -202,6 +214,12 @@
         <DCCReference Include="..\src\ImgBlendOpts.pas"/>
         <DCCReference Include="..\src\ImgBlendOptsCmd.pas"/>
         <!-- end blendopt -->
+        <!-- shapeedit -->
+        <DCCReference Include="..\src\ImgShapeEdit.pas"/>
+        <DCCReference Include="FPGradEdit.pas"/>
+        <DCCReference Include="FPContourEdit.pas"/>
+        <DCCReference Include="FPShapeProps.pas"/>
+        <!-- end shapeedit -->
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
         <DCCReference Include="FPAiNet.pas"/>
@@ -213,6 +231,10 @@
         <DCCReference Include="..\src\ImgTextCmds.pas"/>
         <DCCReference Include="FPTextRender.pas"/>
         <DCCReference Include="FPTextEdit.pas"/>
+        <DCCReference Include="..\src\ImgTextBidi.pas"/>
+        <DCCReference Include="..\src\ImgTextWarp.pas"/>
+        <DCCReference Include="..\src\ImgTextGeom.pas"/>
+        <DCCReference Include="FPTextWarp.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

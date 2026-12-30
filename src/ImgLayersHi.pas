@@ -74,11 +74,13 @@ uses
   ImgAdjustMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
   ImgHueSat, (* huesat *)
+  ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask, (* vecshape: vector masks *)
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
-  ImgCmykComp; (* cmykdata: CMYK documents from their inks *)
+  ImgCmykComp, (* cmykdata: CMYK documents from their inks *)
+  ImgFxPrep; (* hifx16: effects prepared before the bands *)
 
 type
   TIntArr = array of Integer;
@@ -98,6 +100,12 @@ type
     KoShObj, KoDeepObj: TImgObject;
     WsFill: TWsFill; (* a CMYK document's fill opacity, while one object blends *)
     (* ---- end blendopt ---- *)
+    (* ---- hifx16 ---- the effects prepared before the bands (ImgFxPrep: a
+       PFxJobs, or nil) and, while one is being prepared, its object's index
+       (else -1) *)
+    FxPre: Pointer;
+    FxCap: Integer;
+    (* ---- end hifx16 ---- *)
   end;
   PCtx = ^TCtx;
 
@@ -493,20 +501,14 @@ begin
   end;
 end;
 
+(* adjmore: ImgExposure's formula (32-bit documents in linear light) *)
 procedure ExposureLut(const P: TAdjustParams; var L: THiLut);
 var
   I: Integer;
-  V, M, G: Double;
 begin
-  M := Power(2, EnsureRange(P.Exposure, -20, 20));
-  G := EnsureRange(P.ExpGamma, 0.1, 9.99);
   SetLength(L, 65536);
   for I := 0 to 65535 do
-  begin
-    V := Power(I / 65535, 2.2) * M + P.ExpOffset;
-    if V <= 0 then L[I] := 0
-    else L[I] := ClampD65535(65535 * Power(Power(V, 1 / 2.2), 1 / G));
-  end;
+    L[I] := ClampD65535(65535 * ExposureMap(I / 65535, P.Exposure, P.ExpOffset, P.ExpGamma, P.ExpLinear));
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
@@ -567,29 +569,6 @@ end;
 function Lerp16(A, B: Word; T: Int64): Word; inline;
 begin
   Result := A + ((Int64(B) - A) * T + 32767) div 65535;
-end;
-
-procedure KernelGradientMap(R: TRaster16; const P: TAdjustParams);
-var
-  I, N: Integer;
-  L: Int64;
-  Q: PPixel16;
-  S, E: TPixel16;
-begin
-  S := Px8To16(P.GradStart);
-  E := Px8To16(P.GradEnd);
-  N := R.Width * R.Height;
-  if N = 0 then Exit;
-  Q := R.PixelPtr(0, 0);
-  for I := 0 to N - 1 do
-  begin
-    L := Luminance16(Q^);
-    if P.GradReverse then L := 65535 - L;
-    Q^.R := Lerp16(S.R, E.R, L);
-    Q^.G := Lerp16(S.G, E.G, L);
-    Q^.B := Lerp16(S.B, E.B, L);
-    Inc(Q);
-  end;
 end;
 
 procedure KernelMixer(R: TRaster16; const P: TAdjustParams);
@@ -679,7 +658,8 @@ function HasLutKind(K: TAdjustKind): Boolean;
 begin
   Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize,
     akBrightContrast, (* curvesbc *)
-    akHueSat]; (* huesat: the master lightness table *)
+    akHueSat, (* huesat: the master lightness table *)
+    akGradientMap]; (* adjmore: luminance -> colour tables *)
 end;
 
 (* the tables of a Levels, Curves, Exposure, Color Balance or Posterize
@@ -728,6 +708,15 @@ begin
         L.B := L.R;
       end;
     (* ---- end huesat ---- *)
+    (* ---- adjmore: the gradient map: luminance -> R, G, B (ImgGradMap) ---- *)
+    akGradientMap:
+      begin
+        SetLength(L.R, 65536);
+        SetLength(L.G, 65536);
+        SetLength(L.B, 65536);
+        GmBuildTables16(GmEffective(P.GradX, P.GradStart, P.GradEnd), P.GradReverse, L.R, L.G, L.B);
+      end;
+    (* ---- end adjmore ---- *)
   end;
   SetLength(L.A, 65536);
   for I := 0 to 65535 do L.A[I] := I;
@@ -739,6 +728,7 @@ var
   C: TToneChannel;
   I: Integer;
   B: AnsiString;
+  GB: TBytes; (* adjmore *)
 
   procedure Add(const V; N: Integer);
   var
@@ -779,6 +769,8 @@ begin
         Add(P.Exposure, SizeOf(Single));
         Add(P.ExpOffset, SizeOf(Single));
         Add(P.ExpGamma, SizeOf(Single));
+        I := Ord(P.ExpLinear); (* adjmore *)
+        Add(I, SizeOf(I));
       end;
     akPosterize: Add(P.PosterizeLevels, SizeOf(Integer));
     akColorBalance: Add(P.Balance, SizeOf(P.Balance));
@@ -794,6 +786,18 @@ begin
     (* ---- huesat: the table depends on the master lightness only ---- *)
     akHueSat: Add(P.Lightness, SizeOf(Integer));
     (* ---- end huesat ---- *)
+    (* ---- adjmore: the whole gradient (stops, method, noise...), its
+       first / last colours and the reverse flag ---- *)
+    akGradientMap:
+      begin
+        GB := GmToBytes(GmEffective(P.GradX, P.GradStart, P.GradEnd));
+        I := Length(GB);
+        Add(I, SizeOf(I));
+        if I > 0 then Add(GB[0], I);
+        I := Ord(P.GradReverse);
+        Add(I, SizeOf(I));
+      end;
+    (* ---- end adjmore ---- *)
   end;
   Result := string(B);
 end;
@@ -896,6 +900,16 @@ begin
 end;
 (* ---- end huesat ---- *)
 
+(* ---- adjmore ---- the gradient map's tables come from CachedLuts *)
+procedure KernelGradientMapLut(R: TRaster16; const P: TAdjustParams);
+var
+  L: THiLuts;
+begin
+  CachedLuts(P, L);
+  if R.Width * R.Height > 0 then GmApply16(R.PixelPtr(0, 0), R.Width * R.Height, L.R, L.G, L.B);
+end;
+(* ---- end adjmore ---- *)
+
 procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
 var
   P: TAdjustParams;
@@ -914,7 +928,7 @@ begin
     akLevels, akCurves: KernelLuts(R, P);
     akExposure: KernelLuts(R, P);
     akColorBalance: KernelLuts(R, P);
-    akGradientMap: KernelGradientMap(R, P);
+    akGradientMap: KernelGradientMapLut(R, P); (* adjmore: tables from CachedLuts *)
     akChannelMixer: KernelMixer(R, P);
     akPhotoFilter: KernelPhotoFilter(R, P);
     akPosterize: KernelLuts(R, P);
@@ -922,8 +936,15 @@ begin
     akHueSat: KernelHueSat(R, P); (* huesat *)
     akInvert: KernelFilter(R, 'Invert', [0], P.FilterColor);
     akThreshold: KernelThreshold(R, Round(P.Threshold));
-    akFilter: KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
-      P.FilterColor);
+    akFilter:
+      (* ---- adjmore: Shadows/Highlights at 16 bits with all its settings ---- *)
+      if SameText(P.FilterName, ShFilterName) then
+        ShApply16(R.PixelPtr(0, 0), R.Width, R.Height, ShWithFilterParams(P.ShX, P.FilterParams[0],
+          P.FilterParams[1], P.FilterParams[2]))
+      else
+      (* ---- end adjmore ---- *)
+      KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
+        P.FilterColor);
   end;
 end;
 
@@ -1041,6 +1062,8 @@ begin
   C.KoDeepObj := KnockBackground(C.Doc);
   C.KoShObj := C.KoDeepObj;
   C.WsFill.Use := False;
+  C.FxPre := nil; (* hifx16 *)
+  C.FxCap := -1; (* hifx16 *)
 end;
 
 function ChildCtx(const C: TCtx; S, K: Integer; Isolated: Boolean; Buf: TRaster16;
@@ -1153,12 +1176,75 @@ begin
 end;
 (* ---- end blendopt ---- *)
 
+(* ---- hifx16 ---- effects prepared before the bands (ImgFxPrep) *)
+
+var
+  GFxLock: TMultiReadExclusiveWriteSynchronizer;
+
+(* the prepared effects of Doc[K] in a band, or nil *)
+function FxEntry(const C: TCtx; K: Integer): TLayerFxPass;
+begin
+  Result := nil;
+  if (C.FxPre <> nil) and (C.FxCap < 0) then Result := PFxJobs(C.FxPre)^.Items[K];
+end;
+
+(* True while the effects of O are being prepared *)
+function FxCapturing(const C: TCtx; O: TImgObject): Boolean;
+begin
+  Result := (C.FxPre <> nil) and (C.FxCap >= 0) and (C.Doc[C.FxCap] = O);
+end;
+
+procedure FxStore(const C: TCtx; P: TLayerFxPass);
+var
+  Pr: PFxJobs;
+begin
+  Pr := PFxJobs(C.FxPre);
+  Pr^.Items[C.FxCap].Free;
+  Pr^.Items[C.FxCap] := P;
+end;
+
+(* an object with prepared effects: what goes below it, then its styled
+   pixels, as BlendStyled *)
+procedure BlendFromPass(const C: TCtx; O: TImgObject; Buf: TRaster16; Prep: TLayerFxPass;
+  Mode: TBlendMode; Gamma: Single);
+var
+  FX: TLayerFxPass;
+begin
+  FX := LayerFxApply16(Prep, Buf, C.CR);
+  try
+    if FX.Styled16 <> nil then
+      BlendLayer(C, Buf, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
+    LayerFxEnd16(FX, Buf, C.CR);
+  finally
+    FX.Free;
+  end;
+end;
+(* ---- end hifx16 ---- *)
+
 (* ---- fxpsd ---- an object with layer effects (see ImgLayers) *)
 procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster16; SrcL, SrcT: Integer;
   Mode: TBlendMode; Gamma: Single);
 var
   FX: TLayerFxPass;
+  Locked: Boolean; (* hifx16 *)
 begin
+  (* ---- hifx16 ---- preparing O: its effects from this content, no more *)
+  if FxCapturing(C, O) then
+  begin
+    FxStore(C, LayerFxPrepare16(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity,
+      PFxJobs(C.FxPre)^.Limit));
+    Exit;
+  end;
+  (* in a band without prepared effects (not expected): the render cache
+     on the object is shared *)
+  Locked := (C.FxPre <> nil) and (C.FxCap < 0);
+  if Locked then
+  begin
+    GFxLock.BeginWrite;
+    Inc(HiFxMisses);
+  end;
+  try
+  (* ---- end hifx16 ---- *)
   FX := LayerFxBegin16(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
   try
     if FX.Styled16 <> nil then
@@ -1167,6 +1253,11 @@ begin
   finally
     FX.Free;
   end;
+  (* ---- hifx16 ---- *)
+  finally
+    if Locked then GFxLock.EndWrite;
+  end;
+  (* ---- end hifx16 ---- *)
 end;
 
 procedure BlendStyledObj(const C: TCtx; O: TImgObject; Buf: TRaster16);
@@ -1217,11 +1308,22 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- hifx16 ---- prepared before the bands *)
+      if FxEntry(C, K) <> nil then
+      begin
+        Mode := O.BlendMode;
+        if Mode = bmPassThrough then Mode := bmNormal;
+        BlendFromPass(C, O, Buf, FxEntry(C, K), Mode, 0);
+      end
+      else
+      (* ---- end hifx16 ---- *)
       (* ---- fxpsd ---- *)
       if LayerFxActive(O) then
       begin
         GC := C;
         GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+        (* hifx16: being prepared: only where the layers leave pixels *)
+        if FxCapturing(C, O) then GC.CR := FxContentArea(C.Doc, S, K - 1, GC.CR);
         T := NewBuf(GC);
         GC := ChildCtx(GC, S, K, True, T, Own); (* blendopt *)
         try
@@ -1278,6 +1380,10 @@ begin
       end;
     end
     else
+    (* ---- hifx16 ---- *)
+    if FxEntry(C, K) <> nil then BlendFromPass(C, O, Buf, FxEntry(C, K), O.BlendMode, ObjGamma(C, O))
+    else
+    (* ---- end hifx16 ---- *)
     (* ---- fxpsd ---- *)
     if LayerFxActive(O) then BlendStyledObj(C, O, Buf)
     else
@@ -1307,7 +1413,20 @@ begin
     Exit;
   end;
   (* ---- end blendopt ---- *)
+  (* ---- hifx16 ---- a base whose effects go on the clipping group's
+     composite, prepared before the bands *)
+  if (FxEntry(C, K) <> nil) and not LayerFxClipsOver(O) then
+  begin
+    Mode := O.BlendMode;
+    if Mode = bmPassThrough then Mode := bmNormal;
+    BlendFromPass(C, O, Buf, FxEntry(C, K), Mode, ObjGamma(C, O));
+    Exit;
+  end;
+  (* ---- end hifx16 ---- *)
   (* a clipping group: clips painted onto the base's colour taken as opaque *)
+  (* ---- hifx16 ---- prepared: the base's styled pixels replace it below *)
+  if FxEntry(C, K) <> nil then T := NewBuf(C) else
+  (* ---- end hifx16 ---- *)
   T := UnitLayer(C, S, K);
   Seed := nil;
   FX := nil; (* fxpsd *)
@@ -1317,7 +1436,25 @@ begin
     begin
       Mode := O.BlendMode;
       if Mode = bmPassThrough then Mode := bmNormal;
+      (* ---- hifx16 ---- *)
+      if FxEntry(C, K) <> nil then FX := LayerFxApply16(FxEntry(C, K), Buf, C.CR)
+      else if FxCapturing(C, O) then
+      begin
+        FxStore(C, LayerFxPrepare16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity,
+          PFxJobs(C.FxPre)^.Limit));
+        Exit;
+      end
+      else
+      begin
+        if (C.FxPre <> nil) and (C.FxCap < 0) then
+        begin
+          GFxLock.BeginWrite;
+          Inc(HiFxMisses);
+          GFxLock.EndWrite;
+        end;
+      (* ---- end hifx16 ---- *)
       FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      end; (* hifx16 *)
       if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
       if FX.Styled16 <> nil then
         T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
@@ -1446,19 +1583,30 @@ begin
 end;
 (* ---- end fxpsd ---- *)
 
+
 (* True when everything the unit changes in Buf lies inside UB: a
    clipping group (inside its base), an isolated group, a Pass Through
    group without adjustments (inside its layers) *)
 function UnitBounds(const C: TCtx; S, K, NClips: Integer; out UB: TIntRect): Boolean;
 var
   O: TImgObject;
+  G: Integer; (* hifx16 *)
 begin
   Result := False;
   UB := C.CR;
   if not C.Bounded or not HiLayersBounds then Exit;
   O := C.Doc[K];
   if O.IsAdjustment and not O.IsGroup then Exit;
-  if FxIn(C.Doc, S, K) then Exit; (* fxpsd: effects reach past the layers *)
+  (* ---- hifx16 ---- effects reach past the layers: as far as they can
+     (prepared before the bands; else over everything, as before) *)
+  G := 0;
+  if FxIn(C.Doc, S, K) then
+  begin
+    if C.FxPre = nil then Exit; (* fxpsd *)
+    G := FxGrowIn(C.Doc, S, K);
+    if G < 0 then Exit;
+  end;
+  (* ---- end hifx16 ---- *)
   if not O.IsGroup then
   begin
     if NClips = 0 then Exit; (* BlendLayer keeps to the layer already *)
@@ -1469,6 +1617,8 @@ begin
     if (NClips = 0) and (O.BlendMode = bmPassThrough) and HasAdjustIn(C.Doc, S, K - 1) then Exit;
     UB := LayerBounds(C.Doc, S, K - 1);
   end;
+  if (G > 0) and not RectIsEmpty(UB) then (* hifx16 *)
+    UB := IntRect(UB.Left - G, UB.Top - G, UB.Right + G, UB.Bottom + G);
   UB := IntersectIntRect(UB, C.CR);
   Result := True;
 end;
@@ -1548,6 +1698,7 @@ begin
   end;
 end;
 
+
 function NeedsWholeImage(Doc: TImgDocument): Boolean;
 var
   I: Integer;
@@ -1563,13 +1714,40 @@ begin
   (* ---- fxpsd ---- see ImgLayers *)
   for I := 0 to Doc.Count - 1 do
     if Doc[I].Visible and LayerFxActive(Doc[I]) and
-      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped)) then
+      (Doc[I].IsGroup or ((I + 1 < Doc.Count) and Doc[I + 1].Clipped) or
+      (HiFxPrepare and FxHasClips(Doc, I))) and (* hifx16: a clipped group too *)
+      not FxPreparable(Doc, I) then (* hifx16 *)
     begin
       Result := True;
       Exit;
     end;
   (* ---- end fxpsd ---- *)
 end;
+
+(* ---- hifx16 ---- one object's effects prepared (ImgFxPrep.FxJobsRun):
+   its unit drawn as DrawUnit draws it over the whole document (a clipping
+   group where it leaves pixels), up to where its effects begin *)
+procedure FxCaptureJob(Ctx: Pointer; Job: Integer);
+var
+  P: PFxJobs;
+  Cc: TCtx;
+  ClipS, ClipK: TIntArr;
+  I: Integer;
+begin
+  P := PFxJobs(Ctx);
+  Cc := PCtx(P^.Owner)^;
+  Cc.CR := FxJobArea(Cc.Doc, P^, Job);
+  Cc.FxCap := P^.K[Job];
+  SetLength(ClipS, P^.N[Job]);
+  SetLength(ClipK, P^.N[Job]);
+  for I := 0 to P^.N[Job] - 1 do
+  begin
+    ClipS[I] := P^.ClipS[Job][I];
+    ClipK[I] := P^.ClipK[Job][I];
+  end;
+  DrawUnit(Cc, P^.S[Job], P^.K[Job], ClipS, ClipK, P^.N[Job], nil);
+end;
+(* ---- end hifx16 ---- *)
 
 (* ---------- entry points ---------- *)
 
@@ -1631,6 +1809,7 @@ end;
 procedure RenderBands(Doc: TImgDocument; const CR: TIntRect; Dest16: TRaster16; Dest8: TRaster);
 var
   J: TBandJob;
+  FP: TFxJobs; (* hifx16 *)
 begin
   J.C.Doc := Doc;
   J.C.CR := CR;
@@ -1645,20 +1824,59 @@ begin
   (* a filter adjustment (blur, ...) needs its whole input: one band *)
   if J.C.Bounded then J.Bands := HiBandCount(RectHeight(CR), Int64(RectWidth(CR)) * RectHeight(CR))
   else J.Bands := 1;
-  (* ---- fxpsd ---- an object's effects are drawn once for the whole
-     rectangle (they keep a render cache on the object): one band *)
-  if FxIn(Doc, 0, Doc.Count - 1) then J.Bands := 1;
-  (* ---- end fxpsd ---- *)
-  HiRunBands(RenderBand, @J, J.Bands);
+  (* ---- hifx16 ---- the effects prepared before the bands, which only
+     read them (fxpsd: else one band, as the effects keep a render cache on
+     the object) *)
+  FP.Items := nil;
+  FP.Count := 0;
+  try
+    if FxIn(Doc, 0, Doc.Count - 1) then
+    begin
+      if J.C.Bounded and HiFxPrepare then
+      begin
+        FxJobsCollect(Doc, FP, CR);
+        J.C.FxPre := @FP;
+        FxJobsRun(FP, FxCaptureJob, @J.C);
+        if FP.Missing then J.Bands := 1;
+      end
+      else J.Bands := 1;
+    end;
+    HiRunBands(RenderBand, @J, J.Bands);
+  finally
+    FxJobsFree(FP);
+  end;
+  (* ---- end hifx16 ---- *)
 end;
 
 (* ---- end hiperf ---- *)
 
 procedure HiLayersRender(Doc: TImgDocument; Dest: TRaster16; const CR: TIntRect);
+var
+  W: TIntRect; (* hifx16 *)
+  T: TRaster16; (* hifx16 *)
+  Z: TPixel16; (* hifx16 *)
 begin
   Dest.SetSize(RectWidth(CR), RectHeight(CR));
   if RectIsEmpty(CR) then Exit;
   if CmykCompositeTry(Doc, nil, Dest, CR) then Exit; (* cmykdata *)
+  (* ---- hifx16 ---- what needs the whole image: rendered whole, the
+     rectangle copied out (as HiLayersCompositeTo8) *)
+  W := IntRect(0, 0, Doc.Width, Doc.Height);
+  if ((CR.Left <> 0) or (CR.Top <> 0) or (CR.Right <> W.Right) or (CR.Bottom <> W.Bottom)) and
+    NeedsWholeImage(Doc) then
+  begin
+    T := TRaster16.Create(Doc.Width, Doc.Height);
+    try
+      RenderBands(Doc, W, T, nil);
+      FillChar(Z, SizeOf(Z), 0);
+      Dest.Clear(Z);
+      Dest.CopyRect(T, IntRect(CR.Left, CR.Top, CR.Right, CR.Bottom), 0, 0);
+    finally
+      T.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end hifx16 ---- *)
   RenderBands(Doc, CR, Dest, nil);
 end;
 
@@ -1698,6 +1916,7 @@ var
 begin
   for I := 0 to 65535 do GT8[I] := (2 * I + 257) div 514;
   GLutLock := TMultiReadExclusiveWriteSynchronizer.Create;
+  GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 end;
 
 initialization
@@ -1706,5 +1925,6 @@ initialization
 
 finalization
   FreeAndNil(GLutLock); (* hiperf *)
+  FreeAndNil(GFxLock); (* hifx16 *)
 
 end.

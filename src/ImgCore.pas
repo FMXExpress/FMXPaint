@@ -489,6 +489,16 @@ var
   HiLayerCompositeProc: procedure(Doc: TImgDocument; Dest: TRasterHi) = nil;
   (* hibit: concrete high-depth raster class (set by ImgHiBit) *)
   HiRasterClass: TRasterHiClass = nil;
+  (* ---- textplus: the geometry operations of TImgDocument (Image Size,
+     Canvas Size, crop, rotate, flip) call this before they change
+     anything (Phase 0) and once the objects are done (Phase 1, the
+     document still has its old size). Op: 0 resize (A, B = new size),
+     1 canvas (A, B = new size, C, D = offset), 2 crop (A, B = the crop's
+     left / top), 3 rotate 90 CW, 4 rotate 90 CCW, 5 rotate 180, 6 flip
+     horizontal, 7 flip vertical. Set by ImgTextGeom (live text keeps its
+     text). ---- *)
+  DocGeometryHook: procedure(Doc: TImgDocument; Phase, Op, A, B, C, D: Integer) = nil;
+  (* ---- end textplus ---- *)
 
 const
   clTransparentPx: TPixel = (B: 0; G: 0; R: 0; A: 0);
@@ -1679,6 +1689,7 @@ var
   M: TLayerMask;
   SX, SY: Double;
 begin
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 1, Op, A, B, C, D); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     O := GetObject(I);
@@ -2042,6 +2053,7 @@ var
   X, Y: Integer;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 0, NewWidth, NewHeight, 0, 0); (* textplus *)
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
   SX := NewWidth / FWidth;
   SY := NewHeight / FHeight;
@@ -2082,6 +2094,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 1, NewWidth, NewHeight, OffX, OffY); (* textplus *)
   if (NewWidth < 1) or (NewHeight < 1) then Exit;
   SyncHi; (* hibit *)
   for I := 0 to FObjects.Count - 1 do
@@ -2116,6 +2129,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 2, R.Left, R.Top, 0, 0); (* textplus *)
   CR := IntersectIntRect(R, IntRect(0, 0, FWidth, FHeight));
   if RectIsEmpty(CR) then Exit;
   SyncHi; (* hibit *)
@@ -2146,6 +2160,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 3, 0, 0, 0, 0); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -2167,6 +2182,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 4, 0, 0, 0, 0); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -2188,6 +2204,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 5, 0, 0, 0, 0); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -2207,6 +2224,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 6, 0, 0, 0, 0); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);
@@ -2225,6 +2243,7 @@ var
   Obj: TImgObject;
 begin
   SyncLayerMasks; (* layers *)
+  if Assigned(DocGeometryHook) then DocGeometryHook(Self, 0, 7, 0, 0, 0, 0); (* textplus *)
   for I := 0 to FObjects.Count - 1 do
   begin
     Obj := GetObject(I);

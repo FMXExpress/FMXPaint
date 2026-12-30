@@ -34,7 +34,7 @@ program TestTextLayer;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgMacro, ImgPsd, ImgPsdLayers,
-  ImgHiBit, ImgLayers, ImgEngineData, ImgTextLayer, ImgPsdText, ImgTextCmds;
+  ImgHiBit, ImgLayers, ImgEngineData, ImgTextLayer, ImgPsdText, ImgTextCmds, ImgTextWarp;
 
 var
   Passed, Failed: Integer;
@@ -607,14 +607,16 @@ begin
     end;
     Check(Raised, 'cmd: refuses a non-text object');
     D.ActiveIndex := 1;
-    ActiveText(D).Model.Warped := True;
+    (* textplus: warped text is drawn here now, so it can be edited *)
+    ActiveText(D).Model.SetWarp(twArc, 30, 0, 0, False);
     Raised := False;
     try
       Run(D, nil, 'text.replace', 'text=x');
     except
       on EMacroError do Raised := True;
     end;
-    Check(Raised, 'cmd: refuses warped text');
+    Check(not Raised and (ActiveText(D).Model.Text = 'x') and not ActiveText(D).IsStale,
+      'cmd: edits warped text and draws it again');
     ActiveText(D).Model.Warped := False;
     (* edit-session diff *)
     Before := ActiveText(D).Model.Clone;
@@ -1049,6 +1051,37 @@ begin
   Check(ExecuteProcess(Python, A) = 0, 'psd-tools reads ' + What);
 end;
 
+(* a PSD's text layers become live text objects with their effects, vector
+   mask and inks kept: layer_effects.psd has a text layer per effect *)
+procedure TestPsdKeepsFx;
+var
+  D: TImgDocument;
+  I, NText, NFx: Integer;
+  F: string;
+begin
+  F := IncludeTrailingPathDelimiter(Corpus) + 'layer_effects.psd';
+  if (Corpus = '') or not FileExists(F) then
+  begin
+    WriteLn('SKIP: layer_effects.psd (set FMX_PSD_CORPUS)');
+    Exit;
+  end;
+  D := LoadImageFile(F);
+  try
+    NText := 0;
+    NFx := 0;
+    for I := 0 to D.Count - 1 do
+      if D[I] is TImgTextObject then
+      begin
+        Inc(NText);
+        if D[I].LayerFx <> nil then Inc(NFx);
+      end;
+    Check(NText >= 9, Format('layer_effects.psd: text layers read as live text (%d)', [NText]));
+    Check(NFx = NText, Format('layer_effects.psd: every text layer keeps its effects (%d of %d)', [NFx, NText]));
+  finally
+    D.Free;
+  end;
+end;
+
 procedure TestPsdEdit;
 var
   D, D2: TImgDocument;
@@ -1243,6 +1276,7 @@ begin
     TestFontNames;
     TestPsdEdit;
     TestPsdCorpus;
+    TestPsdKeepsFx;
   except
     on E: Exception do
     begin

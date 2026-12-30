@@ -62,6 +62,14 @@ procedure TransformedCorners(const T: TObjTransform; L, T0, R, B: Single; out P:
 procedure ResizeObject(Obj: TImgObject; NewW, NewH: Integer; Quality: TResampleQuality);
 procedure RotateObject(Obj: TImgObject; AngleDeg: Single; Quality: TResampleQuality); (* around object centre *)
 
+(* ---- textplus: objects that redraw themselves under an affine transform
+   (live text) instead of being resampled: called first by
+   TransformObject and ImgHiFx.HiFxTransformObject; True = done. Set by
+   ImgTextGeom. ---- *)
+var
+  ObjTransformHook: function(Doc: TImgDocument; Obj: TImgObject; const T: TObjTransform): Boolean = nil;
+(* ---- end textplus ---- *)
+
 implementation
 (* The resampling kernels live in ImgXfBody.inc, written once against the
    TFx* names below; this unit compiles them for 8 bits per channel and
@@ -124,6 +132,7 @@ var
   NL, NT: Integer;
 begin
   if (Obj = nil) or (Obj.Raster = nil) then Exit;
+  if Assigned(ObjTransformHook) and ObjTransformHook(nil, Obj, T) then Exit; (* textplus *)
   R := TransformRaster(Obj.Raster, Obj.Left, Obj.Top, T, Quality, NL, NT);
   try
     Obj.Raster.Assign(R);

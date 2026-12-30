@@ -895,6 +895,7 @@ var
   R1, R2: TRaster;
   H1, H2: TRaster16;
   Bits, OldMin: Integer;
+  P: TAdjustParams; (* hifx16 *)
 begin
   WriteLn('threaded bands');
   OldMin := HiBandMinPixels;
@@ -921,6 +922,36 @@ begin
           R1.Free;
           R2.Free;
         end;
+        (* ---- hifx16 ---- adjustments that go through RGB (their own
+           tables, built before the bands) *)
+        P := AdjustDefaults(akHueSat);
+        P.Hue := 40;
+        P.Saturation := -25;
+        P.Lightness := 10;
+        D.AddObject(TAdjustmentObject.CreateAdjust('HueSat', 160, 120, P)).Opacity := 200;
+        P := AdjustDefaults(akCurves);
+        SetLength(P.Curves.Points[tcMaster], 3);
+        P.Curves.Points[tcMaster][0].X := 0;
+        P.Curves.Points[tcMaster][0].Y := 0;
+        P.Curves.Points[tcMaster][1].X := 90;
+        P.Curves.Points[tcMaster][1].Y := 150;
+        P.Curves.Points[tcMaster][2].X := 255;
+        P.Curves.Points[tcMaster][2].Y := 255;
+        D.AddObject(TAdjustmentObject.CreateAdjust('Curves', 160, 120, P));
+        Check(CmykCompositeSupported(D) and not CmykAdjustmentsOnInks(D),
+          '8 bits: Hue/Saturation and Curves go through RGB');
+        HiParallelInstall(1);
+        R1 := Comp(D);
+        D.Changed;
+        HiParallelInstall(4);
+        R2 := Comp(D);
+        try
+          Check(MaxDiff(R1, R2) = 0, '8 bits, adjustments through RGB: 4 threads give the same composite as one');
+        finally
+          R1.Free;
+          R2.Free;
+        end;
+        (* ---- end hifx16 ---- *)
       end
       else
       begin

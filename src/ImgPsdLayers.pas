@@ -145,7 +145,8 @@ uses
   ImgFile, ImgIcc, ImgCmyk,
   ImgPsdAdjMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
-  ImgHueSat; (* huesat *)
+  ImgHueSat, (* huesat *)
+  ImgGradMap; (* adjmore *)
 
 (* ====================================================================== *)
 (* byte helpers                                                            *)
@@ -388,10 +389,105 @@ begin
   PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
 end;
 
+(* ---- hifx16 ---- the Lab of an 8-bit colour, kept (direct-mapped, a
+   check word against a slot another thread is writing): as LinToLab of
+   its linear values, without the three cube roots each time *)
+type
+  TLab8Entry = record
+    Check: Cardinal;
+    V: array[0..2] of Double;
+  end;
+  TLab8Bits = array[0..5] of Cardinal;
+  PLab8Bits = ^TLab8Bits;
+
+var
+  GLab8: array of TLab8Entry;
+
+function Lab8Check(Key: Cardinal; const V: array of Double): Cardinal;
+var
+  Q: PLab8Bits;
+begin
+  Q := PLab8Bits(@V[0]);
+  Result := ((Key + 1) * 2654435761) xor ((Q^[0] xor (Q^[1] * 2654435761)) * 2246822519) xor
+    ((Q^[2] xor (Q^[3] * 2654435761)) * 3266489917) xor
+    ((Q^[4] xor (Q^[5] * 2654435761)) * 668265263);
+  if Result = 0 then Result := 1;
+end;
+
+procedure Lab8(R, G, B: Byte; out L, A, Bb: Double);
+var
+  Key, Ck, H: Cardinal;
+  E: ^TLab8Entry;
+  V: array[0..2] of Double;
+begin
+  Key := (Cardinal(R) shl 16) or (Cardinal(G) shl 8) or B;
+  H := Key * Cardinal(2654435761);
+  E := @GLab8[H shr 16];
+  Ck := E^.Check;
+  V[0] := E^.V[0];
+  V[1] := E^.V[1];
+  V[2] := E^.V[2];
+  if Ck <> Lab8Check(Key, V) then
+  begin
+    LinToLab(SrgbDecLut[R], SrgbDecLut[G], SrgbDecLut[B], V[0], V[1], V[2]);
+    E^.Check := 0;
+    E^.V[0] := V[0];
+    E^.V[1] := V[1];
+    E^.V[2] := V[2];
+    E^.Check := Lab8Check(Key, V);
+  end;
+  L := V[0];
+  A := V[1];
+  Bb := V[2];
+end;
+
+(* the same for a 16-bit colour (its own table; the entry keeps B, the
+   check R and G) *)
+type
+  TLab16Entry = record
+    Check: Cardinal;
+    B: Cardinal;
+    V: array[0..2] of Double;
+  end;
+
+var
+  GLab16: array of TLab16Entry;
+
+procedure Lab16(R, G, B: Word; out L, A, Bb: Double);
+var
+  Key, Ck, EB, H: Cardinal;
+  E: ^TLab16Entry;
+  V: array[0..2] of Double;
+begin
+  Key := (Cardinal(R) shl 16) or G;
+  H := (Key xor (Cardinal(B) * Cardinal(2246822519))) * Cardinal(2654435761);
+  E := @GLab16[H shr 16];
+  Ck := E^.Check;
+  EB := E^.B;
+  V[0] := E^.V[0];
+  V[1] := E^.V[1];
+  V[2] := E^.V[2];
+  if (EB <> B) or (Ck <> Lab8Check(Key, V)) then
+  begin
+    LinToLab(SrgbDecode(R / 65535), SrgbDecode(G / 65535), SrgbDecode(B / 65535), V[0], V[1], V[2]);
+    E^.Check := 0;
+    E^.B := B;
+    E^.V[0] := V[0];
+    E^.V[1] := V[1];
+    E^.V[2] := V[2];
+    E^.Check := Lab8Check(Key, V);
+  end;
+  L := V[0];
+  A := V[1];
+  Bb := V[2];
+end;
+(* ---- end hifx16 ---- *)
+
 procedure PsdLabMixPixel(var Dst: TPixel; const Src: TPixel; Cov: Integer);
 var
   WS, WD: Double;
   R, G, Bl: Double;
+  WO, L1, A1, B1, L2, A2, B2: Double; (* hifx16 *)
 begin
   WS := Src.A * Cov / (255.0 * 255.0);
   if WS <= 0 then Exit;
@@ -409,8 +505,11 @@ begin
     Exit;
   end;
   WD := Dst.A / 255 * (1 - WS);
-  MixLab(SrgbDecLut[Src.R], SrgbDecLut[Src.G], SrgbDecLut[Src.B],
-    SrgbDecLut[Dst.R], SrgbDecLut[Dst.G], SrgbDecLut[Dst.B], WS, WD, R, G, Bl);
+  (* hifx16: MixLab, the two colours' Lab kept *)
+  WO := WS + WD;
+  Lab8(Src.R, Src.G, Src.B, L1, A1, B1);
+  Lab8(Dst.R, Dst.G, Dst.B, L2, A2, B2);
+  PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
   Dst.R := ClampF255(R * 255);
   Dst.G := ClampF255(G * 255);
   Dst.B := ClampF255(Bl * 255);
@@ -421,6 +520,7 @@ procedure PsdLabMix16(var DR, DG, DB, DA: Word; SR, SG, SB, SA: Word; Cov: Integ
 var
   WS, WD: Double;
   R, G, Bl: Double;
+  WO, L1, A1, B1, L2, A2, B2: Double; (* hifx16 *)
 
   function W16(V: Double): Word;
   begin
@@ -439,8 +539,11 @@ begin
     Exit;
   end;
   WD := DA / 65535 * (1 - WS);
-  MixLab(SrgbDecode(SR / 65535), SrgbDecode(SG / 65535), SrgbDecode(SB / 65535),
-    SrgbDecode(DR / 65535), SrgbDecode(DG / 65535), SrgbDecode(DB / 65535), WS, WD, R, G, Bl);
+  (* hifx16: MixLab, the two colours' Lab kept *)
+  WO := WS + WD;
+  Lab16(SR, SG, SB, L1, A1, B1);
+  Lab16(DR, DG, DB, L2, A2, B2);
+  PsdLabToRgb((L1 * WS + L2 * WD) / WO, (A1 * WS + A2 * WD) / WO, (B1 * WS + B2 * WD) / WO, R, G, Bl);
   DR := W16(R);
   DG := W16(G);
   DB := W16(Bl);
@@ -825,7 +928,6 @@ var
   Pts: TCurvePoints;
   Ok: Boolean;
   LabL, LabA, LabB, FR, FG, FB: Double;
-  Stops: Integer;
   Handled, MoreOk: Boolean; (* smartadj *)
 begin
   Result := False;
@@ -1052,30 +1154,13 @@ begin
   end
   else if Key = 'grdm' then
   begin
-    if Len < 8 then Exit;
+    (* ---- adjmore: every setting of the gradient (ImgGradMap) ---- *)
     P := AdjustDefaults(akGradientMap);
-    Ver := BU16(D, Q);
-    P.GradReverse := D[Q + 2] <> 0;
-    Inc(Q, 4);
-    if Ver = 3 then Inc(Q, 4);
-    (* unicode name *)
-    N := Integer(BU32(D, Q));
-    if (N < 0) or (Q + 4 + N * 2 > E) then Exit;
-    Inc(Q, 4 + N * 2);
-    Stops := BU16(D, Q);
-    Inc(Q, 2);
-    if (Stops < 2) or (Q + Stops * 20 > E) then Exit;
-    if Stops <> 2 then Exact := False;
-    for I := 0 to Stops - 1 do
-    begin
-      if BU32(D, Q + 4) <> 50 then Exact := False; (* midpoint *)
-      if BU16(D, Q + 8) <> 0 then Exact := False;  (* not RGB *)
-      if I = 0 then
-        P.GradStart := MakePixel(BU16(D, Q + 10) shr 8, BU16(D, Q + 12) shr 8, BU16(D, Q + 14) shr 8, 255)
-      else if I = Stops - 1 then
-        P.GradEnd := MakePixel(BU16(D, Q + 10) shr 8, BU16(D, Q + 12) shr 8, BU16(D, Q + 14) shr 8, 255);
-      Inc(Q, 20);
-    end;
+    if not GmPsdRead(D, Q, Len, P.GradX, Ok, Exact) then Exit;
+    P.GradReverse := Ok;
+    P.GradStart := GmFirstColor(P.GradX);
+    P.GradEnd := GmLastColor(P.GradX);
+    (* ---- end adjmore ---- *)
     Result := True;
   end
   else if Key = 'blwh' then
@@ -1103,6 +1188,7 @@ begin
   case P.Kind of
     akBrightContrast:
       Result := not P.BcModern or ((P.Brightness = 0) and (P.Contrast = 0));
+    akGradientMap: Result := GmMatchesPhotoshop(P.GradX); (* adjmore *)
   end;
   (* ---- end curvesbc ---- *)
 end;
@@ -1328,45 +1414,15 @@ begin
         if P.PhotoPreserveLum then O8(O, 1) else O8(O, 0);
         while O.N mod 4 <> 0 do O8(O, 0);
       end;
+    (* ---- adjmore: every setting of the gradient (ImgGradMap); a block read
+       from a file is written back byte for byte ---- *)
     akGradientMap:
       begin
         Key := 'grdm';
-        O16(O, 1);
-        if P.GradReverse then O8(O, 1) else O8(O, 0);
-        O8(O, 0);
-        O32(O, 0); (* name *)
-        O16(O, 2);
-        for I := 0 to 1 do
-        begin
-          O32(O, Cardinal(I * 4096));
-          O32(O, 50);
-          O16(O, 0);
-          if I = 0 then
-          begin
-            O16(O, P.GradStart.R * 257); O16(O, P.GradStart.G * 257); O16(O, P.GradStart.B * 257);
-          end
-          else
-          begin
-            O16(O, P.GradEnd.R * 257); O16(O, P.GradEnd.G * 257); O16(O, P.GradEnd.B * 257);
-          end;
-          O16(O, 0);
-          O16(O, 0);
-        end;
-        O16(O, 2);
-        for I := 0 to 1 do
-        begin
-          O32(O, Cardinal(I * 4096));
-          O32(O, 50);
-          O16(O, 255);
-        end;
-        O16(O, 2); O16(O, 0); O16(O, 32); O16(O, 0);
-        O32(O, 0); O16(O, 0); O16(O, 0);
-        O32(O, 2048); O16(O, 0);
-        for I := 0 to 3 do O16(O, 0);
-        for I := 0 to 3 do O16(O, 32768);
-        O16(O, 0);
-        while O.N mod 4 <> 0 do O8(O, 0);
+        XB := GmPsdWrite(GmEffective(P.GradX, P.GradStart, P.GradEnd), P.GradReverse);
+        for I := 0 to High(XB) do O8(O, XB[I]);
       end;
+    (* ---- end adjmore ---- *)
   else
     Result := False; (* the Filter type has no Photoshop counterpart *)
   end;
@@ -1600,6 +1656,10 @@ end;
 
 initialization
   InitColour;
+  SetLength(GLab8, 65536); (* hifx16 *)
+  FillChar(GLab8[0], Length(GLab8) * SizeOf(TLab8Entry), 0); (* zero checks: none valid *)
+  SetLength(GLab16, 65536); (* hifx16 *)
+  FillChar(GLab16[0], Length(GLab16) * SizeOf(TLab16Entry), 0);
   PsdCmykToRgbHook := DefaultCmykHook;
   RegisterFxpChunk('PSDX', SavePsdxChunk, LoadPsdxChunk);
 
