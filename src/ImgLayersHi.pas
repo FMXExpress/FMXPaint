@@ -1450,7 +1450,7 @@ begin
       else if FxCapturing(C, O) then
       begin
         FxStore(C, LayerFxPrepare16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity,
-          PFxJobs(C.FxPre)^.Limit));
+          PFxJobs(C.FxPre)^.Limit, True)); (* comp12: True, LayerFxOverClips16 *)
         Exit;
       end
       else
@@ -1462,7 +1462,7 @@ begin
           GFxLock.EndWrite;
         end;
       (* ---- end hifx16 ---- *)
-      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR, True); (* comp12 *)
       end; (* hifx16 *)
       if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
       if FX.Styled16 <> nil then
@@ -1508,6 +1508,7 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    if FX <> nil then LayerFxOverClips16(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
     (* ---- end vecshape ---- *)
