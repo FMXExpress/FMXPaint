@@ -295,6 +295,12 @@ type
     SpecFill: Boolean;
     SpecN, SpecF: Double;
     (* ---- end blendopt ---- *)
+    (* ---- hifx16 ---- SR: the part of TB that Styled / Styled16 hold (TB
+       inside the rectangle the pass was prepared for); Shared: Styled /
+       Styled16 belong to the prepared pass this one was applied from *)
+    SR: TIntRect;
+    Shared: Boolean;
+    (* ---- end hifx16 ---- *)
     destructor Destroy; override;
   end;
 
@@ -304,6 +310,26 @@ procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
   Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
 procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+
+(* ---- hifx16 ---- the same in two steps, so that threads can share the
+   work: LayerFxPrepare8 / 16 compute the effects and the object's styled
+   pixels (only inside Limit, document coordinates) once, without a
+   backdrop; LayerFxApply8 / 16 then paint what goes below the object onto
+   Buf (covering CR, inside Limit) and return a pass for the caller to
+   blend and to end as from LayerFxBegin8 / 16. The prepared pass is only
+   read: several threads may apply it at once to different bands, and it
+   must outlive the passes applied from it. LayerFxBegin8 / 16 =
+   Prepare (Limit = everything) + Apply. *)
+function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
+function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+(* how far past the object's pixels its effects can paint (pixels; a fill
+   layer's twice as far); 0 without active effects *)
+function LayerFxExtent(O: TImgObject): Integer;
+(* ---- end hifx16 ---- *)
 
 (* ---- rendering, exposed for tests ---- *)
 (* the coverage (0..1) of one effect over WR for a shape plane (WR sized,
@@ -2240,6 +2266,16 @@ begin
   Result := Ceil(R) + 3;
 end;
 
+(* ---- hifx16 ---- *)
+function LayerFxExtent(O: TImgObject): Integer;
+begin
+  Result := 0;
+  if not LayerFxActive(O) then Exit;
+  Result := LayerFxReach(ObjFx(O));
+  if O.PsdKind = 3 then Result := 2 * Result; (* FillPastCanvas *)
+end;
+(* ---- end hifx16 ---- *)
+
 (* a glow / shadow: Inv = shadow of the inside (inner effects) *)
 procedure ShadowCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
   Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; Gain: Double; out Cov: TFxSingleArray);
@@ -3328,8 +3364,11 @@ end;
 
 destructor TLayerFxPass.Destroy;
 begin
-  Styled.Free;
-  Styled16.Free;
+  if not Shared then (* hifx16 *)
+  begin
+    Styled.Free;
+    Styled16.Free;
+  end;
   Backdrop.Free;
   Backdrop16.Free;
   inherited;
@@ -3829,7 +3868,7 @@ begin
 end;
 
 (* the outer layers onto Buf; Covered(x) = the object's final alpha *)
-procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect; const TB: TIntRect);
+procedure PaintOuter8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 var
   Rd: TFxRender;
   K, X, Y, W, I: Integer;
@@ -3858,8 +3897,8 @@ begin
         if (C > 0) and L.Band then
         begin
           Cv := 0;
-          if (P.Styled <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
-            Cv := P.Styled.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if (P.Styled <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+            Cv := P.Styled.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity);
@@ -3877,10 +3916,11 @@ begin
   end;
 end;
 
-function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+(* ---- hifx16 ---- LayerFxBegin8 in two steps (see the interface) *)
+function LayerFxPrepare8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
 var
-  TB: TIntRect;
+  TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
   X, Y, W, I: Integer;
   Src: TPixel;
@@ -3891,6 +3931,7 @@ begin
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
+  Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
@@ -3902,12 +3943,20 @@ begin
     Fill := 1;
   end;
   (* ---- end blendopt ---- *)
+  (* ---- hifx16 ---- the styled pixels only inside Limit *)
+  SR := IntersectIntRect(TB, Limit);
+  if RectIsEmpty(SR) then SR := IntRect(TB.Left, TB.Top, TB.Left, TB.Top);
+  Result.SR := SR;
+  Result.OutL := SR.Left;
+  Result.OutT := SR.Top;
+  if RectIsEmpty(SR) then Exit;
+  (* ---- end hifx16 ---- *)
   W := RectWidth(Rd.WR);
-  Result.Styled := TRaster.Create(RectWidth(TB), RectHeight(TB));
-  for Y := TB.Top to TB.Bottom - 1 do
+  Result.Styled := TRaster.Create(RectWidth(SR), RectHeight(SR)); (* hifx16: SR *)
+  for Y := SR.Top to SR.Bottom - 1 do
   begin
-    D := Result.Styled.PixelPtr(0, Y - TB.Top);
-    for X := TB.Left to TB.Right - 1 do
+    D := Result.Styled.PixelPtr(0, Y - SR.Top);
+    for X := SR.Left to SR.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
       (* ---- vecstroke ---- *)
@@ -3945,18 +3994,61 @@ begin
       Inc(D);
     end;
   end;
-  PaintOuter8(Result, Buf, CR, TB);
-  if Result.Separate then
+end;
+
+(* what goes below the object, onto Buf; the backdrop it goes over on its own *)
+procedure PaintPass8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
+begin
+  if RectIsEmpty(P.TB) then Exit;
+  PaintOuter8(P, Buf, CR);
+  if P.Separate then
   begin
-    Result.BR := IntersectIntRect(TB, CR);
-    if not RectIsEmpty(Result.BR) then
+    P.BR := IntersectIntRect(P.SR, CR);
+    if not RectIsEmpty(P.BR) then
     begin
-      Result.Backdrop := TRaster.Create(RectWidth(Result.BR), RectHeight(Result.BR));
-      Result.Backdrop.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
-        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+      P.Backdrop := TRaster.Create(RectWidth(P.BR), RectHeight(P.BR));
+      P.Backdrop.CopyRect(Buf, IntRect(P.BR.Left - CR.Left, P.BR.Top - CR.Top,
+        P.BR.Right - CR.Left, P.BR.Bottom - CR.Top), 0, 0);
     end;
   end;
 end;
+
+function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := TLayerFxPass.Create;
+  Result.Shared := True;
+  Result.Styled := Prep.Styled;
+  Result.Styled16 := Prep.Styled16;
+  Result.OutL := Prep.OutL;
+  Result.OutT := Prep.OutT;
+  Result.Render := Prep.Render;
+  Result.Fx := Prep.Fx;
+  Result.Doc := Prep.Doc;
+  Result.Opacity := Prep.Opacity;
+  Result.Mask := Prep.Mask;
+  Result.Separate := Prep.Separate;
+  Result.Mode := Prep.Mode;
+  Result.TB := Prep.TB;
+  Result.SR := Prep.SR;
+  Result.SpecFill := Prep.SpecFill;
+  Result.SpecN := Prep.SpecN;
+  Result.SpecF := Prep.SpecF;
+  PaintPass8(Result, Buf, CR);
+end;
+
+function LayerFxBegin8(Doc: TImgDocument; O: TImgObject; Content: TRaster; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := LayerFxPrepare8(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+  try
+    PaintPass8(Result, Buf, CR);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+(* ---- end hifx16 ---- *)
 
 procedure LayerFxEnd8(P: TLayerFxPass; Buf: TRaster; const CR: TIntRect);
 var
@@ -3975,7 +4067,7 @@ begin
     D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
-      S := P.Styled.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      S := P.Styled.PixelPtr(X - P.OutL, Y - P.OutT)^; (* hifx16: OutL / OutT *)
       I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
       if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin
@@ -3999,7 +4091,7 @@ begin
   Result.A := 65535;
 end;
 
-procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect; const TB: TIntRect);
+procedure PaintOuter16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 var
   Rd: TFxRender;
   K, X, Y, W, I, Cov: Integer;
@@ -4027,8 +4119,8 @@ begin
         if (C > 0) and L.Band then
         begin
           Cv := 0;
-          if (P.Styled16 <> nil) and (X >= TB.Left) and (X < TB.Right) and (Y >= TB.Top) and (Y < TB.Bottom) then
-            Cv := P.Styled16.PixelPtr(X - TB.Left, Y - TB.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
+          if (P.Styled16 <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+            Cv := P.Styled16.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
         Cov := Round(C * L.Opacity * P.Opacity / 255 * 65535);
@@ -4046,10 +4138,11 @@ begin
   end;
 end;
 
-function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
-  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+(* ---- hifx16 ---- LayerFxBegin16 in two steps (see the interface) *)
+function LayerFxPrepare16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; const Limit: TIntRect): TLayerFxPass;
 var
-  TB: TIntRect;
+  TB, SR: TIntRect; (* hifx16: SR *)
   Rd: TFxRender;
   X, Y, W, I: Integer;
   Src: TPixel16;
@@ -4060,6 +4153,7 @@ begin
   Rd := TFxRender(Result.Render);
   Result.OutL := TB.Left;
   Result.OutT := TB.Top;
+  Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
@@ -4071,12 +4165,20 @@ begin
     Fill := 1;
   end;
   (* ---- end blendopt ---- *)
+  (* ---- hifx16 ---- the styled pixels only inside Limit *)
+  SR := IntersectIntRect(TB, Limit);
+  if RectIsEmpty(SR) then SR := IntRect(TB.Left, TB.Top, TB.Left, TB.Top);
+  Result.SR := SR;
+  Result.OutL := SR.Left;
+  Result.OutT := SR.Top;
+  if RectIsEmpty(SR) then Exit;
+  (* ---- end hifx16 ---- *)
   W := RectWidth(Rd.WR);
-  Result.Styled16 := TRaster16.Create(RectWidth(TB), RectHeight(TB));
-  for Y := TB.Top to TB.Bottom - 1 do
+  Result.Styled16 := TRaster16.Create(RectWidth(SR), RectHeight(SR)); (* hifx16: SR *)
+  for Y := SR.Top to SR.Bottom - 1 do
   begin
-    D := Result.Styled16.PixelPtr(0, Y - TB.Top);
-    for X := TB.Left to TB.Right - 1 do
+    D := Result.Styled16.PixelPtr(0, Y - SR.Top);
+    for X := SR.Left to SR.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
       (* ---- vecstroke ---- *)
@@ -4118,18 +4220,61 @@ begin
       Inc(D);
     end;
   end;
-  PaintOuter16(Result, Buf, CR, TB);
-  if Result.Separate then
+end;
+
+(* what goes below the object, onto Buf; the backdrop it goes over on its own *)
+procedure PaintPass16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
+begin
+  if RectIsEmpty(P.TB) then Exit;
+  PaintOuter16(P, Buf, CR);
+  if P.Separate then
   begin
-    Result.BR := IntersectIntRect(TB, CR);
-    if not RectIsEmpty(Result.BR) then
+    P.BR := IntersectIntRect(P.SR, CR);
+    if not RectIsEmpty(P.BR) then
     begin
-      Result.Backdrop16 := TRaster16.Create(RectWidth(Result.BR), RectHeight(Result.BR));
-      Result.Backdrop16.CopyRect(Buf, IntRect(Result.BR.Left - CR.Left, Result.BR.Top - CR.Top,
-        Result.BR.Right - CR.Left, Result.BR.Bottom - CR.Top), 0, 0);
+      P.Backdrop16 := TRaster16.Create(RectWidth(P.BR), RectHeight(P.BR));
+      P.Backdrop16.CopyRect(Buf, IntRect(P.BR.Left - CR.Left, P.BR.Top - CR.Top,
+        P.BR.Right - CR.Left, P.BR.Bottom - CR.Top), 0, 0);
     end;
   end;
 end;
+
+function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := TLayerFxPass.Create;
+  Result.Shared := True;
+  Result.Styled := Prep.Styled;
+  Result.Styled16 := Prep.Styled16;
+  Result.OutL := Prep.OutL;
+  Result.OutT := Prep.OutT;
+  Result.Render := Prep.Render;
+  Result.Fx := Prep.Fx;
+  Result.Doc := Prep.Doc;
+  Result.Opacity := Prep.Opacity;
+  Result.Mask := Prep.Mask;
+  Result.Separate := Prep.Separate;
+  Result.Mode := Prep.Mode;
+  Result.TB := Prep.TB;
+  Result.SR := Prep.SR;
+  Result.SpecFill := Prep.SpecFill;
+  Result.SpecN := Prep.SpecN;
+  Result.SpecF := Prep.SpecF;
+  PaintPass16(Result, Buf, CR);
+end;
+
+function LayerFxBegin16(Doc: TImgDocument; O: TImgObject; Content: TRaster16; CL, CT: Integer;
+  Mask: TLayerMask; Mode: TBlendMode; Opacity: Byte; Buf: TRaster16; const CR: TIntRect): TLayerFxPass;
+begin
+  Result := LayerFxPrepare16(Doc, O, Content, CL, CT, Mask, Mode, Opacity,
+    IntRect(-(1 shl 29), -(1 shl 29), 1 shl 29, 1 shl 29));
+  try
+    PaintPass16(Result, Buf, CR);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+(* ---- end hifx16 ---- *)
 
 procedure LayerFxEnd16(P: TLayerFxPass; Buf: TRaster16; const CR: TIntRect);
 var
@@ -4148,7 +4293,7 @@ begin
     D := Buf.PixelPtr(P.BR.Left - CR.Left, Y - CR.Top);
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
-      S := P.Styled16.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
+      S := P.Styled16.PixelPtr(X - P.OutL, Y - P.OutT)^; (* hifx16: OutL / OutT *)
       I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
       if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin
