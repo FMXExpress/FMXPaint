@@ -230,6 +230,12 @@
         <!-- end shapeedit -->
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
+        <!-- smartui -->
+        <DCCReference Include="..\src\ImgLiquify.pas"/>
+        <DCCReference Include="..\src\ImgSmartUiCmd.pas"/>
+        <DCCReference Include="FPLiquify.pas"/>
+        <DCCReference Include="FPArtboard.pas"/>
+        <!-- end smartui -->
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>

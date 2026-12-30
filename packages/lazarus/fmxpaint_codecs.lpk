@@ -367,6 +367,10 @@
           <UnitName Value="ImgSmartFx2"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLiquify.pas"/>
+          <UnitName Value="ImgLiquify"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgSmartWarp.pas"/>
           <UnitName Value="ImgSmartWarp"/>
         </Item>

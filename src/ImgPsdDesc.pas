@@ -657,6 +657,26 @@ begin
     for I := 0 to Integer(C) - 1 do Node.Doubles[I] := RF64(R);
   end
   else if T = 'TEXT' then Node.Str := RUni(R)
+  (* ---- smartui: an object array ('ObAr', a custom warp's 'meshPoints'):
+     u32 version 16, the class (name, id), u32 count, then per member its
+     key, 'UnFl', units, u32 count, f64s. Read as a node of 'UnFl'
+     members (IntVal = the version). ---- *)
+  else if T = 'ObAr' then
+  begin
+    Node.IntVal := RU32(R);
+    Node.Name := RUni(R);
+    Node.ClassId := RId(R);
+    C := RU32(R);
+    if C > 100000 then raise EPdBad.Create('descriptor object array too long');
+    for I := 0 to Integer(C) - 1 do
+    begin
+      T := RId(R); (* the member key, then its type: in this order *)
+      Sub := TPsdDescNode.Create(T, RKey4(R));
+      Node.Add(Sub);
+      ReadValue(R, Sub);
+    end;
+  end
+  (* ---- end smartui ---- *)
   else if T = 'enum' then
   begin
     Node.EnumType := RId(R);
@@ -799,6 +819,21 @@ begin
     for I := 0 to High(Node.Doubles) do PdWF64(O, Node.Doubles[I]);
   end
   else if T = 'TEXT' then PdWUni(O, Node.Str)
+  (* ---- smartui: an object array ---- *)
+  else if T = 'ObAr' then
+  begin
+    if Node.IntVal = 0 then PdW32(O, 16) else PdW32(O, Cardinal(Node.IntVal));
+    PdWUni(O, Node.Name);
+    WId(O, Node.ClassId);
+    PdW32(O, Node.Count);
+    for I := 0 to Node.Count - 1 do
+    begin
+      WId(O, Node[I].Key);
+      PdWKey(O, Node[I].Typ);
+      WValue(O, Node[I]);
+    end;
+  end
+  (* ---- end smartui ---- *)
   else if T = 'enum' then
   begin
     WId(O, Node.EnumType);
