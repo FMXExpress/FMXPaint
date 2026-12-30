@@ -59,7 +59,8 @@ function PsdWritePattern(R: TRaster; const Id, Name: string): TBytes;
 implementation
 
 uses
-  ImgPsdLayers, ImgPsd;
+  ImgPsdLayers, ImgPsd,
+  ImgPsdVector; (* vecstroke *)
 
 var
   GAngle: Integer = 120;
@@ -969,6 +970,12 @@ var
   I, J: Integer;
 begin
   Fx.ScaleFx := Top.GetNum('Scl ', 100);
+  (* ---- vecstroke ---- Photoshop stores the document resolution over 72
+     dpi here ('Scl ' 208.33 at 150 dpi) and draws the effects at their
+     stated sizes: that is no scaling (the raw block keeps the value) *)
+  if (Doc <> nil) and (Doc.DPI > 0) and (Abs(Fx.ScaleFx - Doc.DPI / 72 * 100) < 0.5) then
+    Fx.ScaleFx := 100;
+  (* ---- end vecstroke ---- *)
   Fx.Master := Top.GetBool('masterFXSwitch', True);
   for J := 0 to High(FxPanelOrder) do
   begin
@@ -1080,7 +1087,7 @@ begin
   end;
 end;
 
-procedure AddReasons(Fx: TLayerFx; IsShape: Boolean; var Reasons: string);
+procedure AddReasons(O: TImgObject; Fx: TLayerFx; IsShape: Boolean; var Reasons: string);
 var
   I: Integer;
   E: TLayerEffect;
@@ -1108,8 +1115,12 @@ begin
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (E.Pattern = nil) then
       PsdAddReason(Reasons, 'layer effects: a pattern the file does not hold');
     (* what is drawn close to Photoshop but not the same *)
-    if IsShape and (E.Kind in [fxStroke, fxGradientOverlay, fxPatternOverlay]) then
+    (* ---- vecstroke ---- strokes follow the path (ImgPsdVector) *)
+    if IsShape and (E.Kind in [fxGradientOverlay, fxPatternOverlay]) then
+      PsdAddReason(Reasons, 'layer effects: overlays on a vector shape cover its antialiased path, here its pixels');
+    if IsShape and (E.Kind = fxStroke) and (ObjVecShape(O) = nil) then
       PsdAddReason(Reasons, 'layer effects: on a vector shape they follow its path, here its pixels');
+    (* ---- end vecstroke ---- *)
     if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Spread > 0) and (E.Spread < 100) and
       (E.Size > 0) then
       PsdAddReason(Reasons, 'layer effects: shadow and glow spread is drawn approximately');
@@ -1199,7 +1210,7 @@ begin
         if (Key = 'infx') and (Len >= 1) then Fx.BlendInterior := Keep[Ofs] <> 0;
         if (Key = 'clbl') and (Len >= 1) then Fx.ClipsOver := Keep[Ofs] = 0;
       end;
-      AddReasons(Fx, (O.PsdKind = 3) and (PsdKeepHas(Keep, 'vmsk') or PsdKeepHas(Keep, 'vsms')), Reasons);
+      AddReasons(O, Fx, (O.PsdKind = 3) and (PsdKeepHas(Keep, 'vmsk') or PsdKeepHas(Keep, 'vsms')), Reasons);
       Fx.PsdRaw := Raw;
       Fx.PsdSig := Fx.Signature;
     except
