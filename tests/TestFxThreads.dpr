@@ -33,7 +33,7 @@ program TestFxThreads;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
-  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace;
+  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd;
 
 var
   NPass, NFail: Integer;
@@ -597,6 +597,60 @@ begin
   end;
 end;
 
+(* this round's adjustment types under the banded compositors: a gradient
+   map, Hue/Saturation with colour ranges, and filter layers that read
+   neighbouring pixels (Gaussian Blur, Shadows/Highlights) over layers with
+   effects *)
+procedure AddAdj(D: TImgDocument; const Kind, Settings: string);
+var
+  MP: TMacroParams;
+begin
+  MP := TMacroParams.Create;
+  try
+    MP.SetStr('kind', Kind);
+    MP.SetStr('settings', Settings);
+    ExecuteMacroCommand(D, AdjustAddId, MP);
+  finally
+    MP.Free;
+  end;
+end;
+
+procedure TestNewAdjustments;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  Step: Integer;
+begin
+  for Step := 0 to 3 do
+  begin
+    D := NewDoc(260, 200);
+    try
+      O := Blob(D, 'Red', 90, 70, 30, 40, MakePixel(220, 40, 40));
+      E := AddFx(O, fxDropShadow);
+      E.Distance := 30;
+      E.Size := 12;
+      O := Blob(D, 'Green', 80, 90, 140, 80, MakePixel(40, 200, 60));
+      E := AddFx(O, fxOuterGlow);
+      E.Size := 16;
+      case Step of
+        0: AddAdj(D, 'gradient-map', '{"stops":[{"location":0,"color":"#200040"},' +
+             '{"location":40,"color":"#E04020"},{"location":100,"color":"#FFF0C0"}],"smoothness":80}');
+        1: AddAdj(D, 'hue-saturation', '{"hue":10,"ranges":{"reds":{"hue":60,"saturation":-30},' +
+             '"greens":{"lightness":20}}}');
+        2: AddAdj(D, 'filter', '{"filter":"Gaussian Blur","params":{"radius":6}}');
+        3: AddAdj(D, 'filter', '{"filter":"Shadows/Highlights","shadows_highlights":{"shadow_amount":60,' +
+             '"highlight_amount":25,"midtone":10}}');
+      end;
+      Check(D[D.Count - 1].IsAdjustment, Format('new adjustment %d added', [Step]));
+      Finish(D);
+      CheckDoc(D, Format('new adjustment %d', [Step]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -726,6 +780,7 @@ begin
       TestClipping;
       TestKnockout;
       TestFillLayer;
+      TestNewAdjustments;
     end;
     TestRandom;
   except
