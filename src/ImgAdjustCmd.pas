@@ -47,6 +47,15 @@ unit ImgAdjustCmd;
                          (approximated; brightness -150..150, contrast
                          -50..100) (curvesbc)
     hue-saturation       "hue": -180..180, "saturation","lightness": -100..100
+                         (the master settings); "colorize": bool,
+                         "colorize_hue": 0..360, "colorize_saturation":
+                         0..100, "colorize_lightness": -100..100;
+                         "ranges": {"reds"|"yellows"|"greens"|"cyans"|
+                         "blues"|"magentas": {"hue": -180..180,
+                         "saturation","lightness": -100..100, "range":
+                         [begin ramp, begin, end, end ramp] degrees 0..359
+                         in order going round the circle}} (each part
+                         optional, a patch) (huesat)
     color-balance        "shadows","midtones","highlights": [cyan-red,
                          magenta-green, yellow-blue] -100..100;
                          "preserve_luminosity": bool
@@ -85,7 +94,8 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgJson, ImgMacro,
-  ImgAdjust, ImgAdjustMore;
+  ImgAdjust, ImgAdjustMore,
+  ImgHueSat; (* huesat *)
 
 (* 'curves', 'black-white', ... (MacroSlug of AdjustKindNames) *)
 function AdjustKindSlug(K: TAdjustKind): string;
@@ -207,6 +217,28 @@ begin
   for I := 0 to High(V) do Result.Add(TJsonNode.NewInt(V[I]));
 end;
 
+(* ---- huesat: colorize and the colour ranges ---- *)
+procedure HueSatExtraToJson(N: TJsonNode; const X: THueSatExtra);
+var
+  Q, A: TJsonNode;
+  I: Integer;
+begin
+  N.AddBool('colorize', X.Colorize);
+  N.AddInt('colorize_hue', X.ColHue);
+  N.AddInt('colorize_saturation', X.ColSat);
+  N.AddInt('colorize_lightness', X.ColLight);
+  A := N.AddObject('ranges');
+  for I := 0 to HsRangeCount - 1 do
+  begin
+    Q := A.AddObject(HsRangeKeys[I]);
+    Q.AddInt('hue', X.Ranges[I].Hue);
+    Q.AddInt('saturation', X.Ranges[I].Sat);
+    Q.AddInt('lightness', X.Ranges[I].Light);
+    IntArr(Q, 'range', [X.Ranges[I].A, X.Ranges[I].B, X.Ranges[I].C, X.Ranges[I].D]);
+  end;
+end;
+(* ---- end huesat ---- *)
+
 function AdjustParamsToJsonNode(const P: TAdjustParams; WithData: Boolean): TJsonNode;
 var
   N, A, Q: TJsonNode;
@@ -256,6 +288,7 @@ begin
           N.AddInt('hue', P.Hue);
           N.AddInt('saturation', P.Saturation);
           N.AddInt('lightness', P.Lightness);
+          HueSatExtraToJson(N, P.HueSatX); (* huesat *)
         end;
       akColorBalance:
         begin
@@ -607,6 +640,64 @@ begin
   end;
 end;
 
+(* ---- huesat: one key of the hue-saturation settings beyond hue,
+   saturation and lightness; False when S is no such key ---- *)
+function PatchHueSatExtra(var X: THueSatExtra; const S: string; V: TJsonNode): Boolean;
+const
+  K = akHueSat;
+var
+  I, J, Idx: Integer;
+  R: THsRange;
+  Q: TJsonNode;
+  W: TIntVec;
+  Key: string;
+begin
+  Result := True;
+  if S = 'colorize' then X.Colorize := JBool(K, S, V)
+  else if S = 'colorize_hue' then X.ColHue := JInt(K, S, V, 0, 360) mod 360
+  else if S = 'colorize_saturation' then X.ColSat := JInt(K, S, V, 0, 100)
+  else if S = 'colorize_lightness' then X.ColLight := JInt(K, S, V, -100, 100)
+  else if S = 'ranges' then
+  begin
+    if V.Kind <> jkObject then
+      Fail(K, '"ranges" must be an object {"reds": {...}, "yellows": ..., "magentas": ...}');
+    for I := 0 to V.Count - 1 do
+    begin
+      Idx := KeyIn(V.Keys[I], HsRangeKeys);
+      if Idx < 0 then
+        Fail(K, Format('"ranges" has no "%s"; the ranges are reds, yellows, greens, cyans, blues, magentas',
+          [V.Keys[I]]));
+      Q := V[I];
+      Key := 'ranges.' + V.Keys[I];
+      if Q.Kind <> jkObject then
+        Fail(K, Format('"%s" must be an object {"hue","saturation","lightness","range"}', [Key]));
+      R := X.Ranges[Idx];
+      for J := 0 to Q.Count - 1 do
+      begin
+        if Q.Keys[J] = 'hue' then R.Hue := JInt(K, Key + '.hue', Q[J], -180, 180)
+        else if Q.Keys[J] = 'saturation' then R.Sat := JInt(K, Key + '.saturation', Q[J], -100, 100)
+        else if Q.Keys[J] = 'lightness' then R.Light := JInt(K, Key + '.lightness', Q[J], -100, 100)
+        else if Q.Keys[J] = 'range' then
+        begin
+          W := JInts(K, Key + '.range', Q[J], 4, 0, 359);
+          if not HsRangeSlidersValid(W[0], W[1], W[2], W[3]) then
+            Fail(K, Format('"%s.range" [%d, %d, %d, %d] must be in order going round the circle ' +
+              '(begin ramp, begin, end, end ramp)', [Key, W[0], W[1], W[2], W[3]]));
+          R.A := W[0];
+          R.B := W[1];
+          R.C := W[2];
+          R.D := W[3];
+        end
+        else
+          Fail(K, Format('"%s" has no "%s"; it takes hue, saturation, lightness, range', [Key, Q.Keys[J]]));
+      end;
+      X.Ranges[Idx] := R;
+    end;
+  end
+  else Result := False;
+end;
+(* ---- end huesat ---- *)
+
 procedure AdjustPatchFromJson(var P: TAdjustParams; N: TJsonNode);
 var
   K, K2: TAdjustKind;
@@ -687,7 +778,7 @@ begin
         if S = 'hue' then P.Hue := JInt(K, S, V, -180, 180)
         else if S = 'saturation' then P.Saturation := JInt(K, S, V, -100, 100)
         else if S = 'lightness' then P.Lightness := JInt(K, S, V, -100, 100)
-        else Known := False;
+        else Known := PatchHueSatExtra(P.HueSatX, S, V); (* huesat *)
       akColorBalance:
         if KeyIn(S, BalanceKeys) >= 0 then
         begin

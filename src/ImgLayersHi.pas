@@ -73,6 +73,7 @@ uses
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgAdjustMore, (* smartadj *)
   ImgAdjustPs, (* curvesbc *)
+  ImgHueSat, (* huesat *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask, (* vecshape: vector masks *)
   ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
@@ -674,7 +675,8 @@ end;
 function HasLutKind(K: TAdjustKind): Boolean;
 begin
   Result := K in [akLevels, akCurves, akExposure, akColorBalance, akPosterize,
-    akBrightContrast]; (* curvesbc *)
+    akBrightContrast, (* curvesbc *)
+    akHueSat]; (* huesat: the master lightness table *)
 end;
 
 (* the tables of a Levels, Curves, Exposure, Color Balance or Posterize
@@ -713,6 +715,16 @@ begin
         L.B := L.R;
       end;
     (* ---- end curvesbc ---- *)
+    (* ---- huesat: Hue/Saturation's master lightness, the first step of
+       ImgHueSat (colorize: not used) ---- *)
+    akHueSat:
+      begin
+        SetLength(L.R, 65536);
+        HueSatLightLut16(P.Lightness, L.R);
+        L.G := L.R;
+        L.B := L.R;
+      end;
+    (* ---- end huesat ---- *)
   end;
   SetLength(L.A, 65536);
   for I := 0 to 65535 do L.A[I] := I;
@@ -776,6 +788,9 @@ begin
         Add(I, SizeOf(I));
       end;
     (* ---- end curvesbc ---- *)
+    (* ---- huesat: the table depends on the master lightness only ---- *)
+    akHueSat: Add(P.Lightness, SizeOf(Integer));
+    (* ---- end huesat ---- *)
   end;
   Result := string(B);
 end;
@@ -866,6 +881,18 @@ begin
   else HiApplyLuts(R, nil, 0, 0, L);
 end;
 
+(* ---- huesat ---- Photoshop's Hue/Saturation (ImgHueSat); the master
+   lightness table comes from CachedLuts *)
+procedure KernelHueSat(R: TRaster16; const P: TAdjustParams);
+var
+  L: THiLuts;
+begin
+  L.R := nil;
+  if not P.HueSatX.Colorize then CachedLuts(P, L);
+  HueSatApply16(R.PixelPtr(0, 0), R.Width * R.Height, P.Hue, P.Saturation, P.Lightness, P.HueSatX, L.R);
+end;
+(* ---- end huesat ---- *)
+
 procedure AdjustKernel(A: TAdjustmentObject; R: TRaster16);
 var
   P: TAdjustParams;
@@ -889,7 +916,7 @@ begin
     akPhotoFilter: KernelPhotoFilter(R, P);
     akPosterize: KernelLuts(R, P);
     akBrightContrast: KernelLuts(R, P); (* curvesbc: the tables come from CachedLuts *)
-    akHueSat: KernelFilter(R, 'Hue/Saturation/Lightness', [P.Hue, P.Saturation, P.Lightness], P.FilterColor);
+    akHueSat: KernelHueSat(R, P); (* huesat *)
     akInvert: KernelFilter(R, 'Invert', [0], P.FilterColor);
     akThreshold: KernelThreshold(R, Round(P.Threshold));
     akFilter: KernelFilter(R, P.FilterName, [P.FilterParams[0], P.FilterParams[1], P.FilterParams[2]],
