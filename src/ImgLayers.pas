@@ -170,7 +170,8 @@ uses
   ImgVecMask,   (* vecshape: vector masks *)
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
-  ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgCmykComp;  (* cmykdata: CMYK documents from their inks *)
 
 type
   TIntArr = array of Integer;
@@ -1710,6 +1711,10 @@ begin
     Exit;
   end;
   if NeedsWholeImage(Doc) then C.CR := IntRect(0, 0, Doc.Width, Doc.Height);
+  (* ---- cmykdata ---- a CMYK document from its own inks (ImgCmykComp) *)
+  if CmykCompositeTry(Doc, Dest, nil, C.CR) then
+  else
+  (* ---- end cmykdata ---- *)
   if Doc.IsHiBit then
     (* 16-bit documents: composited at 16 bits, rounded *)
     HiLayersCompositeTo8(Doc, Dest, C.CR)

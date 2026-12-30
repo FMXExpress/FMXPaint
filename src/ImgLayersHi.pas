@@ -76,7 +76,8 @@ uses
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgVecMask, (* vecshape: vector masks *)
   ImgMaskFx, (* maskfeather: mask density and feather *)
-  ImgBlendOpts; (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
+  ImgCmykComp; (* cmykdata: CMYK documents from their inks *)
 
 type
   TIntArr = array of Integer;
@@ -1630,6 +1631,7 @@ procedure HiLayersRender(Doc: TImgDocument; Dest: TRaster16; const CR: TIntRect)
 begin
   Dest.SetSize(RectWidth(CR), RectHeight(CR));
   if RectIsEmpty(CR) then Exit;
+  if CmykCompositeTry(Doc, nil, Dest, CR) then Exit; (* cmykdata *)
   RenderBands(Doc, CR, Dest, nil);
 end;
 
