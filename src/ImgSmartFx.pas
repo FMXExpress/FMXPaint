@@ -41,9 +41,12 @@ unit ImgSmartFx;
   close in kind, not equal (a PSD keeps Photoshop's pixels unless the
   render agrees with them, ImgSmartObj).
 
-  Not mapped (listed by SmartFxLeftOut): Camera Raw Filter, Liquify,
-  Shake Reduction, Vanishing Point, Adaptive Wide Angle, Lens Correction,
-  Shadows/Highlights (no engine yet), Variations.
+  smartfx2: Camera Raw Filter, Lens Correction and Liquify are drawn by
+  ImgSmartFx2 (approximations, see there).
+
+  Not mapped (listed by SmartFxLeftOut): Shake Reduction, Vanishing Point,
+  Adaptive Wide Angle (reasons: ImgSmartFx2.SmartFx2KeptWhy),
+  Shadows/Highlights, Variations.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -62,13 +65,14 @@ type
   TSmartFxKind = (sfTwirl, sfPinch, sfSpherize, sfRipple, sfWave, sfZigZag, sfPolar,
     sfOffset, sfLensBlur, sfSurfaceBlur, sfSmartSharpen, sfReduceNoise, sfDust,
     sfMaximum, sfMinimum, sfAverage, sfOilPaint, sfCrystallize,
+    sfCameraRaw, sfLensCorr, sfLiquify, (* smartfx2 (ImgSmartFx2) *)
     sfHueSat, sfLevels, sfCurves, sfBrightCon, sfBalance, sfExposure, sfThreshold,
     sfPosterize, sfDesaturate, sfVibrance, sfBlackWhite, sfPhotoFilter, sfMixer,
     sfEqualize);
 
 const
   SmartFxIdPrefix = 'PS:';
-  SmartFxMaxParams = 10;
+  SmartFxMaxParams = 14; (* smartfx2: 14 for Camera Raw's sliders *)
 
 function SmartFxCount: Integer;
 function SmartFxName(I: Integer): string;   (* 'Twirl' *)
@@ -100,6 +104,9 @@ procedure SmartFxApply(I: Integer; const V: TSmartFxValues; const Data: TBytes; 
 function SmartFxSpread(I: Integer; const V: TSmartFxValues): Integer;
 (* a Photoshop filter class this program knows of but does not draw: its
    name, '' for other classes *)
+(* smartfx2: False for a filter whose stored data could not be read (a
+   Liquify mesh that does not decode): it is kept, not drawn *)
+function SmartFxCanDraw(I: Integer; const Data: TBytes): Boolean;
 function SmartFxLeftOut(const C: string): string;
 
 (* ---- the effects, for direct use and tests ---- *)
@@ -126,7 +133,8 @@ procedure PsOilPaint(R: TRaster; Stylization, Cleanliness, Scale, Bristle: Singl
 implementation
 
 uses
-  ImgFilters, ImgTone, ImgAdjust, ImgAdjustMore, ImgHueSat;
+  ImgFilters, ImgTone, ImgAdjust, ImgAdjustMore, ImgHueSat,
+  ImgSmartFx2; (* smartfx2 *)
 
 type
   TParamDef = record
@@ -172,6 +180,9 @@ begin
 end;
 
 procedure BuildDefs;
+var
+  K: Integer; (* smartfx2 *)
+  Lo, Hi: Single;
 begin
   Def('Twirl', 'Twrl', sfTwirl, True);
   Par('Angle', -999, 999, 50);
@@ -217,6 +228,21 @@ begin
   Par('Shine', 0, 10, 1);
   Def('Crystallize', 'Crst', sfCrystallize, True);
   Par('Cell size', 3, 100, 10);
+  (* ---- smartfx2 ---- *)
+  Def('Camera Raw Filter', 'Adobe Camera Raw Filter', sfCameraRaw, True);
+  for K := 0 to CrsSliderCount - 1 do
+  begin
+    CrsRange(K, Lo, Hi);
+    Par(CrsName(K), Lo, Hi, CrsDefaults.V[K]);
+  end;
+  Def('Lens Correction', 'lensCorrection', sfLensCorr, True);
+  Par('Remove distortion', -100, 100, 0); Par('Vertical perspective', -100, 100, 0);
+  Par('Horizontal perspective', -100, 100, 0); Par('Angle', -360, 360, 0); Par('Scale %', 50, 150, 100);
+  Par('Red / cyan fringe', -100, 100, 0); Par('Blue / yellow fringe', -100, 100, 0);
+  Par('Vignette amount', -100, 100, 0); Par('Vignette midpoint', 0, 100, 50);
+  Par('Edges (0 transparent, 1 extend)', 0, 1, 0);
+  Def('Liquify', 'LqFy', sfLiquify, False);
+  (* ---- end smartfx2 ---- *)
   (* adjustments *)
   Def('Hue/Saturation', 'HStr', sfHueSat, True);
   Par('Hue', -180, 180, 0); Par('Saturation', -100, 100, 0); Par('Lightness', -100, 100, 0);
@@ -312,6 +338,10 @@ begin
   Result := -1;
   for I := 0 to High(GDefs) do
     if GDefs[I].PsClass = C then Exit(I);
+  (* ---- smartfx2: other spellings of the class ---- *)
+  if (C = 'LnCr') or (C = 'Adobe Lens Correction') then Result := SmartFxFindClass('lensCorrection')
+  else if C = 'liquify' then Result := SmartFxFindClass('LqFy');
+  (* ---- end smartfx2 ---- *)
 end;
 
 function SmartFxParamCount(I: Integer): Integer;
@@ -348,14 +378,12 @@ end;
 
 function SmartFxLeftOut(const C: string): string;
 begin
-  if C = 'Adobe Camera Raw Filter' then Result := 'Camera Raw Filter'
-  else if (C = 'LqFy') or (C = 'liquify') then Result := 'Liquify'
-  else if C = 'shakeReduction' then Result := 'Shake Reduction'
-  else if C = 'VnPt' then Result := 'Vanishing Point'
+  if (C = 'LqFy') or (C = 'liquify') then Result := 'Liquify' (* smartfx2: drawn when its mesh decodes *)
+  else if (C = 'shakeReduction') or (C = 'ShkR') then Result := 'Shake Reduction'
+  else if (C = 'VnPt') or (C = 'vanishingPoint') then Result := 'Vanishing Point'
   else if C = 'adaptCorrect' then Result := 'Shadows/Highlights'
   else if C = 'Vrtn' then Result := 'Variations'
-  else if C = 'lensCorrection' then Result := 'Lens Correction'
-  else if C = 'adaptiveWideAngle' then Result := 'Adaptive Wide Angle'
+  else if (C = 'adaptiveWideAngle') or (C = 'AdWA') then Result := 'Adaptive Wide Angle'
   else Result := '';
 end;
 
@@ -2030,8 +2058,35 @@ end;
 (* descriptors                                                             *)
 (* ====================================================================== *)
 
+(* ---- smartfx2: Camera Raw's whole setting with the sliders over it ---- *)
+function CrsMerged(const V: TSmartFxValues; const Data: TBytes): TCrsSettings;
+var
+  N: Integer;
+begin
+  if not CrsFromBytes(Data, Result) then Result := CrsDefaults;
+  for N := 0 to Min(CrsSliderCount, Length(V)) - 1 do Result.V[N] := V[N];
+end;
+
+function LensValues(const V: TSmartFxValues): TFx2Values;
+var
+  N: Integer;
+begin
+  Result := LensDefaults;
+  for N := 0 to Min(LensCount, Length(V)) - 1 do Result[N] := V[N];
+end;
+
+function SmartFxCanDraw(I: Integer; const Data: TBytes): Boolean;
+begin
+  Result := Valid(I) and ((GDefs[I].Kind <> sfLiquify) or (Length(Data) > 0));
+end;
+(* ---- end smartfx2 ---- *)
+
 procedure SmartFxFromDesc(I: Integer; Fltr: TPsdDescNode; out V: TSmartFxValues; out Data: TBytes);
 var
+  Crs: TCrsSettings; (* smartfx2 *)
+  LV: TFx2Values;
+  Why: string;
+  N: Integer;
   K: TSmartFxKind;
   A: TAdjustParams;
   L, O: TPsdDescNode;
@@ -2165,6 +2220,20 @@ begin
         SetV(6, NumOf(Fltr, 'specularity', 1));
       end;
     sfCrystallize: SetV(0, NumOf(Fltr, 'ClSz', 10));
+    (* ---- smartfx2 ---- *)
+    sfCameraRaw:
+      begin
+        CrsFromDesc(Fltr, Crs);
+        Data := CrsToBytes(Crs);
+        for N := 0 to CrsSliderCount - 1 do SetV(N, Crs.V[N]);
+      end;
+    sfLensCorr:
+      begin
+        LensFromDesc(Fltr, LV);
+        for N := 0 to High(LV) do SetV(N, LV[N]);
+      end;
+    sfLiquify: LiquifyFromDesc(Fltr, Data, Why);
+    (* ---- end smartfx2 ---- *)
   end;
 end;
 
@@ -2291,6 +2360,9 @@ begin
         Fltr.SetDbl('specularity', G(6));
       end;
     sfCrystallize: Fltr.SetInt('ClSz', Round(G(0)));
+    sfCameraRaw: CrsToDesc(CrsMerged(V, Data), Fltr); (* smartfx2 *)
+    sfLensCorr: LensToDesc(LensValues(V), Fltr);
+    (* sfLiquify: the mesh stays as Photoshop wrote it *)
   end;
 end;
 
@@ -2339,6 +2411,9 @@ begin
         Fi := FindFilter('Equalize');
         if Fi >= 0 then ApplyFilter(Fi, R, nil, 0, 0, [], clBlackPx);
       end;
+    sfCameraRaw: CrsApply(CrsMerged(V, Data), R); (* smartfx2 *)
+    sfLensCorr: LensApply(LensValues(V), R);
+    sfLiquify: LiquifyApply(Data, R);
   else
     ApplyAdjustParams(R, AdjustOf(K, V, Data));
   end;
@@ -2362,5 +2437,6 @@ end;
 
 initialization
   BuildDefs;
+  Fx2SurfaceBlur := PsSurfaceBlur; (* smartfx2 *)
 
 end.

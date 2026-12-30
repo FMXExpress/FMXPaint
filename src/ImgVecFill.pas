@@ -89,6 +89,13 @@ procedure ClipStroke16Obj(O: TImgObject; Seed, Base: TObject; SL, ST: Integer);
 function VecOwnStrokeShare(O: TImgObject; const WR: TIntRect; const Shape: TFxSingleArray;
   out Cov, Col: TFxSingleArray): Boolean;
 
+(* ---- shapemask ---- V is a shape's own path (not a vector mask) with a
+   density below full or a feather: RenderVecFill draws the fill through
+   its feathered coverage, d * v + (1 - d) (the fill shows past the path at
+   1 - d, over the canvas) *)
+function ShapePathHasFx(V: TVecShape): Boolean;
+(* ---- end shapemask ---- *)
+
 (* ImgPsd: a fill or shape layer read without pixels; False when it cannot
    be drawn (the reason is named then) *)
 function PsdVecFillDraw(Doc: TImgDocument; O: TImgObject; const Keep, GlobalKeep, FxBlocks: TBytes;
@@ -333,6 +340,38 @@ begin
   else Result := 1.055 * Power(V, 1 / 2.4) - 0.055;
 end;
 
+(* ---- shapemask ---- the density and feather of a shape's own path
+   (Photoshop's vector mask density / feather of a shape layer) *)
+function ShapePathHasFx(V: TVecShape): Boolean;
+begin
+  Result := (V <> nil) and not V.IsMask and ((V.VDensity < 255) or (V.VFeather > 0));
+end;
+
+procedure ShapePathCoverage(V: TVecShape; OX, OY: Integer; const WR: TIntRect; var Cov: TVecSingleArray);
+var
+  N, GW, GH, X, Y: Integer;
+  GR: TIntRect;
+  G: TVecSingleArray;
+  Outside, D: Double;
+begin
+  (* the coverage over WR grown by the feather's reach (the path past the
+     canvas still feathers in), feathered as a vector mask is
+     (ImgVecMask.VecFeather), then the density: d * v + (1 - d) *)
+  if V.VFeather > 0 then N := 3 * Ceil(V.VFeather) + 1 else N := 0;
+  GR := IntRect(WR.Left - N, WR.Top - N, WR.Right + N, WR.Bottom + N);
+  GW := RectWidth(GR);
+  GH := RectHeight(GR);
+  SetLength(G, GW * GH);
+  VecCoverage(V, OX, OY, GR, G);
+  if V.Invert then Outside := 1 else Outside := 0;
+  if V.VFeather > 0 then VecFeather(G, GW, GH, V.VFeather, Outside);
+  D := V.VDensity / 255;
+  for Y := 0 to RectHeight(WR) - 1 do
+    for X := 0 to RectWidth(WR) - 1 do
+      Cov[Y * RectWidth(WR) + X] := D * EnsureRange(G[(Y + N) * GW + X + N], 0, 1) + (1 - D);
+end;
+(* ---- end shapemask ---- *)
+
 function RenderVecFill(O: TImgObject; V: TVecShape; OX, OY: Integer; Fill, Stroke: TLayerEffect;
   const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect;
   PatAX, PatAY: Double; Hi, Linear: Boolean): Boolean;
@@ -343,6 +382,8 @@ var
   SC: TFxSingleArray;
   FP, SP: TVecFillPlane;
   HasPath: Boolean;
+  ShFx: Boolean; (* shapemask *)
+  ShReach: Integer; (* shapemask *)
   Af, As_, A, R, G, B, Fc, Sk, Ov: Double;
   Px: PPixel;
   H16: TRaster16;
@@ -350,10 +391,17 @@ var
 begin
   Result := False;
   HasPath := (V <> nil) and not V.Disabled;
-  if HasPath and PathBox(V, OX, OY, PB) and not V.Invert then
+  (* ---- shapemask ---- the shape's own path with a density below full
+     (the fill shows past the path: the whole canvas) or a feather *)
+  ShFx := HasPath and ShapePathHasFx(V);
+  ShReach := 0;
+  if ShFx and (V.VFeather > 0) then ShReach := 3 * Ceil(V.VFeather) + 1;
+  (* ---- end shapemask ---- *)
+  if HasPath and PathBox(V, OX, OY, PB) and not V.Invert and not (ShFx and (V.VDensity < 255)) then
   begin
     Reach := 0;
     if Stroke <> nil then Reach := Ceil(V.Stroke.Width * Min(100, Max(1, V.Stroke.MiterLimit))) + 2;
+    Reach := Max(Reach, ShReach); (* shapemask *)
     WR := IntersectIntRect(IntRect(PB.Left - Reach, PB.Top - Reach, PB.Right + Reach, PB.Bottom + Reach), Canvas);
   end
   else
@@ -372,7 +420,8 @@ begin
   end;
   (* the area *)
   SetLength(Cov, W * H);
-  if HasPath then VecCoverage(V, OX, OY, WR, Cov)
+  if ShFx then ShapePathCoverage(V, OX, OY, WR, Cov) (* shapemask *)
+  else if HasPath then VecCoverage(V, OX, OY, WR, Cov)
   else
     for I := 0 to W * H - 1 do Cov[I] := 1;
   (* the fill *)
@@ -777,6 +826,8 @@ var
   Sig, Key: string;
   HasRef: Boolean;
   LB, GB: TIntRect;
+  SDens: Byte; (* shapemask *)
+  SFeat: Double; (* shapemask *)
 begin
   Result := False;
   (* colours of other modes would be converted differently from the
@@ -840,14 +891,26 @@ begin
       AX := AX + LB.Left;
       AY := AY + LB.Top;
     end;
-    if RenderVecFill(O, V, O.Left, O.Top, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
-      GB, AX, AY, Hi, Linear) and Linear or Linear and (O.LayerMask <> nil) then
-      PsdAddReason(Reasons, 'fill or shape layers drawn from their path in a 32-bit file (Photoshop mixes their soft edges in linear light)');
+    (* ---- compose32 ---- a 32-bit file composites in linear light
+       (ImgLinear32), soft edges included: no reason any more *)
+    RenderVecFill(O, V, O.Left, O.Top, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
+      GB, AX, AY, Hi, Linear);
+    (* ---- end compose32 ---- *)
     (* the path again, at the object's new place and for its new pixels *)
     if V <> nil then
     begin
+      (* ---- shapemask ---- the path's density and feather stay *)
+      SDens := V.VDensity;
+      SFeat := V.VFeather;
       FreeAndNil(O.VecShape);
       PsdVecAttach(O, Keep, DocW, DocH);
+      V := ObjVecShapeRaw(O);
+      if (V <> nil) and not V.IsMask then
+      begin
+        V.VDensity := SDens;
+        V.VFeather := SFeat;
+      end;
+      (* ---- end shapemask ---- *)
     end;
     if (Mode = 1) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
       PsdAddReason(Reasons, 'gradient fill layers in greyscale files: Photoshop mixes the colours between stops differently');

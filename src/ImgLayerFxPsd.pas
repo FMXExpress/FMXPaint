@@ -228,6 +228,14 @@ begin
       Result := M;
       Exit;
     end;
+  (* ---- fxbevel ---- some files name the mode by the layer record's key
+     ('lddg' for Linear Dodge, ...) *)
+  if (Length(S) = 4) and (S <> 'pass') and PsdKnownBlendKey(S) then
+  begin
+    Result := PsdKeyToBlend(S);
+    Exit;
+  end;
+  (* ---- end fxbevel ---- *)
   Result := Def;
 end;
 
@@ -1140,12 +1148,26 @@ begin
   begin
     E := Fx[I];
     if not E.Enabled then Continue;
+    (* ---- fxbevel ---- what ImgFxBevel draws as Photoshop does: smooth
+       bevels and embosses (inner, outer, emboss, pillow) with a linear
+       gloss, no texture, lit in the plain or linear modes; satin with a linear contour; inner shadows and
+       edge-lit soft inner glows with no choke in the plain modes *)
     case E.Kind of
-      fxBevel: PsdAddReason(Reasons, 'layer effects: bevel and emboss is drawn approximately');
-      fxSatin: PsdAddReason(Reasons, 'layer effects: satin is drawn approximately');
+      fxBevel:
+        if (E.Technique <> 0) or (E.BevelStyle = 4) or E.UseTexture or
+          not FxContourIsLinear(E.Gloss) or (E.UseShape and not FxContourIsLinear(E.Contour)) or
+          not (E.HiMode in [bmNormal, bmScreen, bmMultiply, bmAdd, bmLinearBurn]) or
+          not (E.ShMode in [bmNormal, bmScreen, bmMultiply, bmAdd, bmLinearBurn]) then
+          PsdAddReason(Reasons, 'layer effects: bevel and emboss is drawn approximately');
+      fxSatin:
+        if not FxContourIsLinear(E.Contour) then
+          PsdAddReason(Reasons, 'layer effects: satin is drawn approximately');
       fxInnerShadow, fxInnerGlow:
-        PsdAddReason(Reasons, 'layer effects: inner shadows and glows are drawn approximately');
+        if (E.Spread > 0) or not (E.Mode in [bmNormal, bmMultiply, bmScreen]) or
+          ((E.Kind = fxInnerGlow) and ((E.Technique = 1) or (E.Source = 1))) then
+          PsdAddReason(Reasons, 'layer effects: inner shadows and glows are drawn approximately');
     end;
+    (* ---- end fxbevel ---- *)
     if (E.Kind in [fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow]) and (E.Noise > 0) then
       PsdAddReason(Reasons, 'layer effects: noise');
     if (E.Kind in [fxOuterGlow, fxInnerGlow]) and (E.UseGradient or (E.Jitter > 0)) then
@@ -1159,28 +1181,34 @@ begin
       PsdAddReason(Reasons, 'layer effects: a pattern the file does not hold');
     (* what is drawn close to Photoshop but not the same *)
     (* ---- vecstroke ---- strokes follow the path (ImgPsdVector) *)
-    if IsShape and (E.Kind in [fxGradientOverlay, fxPatternOverlay]) then
-      PsdAddReason(Reasons, 'layer effects: overlays on a vector shape cover its antialiased path, here its pixels');
+    (* ---- fxbevel ---- overlays on a shape cover its pixels, which hold
+       the path's antialiased coverage (and the gradient box is the path's
+       bounds, floored): drawn as Photoshop does; a stroke inside a shape
+       is not quite at its sharp corners *)
+    if IsShape and (E.Kind = fxStroke) and (E.Position = 1) then
+      PsdAddReason(Reasons, 'layer effects: strokes inside a vector shape are drawn slightly differently at its corners');
+    (* ---- end fxbevel ---- *)
     if IsShape and (E.Kind = fxStroke) and (ObjVecShape(O) = nil) then
       PsdAddReason(Reasons, 'layer effects: on a vector shape they follow its path, here its pixels');
     (* ---- end vecstroke ---- *)
-    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Spread > 0) and (E.Spread < 100) and
-      (E.Size > 0) then
-      PsdAddReason(Reasons, 'layer effects: shadow and glow spread is drawn approximately');
-    if (E.Kind = fxOuterGlow) and (E.Technique = 1) then
-      PsdAddReason(Reasons, 'layer effects: Precise glows are drawn approximately');
-    if (E.Kind = fxOuterGlow) and (E.Technique <> 1) and (E.Range < 40) then
-      PsdAddReason(Reasons, 'layer effects: a narrow glow range is drawn approximately');
-    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Size > 0) and
-      not (E.Mode in [bmNormal, bmMultiply, bmScreen]) then
-      PsdAddReason(Reasons, 'layer effects: soft shadows and glows mix slightly differently in this blend mode');
+    (* ---- fxedge ---- spread, Precise glows, the glow range and the soft
+       modes follow Photoshop now (ImgFxEdge); a soft Dissolve is unchecked *)
+    if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Size > 0) and (E.Mode = bmDissolve) then
+      PsdAddReason(Reasons, 'layer effects: soft shadows and glows in Dissolve are unchecked');
+    (* ---- end fxedge ---- *)
     if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and (E.Method = 'Smoo') then
       PsdAddReason(Reasons, 'layer effects: Smooth gradients are interpolated approximately');
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (Abs(E.PatAngle) > 1e-9) and
       (Abs(E.Scale - 100) > 1e-9) then
       PsdAddReason(Reasons, 'layer effects: rotated, scaled patterns are resampled differently');
-    if (E.Kind = fxStroke) and (E.Position <> 1) and (E.Size <= 4) then
-      PsdAddReason(Reasons, 'layer effects: the corners of thin strokes are antialiased slightly differently');
+    (* ---- fxedge ---- raster strokes follow Photoshop's distance now
+       (ImgFxEdge); 1 - 2 px strokes along a vector shape's path and
+       gradient strokes on shapes still differ a little *)
+    if IsShape and (E.Kind = fxStroke) and (E.Size <= 2) then
+      PsdAddReason(Reasons, 'layer effects: 1-2 px strokes on vector shapes are antialiased slightly differently');
+    if IsShape and (E.Kind = fxStroke) and (E.FillType = 1) then
+      PsdAddReason(Reasons, 'layer effects: gradient strokes on vector shapes are interpolated slightly differently');
+    (* ---- end fxedge ---- *)
   end;
 end;
 
@@ -1254,6 +1282,11 @@ begin
         if (Key = 'clbl') and (Len >= 1) then Fx.ClipsOver := Keep[Ofs] = 0;
       end;
       AddReasons(O, Fx, (O.PsdKind = 3) and (PsdKeepHas(Keep, 'vmsk') or PsdKeepHas(Keep, 'vsms')), Reasons);
+      (* ---- fxbevel ---- blending kept to some channels (Advanced
+         Blending's R, G, B checkboxes) is not drawn *)
+      if PsdKeepHas(Keep, 'brst') and (Fx.Count > 0) then
+        PsdAddReason(Reasons, 'blending restricted to some channels is not drawn');
+      (* ---- end fxbevel ---- *)
       Fx.PsdRaw := Raw;
       Fx.PsdSig := Fx.Signature;
     except

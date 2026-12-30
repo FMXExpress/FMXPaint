@@ -59,6 +59,7 @@ contains
   ImgFile in '..\..\src\ImgFile.pas',
   ImgFilters in '..\..\src\ImgFilters.pas',
   ImgFormatsExtra in '..\..\src\ImgFormatsExtra.pas',
+  ImgFxEdge in '..\..\src\ImgFxEdge.pas',
   ImgFxPrep in '..\..\src\ImgFxPrep.pas',
   ImgGif in '..\..\src\ImgGif.pas',
   ImgGradMap in '..\..\src\ImgGradMap.pas',
@@ -76,6 +77,7 @@ contains
   ImgJpegDec in '..\..\src\ImgJpegDec.pas',
   ImgJpegEnc in '..\..\src\ImgJpegEnc.pas',
   ImgJson in '..\..\src\ImgJson.pas',
+  ImgFxBevel in '..\..\src\ImgFxBevel.pas',
   ImgLayerFx in '..\..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\..\src\ImgLayerFxPsd.pas',
   ImgLayers in '..\..\src\ImgLayers.pas',
@@ -88,6 +90,8 @@ contains
   ImgPdfParser in '..\..\src\ImgPdfParser.pas',
   ImgPng in '..\..\src\ImgPng.pas',
   ImgPsd in '..\..\src\ImgPsd.pas',
+  ImgArtboard in '..\..\src\ImgArtboard.pas', (* shapemask *)
+  ImgShapeMask in '..\..\src\ImgShapeMask.pas', (* shapemask *)
   ImgPsdAdjMore in '..\..\src\ImgPsdAdjMore.pas',
   ImgPsdDesc in '..\..\src\ImgPsdDesc.pas',
   ImgPsdLayers in '..\..\src\ImgPsdLayers.pas',
@@ -95,12 +99,14 @@ contains
   ImgPsdVector in '..\..\src\ImgPsdVector.pas',
   ImgShadowHigh in '..\..\src\ImgShadowHigh.pas',
   ImgSmartFx in '..\..\src\ImgSmartFx.pas',
+  ImgSmartFx2 in '..\..\src\ImgSmartFx2.pas',
   ImgSmartObj in '..\..\src\ImgSmartObj.pas',
   ImgSmartWarp in '..\..\src\ImgSmartWarp.pas',
   ImgSvg in '..\..\src\ImgSvg.pas',
   ImgSvgFilter in '..\..\src\ImgSvgFilter.pas',
   ImgSvgRaster in '..\..\src\ImgSvgRaster.pas',
   ImgTextBidi in '..\..\src\ImgTextBidi.pas',
+  ImgOtKern in '..\..\src\ImgOtKern.pas',
   ImgTextLayer in '..\..\src\ImgTextLayer.pas',
   ImgTextWarp in '..\..\src\ImgTextWarp.pas',
   ImgTiff in '..\..\src\ImgTiff.pas',
@@ -115,6 +121,7 @@ contains
   ImgWebPLossy in '..\..\src\ImgWebPLossy.pas',
   ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
   ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
+  ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';
 
 end.

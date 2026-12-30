@@ -91,6 +91,7 @@
         <DCCReference Include="..\..\src\ImgFile.pas"/>
         <DCCReference Include="..\..\src\ImgFilters.pas"/>
         <DCCReference Include="..\..\src\ImgFormatsExtra.pas"/>
+        <DCCReference Include="..\..\src\ImgFxEdge.pas"/>
         <DCCReference Include="..\..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\..\src\ImgGif.pas"/>
         <DCCReference Include="..\..\src\ImgGradMap.pas"/>
@@ -108,6 +109,7 @@
         <DCCReference Include="..\..\src\ImgJpegDec.pas"/>
         <DCCReference Include="..\..\src\ImgJpegEnc.pas"/>
         <DCCReference Include="..\..\src\ImgJson.pas"/>
+        <DCCReference Include="..\..\src\ImgFxBevel.pas"/>
         <DCCReference Include="..\..\src\ImgLayerFx.pas"/>
         <DCCReference Include="..\..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\..\src\ImgLayers.pas"/>
@@ -120,6 +122,8 @@
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\..\src\ImgPng.pas"/>
         <DCCReference Include="..\..\src\ImgPsd.pas"/>
+        <DCCReference Include="..\..\src\ImgArtboard.pas"/>
+        <DCCReference Include="..\..\src\ImgShapeMask.pas"/>
         <DCCReference Include="..\..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\..\src\ImgPsdLayers.pas"/>
@@ -127,12 +131,14 @@
         <DCCReference Include="..\..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\..\src\ImgShadowHigh.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx.pas"/>
+        <DCCReference Include="..\..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\..\src\ImgSmartWarp.pas"/>
         <DCCReference Include="..\..\src\ImgSvg.pas"/>
         <DCCReference Include="..\..\src\ImgSvgFilter.pas"/>
         <DCCReference Include="..\..\src\ImgSvgRaster.pas"/>
         <DCCReference Include="..\..\src\ImgTextBidi.pas"/>
+        <DCCReference Include="..\..\src\ImgOtKern.pas"/>
         <DCCReference Include="..\..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\..\src\ImgTiff.pas"/>
@@ -147,6 +153,7 @@
         <DCCReference Include="..\..\src\ImgWebPLossy.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpaceAdj.pas"/>
+        <DCCReference Include="..\..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\..\src\ImgZlib.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

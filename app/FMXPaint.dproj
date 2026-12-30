@@ -85,6 +85,7 @@
         <DCCReference Include="..\src\ImgLayers.pas"/>
         <DCCReference Include="..\src\ImgLayersHi.pas"/>
         <DCCReference Include="..\src\ImgHiPar.pas"/>
+        <DCCReference Include="..\src\ImgFxEdge.pas"/>
         <DCCReference Include="..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\src\ImgBatchHi.pas"/>
         <DCCReference Include="..\src\Img8bfHi.pas"/>
@@ -95,6 +96,7 @@
         <DCCReference Include="..\src\ImgCmykPlane.pas"/>
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
+        <DCCReference Include="..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\src\ImgIco.pas"/>
         <DCCReference Include="..\src\ImgTiff.pas"/>
         <DCCReference Include="..\src\ImgFormatsExtra.pas"/>
@@ -119,6 +121,7 @@
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <!-- smartplus -->
         <DCCReference Include="..\src\ImgSmartFx.pas"/>
+        <DCCReference Include="..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\src\ImgSmartWarp.pas"/>
         <DCCReference Include="..\src\ImgSelCmd.pas"/>
         <!-- end smartplus -->
@@ -182,6 +185,7 @@
         <DCCReference Include="FPGradMap.pas"/>
         <DCCReference Include="FPShadowHigh.pas"/>
         <DCCReference Include="FPSmartObj.pas"/>
+        <DCCReference Include="FPShapePaint.pas"/>
         <DCCReference Include="FPHiBit.pas"/>
         <DCCReference Include="FPMixing.pas"/>
         <DCCReference Include="FPBrowser.pas"/>
@@ -199,6 +203,7 @@
         <DCCReference Include="FPPdfSvg.pas"/>
         <!-- fxpsd: layer effects -->
         <DCCReference Include="..\src\ImgLayerFx.pas"/>
+        <DCCReference Include="..\src\ImgFxBevel.pas"/>
         <DCCReference Include="..\src\ImgLayerFxPsd.pas"/>
         <DCCReference Include="..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\src\ImgVecMask.pas"/>
@@ -216,6 +221,9 @@
         <!-- end blendopt -->
         <!-- shapeedit -->
         <DCCReference Include="..\src\ImgShapeEdit.pas"/>
+        <DCCReference Include="..\src\ImgArtboard.pas"/>
+        <DCCReference Include="..\src\ImgShapeMask.pas"/>
+        <DCCReference Include="..\src\ImgShapeMaskCmd.pas"/>
         <DCCReference Include="FPGradEdit.pas"/>
         <DCCReference Include="FPContourEdit.pas"/>
         <DCCReference Include="FPShapeProps.pas"/>
@@ -232,6 +240,7 @@
         <DCCReference Include="FPTextRender.pas"/>
         <DCCReference Include="FPTextEdit.pas"/>
         <DCCReference Include="..\src\ImgTextBidi.pas"/>
+        <DCCReference Include="..\src\ImgOtKern.pas"/>
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>
         <DCCReference Include="FPTextWarp.pas"/>

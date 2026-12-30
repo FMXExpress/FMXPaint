@@ -247,6 +247,10 @@ type
        (ImgCmykPlane.TCmykPlane), nil = none *)
     CmykData: TImgObjectExtra;
     (* ---- end cmykdata ---- *)
+    (* ---- shapemask ---- a group that is an artboard
+       (ImgArtboard.TArtboard), nil = none *)
+    Artboard: TImgObjectExtra;
+    (* ---- end shapemask ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -370,6 +374,12 @@ type
     CmykBlend: Boolean;
     CmykBlendIcc: TBytes;
     (* ---- end labmix ---- *)
+    (* ---- compose32 ---- the linear-light working space (ImgWorkSpace,
+       a 32-bit file): the pixels stay sRGB-encoded; blending, opacity,
+       masks and semi-transparent pixels mix in linear light. Never
+       together with LabBlend / CmykBlend. *)
+    LinearBlend: Boolean;
+    (* ---- end compose32 ---- *)
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -1226,6 +1236,7 @@ begin
   LayerFx.Free; (* fxpsd *)
   VecShape.Free; (* vecstroke *)
   CmykData.Free; (* cmykdata *)
+  Artboard.Free; (* shapemask *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1297,6 +1308,10 @@ begin
   FreeAndNil(CmykData);
   if Source.CmykData <> nil then CmykData := Source.CmykData.CloneExtra;
   (* ---- end cmykdata ---- *)
+  (* ---- shapemask ---- *)
+  FreeAndNil(Artboard);
+  if Source.Artboard <> nil then Artboard := Source.Artboard.CloneExtra;
+  (* ---- end shapemask ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
@@ -1474,6 +1489,7 @@ begin
   FxGlobalAltitude := Source.FxGlobalAltitude; (* fxpsd *)
   CmykBlend := Source.CmykBlend; (* labmix *)
   CmykBlendIcc := Source.CmykBlendIcc; (* labmix: shared, never written in place *)
+  LinearBlend := Source.LinearBlend; (* compose32 *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1529,6 +1545,7 @@ begin
   end;
   if LabBlend and (FObjects.Count > 1) then Exit;
   if CmykBlend and (FObjects.Count > 1) then Exit; (* labmix *)
+  if LinearBlend and (FObjects.Count > 1) then Exit; (* compose32 *)
   Result := False;
 end;
 

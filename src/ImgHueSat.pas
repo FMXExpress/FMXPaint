@@ -60,7 +60,12 @@ unit ImgHueSat;
   COLORIZE (the ranges are not used):
     L = floor((mx + mn) / 2), l = q(ColorizeLightness),
     L' = round(L + (255 - L) * l / 255) or round(L * (255 + l) / 255),
-    out = HSL(ColorizeHue, ColorizeSaturation / 100, L'), rounded.
+    out = HSL(ColorizeHue, q(ColorizeSaturation) / 255, L'), rounded.
+    (adjexact: the saturation through q, as the other sliders: 45 ->
+    114 / 255 = 0.447; the outputs of huesaturation_colorize_rgb give
+    0.446, 0.658 and 0.247 for 45, 66 and 25. Unresolved: the colorize
+    hue lands up to 0.6 degree off (206 acts as 206.6, 242 as 241.6),
+    a level or two on the middle channel.)
 
   The 'hue2' block (and the older 'hue '): u16 version, u8 colorize, u8
   pad, colorize hue (-180..180), saturation, lightness (i16 each), master
@@ -372,7 +377,7 @@ var
 begin
   P.Colorize := X.Colorize;
   P.ColHue := ((X.ColHue mod 360) + 360) mod 360;
-  P.ColSat := EnsureRange(X.ColSat, 0, 100) / 100;
+  P.ColSat := Q255(EnsureRange(X.ColSat, 0, 100)) / 255; (* adjexact: q(s) / 255 *)
   P.ColLV := Q255(EnsureRange(X.ColLight, -100, 100));
   P.Hue := Hue;
   P.MMaster := SatFactor(Sat);

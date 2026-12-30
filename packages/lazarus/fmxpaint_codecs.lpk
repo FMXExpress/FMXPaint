@@ -171,6 +171,10 @@
           <UnitName Value="ImgLayerFx"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFxBevel.pas"/>
+          <UnitName Value="ImgFxBevel"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLayerFxPsd.pas"/>
           <UnitName Value="ImgLayerFxPsd"/>
         </Item>
@@ -209,6 +213,14 @@
         <Item>
           <Filename Value="../../src/ImgPsd.pas"/>
           <UnitName Value="ImgPsd"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgArtboard.pas"/>
+          <UnitName Value="ImgArtboard"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgShapeMask.pas"/>
+          <UnitName Value="ImgShapeMask"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgPsdAdjMore.pas"/>
@@ -299,6 +311,10 @@
           <UnitName Value="ImgWorkSpaceAdj"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLinear32.pas"/>
+          <UnitName Value="ImgLinear32"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgZlib.pas"/>
           <UnitName Value="ImgZlib"/>
         </Item>
@@ -323,6 +339,10 @@
           <UnitName Value="ImgExposure"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFxEdge.pas"/>
+          <UnitName Value="ImgFxEdge"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
           <UnitName Value="ImgFxPrep"/>
         </Item>
@@ -343,12 +363,20 @@
           <UnitName Value="ImgSmartFx"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgSmartFx2.pas"/>
+          <UnitName Value="ImgSmartFx2"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgSmartWarp.pas"/>
           <UnitName Value="ImgSmartWarp"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgTextBidi.pas"/>
           <UnitName Value="ImgTextBidi"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgOtKern.pas"/>
+          <UnitName Value="ImgOtKern"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgTextWarp.pas"/>

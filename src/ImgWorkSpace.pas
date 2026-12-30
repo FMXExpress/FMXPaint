@@ -62,13 +62,14 @@ uses
   SysUtils, Classes, Math, ImgCore;
 
 type
-  TWorkSpace = (wsRGB, wsLab, wsCmyk);
+  TWorkSpace = (wsRGB, wsLab, wsCmyk,
+    wsLinear); (* compose32: linear light (32-bit documents, ImgLinear32) *)
   TWsVec = array[0..3] of Double;
 
 const
-  WorkSpaceNames: array[TWorkSpace] of string = ('RGB', 'Lab', 'CMYK');
+  WorkSpaceNames: array[TWorkSpace] of string = ('RGB', 'Lab', 'CMYK', 'Linear');
   (* stable ids for files and macros (never renumber) *)
-  WorkSpaceIds: array[TWorkSpace] of Byte = (0, 1, 2);
+  WorkSpaceIds: array[TWorkSpace] of Byte = (0, 1, 2, 3);
 
 function DocWorkSpace(Doc: TImgDocument): TWorkSpace;
 (* sets the flags (no undo, no Changed); Icc: the CMYK profile (empty =
@@ -150,7 +151,8 @@ implementation
 
 uses
   ImgBlend, ImgIcc, ImgCmyk, ImgPsdLayers,
-  ImgHiPar; (* hifx16: the CMYK inverse built on several threads *)
+  ImgHiPar, (* hifx16: the CMYK inverse built on several threads *)
+  ImgLinear32; (* compose32 *)
 
 type
   TSingles = array of Single;
@@ -220,6 +222,7 @@ begin
   if Doc = nil then Result := wsRGB
   else if Doc.LabBlend then Result := wsLab
   else if Doc.CmykBlend then Result := wsCmyk
+  else if Doc.LinearBlend then Result := wsLinear (* compose32 *)
   else Result := wsRGB;
 end;
 
@@ -227,6 +230,7 @@ procedure SetDocWorkSpace(Doc: TImgDocument; WS: TWorkSpace; const Icc: TBytes);
 begin
   Doc.LabBlend := WS = wsLab;
   Doc.CmykBlend := WS = wsCmyk;
+  Doc.LinearBlend := WS = wsLinear; (* compose32 *)
   if WS = wsCmyk then Doc.CmykBlendIcc := Copy(Icc, 0, Length(Icc))
   else Doc.CmykBlendIcc := nil;
 end;
@@ -1399,6 +1403,7 @@ begin
   case WS of
     wsLab: Result := LabBlender;
     wsCmyk: Result := CmykBlenderOf(Icc);
+    wsLinear: Result := Lin32Blender; (* compose32 *)
   else
     Result := nil;
   end;

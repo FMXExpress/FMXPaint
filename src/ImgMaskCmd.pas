@@ -53,15 +53,16 @@ unit ImgMaskCmd;
          "bounds":{"x","y","width","height"},"default":..,"density":..,
          "density_raw":..,"feather":..,"mean":..,"effective_mean":..,
          "editing":..,"viewing":..}
-        (density: percent, density_raw 0..255, feather: pixels; adjustment
-        layers always 100 / 255 / 0; mean is the average mask value over
+        (density: percent, density_raw 0..255, feather: pixels, adjustment
+        layers' too (shapemask); mean is the average mask value over
         the document as painted, effective_mean with density and feather)
 
   object.mask-apply applies the mask with its density and feather.
 
-  Adjustment layers: add, delete, apply, enable, link and set are refused
+  Adjustment layers: add, delete, apply, enable and link are refused
   (the mask is part of the layer, always on and moving with it); invert,
-  reset, from-selection and to-selection work.
+  reset, from-selection and to-selection work; set takes density and
+  feather (shapemask; not default, enabled or linked).
 
   Errors (no such object, no mask, no selection, wrong kind of object)
   raise EMacroError before anything changes.
@@ -262,6 +263,21 @@ begin
       TagAdd:
         raise EMacroError.Create(Who + ' is an adjustment layer: its mask is built in ' +
           '(object.mask-from-selection, -invert and -reset change it)');
+      (* ---- shapemask ---- density and feather (ImgMaskFx) *)
+      TagSet:
+        begin
+          if P.Has('default') or P.Has('enabled') or P.Has('linked') then
+            raise EMacroError.Create(Who + ' is an adjustment layer: its mask cannot be ' +
+              'disabled, unlinked or given a default (density and feather can be set)');
+          if not (P.Has('density') or P.Has('feather')) then
+            raise EMacroError.Create('Give density or feather');
+          Dens := A.MaskDensity;
+          Fea := A.MaskFeather;
+          if P.Has('density') then Dens := DensityFromPercent(P.Float('density'));
+          if P.Has('feather') then Fea := EnsureRange(P.Float('feather'), 0, MaxMaskFeather);
+          SetMaskFx(Doc, I, Dens, Fea);
+        end;
+      (* ---- end shapemask ---- *)
     else
       raise EMacroError.Create(Who + ' is an adjustment layer: its mask cannot be ' +
         'deleted, applied, disabled, unlinked or given a default (object.mask-reset makes it white)');
@@ -381,6 +397,21 @@ begin
 end;
 (* ---- end maskfeather ---- *)
 
+(* ---- shapemask ---- an adjustment layer's effective mask *)
+function AdjEffMean(Doc: TImgDocument; A: TAdjustmentObject): Integer;
+var
+  X, Y: Integer;
+  Sum: Int64;
+begin
+  A.MaskFxCanvas := IntRect(0, 0, Doc.Width, Doc.Height);
+  Sum := 0;
+  for Y := 0 to Doc.Height - 1 do
+    for X := 0 to Doc.Width - 1 do Inc(Sum, A.EffMaskAt(X, Y));
+  if Int64(Doc.Width) * Doc.Height = 0 then Result := 255
+  else Result := Round(Sum / (Int64(Doc.Width) * Doc.Height));
+end;
+(* ---- end shapemask ---- *)
+
 function QueryMaskGet(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams): string;
 var
   N, B, L: TJsonNode;
@@ -452,9 +483,10 @@ begin
       (* ---- maskfeather ---- *)
       if A <> nil then
       begin
-        N.AddNum('density', 100);
-        N.AddInt('density_raw', 255);
-        N.AddNum('feather', 0);
+        (* shapemask: an adjustment's own density and feather *)
+        N.AddNum('density', RoundTo(DensityPercent(A.MaskDensity), -2));
+        N.AddInt('density_raw', A.MaskDensity);
+        N.AddNum('feather', A.MaskFeather);
       end
       else
       begin
@@ -464,6 +496,7 @@ begin
       end;
       N.AddInt('mean', MaskMean(Doc, O, A, DX, DY));
       if (A = nil) and MaskHasFx(M) then N.AddInt('effective_mean', EffMean(Doc, O, M))
+      else if (A <> nil) and A.MaskHasFx then N.AddInt('effective_mean', AdjEffMean(Doc, A)) (* shapemask *)
       else N.AddInt('effective_mean', MaskMean(Doc, O, A, DX, DY));
       (* ---- end maskfeather ---- *)
       N.AddBool('editing', (I = Doc.ActiveIndex) and Doc.MaskTarget);
@@ -487,7 +520,8 @@ end;
 const
   CommonHelp = ' index is an object index (0 = the bottom; default: the active object). ' +
     'Works on ordinary objects and groups; adjustment layers have a built-in mask that ' +
-    'only object_mask-invert, -reset, -from-selection and -to-selection change. ' +
+    'only object_mask-invert, -reset, -from-selection and -to-selection change (and ' +
+    'object_mask-set its density and feather). ' +
     'object_mask-get reads the mask''s state.';
 
 procedure Reg(const Id, Caption: string; const Params: array of TMacroParamDef;
@@ -537,7 +571,7 @@ begin
     TagSet, 'Changes the layer mask''s settings: default (its value outside its own area), ' +
     'enabled, linked, density (percent: 100 = as painted, lower lets the hidden part show ' +
     'through: 50 hides half as much) and feather (pixels: softens the mask''s edges). ' +
-    'Not for adjustment layers.');
+    'Adjustment layers take density and feather only.');
   C := RegisterMacroQuery(MaskGetId, 'Get Layer Mask', 'Object/Layer Mask', [IndexParam],
     QueryMaskGet);
   C.Help := 'Returns the layer mask of an object: has_mask, kind (layer or adjustment), ' +

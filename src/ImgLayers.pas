@@ -173,7 +173,8 @@ uses
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
   ImgGradMapFx, (* adjmore: gradient maps drawn by the layer effects' gradient engine *)
-  ImgHiPar, ImgFxPrep; (* hifx16: row bands, effects prepared before them *)
+  ImgHiPar, ImgFxPrep, (* hifx16: row bands, effects prepared before them *)
+  ImgArtboard; (* shapemask: artboards *)
 
 type
   TIntArr = array of Integer;
@@ -1534,11 +1535,12 @@ begin
       end
       else
       (* ---- end blendopt ---- *)
-      if O.BlendMode = bmPassThrough then
+      if (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
       begin
         T := Buf.Clone;
         GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
         try
+          if O.Artboard <> nil then ArtboardPaintBg8(O, T, C.CR.Left, C.CR.Top); (* shapemask *)
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           MixPassThrough(C, Buf, T, FillTimes(O, O.Opacity), MaskOn(O)); (* blendopt: fill *)
         finally
@@ -1551,6 +1553,7 @@ begin
         T := NewBuf(C);
         GC := ChildCtx(C, S, K, True, T, Own); (* blendopt *)
         try
+          if O.Artboard <> nil then ArtboardPaintBg8(O, T, C.CR.Left, C.CR.Top); (* shapemask *)
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           (* blendopt: with its fill opacity *)
           DrawFilled(C, O, Buf, T, C.CR.Left, C.CR.Top, O.BlendMode, O.Opacity, MaskOn(O), 0);
@@ -1646,7 +1649,7 @@ begin
     (* a Pass Through group as the base: its colour is what its contents
        make of the backdrop (Photoshop), taken back out of the backdrop by
        the group's own coverage *)
-    if O.IsGroup and (O.BlendMode = bmPassThrough) and (N > 0) then
+    if O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
     begin
       PT := Buf.Clone;
       try
@@ -1872,16 +1875,31 @@ var
   O: TImgObject;
   X, Y: Integer;
   V: Byte;
+  M: TLayerMask; (* shapemask *)
+  MOwn: Boolean; (* shapemask *)
 begin
   O := Doc.ActiveLayer;
+  (* ---- shapemask ---- the effective mask: with its density, feather
+     and the vector mask it multiplies with (ImgMaskFx.MaskViewMask) *)
+  M := nil;
+  MOwn := False;
+  if (O <> nil) and (O.LayerMask <> nil) then M := MaskViewMask(O, MOwn);
+  try
+  (* ---- end shapemask ---- *)
   for Y := CR.Top to CR.Bottom - 1 do
     for X := CR.Left to CR.Right - 1 do
     begin
-      if (O <> nil) and (O.LayerMask <> nil) then V := O.LayerMask.ValueAt(X, Y)
-      else if (O <> nil) and (O is TAdjustmentObject) then V := TAdjustmentObject(O).MaskAt(X, Y)
+      if M <> nil then V := M.ValueAt(X, Y) (* shapemask *)
+      else if (O <> nil) and (O.LayerMask <> nil) then V := O.LayerMask.ValueAt(X, Y)
+      else if (O <> nil) and (O is TAdjustmentObject) then V := TAdjustmentObject(O).EffMaskAt(X, Y) (* shapemask *)
       else V := 255;
       Dest.PixelPtr(X, Y)^ := MakePixel(V, V, V, 255);
     end;
+  (* ---- shapemask ---- *)
+  finally
+    if MOwn then M.Free;
+  end;
+  (* ---- end shapemask ---- *)
 end;
 
 function RenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
@@ -1969,15 +1987,30 @@ var
   S: Integer;
   R: TIntRect;
   Ras: TRaster;
+  Bg: TRaster; (* shapemask *)
 begin
   Result := False;
   if (Index < 0) or (Index >= Doc.Count) or not Doc[Index].IsGroup then Exit;
   G := Doc[Index];
   S := UnitStart(Doc, Index);
   R := IntersectIntRect(UnitBounds(Doc, Index), IntRect(0, 0, Doc.Width, Doc.Height));
+  (* ---- shapemask ---- an artboard: its rectangle, the background under *)
+  if G.Artboard <> nil then R := IntersectIntRect(ArtRect(G), IntRect(0, 0, Doc.Width, Doc.Height));
+  (* ---- end shapemask ---- *)
   if RectIsEmpty(R) then R := IntRect(0, 0, 1, 1);
   if S < Index then Ras := RenderRange(Doc, S, Index - 1, G.Depth + 1, R)
   else Ras := TRaster.Create(RectWidth(R), RectHeight(R));
+  (* ---- shapemask ---- *)
+  if G.Artboard <> nil then
+  begin
+    Bg := TRaster.Create(Ras.Width, Ras.Height);
+    Bg.Clear(MakePixel(0, 0, 0, 0));
+    ArtboardPaintBg8(G, Bg, R.Left, R.Top);
+    Bg.Draw(Ras, 0, 0);
+    Ras.Free;
+    Ras := Bg;
+  end;
+  (* ---- end shapemask ---- *)
   O := TImgObject.Create(G.Name, 0, 0);
   O.Raster.Free;
   O.Raster := Ras;
@@ -2351,6 +2384,7 @@ initialization
   RegisterFxpChunk('LGRP', SaveGroupsChunk, LoadGroupsChunk);
   RegisterFxpChunk('LMSK', SaveMasksChunk, LoadMasksChunk);
   RegisterFxpChunk('LMDF', SaveMaskFxChunk, LoadMaskFxChunk); (* maskfeather: after LMSK *)
+  RegisterFxpLateChunk('AMDF', SaveAdjMaskFxChunk, LoadAdjMaskFxChunk); (* shapemask: adjustment masks *)
   RegisterFxpChunk('LMIX', SaveMixChunk, LoadMixChunk);
   GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 

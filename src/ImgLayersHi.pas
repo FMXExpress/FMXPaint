@@ -80,7 +80,8 @@ uses
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgCmykComp, (* cmykdata: CMYK documents from their inks *)
-  ImgFxPrep; (* hifx16: effects prepared before the bands *)
+  ImgFxPrep, (* hifx16: effects prepared before the bands *)
+  ImgArtboard; (* shapemask: artboards *)
 
 type
   TIntArr = array of Integer;
@@ -971,7 +972,7 @@ begin
     D := Buf.PixelPtr(0, Y);
     S := Adj.PixelPtr(0, Y);
     (* hiperf: the mask row at once (TAdjustmentObject.MaskAt) *)
-    MaskRow(A.Raster, A.Left, A.Top, 255, C.CR.Left, Y + C.CR.Top, Buf.Width, MV);
+    MaskRow(A.MaskRaster, A.Left, A.Top, 255, C.CR.Left, Y + C.CR.Top, Buf.Width, MV); (* shapemask: MaskRaster *)
     for X := 0 to Buf.Width - 1 do
     begin
       Cv := CT[MV[X]];
@@ -1353,11 +1354,12 @@ begin
       end
       else
       (* ---- end blendopt ---- *)
-      if O.BlendMode = bmPassThrough then
+      if (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then (* compose32 *)
       begin
         T := Buf.Clone;
         GC := ChildCtx(C, S, K, False, Buf, Own); (* blendopt *)
         try
+          if O.Artboard <> nil then ArtboardPaintBg16(O, T, C.CR.Left, C.CR.Top); (* shapemask *)
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           MixPassThrough(C, Buf, T, FillTimes(O, O.Opacity), MaskOn(O)); (* blendopt: fill *)
         finally
@@ -1370,6 +1372,7 @@ begin
         T := NewBuf(C);
         GC := ChildCtx(C, S, K, True, T, Own); (* blendopt *)
         try
+          if O.Artboard <> nil then ArtboardPaintBg16(O, T, C.CR.Left, C.CR.Top); (* shapemask *)
           RenderLevel(GC, S, K - 1, O.Depth + 1, T);
           (* blendopt: with its fill opacity *)
           DrawFilled(C, O, Buf, BufSrc(T, C.CR.Left, C.CR.Top), O.BlendMode, O.Opacity, MaskOn(O), 0);
@@ -1464,7 +1467,7 @@ begin
     N := Seed.Width * Seed.Height;
     (* a Pass Through group as the base: its composite over the backdrop,
        taken back out of the backdrop by the group's own coverage *)
-    if O.IsGroup and (O.BlendMode = bmPassThrough) and (N > 0) then
+    if O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (N > 0) then (* compose32 *)
     begin
       PT := Buf.Clone;
       try
@@ -1614,8 +1617,13 @@ begin
   end
   else
   begin
-    if (NClips = 0) and (O.BlendMode = bmPassThrough) and HasAdjustIn(C.Doc, S, K - 1) then Exit;
+    if (NClips = 0) and (O.BlendMode = bmPassThrough) and not PassFillIsolated(C.Doc, K) and (* compose32 *)
+      HasAdjustIn(C.Doc, S, K - 1) then Exit;
     UB := LayerBounds(C.Doc, S, K - 1);
+    (* ---- shapemask ---- an artboard paints its background over its
+       rectangle (and keeps its layers inside it) *)
+    if O.Artboard <> nil then UB := ArtRect(O);
+    (* ---- end shapemask ---- *)
   end;
   if (G > 0) and not RectIsEmpty(UB) then (* hifx16 *)
     UB := IntRect(UB.Left - G, UB.Top - G, UB.Right + G, UB.Bottom + G);

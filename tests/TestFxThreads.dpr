@@ -21,7 +21,15 @@ program TestFxThreads;
   (nested too); clipping groups with effects on the base (on the
   composite, or under the clipped layers) and on clipped layers, a group
   as a base, a clipped adjustment; knockout next to effects; a fill layer
-  with a shadow; and random structured documents with random effects.
+  with a shadow; an adjustment layer whose mask has a density and a
+  feather, artboards (shapemask); and random structured documents with
+  random effects.
+  (compose32) Every set also runs in the linear-light working space of a
+  32-bit file, with a Pass Through group whose fill opacity is under 100 %
+  around an adjustment (drawn isolated) and a Color Dodge layer with
+  effects, fill opacity and "Transparency shapes layer" off.
+  Bevels lit in special modes (the neutral mix), pillow and outer bevels,
+  inner shadows and satin near the canvas edge (fxbevel).
 
   Exit code 1 when a check fails.
 *)
@@ -33,7 +41,8 @@ program TestFxThreads;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
-  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd;
+  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
+  ImgMask, ImgArtboard; (* shapemask *)
 
 var
   NPass, NFail: Integer;
@@ -382,12 +391,78 @@ begin
     E.Size := 12;
     SetOpts(O, 128, KnockNone);
     O.Opacity := 200;
+    (* ---- fxedge ---- soft shadows and glows in the special modes, spread,
+       a Precise glow *)
+    O := Blob(D, 'Soft modes', 70, 60, 200, 200, MakePixel(60, 120, 250));
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmColorBurn;
+    E.Size := 9;
+    E.Spread := 50;
+    E.Distance := 7;
+    E := AddFx(O, fxOuterGlow);
+    E.Mode := bmHardMix;
+    E.Size := 11;
+    E.Technique := 1;
+    E.Spread := 25;
+    (* ---- end fxedge ---- *)
     Finish(D);
     CheckDoc(D, 'plain');
   finally
     D.Free;
   end;
 end;
+
+(* ---- fxbevel ---- bevels lit in the special modes (the neutral
+   colour mix), pillow and outer bevels beside the layer, inner shadows
+   and satin on padded planes, at the canvas edge *)
+procedure TestBevelModes;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Linear bevel', 100, 80, -20, 10, MakePixel(220, 180, 30));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 0;
+    E.Size := 14;
+    E.HiMode := bmAdd;
+    E.ShMode := bmLinearBurn;
+    E.ShColor := MakePixel(240, 200, 20);
+    E.ShOpacity := 70;
+    O := Blob(D, 'Pillow', 90, 70, 120, 20, MakePixel(40, 120, 220));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 3;
+    E.Size := 10;
+    E.HiMode := bmColorDodge;
+    E.ShMode := bmColorBurn;
+    O := Blob(D, 'Outer', 80, 80, 200, 130, MakePixel(200, 60, 160));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 9;
+    E.HiMode := bmVividLight;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 30;
+    E.Size := 20;
+    E.Mode := bmAdd;
+    E.Color := MakePixel(255, 255, 255);
+    O := Blob(D, 'Satin', 120, 60, 40, 130, MakePixel(90, 200, 90));
+    E := AddFx(O, fxSatin);
+    E.Size := 25;
+    E.Distance := 15;
+    E.Angle := -60;
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 2;
+    E.Size := 16;
+    E.Up := False;
+    Finish(D);
+    CheckDoc(D, 'bevel modes');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end fxbevel ---- *)
 
 procedure TestGroups;
 var
@@ -396,6 +471,7 @@ var
   E: TLayerEffect;
   P: TAdjustParams;
   N: Integer;
+  BO: TBlendOptions; (* compose32 *)
 begin
   D := NewDoc(360, 260);
   try
@@ -422,6 +498,23 @@ begin
     N := D.Count - 1;
     GroupRange(D, N - 1, N, 'Pass');
     D[D.Count - 1].BlendMode := bmPassThrough;
+    (* compose32: its fill under 100 % (drawn isolated) *)
+    BO := GetBlendOptions(D[D.Count - 1]);
+    BO.Fill := 150;
+    SetBlendOptions(D[D.Count - 1], BO);
+    (* compose32: Color Dodge with fill, effects, transparency shapes off *)
+    O := Blob(D, 'Dodge', 70, 60, 150, 90, MakePixel(90, 60, 200));
+    O.BlendMode := bmColorDodge;
+    E := AddFx(O, fxColorOverlay);
+    E.Opacity := 150;
+    E.Color := MakePixel(255, 0, 0);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 12;
+    E.Size := 6;
+    BO := GetBlendOptions(O);
+    BO.Fill := 128;
+    BO.TransShapes := False;
+    SetBlendOptions(O, BO);
     (* a group with effects holding a group with effects *)
     O := Blob(D, 'Deep 1', 60, 60, 120, 150, MakePixel(200, 200, 40));
     E := AddFx(O, fxInnerShadow);
@@ -651,6 +744,62 @@ begin
   end;
 end;
 
+(* ---- shapemask ---- an adjustment layer whose mask has a density and a
+   feather (its effective mask is built before the bands), and artboards
+   (Normal and Pass Through: the background painted into the group, the
+   layers cut to the rectangle) with effects inside *)
+procedure TestShapeMaskDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  A: TAdjustmentObject;
+  E: TLayerEffect;
+  Ab: TArtboard;
+  Step: Integer;
+begin
+  D := NewDoc(240, 180);
+  try
+    O := Blob(D, 'Red', 90, 70, 30, 40, MakePixel(220, 40, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    E.Size := 10;
+    A := AddAdjustmentLayer(D, AdjustParamsFromJson('{"kind":"invert"}'));
+    MaskRect(D.Mask, IntRect(50, 30, 190, 150), moReplace, 0);
+    AdjustMaskFromSelection(D, A);
+    D.Mask.Clear;
+    A.MaskDensity := 170;
+    A.MaskFeather := 7;
+    Finish(D);
+    CheckDoc(D, 'adjustment mask density and feather');
+  finally
+    D.Free;
+  end;
+  for Step := 0 to 1 do
+  begin
+    D := NewDoc(240, 180);
+    try
+      O := Blob(D, 'Green', 120, 90, 10, 50, MakePixel(40, 200, 60));
+      E := AddFx(O, fxOuterGlow);
+      E.Size := 14;
+      D.ActiveIndex := D.Count - 1;
+      GroupActive(D, 'Artboard');
+      O := D[D.Count - 1];
+      if Step = 1 then O.BlendMode := bmPassThrough;
+      Ab := TArtboard.Create;
+      Ab.BgType := ArtBgColor;
+      Ab.Color := MakePixel(20, 90, 200, 255);
+      SetObjArtboard(O, Ab);
+      SetArtRect(O, IntRect(40, 30, 200, 140));
+      Blob(D, 'Over', 60, 60, 150, 100, MakePixel(240, 220, 30));
+      Finish(D);
+      CheckDoc(D, Format('artboard %d', [Step]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end shapemask ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -750,6 +899,7 @@ begin
     if I mod 2 = 0 then Bits := 16 else Bits := 8;
     case (I div 2) mod 4 of
       1: Space := wsLab;
+      2: if Bits = 16 then Space := wsLinear else Space := wsRGB; (* compose32 *)
       3: Space := wsCmyk;
     else
       Space := wsRGB;
@@ -770,17 +920,20 @@ begin
   NFail := 0;
   HiBandMinPixels := 1;
   try
-    for I := 0 to 3 do
+    for I := 0 to 4 do
     begin
       if I mod 2 = 0 then Bits := 16 else Bits := 8;
       if I < 2 then Space := wsRGB else Space := wsLab;
       if I = 3 then Space := wsCmyk;
+      if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
       TestPlain;
+      TestBevelModes; (* fxbevel *)
       TestGroups;
       TestClipping;
       TestKnockout;
       TestFillLayer;
       TestNewAdjustments;
+      TestShapeMaskDocs; (* shapemask *)
     end;
     TestRandom;
   except

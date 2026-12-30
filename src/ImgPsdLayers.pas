@@ -1143,8 +1143,23 @@ begin
     end
     else if (Ver = 2) and (Len >= 2 + 10 + 5) then
     begin
-      if BU16(D, Q + 2) <> 0 then Exact := False; (* not RGB *)
-      P.PhotoColor := MakePixel(BU16(D, Q + 4) shr 8, BU16(D, Q + 6) shr 8, BU16(D, Q + 8) shr 8, 255);
+      (* ---- adjexact ---- the colour in Photoshop's colour record: space
+         0 RGB (u16 each), 7 Lab (L u16 0..10000, a / b i16 hundredths) *)
+      case BU16(D, Q + 2) of
+        0: P.PhotoColor := MakePixel(BU16(D, Q + 4) shr 8, BU16(D, Q + 6) shr 8, BU16(D, Q + 8) shr 8, 255);
+        7:
+          begin
+            PsdLabToRgb(BU16(D, Q + 4) / 100, BI16(D, Q + 6) / 100, BI16(D, Q + 8) / 100, FR, FG, FB);
+            P.PhotoColor := MakePixel(EnsureRange(Round(FR * 255), 0, 255),
+              EnsureRange(Round(FG * 255), 0, 255), EnsureRange(Round(FB * 255), 0, 255), 255);
+          end;
+      else
+        begin
+          Exact := False; (* another colour space *)
+          P.PhotoColor := MakePixel(BU16(D, Q + 4) shr 8, BU16(D, Q + 6) shr 8, BU16(D, Q + 8) shr 8, 255);
+        end;
+      end;
+      (* ---- end adjexact ---- *)
       P.PhotoDensity := ClampI(Integer(BU32(D, Q + 12)), 0, 100);
       P.PhotoPreserveLum := D[Q + 16] <> 0;
     end

@@ -112,7 +112,9 @@ uses
   ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: Advanced Blending *)
-  ImgCmykPlane, ImgCmykComp; (* cmykdata: the file's own CMYK channels *)
+  ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
+  ImgLinear32, (* compose32 *)
+  ImgShapeMask, ImgArtboard; (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
 
 type
   TIntArray = array of Integer;
@@ -167,6 +169,7 @@ type
     VecMasked: Boolean;
     NoPixFill: Boolean;
     (* ---- end vecshape ---- *)
+    Artb: TBytes; (* shapemask: the artboard blocks (PsdKeep format) *)
   end;
   TPsdLayerArray = array of TPsdLayer;
 
@@ -695,6 +698,7 @@ begin
   Result.VFeat := 0;
   Result.VecMasked := False;
   Result.NoPixFill := False;
+  Result.Artb := nil; (* shapemask *)
   (* ---- end vecshape ---- *)
   (* layer mask data: rect, default colour, flags; with a real user mask
      (channel -3) its flags, default and rect follow; then the mask
@@ -838,8 +842,13 @@ begin
     end
     (* ---- blendopt ---- 'knko', 'clbl', 'infx', 'tsly' stay with the
        layer's blocks; ImgBlendOpts reads them (PsdBlendOptsAttach) *)
-    else if (Key = 'artb') or (Key = 'artd') or (Key = 'abdd') then
-      PsdAddReason(Result.Reasons, 'artboards')
+    (* ---- shapemask ---- artboards (ImgArtboard) *)
+    else if PsdIsArtboardKey(Key) then
+    begin
+      PsdKeepAdd(Result.Artb, Sig, Key, R.D, R.P, BlkLen);
+      Keep := False;
+    end
+    (* ---- end shapemask ---- *)
     else if (Key = 'Lr16') or (Key = 'Lr32') or (Key = 'Layr') then Keep := False;
     (* ---- fxpsd ---- effect blocks go to the object's effects *)
     if PsdFxIsFxKey(Key) then
@@ -889,10 +898,12 @@ begin
   (* ---- maskfeather ---- the user mask's density and feather are the
      raster mask's own (ImgMaskFx; named below when the layer gets no
      mask); a vector mask's need the path drawn *)
-  if ((Result.MParams and 12) <> 0) and not Result.VecMasked then
+  (* ---- shapemask ---- a shape's own path draws them (ImgVecFill;
+     named when it cannot: PsdShapeMaskSetup) *)
+  if ((Result.MParams and 12) <> 0) and not Result.VecMasked and
+    not (IsFill and HasVector and (Result.AdjKey = '') and (Result.Section = 0)) then
     PsdAddReason(Result.Reasons, 'vector mask density or feather of shape layers and adjustments');
-  if ((Result.MParams and 3) <> 0) and (Result.AdjKey <> '') then
-    PsdAddReason(Result.Reasons, 'mask density or feather of adjustment layers');
+  (* shapemask: an adjustment's mask has them (PsdAdjMaskSetup) *)
   (* ---- end maskfeather ---- *)
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
@@ -1296,7 +1307,7 @@ end;
 
 (* the merged image (planes already converted to RGB / grey) as an object *)
 function MergedToObject(const Planes, Planes16: TBytesArray; W, H, NOut, NAlpha: Integer;
-  Mode: Integer; const Pal: array of Byte): TImgObject;
+  Mode: Integer; const Pal: array of Byte; Unmatted: Boolean = False): TImgObject;
 var
   I, J, K, V, A16: Integer;
   P: PPixel;
@@ -1334,7 +1345,7 @@ begin
       begin
         P^.A := Planes[NAlpha][K];
         (* Photoshop stores the merged image composited over white *)
-        if (P^.A > 0) and (P^.A < 255) then
+        if (P^.A > 0) and (P^.A < 255) and not Unmatted then (* compose32: Unmatted *)
         begin
           P^.R := Unmatte(P^.R, P^.A);
           P^.G := Unmatte(P^.G, P^.A);
@@ -1376,7 +1387,7 @@ begin
           if Length(Planes16[NAlpha]) >= W * H * 2 then A16 := BE16(Planes16[NAlpha], K)
           else A16 := Planes[NAlpha][K] * 257;
           Q^.A := A16;
-          if (A16 > 0) and (A16 < 65535) then
+          if (A16 > 0) and (A16 < 65535) and not Unmatted then (* compose32: Unmatted *)
           begin
             Q^.R := Unmatte16(Q^.R, A16);
             Q^.G := Unmatte16(Q^.G, A16);
@@ -1533,6 +1544,8 @@ function LoadPsdBytes(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
   FileCmyk: Boolean;     (* labmix *)
+  FileLinear: Boolean;   (* compose32 *)
+  MergedMarked: Boolean; (* compose32: an 'Mtrn' / 'Mt16' / 'Mt32' block *)
   FileCmykIcc: TBytes;   (* labmix *)
   Flags: Integer;        (* labmix *)
   FileGamma: Single;
@@ -1563,6 +1576,7 @@ var
   AdjP: TAdjustParams; (* curvesbc *)
   CmykCap, CmykKept: TCmykPlane; (* cmykdata *)
   InkRedrawn: Boolean; (* maskfeather + cmykdata *)
+  ShapeFxRedraw: Boolean; (* shapemask *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1570,8 +1584,36 @@ var
   procedure BuildMerged(out M: TImgObject);
   var
     II: Integer;
+    LinUnmatted: Boolean; (* compose32 *)
   begin
     ReadMerged(R, Channels, W, H, Bps, Planes, Planes16);
+    (* without layers the first extra channel is taken as transparency
+       (as PIL and psd-tools do); Photoshop marks it with a negative
+       layer count. CMYK / Lab: only when marked. *)
+    NAlpha := -1;
+    if (Added > 0) and (Channels > NColor) then
+    begin
+      (* Photoshop names its saved channels (resources 1006 / 1045); the
+         transparency channel is called "Transparency", and a file that
+         names none has nothing but transparency there *)
+      if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames or
+        MergedMarked then NAlpha := NColor; (* compose32: MergedMarked *)
+    end
+    else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
+    else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
+    (* ---- compose32 ---- a 32-bit file's merged image is matted over
+       white in linear light: undone there, before the sRGB encoding *)
+    LinUnmatted := False;
+    if (Depth = 32) and (Mode in [1, 3]) then
+    begin
+      if (NAlpha >= 0) and (Length(Planes16[NAlpha]) >= W * H * 2) then
+      begin
+        LinUnmatted := True;
+        for II := 0 to NColor - 1 do
+          if not Lin32Unmatte16(Planes16[II], Planes16[NAlpha], W * H) then LinUnmatted := False;
+      end;
+    end;
+    (* ---- end compose32 ---- *)
     NOut := 1;
     if Mode <> 2 then
     begin
@@ -1589,20 +1631,7 @@ var
         Planes16[II] := P16[II];
       end;
     end;
-    (* without layers the first extra channel is taken as transparency
-       (as PIL and psd-tools do); Photoshop marks it with a negative
-       layer count. CMYK / Lab: only when marked. *)
-    NAlpha := -1;
-    if (Added > 0) and (Channels > NColor) then
-    begin
-      (* Photoshop names its saved channels (resources 1006 / 1045); the
-         transparency channel is called "Transparency", and a file that
-         names none has nothing but transparency there *)
-      if MergedAlpha or (FirstAlphaName = 'Transparency') or not HasAlphaNames then NAlpha := NColor;
-    end
-    else if (Mode in [1, 3]) and (Channels > NColor) then NAlpha := NColor
-    else if (Mode in [4, 9]) and (Channels > NColor) and MergedAlpha then NAlpha := NColor;
-    M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal);
+    M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal, LinUnmatted);
   end;
 
 begin
@@ -1624,6 +1653,8 @@ begin
   Merged := nil;
   FileLab := False;
   FileCmyk := False; (* labmix *)
+  FileLinear := False; (* compose32 *)
+  MergedMarked := False; (* compose32 *)
   FileCmykIcc := nil; (* labmix *)
   FileGamma := 0;
   PsdLastUsedPreview := False;
@@ -1702,6 +1733,7 @@ begin
         Flags := U8(Sub);
         FileLab := (Flags and 1) <> 0;
         FileCmyk := (Flags and 2) <> 0; (* labmix: CMYK working space *)
+        FileLinear := (Flags and 4) <> 0; (* compose32: linear light *)
         FileGamma := U16(Sub) / 100;
       end;
     end
@@ -1789,6 +1821,12 @@ begin
         LRd := SubReader(Sub, Sub.P, BlkLen);
         ReadLayerInfo(LRd, Bps, Layers, MergedAlpha);
       end
+      (* ---- compose32 ---- Photoshop marks a merged image with
+         transparency by these blocks (whatever the channel's name, which
+         is translated: e.g. a Japanese Photoshop's) *)
+      else if (Key = 'Mtrn') or (Key = 'Mt16') or (Key = 'Mt32') then
+        MergedMarked := True
+      (* ---- end compose32 ---- *)
       else if (Key <> 'Lr16') and (Key <> 'Lr32') and (Key <> 'Layr') and (Key <> 'Mt16') and
         (Key <> 'Mt32') and (Key <> 'Mtrn') and (Key <> 'Alph') then
         PsdKeepAdd(GlobalKeep, Sig, Key, Sub.D, Sub.P, BlkLen);
@@ -1842,11 +1880,18 @@ begin
           else G.BlendMode := PsdKeyToBlend(Layers[I].Blend);
           G.Collapsed := Layers[I].Section = 2;
           Obj := G;
+          (* ---- shapemask ---- an artboard *)
+          if Length(Layers[I].Artb) > 0 then PsdArtboardSetup(G, Layers[I].Artb, Mode, Reasons);
+          (* ---- end shapemask ---- *)
         end
         else if Layers[I].AdjKey <> '' then
         begin
           Obj := AdjustLayerToObject(Layers[I], W, H, Why);
           if Why <> '' then PsdAddReason(Reasons, Why);
+          (* ---- shapemask ---- the mask's density and feather *)
+          if ((Layers[I].MParams and 3) <> 0) and (Obj is TAdjustmentObject) then
+            PsdAdjMaskSetup(TAdjustmentObject(Obj), Layers[I].MParams, Layers[I].UDens, Layers[I].UFeat, W, H);
+          (* ---- end shapemask ---- *)
           (* ---- adjmore: Exposure in a 32-bit file works in linear light ---- *)
           if (Bps = 4) and (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akExposure) then
           begin
@@ -1931,6 +1976,11 @@ begin
         (* ---- vecstroke ---- the shape's vector path (ImgPsdVector) *)
         if not Obj.IsGroup and not Obj.IsAdjustment then PsdVecAttach(Obj, Layers[I].Keep, W, H);
         (* ---- end vecstroke ---- *)
+        (* ---- shapemask ---- a shape's own path: its density and feather *)
+        ShapeFxRedraw := Layers[I].IsFill and (Layers[I].AdjKey = '') and not Layers[I].VecMasked and
+          ((Layers[I].MParams and 12) <> 0) and not Obj.IsGroup and not Obj.IsAdjustment and
+          PsdShapeMaskSetup(Obj, Layers[I].MParams, Layers[I].VDens, Layers[I].VFeat, Reasons);
+        (* ---- end shapemask ---- *)
         (* ---- vecshape ---- the path masks an ordinary layer or a group
            (ImgVecMask), with the mask parameters *)
         if Layers[I].VecMasked and not Obj.IsAdjustment then
@@ -1945,6 +1995,22 @@ begin
           Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
           PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
         (* ---- end vecshape ---- *)
+        (* ---- shapemask ---- Photoshop stored the shape's pixels without its
+           path's density and feather: drawn again from its path *)
+        if ShapeFxRedraw and not Layers[I].NoPixFill then
+        begin
+          if PsdVecFillDraw(Doc, Obj, Layers[I].Keep, GlobalKeep, Layers[I].FxBlocks, W, H,
+            Bps >= 2, Bps = 4, Mode, Reasons) then
+            FreeAndNil(CmykCap)
+          else
+            PsdAddReason(Reasons, 'vector mask density or feather of shape layers and adjustments');
+          if Obj.LayerMask <> nil then
+          begin
+            Obj.LayerMask.OwnerLeft := Obj.Left;
+            Obj.LayerMask.OwnerTop := Obj.Top;
+          end;
+        end;
+        (* ---- end shapemask ---- *)
         InkRedrawn := False; (* maskfeather + cmykdata *)
         (* ---- maskfeather ---- a fill layer without a path fills the
            canvas, but Photoshop stores its pixels only where its mask
@@ -2042,6 +2108,10 @@ begin
       if (Mode = 4) and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, Icc)
       else if FileCmyk and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, FileCmykIcc);
       (* ---- end labmix ---- *)
+      (* ---- compose32 ---- a 32-bit RGB / grey file composites in linear light *)
+      if ((Bps = 4) and (Mode in [1, 3]) or FileLinear) and not Doc.LabBlend and not Doc.CmykBlend then
+        SetDocWorkSpace(Doc, wsLinear, nil);
+      (* ---- end compose32 ---- *)
       (* text gamma: the setting's value is not in the file; the one that
          matches the file's flattened image (the Photoshop that saved it),
          else the default *)
@@ -2437,6 +2507,9 @@ var
   Px: TPixel;
   Use16, IsGroup, Empty, KeepOk, OwnAdj: Boolean;
   FxRes, FxB: TBytes; (* fxpsd *)
+  MaskRepl: Boolean; (* smartfx2 *)
+  MaskKey: string;
+  MaskData: TBytes;
   VParams: TBytes; (* vecshape *)
   Flat16: TRaster16;
   Q: TPixel16;
@@ -2477,6 +2550,7 @@ begin
   W32(S, 0); (* colour mode data *)
   (* image resources: resolution info; FMXPaint's mixing options *)
   DocOpts := Doc.LabBlend or Doc.CmykBlend or (Abs(Doc.TextGamma - 1) > 0.001); (* labmix: CmykBlend *)
+  DocOpts := DocOpts or Doc.LinearBlend; (* compose32 *)
   FxRes := PsdFxResources(Doc); (* fxpsd: global light *)
   (* ---- labmix ---- *)
   CmykRes := Doc.CmykBlend and (Length(Doc.CmykBlendIcc) > 0);
@@ -2503,7 +2577,7 @@ begin
     W32(S, 8);
     WKey(S, 'FXPD');
     W8(S, 1);
-    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1)); (* labmix: 2 = CMYK working space *)
+    W8(S, Ord(Doc.LabBlend) or (Ord(Doc.CmykBlend) shl 1) or (Ord(Doc.LinearBlend) shl 2)); (* labmix: 2 = CMYK working space; compose32: 4 = linear *)
     W16(S, EnsureRange(Round(Doc.TextGamma * 100), 1, 1000));
   end;
   WBuf(S, FxRes); (* fxpsd *)
@@ -2701,6 +2775,15 @@ begin
         if (O is TImgGroup) and TImgGroup(O).Collapsed then W32(Extra, 2) else W32(Extra, 1);
         WKey(Extra, '8BIM');
         WKey(Extra, BlendToPsdKey(O.BlendMode));
+        (* ---- shapemask ---- an artboard's blocks *)
+        FxB := PsdArtboardBlocks(O);
+        K := 0;
+        while PsdKeepBlock(FxB, K, Name, AdjKey, X, N) do
+        begin
+          Inc(K);
+          WriteBlock(Extra, AdjKey, Copy(FxB, X, N), Big);
+        end;
+        (* ---- end shapemask ---- *)
       end;
       (* adjustment layers; then the kept blocks while the object is unchanged *)
       KeepOk := (not Recs[I].Divider) and PsdKeepValid(O);
@@ -2776,10 +2859,12 @@ begin
     Body.CopyFrom(LI, 0);
     W32(Body, 0); (* global layer mask info *)
     (* document-level blocks kept from the file read (smart object data...) *)
+    MaskRepl := SmartPsdFilterMaskBlock(Doc, MaskKey, MaskData); (* smartfx2: filter masks *)
     K := 0;
     while PsdKeepBlock(Doc.PsdGlobalKeep, K, Name, AdjKey, X, N) do
     begin
       Inc(K);
+      if MaskRepl and ((AdjKey = 'FXid') or (AdjKey = 'FEid')) then Continue; (* smartfx2 *)
       WKey(Body, Name);
       WKey(Body, AdjKey);
       WLen(Body, N, Big and PsdIsBigKey(AdjKey));
@@ -2797,9 +2882,21 @@ begin
       WKey(Body, AdjKey);
       WLen(Body, Length(AdjData), Big and PsdIsBigKey(AdjKey));
       WBuf(Body, AdjData);
-      while Body.Size mod 4 <> 0 do W8(Body, 0);
+      (* smartfx2: padded by the length (as livetext), not by the position:
+         a block after it was misread *)
+      for C := 1 to (4 - Length(AdjData) mod 4) mod 4 do W8(Body, 0);
     end;
     (* ---- end smartadj ---- *)
+    (* ---- smartfx2: the smart filter masks ('FEid', ImgSmartObj) ---- *)
+    if MaskRepl and (Length(MaskData) > 0) then
+    begin
+      WKey(Body, '8BIM');
+      WKey(Body, MaskKey);
+      WLen(Body, Length(MaskData), Big and PsdIsBigKey(MaskKey));
+      WBuf(Body, MaskData);
+      for C := 1 to (4 - Length(MaskData) mod 4) mod 4 do W8(Body, 0);
+    end;
+    (* ---- end smartfx2 ---- *)
     (* ---- fxpsd ---- patterns the effects use that the file did not hold *)
     FxB := PsdFxGlobalBlocks(Doc);
     K := 0;
