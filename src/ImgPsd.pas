@@ -117,6 +117,7 @@ uses
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
+  ImgCmykFill, (* cmyk12 *)
   ImgLinear32, (* compose32 *)
   ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
   ImgGreyMode; (* greyadj: greyscale documents *)
@@ -2224,6 +2225,7 @@ begin
       end;
       if SoftText and not Fitted then
         PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
+      CmykFillRecolour(Doc); (* cmyk12: fill layers drawn in inks (ImgCmykFill) *)
       (* ---- cmykdata ---- composited from the file's inks *)
       CmykPlanesSealNew(Doc, False);
       if CmykCompositeSupported(Doc) then Reasons := CmykInkReasons(Doc, Reasons);
