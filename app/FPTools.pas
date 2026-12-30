@@ -170,12 +170,18 @@ var
      painting tool is used on a smart object *)
   SmartPaintRefusedHook: TSmartPaintRefusedProc = nil;
 (* ---- end smartplus ---- *)
+(* ---- shapemask ---- set by FPShapePaint: offers Rasterize Shape / a new
+   layer when a painting tool is used on a shape or fill layer *)
+var
+  ShapePaintRefusedHook: TSmartPaintRefusedProc = nil;
+(* ---- end shapemask ---- *)
 
 implementation
 
 uses
   ImgSelCmd, (* smartplus: the selection tools run (and record) macro commands *)
   ImgSmartObj, (* smartplus: painting tools refuse smart objects *)
+  ImgShapeMask, (* shapemask: painting tools refuse shape and fill layers *)
   ImgHiBit, (* hifx: the transform tool resamples 16-bit objects at 16 bits *)
   ImgLayers, (* layers: the move tool moves a whole group *)
   FPTextEdit; (* livetext: editing text objects in place *)
@@ -478,6 +484,16 @@ begin
     Exit(False);
   end;
   (* ---- end smartplus ---- *)
+  (* ---- shapemask: a shape or fill layer is drawn from its path and fill,
+     so painting tools refuse it and offer Rasterize Shape or a new layer ---- *)
+  if Result and ShapePaintRefused(FDoc, Msg) then
+  begin
+    FDown := False;
+    Status(Msg);
+    if Assigned(ShapePaintRefusedHook) then ShapePaintRefusedHook(Msg);
+    Exit(False);
+  end;
+  (* ---- end shapemask ---- *)
   if not Result then
     Status('The active object is hidden or locked')
   else if FDoc.Active.IsAdjustment then (* adjustment layers *)

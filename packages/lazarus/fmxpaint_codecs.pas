@@ -16,7 +16,7 @@ uses
   ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, ImgHueSat, ImgIcc, ImgIccIO, ImgIco, 
   ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, ImgLayerFx, ImgLayerFxPsd, 
   ImgLayers, ImgLayersHi, ImgMacro, ImgMask, ImgMaskFx, ImgPdf, ImgPdfCrypt, 
-  ImgPdfParser, ImgPng, ImgPsd, ImgPsdAdjMore, ImgPsdDesc, ImgPsdLayers, 
+  ImgPdfParser, ImgPng, ImgPsd, ImgArtboard, ImgShapeMask, ImgPsdAdjMore, ImgPsdDesc, ImgPsdLayers, 
   ImgPsdText, ImgPsdVector, ImgShadowHigh, ImgSmartFx, ImgSmartObj, 
   ImgSmartWarp, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextBidi, ImgTextLayer, 
   ImgTextWarp, ImgTiff, ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, 

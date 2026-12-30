@@ -21,7 +21,9 @@ program TestFxThreads;
   (nested too); clipping groups with effects on the base (on the
   composite, or under the clipped layers) and on clipped layers, a group
   as a base, a clipped adjustment; knockout next to effects; a fill layer
-  with a shadow; and random structured documents with random effects.
+  with a shadow; an adjustment layer whose mask has a density and a
+  feather, artboards (shapemask); and random structured documents with
+  random effects.
 
   Exit code 1 when a check fails.
 *)
@@ -33,7 +35,8 @@ program TestFxThreads;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
-  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd;
+  ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
+  ImgMask, ImgArtboard; (* shapemask *)
 
 var
   NPass, NFail: Integer;
@@ -651,6 +654,62 @@ begin
   end;
 end;
 
+(* ---- shapemask ---- an adjustment layer whose mask has a density and a
+   feather (its effective mask is built before the bands), and artboards
+   (Normal and Pass Through: the background painted into the group, the
+   layers cut to the rectangle) with effects inside *)
+procedure TestShapeMaskDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  A: TAdjustmentObject;
+  E: TLayerEffect;
+  Ab: TArtboard;
+  Step: Integer;
+begin
+  D := NewDoc(240, 180);
+  try
+    O := Blob(D, 'Red', 90, 70, 30, 40, MakePixel(220, 40, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 20;
+    E.Size := 10;
+    A := AddAdjustmentLayer(D, AdjustParamsFromJson('{"kind":"invert"}'));
+    MaskRect(D.Mask, IntRect(50, 30, 190, 150), moReplace, 0);
+    AdjustMaskFromSelection(D, A);
+    D.Mask.Clear;
+    A.MaskDensity := 170;
+    A.MaskFeather := 7;
+    Finish(D);
+    CheckDoc(D, 'adjustment mask density and feather');
+  finally
+    D.Free;
+  end;
+  for Step := 0 to 1 do
+  begin
+    D := NewDoc(240, 180);
+    try
+      O := Blob(D, 'Green', 120, 90, 10, 50, MakePixel(40, 200, 60));
+      E := AddFx(O, fxOuterGlow);
+      E.Size := 14;
+      D.ActiveIndex := D.Count - 1;
+      GroupActive(D, 'Artboard');
+      O := D[D.Count - 1];
+      if Step = 1 then O.BlendMode := bmPassThrough;
+      Ab := TArtboard.Create;
+      Ab.BgType := ArtBgColor;
+      Ab.Color := MakePixel(20, 90, 200, 255);
+      SetObjArtboard(O, Ab);
+      SetArtRect(O, IntRect(40, 30, 200, 140));
+      Blob(D, 'Over', 60, 60, 150, 100, MakePixel(240, 220, 30));
+      Finish(D);
+      CheckDoc(D, Format('artboard %d', [Step]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end shapemask ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -781,6 +840,7 @@ begin
       TestKnockout;
       TestFillLayer;
       TestNewAdjustments;
+      TestShapeMaskDocs; (* shapemask *)
     end;
     TestRandom;
   except

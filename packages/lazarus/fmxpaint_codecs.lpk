@@ -211,6 +211,14 @@
           <UnitName Value="ImgPsd"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgArtboard.pas"/>
+          <UnitName Value="ImgArtboard"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgShapeMask.pas"/>
+          <UnitName Value="ImgShapeMask"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgPsdAdjMore.pas"/>
           <UnitName Value="ImgPsdAdjMore"/>
         </Item>

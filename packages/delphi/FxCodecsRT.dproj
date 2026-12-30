@@ -120,6 +120,8 @@
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\..\src\ImgPng.pas"/>
         <DCCReference Include="..\..\src\ImgPsd.pas"/>
+        <DCCReference Include="..\..\src\ImgArtboard.pas"/>
+        <DCCReference Include="..\..\src\ImgShapeMask.pas"/>
         <DCCReference Include="..\..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\..\src\ImgPsdLayers.pas"/>
