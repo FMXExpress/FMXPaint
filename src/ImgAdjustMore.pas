@@ -41,8 +41,11 @@ unit ImgAdjustMore;
     Photoshop's formula is not published; the constants are fitted to
     the only Photoshop results with a known input in the corpus
     (smart-complex-four-10.psd, vibrance +25: four reddish colours,
-    S 0.22 .. 0.58, all exact). Not verified: other hues, negative vibrance, the
-    Saturation slider.
+    S 0.22 .. 0.58, all exact). Not verified: other hues.
+    (comp12) A negative vibrance and the Saturation slider use the model
+    the MIT-licensed Patchy editor fitted to Photoshop 2026 (ImgVibrance);
+    psd-zoo's vibrance.psd (+50, Saturation +20): 8 -> 4 levels off;
+    fill_adjustments.psd's -6 / +2 now goes through it too.
   - Color Lookup: a 3D lookup table. Sources: an ICC device-link profile
     ('mAB ' A2B0: A curves, CLUT, M curves, matrix, B curves; what
     Photoshop stores and renders from), or the text of a .cube or .3dl
@@ -60,7 +63,7 @@ unit ImgAdjustMore;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgHiBit;
+  SysUtils, Classes, Math, ImgCore, ImgHiBit, ImgVibrance;
 
 type
   TMoreKind = (mkBlackWhite, mkSelectiveColor, mkVibrance, mkColorLookup);
@@ -379,7 +382,7 @@ end;
 
 (* ---- adjexact ---- Vibrance in HSB: the hue and the largest channel
    stay, the saturation S = (max - min) / max moves (see the unit header) *)
-procedure PixVib(const M: TAdjustMore; var R, G, B: Double);
+procedure PixVib(const M: TAdjustMore; var R, G, B: Double; UseSat: Boolean = True);
 var
   Mx, Mn, S, S2, V, H, D, W, Prot, F: Double;
 begin
@@ -404,7 +407,7 @@ begin
     end;
     S2 := S2 + V * VibGain * S2 * (1 - S2) * Prot;
   end;
-  if M.VibSaturation <> 0 then S2 := S2 * (1 + M.VibSaturation / 100);
+  if UseSat and (M.VibSaturation <> 0) then S2 := S2 * (1 + M.VibSaturation / 100); (* comp12: UseSat *)
   S2 := Cl01(S2);
   if S2 = S then Exit;
   F := S2 / S;
@@ -1165,7 +1168,17 @@ begin
   case Kind of
     mkBlackWhite: PixBW(M, R, G, B);
     mkSelectiveColor: PixSel(M, R, G, B);
-    mkVibrance: PixVib(M, R, G, B);
+    mkVibrance:
+      (* ---- comp12 ---- a boost through the HSB fit (exact on the corpus'
+         Photoshop colours), a reduction and the Saturation slider through
+         Patchy's fitted model (ImgVibrance) *)
+      if M.Vibrance < 0 then VibranceLegacy(M.Vibrance, M.VibSaturation, R, G, B)
+      else
+      begin
+        PixVib(M, R, G, B, False);
+        if M.VibSaturation <> 0 then VibranceLegacy(0, M.VibSaturation, R, G, B);
+      end;
+      (* ---- end comp12 ---- *)
     mkColorLookup: PixLut(M, R, G, B);
   end;
 end;
