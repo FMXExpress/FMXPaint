@@ -343,6 +343,10 @@
           <UnitName Value="ImgFxEdge"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgFxGlow.pas"/>
+          <UnitName Value="ImgFxGlow"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
           <UnitName Value="ImgFxPrep"/>
         </Item>

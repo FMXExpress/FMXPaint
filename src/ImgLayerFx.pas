@@ -43,6 +43,10 @@ unit ImgLayerFx;
     OKLab (Perceptual).
   - Bevel and emboss, satin: height maps from the distance field lit from
     the light's angle and altitude (approximations of Photoshop's).
+  - ---- fxglow ---- inner glows, inner shadows, satin and gradient glows
+    follow Photoshop's edge model (triangle blur, whole-pixel offsets and
+    chokes; ImgFxGlow); inner glows, shadows and satin in the special
+    modes mix towards the mode's neutral colour as the bevel does.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -373,6 +377,7 @@ uses
   ImgBlendOpts, (* blendopt *)
   ImgPsdVector, (* vecstroke: strokes that follow a shape's path *)
   ImgFxEdge, (* fxedge: the edges of strokes, shadows and glows *)
+  ImgFxGlow, (* fxglow: inner glows, gradient glows, contours *)
   ImgFxBevel; (* fxbevel *)
 
 const
@@ -2283,88 +2288,6 @@ begin
 end;
 (* ---- end hifx16 ---- *)
 
-(* a glow / shadow: Inv = shadow of the inside (inner effects) *)
-procedure ShadowCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
-  Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; Gain: Double; out Cov: TFxSingleArray);
-var
-  I: Integer;
-  Grow, R: Double;
-  Outside: Single;
-begin
-  SetLength(Cov, W * H);
-  if Inner then Outside := 1 else Outside := 0;
-  for I := 0 to W * H - 1 do
-    if Inner then Cov[I] := 1 - Shape[I] else Cov[I] := Shape[I];
-  Size := EnsureRange(Size, 0, 250);
-  Grow := Size * EnsureRange(SpreadPct, 0, 100) / 100;
-  if Grow > 0 then
-  begin
-    for I := 0 to W * H - 1 do Cov[I] := Min(Cov[I] * 128, 1);
-    FxSpread(Cov, W, H, Grow);
-  end;
-  R := Size - Grow;
-  if R > 0 then FxBlur(Cov, W, H, R, Outside);
-  if Gain <> 1 then
-    for I := 0 to W * H - 1 do Cov[I] := Min(Cov[I] * Gain, 1);
-  if not FxContourIsLinear(Contour) then
-    for I := 0 to W * H - 1 do Cov[I] := FxContourEval(Contour, Cov[I]);
-  FxShift(Cov, W, H, DX, DY, Outside);
-  for I := 0 to W * H - 1 do Cov[I] := EnsureRange(Cov[I], 0, 1);
-end;
-
-(* ---- fxbevel ---- an inner shadow: ShadowCoverage on a plane padded
-   past WR by the shadow's offset and size, so that what moves in from
-   beyond WR is the blurred outside, not a flat edge (Photoshop: the shadow
-   of text 41 px soft, 18 px down, layer_effects.psd) *)
-procedure InnerShadowCoverage(const Shape: TFxSingleArray; W, H: Integer;
-  Size, SpreadPct, DX, DY: Double; const Contour: TFxContour; out Cov: TFxSingleArray);
-var
-  M, PW, PH, X, Y: Integer;
-  P, PC: TFxSingleArray;
-begin
-  M := Ceil(Max(Abs(DX), Abs(DY)) + EnsureRange(Size, 0, 250)) + 2;
-  PW := W + 2 * M;
-  PH := H + 2 * M;
-  SetLength(P, PW * PH);
-  for X := 0 to PW * PH - 1 do P[X] := 0;
-  for Y := 0 to H - 1 do
-    for X := 0 to W - 1 do P[(Y + M) * PW + X + M] := Shape[Y * W + X];
-  ShadowCoverage(P, PW, PH, True, Size, SpreadPct, DX, DY, Contour, 1, PC);
-  SetLength(Cov, W * H);
-  for Y := 0 to H - 1 do
-    for X := 0 to W - 1 do Cov[Y * W + X] := PC[(Y + M) * PW + X + M];
-end;
-(* ---- end fxbevel ---- *)
-
-(* Precise glow: linear in the exact distance from the shape (or, inner,
-   from the outside) *)
-procedure PreciseCoverage(const Shape: TFxSingleArray; W, H: Integer; Inner: Boolean;
-  Size, SpreadPct, Gain: Double; const Contour: TFxContour; out Cov: TFxSingleArray);
-var
-  I: Integer;
-  F: array of Boolean;
-  Dist: TFxSingleArray;
-  Near: TFxIntArray;
-  Grow, V: Double;
-begin
-  SetLength(Cov, W * H);
-  SetLength(F, W * H);
-  for I := 0 to W * H - 1 do
-    if Inner then F[I] := Shape[I] < 1 else F[I] := Shape[I] > 0;
-  FxDistance(F, W, H, Dist, Near);
-  Size := EnsureRange(Size, 0, 250);
-  Grow := Size * EnsureRange(SpreadPct, 0, 100) / 100;
-  for I := 0 to W * H - 1 do
-  begin
-    if Inner and (Near[I] < 0) then V := 0 (* nothing outside: no edge *)
-    else
-      V := EnsureRange(1 - Max(Dist[I] - Grow, 0) / (Size - Grow + 1), 0, 1) * 0.5;
-    V := Min(V * Gain, 1);
-    if not FxContourIsLinear(Contour) then V := FxContourEval(Contour, V);
-    Cov[I] := V;
-  end;
-end;
-
 procedure StrokeBand(const Shape: TFxSingleArray; W, H: Integer; Size: Double; Position: Integer;
   out Cov, Inside: TFxSingleArray);
 var
@@ -2996,42 +2919,6 @@ begin
   (* ---- end fxbevel ---- *)
 end;
 
-procedure SatinCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
-  W, H: Integer; out Cov: TFxSingleArray);
-var
-  A1, A2: TFxSingleArray;
-  I, X, Y, M, PW, PH: Integer;
-  DX, DY, V: Double;
-begin
-  (* ---- fxbevel ---- on a plane padded by the offset and the blur, so
-     that what moves in from beyond WR is the blurred shape, not a flat
-     edge (layer_effects.psd: Gaussian of Size, shifted by Distance both
-     ways, the difference through the contour) *)
-  ShadowOffset(E.Distance * S, E.Angle, DX, DY);
-  M := Ceil(Max(Abs(DX), Abs(DY)) + EnsureRange(E.Size * S, 0, 250)) + 2;
-  PW := W + 2 * M;
-  PH := H + 2 * M;
-  SetLength(A1, PW * PH);
-  for I := 0 to PW * PH - 1 do A1[I] := 0;
-  for Y := 0 to H - 1 do
-    for X := 0 to W - 1 do A1[(Y + M) * PW + X + M] := Shape[Y * W + X];
-  if E.Size > 0 then FxBlur(A1, PW, PH, E.Size * S, 0);
-  A2 := Copy(A1, 0, Length(A1));
-  FxShift(A1, PW, PH, DX, DY, 0);
-  FxShift(A2, PW, PH, -DX, -DY, 0);
-  SetLength(Cov, W * H);
-  for Y := 0 to H - 1 do
-    for X := 0 to W - 1 do
-    begin
-      I := (Y + M) * PW + X + M;
-      V := Abs(A1[I] - A2[I]);
-      V := FxContourEval(E.Contour, V);
-      if E.Invert then V := 1 - V;
-      Cov[Y * W + X] := V;
-    end;
-  (* ---- end fxbevel ---- *)
-end;
-
 (* what is left of a shadow or glow under a layer that knocks it out: the
    layer composites over it by Shape * Paint (fill times opacity) and the
    backdrop shows 1 - Shape of it, Cut (a stroke's outside band) knocked out
@@ -3079,7 +2966,7 @@ begin
     fxInnerShadow:
       begin
         ShadowOffset(E.Distance * S, E.EffAngle(Doc), DX, DY);
-        InnerShadowCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, Cov); (* fxbevel *)
+        FxGlowInnerShadow(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, E.AntiAlias, Cov); (* fxglow *)
       end;
     fxOuterGlow:
       begin
@@ -3089,12 +2976,16 @@ begin
       end;
     fxInnerGlow:
       begin
-        if E.Technique = 1 then PreciseCoverage(Shape, W, H, True, E.Size * S, E.Spread, Gain, E.Contour, Cov)
-        else ShadowCoverage(Shape, W, H, True, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov);
-        if E.Source = 1 then
-          for I := 0 to W * H - 1 do Cov[I] := 1 - Cov[I];
+        (* ---- fxglow ---- *)
+        FxGlowInner(Shape, W, H, E.Size * S, E.Spread, Gain, E.Contour, E.AntiAlias,
+          E.Technique = 1, E.Source = 1, Cov);
+        (* ---- end fxglow ---- *)
       end;
-    fxSatin: SatinCoverage(Doc, E, S, Shape, W, H, Cov);
+    fxSatin: (* ---- fxglow ---- *)
+      begin
+        ShadowOffset(E.Distance * S, E.Angle, DX, DY);
+        FxGlowSatin(Shape, W, H, E.Size * S, DX, DY, E.Contour, E.AntiAlias, E.Invert, Cov);
+      end; (* ---- end fxglow ---- *)
     fxBevel:
       begin
         BevelTexAnchor(E, Fx, nil, Shape, WR, DX, DY); (* shapeedit *)
@@ -3228,6 +3119,44 @@ begin
   end;
 end;
 
+(* ---- fxglow ---- a gradient glow's colour and alpha: the strength
+   through the range and the contour picks the gradient's position, the
+   fade of its outer end comes from the plain coverage, the layer knocks
+   out the alpha (not the position) *)
+procedure GradientGlow(Doc: TImgDocument; Fx: TLayerFx; E: TLayerEffect; Rd: TFxRender;
+  const Cut: TFxSingleArray; out Cov, Col: TFxSingleArray);
+var
+  W, H, I: Integer;
+  S, Gain, V: Double;
+  Raw: TFxSingleArray;
+  Lin: TFxContour;
+begin
+  W := RectWidth(Rd.WR);
+  H := RectHeight(Rd.WR);
+  S := Fx.ScaleFx / 100;
+  Gain := 100 / EnsureRange(E.Range, 1, 100);
+  Lin.Name := '';
+  Lin.Pts := nil;
+  if E.Kind = fxOuterGlow then
+  begin
+    if E.Technique = 1 then FxPreciseOuter(Rd.Shape, W, H, E.Size * S, E.Spread, 1, Lin, Raw)
+    else FxOuterCoverage(Rd.Shape, W, H, E.Size * S, E.Spread, 0, 0, Lin, 1, Raw);
+  end
+  else
+    FxGlowInner(Rd.Shape, W, H, E.Size * S, E.Spread, 1, Lin, E.AntiAlias, E.Technique = 1, False, Raw);
+  SetLength(Cov, W * H);
+  for I := 0 to W * H - 1 do
+  begin
+    V := EnsureRange(Raw[I] * Gain, 0, 1);
+    if (E.Kind = fxInnerGlow) and (E.Source = 1) then V := 1 - V;
+    Cov[I] := FxGlowContour(E.Contour, E.AntiAlias, V);
+  end;
+  if (E.Kind = fxInnerGlow) and (E.Source = 1) then Raw := nil;
+  FxGlowGradientMap(E.Gradient, Cov, Raw, W, H, E.Jitter, 0, Col);
+  if E.Kind = fxOuterGlow then Knock(Cov, Rd.Shape, Rd.Paint, Cut);
+end;
+(* ---- end fxglow ---- *)
+
 procedure BuildLayers(Doc: TImgDocument; O: TImgObject; Fx: TLayerFx; Rd: TFxRender);
 var
   W, H, I, J, Pass: Integer;
@@ -3238,8 +3167,6 @@ var
   Order: array of TFxKind;
   K: TFxKind;
   Outer: Boolean;
-  GTab: TFxSingleArray;
-  GK: Integer;
   Cut: TFxSingleArray;
   CutDone: Boolean;
   OwnDone: Boolean; OwnCov, OwnCol: TFxSingleArray; (* vecshape *)
@@ -3290,20 +3217,17 @@ begin
             Outer := K in [fxDropShadow, fxOuterGlow];
             L := NewLayer(Outer, E.Mode, E.Opacity, E.Color);
             L.Soft := Outer and FxEdgeSoftMode(E.Mode); (* fxedge *)
+            (* ---- fxglow ---- inside, the special modes mix towards their
+               neutral colour as the bevel's do *)
+            L.Neutral := not Outer;
+            (* ---- end fxglow ---- *)
             if (K in [fxOuterGlow, fxInnerGlow]) and E.UseGradient and (Length(E.Gradient.Stops) > 0) then
             begin
-              (* a gradient glow: the colour follows the falloff *)
+              (* ---- fxglow ---- a gradient glow: the colour follows the
+                 falloff (ImgFxGlow) *)
+              GradientGlow(Doc, Fx, E, Rd, Cut, Cov, L.Col);
               L.Solid := False;
-              SetLength(L.Col, W * H * 3);
-              FxGradientTable(E.Gradient, 'Gcls', 4096, GTab);
-              for I := 0 to W * H - 1 do
-              begin
-                GK := Round((1 - EnsureRange(Cov[I], 0, 1)) * 4096);
-                L.Col[I * 3] := GTab[GK * 4];
-                L.Col[I * 3 + 1] := GTab[GK * 4 + 1];
-                L.Col[I * 3 + 2] := GTab[GK * 4 + 2];
-                if Cov[I] > 0 then Cov[I] := GTab[GK * 4 + 3] else Cov[I] := 0;
-              end;
+              (* ---- end fxglow ---- *)
             end;
             L.Cov := Cov;
             Rd.Layers.Add(L);

@@ -60,6 +60,7 @@ contains
   ImgFilters in '..\..\src\ImgFilters.pas',
   ImgFormatsExtra in '..\..\src\ImgFormatsExtra.pas',
   ImgFxEdge in '..\..\src\ImgFxEdge.pas',
+  ImgFxGlow in '..\..\src\ImgFxGlow.pas',
   ImgFxPrep in '..\..\src\ImgFxPrep.pas',
   ImgGif in '..\..\src\ImgGif.pas',
   ImgGradMap in '..\..\src\ImgGradMap.pas',

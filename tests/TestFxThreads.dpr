@@ -30,6 +30,9 @@ program TestFxThreads;
   effects, fill opacity and "Transparency shapes layer" off.
   Bevels lit in special modes (the neutral mix), pillow and outer bevels,
   inner shadows and satin near the canvas edge (fxbevel).
+  Gradient glows with jitter and contours, Precise / Center inner glows
+  with a choke, inner glows and shadows in special modes, satin with a
+  curved contour (fxglow).
 
   Exit code 1 when a check fails.
 *)
@@ -463,6 +466,58 @@ begin
   end;
 end;
 (* ---- end fxbevel ---- *)
+
+(* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
+   contour), Precise and Center inner glows with a choke, inner glows and
+   shadows in special modes, satin with a curved contour, at the edge *)
+procedure TestGlows;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Gradient glow', 90, 80, -15, 15, MakePixel(250, 190, 30));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 30;
+    E.Range := 43;
+    E.Jitter := 20;
+    E.Mode := bmHardLight;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 200, 40), MakePixel(250, 250, 130));
+    E.Contour := FxTextToContour('0,0 164,104 255,255');
+    O := Blob(D, 'Inner gradient', 90, 70, 110, 20, MakePixel(40, 120, 220));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 12;
+    E.Spread := 30;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 255, 255), MakePixel(255, 0, 0));
+    O := Blob(D, 'Precise centre', 80, 80, 200, 120, MakePixel(200, 60, 160));
+    E := AddFx(O, fxInnerGlow);
+    E.Technique := 1;
+    E.Source := 1;
+    E.Size := 15;
+    E.Spread := 20;
+    E.Mode := bmColorDodge;
+    E := AddFx(O, fxInnerShadow);
+    E.Distance := 25;
+    E.Size := 12;
+    E.Spread := 25;
+    E.Mode := bmLinearLight;
+    O := Blob(D, 'Satin curve', 120, 60, 40, 130, MakePixel(90, 200, 90));
+    E := AddFx(O, fxSatin);
+    E.Size := 14;
+    E.Distance := 11;
+    E.Angle := 19;
+    E.Contour := FxTextToContour('0,0 32,7 64,38 96,101 128,166 159,209 191,235 223,248 255,255');
+    Finish(D);
+    CheckDoc(D, 'glows');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end fxglow ---- *)
 
 procedure TestGroups;
 var
@@ -928,6 +983,7 @@ begin
       if I = 4 then Space := wsLinear; (* compose32: a 32-bit file's *)
       TestPlain;
       TestBevelModes; (* fxbevel *)
+      TestGlows; (* fxglow *)
       TestGroups;
       TestClipping;
       TestKnockout;
