@@ -1016,6 +1016,61 @@ begin
 end;
 (* ---- end shapestroke ---- *)
 
+(* ---- pat11 ---- patterns at other turns (ImgFxStroke FxPatternTurned):
+   copies of one turned tile, scaled up and down, as overlays, a stroke's
+   fill and a bevel's texture *)
+procedure TestTurnedPatternDocs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+
+  procedure SetPat(E: TLayerEffect; W, H: Integer);
+  var
+    X, Y: Integer;
+  begin
+    E.Pattern := TRaster.Create(W, H);
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+        E.Pattern[X, Y] := MakePixel((X * 41 + Y * 13) mod 256, (X * 5 + Y * 61) mod 256, 70 + X * 3,
+          155 + (X + Y) mod 100);
+  end;
+
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Turned 30', 100, 80, 10, 10, MakePixel(200, 80, 40));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 13, 11);
+    E.PatAngle := 30;
+    E.Opacity := 85;
+    O := Blob(D, 'Turned -60 at 200 %', 90, 80, 120, 15, MakePixel(40, 80, 200));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 9, 12);
+    E.Scale := 200;
+    E.PatAngle := -60;
+    O := Blob(D, 'Turned 45 at 50 %', 110, 80, 20, 105, MakePixel(90, 200, 40));
+    E := AddFx(O, fxPatternOverlay);
+    SetPat(E, 16, 14);
+    E.Scale := 50;
+    E.PatAngle := 45;
+    E.Mode := bmMultiply;
+    O := Blob(D, 'Stroke turned', 90, 70, 150, 110, MakePixel(240, 240, 240));
+    E := AddFx(O, fxStroke);
+    E.Size := 7;
+    E.Position := 2;
+    E.FillType := 2;
+    SetPat(E, 10, 10);
+    E.Scale := 150;
+    E.PatAngle := 120;
+    Finish(D);
+    CheckDoc(D, 'pat11 turned patterns');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end pat11 ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -1156,6 +1211,7 @@ begin
       TestShapeMaskDocs; (* shapemask *)
       TestCompose2Docs; (* compose2 *)
       TestShapeStrokeDocs; (* shapestroke *)
+      TestTurnedPatternDocs; (* pat11 *)
     end;
     TestRandom;
   except

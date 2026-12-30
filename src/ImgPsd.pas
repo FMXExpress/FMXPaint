@@ -936,6 +936,7 @@ begin
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
     Result.NoPixFill := True;
+  if IsFill and (Result.AdjKey = '') and PsdVecFillRedrawAll then Result.NoPixFill := True; (* pat11 *)
   (* ---- end vecshape ---- *)
   if Result.Blend = 'diss' then PsdAddReason(Result.Reasons, 'Dissolve (its pattern differs)');
   if (Result.Section = 0) and (Result.AdjKey = '') and not PsdKnownBlendKey(Result.Blend) then

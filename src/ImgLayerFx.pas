@@ -1830,6 +1830,13 @@ var
   Smooth: Boolean;
 begin
   if N < 1 then N := 1;
+  (* ---- pat11 ---- Stripes: each stop held up to the next (ImgFxStroke) *)
+  if (Method = 'GIMs') and (Length(G.Stops) > 0) and not G.Noise then
+  begin
+    FxStripesTable(G, N, T);
+    Exit;
+  end;
+  (* ---- end pat11 ---- *)
   SetLength(T, (N + 1) * 4);
   Space := 0;
   if Method = 'Lnr ' then Space := 1
@@ -2801,6 +2808,9 @@ begin
      its own, then turned (ImgFxStroke) *)
   if FxPatternHalfTurn(E.Pattern, Sc, E.PatAngle, AX, AY, WR, Col, Alpha) then Exit;
   (* ---- end shapestroke ---- *)
+  (* ---- pat11 ---- other turns: copies of one turned tile (ImgFxStroke) *)
+  if FxPatternTurned(E.Pattern, Sc, E.PatAngle, AX, AY, WR, Col, Alpha) then Exit;
+  (* ---- end pat11 ---- *)
   (* rotated: pixel centres into the tile about the anchor (counter-clockwise
      by the angle), bilinear *)
   Ca := Cos(E.PatAngle * Pi / 180);
