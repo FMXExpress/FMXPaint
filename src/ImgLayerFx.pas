@@ -295,7 +295,8 @@ procedure FxSignedDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSin
 implementation
 
 uses
-  ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone;
+  ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone,
+  ImgPsdVector; (* vecstroke: strokes that follow a shape's path *)
 
 const
   BigDist = 1e9;
@@ -1979,6 +1980,11 @@ type
     Solid: Boolean;
     Color: TPixel;
     Col: TFxSingleArray;   (* WR sized, R G B interleaved, 0..1 *)
+    (* ---- vecstroke ---- an interior layer whose Cov is a share of the
+       pixel, not of the object's pixels (the inside of a stroke that
+       follows a vector path: it paints where the fill is transparent too) *)
+    AbsCov: Boolean;
+    (* ---- end vecstroke ---- *)
   end;
 
   TFxRender = class
@@ -1988,6 +1994,14 @@ type
     Shape: TFxSingleArray;
     Paint: Double;  (* fill opacity times the object's opacity *)
     Layers: TObjectList;
+    (* ---- vecstroke ---- the object's vector path (not owned) and the
+       signed distance to it over WR (empty: the effects follow the pixels);
+       VX0..VY1: the path's bounds in the document *)
+    Vec: TVecShape;
+    VecD: TFxSingleArray;
+    VX0, VY0, VX1, VY1: Double;
+    HasAbs: Boolean;
+    (* ---- end vecstroke ---- *)
     constructor Create;
     destructor Destroy; override;
   end;
@@ -2149,6 +2163,63 @@ begin
     end;
   end;
 end;
+
+(* ---- vecstroke ---- the stroke band read off a signed distance field
+   (StrokeBand without the distance transform) *)
+procedure StrokeBandD(const D: TFxSingleArray; N: Integer; Size: Double; Position: Integer;
+  out Cov, Inside: TFxSingleArray);
+var
+  I: Integer;
+  Lo, Hi, C, Win, Bey: Double;
+
+  function Band(DV, L, U: Double): Double;
+  begin
+    Band := EnsureRange(U - DV + 0.5, 0, 1) * EnsureRange(DV - L + 0.5, 0, 1);
+  end;
+
+begin
+  SetLength(Cov, N);
+  SetLength(Inside, N);
+  case Position of
+    1: begin Lo := -Size; Hi := 0; end;
+    2: begin Lo := -Size / 2; Hi := Size / 2; end;
+  else
+    Lo := 0;
+    Hi := Size;
+  end;
+  for I := 0 to N - 1 do
+  begin
+    if Size <= 0 then C := 0 else C := Band(D[I], Lo, Hi);
+    Cov[I] := C;
+    if (Size <= 0) or (Lo >= 0) then Inside[I] := 0
+    else if Hi <= 0 then Inside[I] := C
+    else
+    begin
+      Win := Band(D[I], Lo, 0);
+      Bey := Band(D[I], 0, Hi);
+      if Win + Bey > 0 then Inside[I] := C * Win / (Win + Bey) else Inside[I] := 0;
+    end;
+  end;
+end;
+
+(* the object's path when its effects follow it: a shape layer (PSD kind
+   3) whose path still describes its pixels, with a stroke or an overlay
+   aligned with the layer (its box is the path's) *)
+function FxVecFor(O: TImgObject; Fx: TLayerFx): TVecShape;
+var
+  I: Integer;
+  Use: Boolean;
+begin
+  Result := nil;
+  if (O = nil) or O.IsGroup or (O.PsdKind <> 3) or (Fx = nil) or not Fx.Master then Exit;
+  Use := False;
+  for I := 0 to Fx.Count - 1 do
+    if Fx[I].Enabled and ((Fx[I].Kind = fxStroke) or
+      ((Fx[I].Kind in [fxGradientOverlay, fxPatternOverlay]) and Fx[I].Align)) then Use := True;
+  if not Use then Exit;
+  Result := ObjVecShape(O);
+end;
+(* ---- end vecstroke ---- *)
 
 (* the layer box: where the shape is not transparent *)
 function ShapeBounds(const Shape: TFxSingleArray; const WR: TIntRect): TIntRect;
@@ -2734,17 +2805,26 @@ begin
 end;
 
 procedure PaintOf(E: TLayerEffect; Fx: TLayerFx; O: TImgObject; Doc: TImgDocument;
-  const Shape: TFxSingleArray; const WR: TIntRect; L: TFxLayer; var Cov: TFxSingleArray);
+  Rd: TFxRender; L: TFxLayer; var Cov: TFxSingleArray);
 var
   Col, Alpha: TFxSingleArray;
   Box: TIntRect;
   I: Integer;
   AX, AY: Double;
+  Shape: TFxSingleArray;
+  WR: TIntRect;
 begin
+  Shape := Rd.Shape;
+  WR := Rd.WR;
   if E.FillType = 1 then
   begin
     if E.Align then Box := ShapeBounds(Shape, WR)
     else Box := IntRect(0, 0, Doc.Width, Doc.Height);
+    (* ---- vecstroke ---- a shape's box is its path's, out to whole pixels *)
+    if E.Align and (Rd.Vec <> nil) then
+      Box := IntRect(Floor(Rd.VX0 + 1e-4), Floor(Rd.VY0 + 1e-4),
+        Ceil(Rd.VX1 - 1e-4), Ceil(Rd.VY1 - 1e-4));
+    (* ---- end vecstroke ---- *)
     if RectIsEmpty(Box) then Box := WR;
     if E.Kind = fxStroke then
     begin
@@ -2804,7 +2884,10 @@ begin
   begin
     E := Fx[J];
     if (E.Kind <> fxStroke) or not E.Enabled or (E.Position = 1) or (E.Size <= 0) then Continue;
-    StrokeBand(Rd.Shape, RectWidth(Rd.WR), RectHeight(Rd.WR), E.Size * S, E.Position, Cov, Ins);
+    if Length(Rd.VecD) > 0 then (* vecstroke *)
+      StrokeBandD(Rd.VecD, Length(Rd.VecD), E.Size * S, E.Position, Cov, Ins)
+    else
+      StrokeBand(Rd.Shape, RectWidth(Rd.WR), RectHeight(Rd.WR), E.Size * S, E.Position, Cov, Ins);
     if Result = nil then
     begin
       SetLength(Result, Length(Cov));
@@ -2884,20 +2967,26 @@ begin
             if K = fxGradientOverlay then E.FillType := 1
             else if K = fxPatternOverlay then E.FillType := 2
             else E.FillType := 0;
-            PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L, Cov);
+            PaintOf(E, Fx, O, Doc, Rd, L, Cov);
             L.Cov := Cov;
             Rd.Layers.Add(L);
           end;
         fxStroke:
           begin
-            StrokeBand(Rd.Shape, W, H, E.Size * S, E.Position, Cov, Ins);
+            (* ---- vecstroke ---- a shape's stroke follows its path; its
+               inside is a share of the pixel, not of the shape's pixels *)
+            if Length(Rd.VecD) > 0 then
+              StrokeBandD(Rd.VecD, W * H, E.Size * S, E.Position, Cov, Ins)
+            else
+              StrokeBand(Rd.Shape, W, H, E.Size * S, E.Position, Cov, Ins);
             SetLength(Out_, W * H);
             for I := 0 to W * H - 1 do Out_[I] := Cov[I] - Ins[I];
-            ToShare(Ins, Rd.Shape);
+            if Length(Rd.VecD) = 0 then ToShare(Ins, Rd.Shape);
+            (* ---- end vecstroke ---- *)
             (* outside part *)
             L := NewLayer(True, E.Mode, E.Opacity, E.Color);
             L.Band := True;
-            PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L, Out_);
+            PaintOf(E, Fx, O, Doc, Rd, L, Out_);
             L.Cov := Out_;
             (* inside part *)
             L2 := NewLayer(False, E.Mode, E.Opacity, E.Color);
@@ -2906,9 +2995,13 @@ begin
             if not L.Solid then
             begin
               (* the paint's alpha was folded into Out_; fold it into Ins too *)
-              PaintOf(E, Fx, O, Doc, Rd.Shape, Rd.WR, L2, Ins);
+              PaintOf(E, Fx, O, Doc, Rd, L2, Ins);
             end;
             L2.Cov := Ins;
+            (* ---- vecstroke ---- *)
+            L2.AbsCov := Length(Rd.VecD) > 0;
+            if L2.AbsCov then Rd.HasAbs := True;
+            (* ---- end vecstroke ---- *)
             Rd.Layers.Add(L);
             Rd.Layers.Add(L2);
           end;
@@ -2967,12 +3060,17 @@ begin
 end;
 
 function GetRender(Doc: TImgDocument; O: TImgObject; Fx: TLayerFx; const Shape: TFxSingleArray;
-  const WR: TIntRect; Opacity: Byte): TFxRender;
+  const WR: TIntRect; Opacity: Byte; Vec: TVecShape; Mask: TLayerMask): TFxRender;
 var
   Key: string;
+  (* ---- vecstroke ---- *)
+  J, X, Y, NBad: Integer;
+  Cv: TFxSingleArray;
+  (* ---- end vecstroke ---- *)
 begin
   Key := Fx.Signature + Format('|%d,%d,%d,%d|%g,%g|%d,%d|%d|', [WR.Left, WR.Top, WR.Right, WR.Bottom,
     Doc.FxGlobalAngle, Doc.FxGlobalAltitude, O.Left, O.Top, Opacity]) + HashShape(Shape);
+  if Vec <> nil then Key := Key + '|vec' + IntToHex(Int64(Vec.Sig), 16); (* vecstroke *)
   if (Fx.Cache is TFxRender) and (TFxRender(Fx.Cache).Key = Key) then
   begin
     Result := TFxRender(Fx.Cache);
@@ -2985,6 +3083,35 @@ begin
     Result.WR := WR;
     Result.Shape := Shape;
     Result.Paint := Fx.FillOpacity / 255 * Opacity / 255;
+    (* ---- vecstroke ---- the stroke follows the shape Photoshop draws
+       the layer with: the filled path (through the layer mask) and the
+       shape's own stroke, whatever the fill's transparency. That is the
+       union of the path's coverage and the pixels (which hold the fill,
+       the shape's stroke and Photoshop's pixel alignment of it). Where the
+       pixels already hold all of the path, they are used as they are. *)
+    if (Vec <> nil) and (Length(Shape) > 0) then
+    begin
+      Result.Vec := Vec;
+      Vec.Bounds(Result.VX0, Result.VY0, Result.VX1, Result.VY1);
+      Result.VX0 := Result.VX0 + O.Left;
+      Result.VX1 := Result.VX1 + O.Left;
+      Result.VY0 := Result.VY0 + O.Top;
+      Result.VY1 := Result.VY1 + O.Top;
+      SetLength(Cv, Length(Shape));
+      VecCoverage(Vec, O.Left, O.Top, WR, Cv);
+      NBad := 0;
+      J := 0;
+      for Y := WR.Top to WR.Bottom - 1 do
+        for X := WR.Left to WR.Right - 1 do
+        begin
+          if Mask <> nil then Cv[J] := Cv[J] * Mask.ValueAt(X, Y) / 255;
+          if ((Cv[J] >= 0.999) and (Shape[J] < 0.9)) or (Cv[J] > Shape[J] + 0.5) then Inc(NBad);
+          if Shape[J] > Cv[J] then Cv[J] := Shape[J];
+          Inc(J);
+        end;
+      if NBad > 0 then FxSignedDistance(Cv, RectWidth(WR), RectHeight(WR), Result.VecD);
+    end;
+    (* ---- end vecstroke ---- *)
     if Fx.Master then BuildLayers(Doc, O, Fx, Result);
   except
     Result.Free;
@@ -3117,6 +3244,99 @@ begin
   end;
 end;
 
+(* ---- vecstroke ----
+   CanvasPixel with absolute alpha (SA = the content's alpha 0..1, A = the
+   result's), for renders with Abs layers: a share layer paints over the
+   content's footprint, an Abs layer over its own share of the pixel *)
+procedure CanvasPixelAbs(Rd: TFxRender; I: Integer; Fill, SA: Double; Separate: Boolean;
+  var R, G, B: Double; out A: Double);
+var
+  K: Integer;
+  L: TFxLayer;
+  W, Wa, Keep, Fr, ER, EG, EB, NR, NG, NB, A2: Double;
+  BkC, SrC, Bl: TBlendRGB;
+begin
+  A := Fill * SA;
+  if Separate then Exit;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if L.Outer then Continue;
+    W := L.Cov[I] * L.Opacity;
+    if W <= 0 then Continue;
+    if W > 1 then W := 1;
+    if L.AbsCov then
+    begin
+      Wa := W;
+      Keep := 1 - W;
+      Fr := A;
+    end
+    else
+    begin
+      if SA <= 0 then Continue;
+      Wa := W * SA;
+      Keep := 1 - W;
+      Fr := A / SA;
+    end;
+    if Fr > 1 then Fr := 1;
+    if L.Solid then
+    begin
+      ER := L.Color.R / 255;
+      EG := L.Color.G / 255;
+      EB := L.Color.B / 255;
+    end
+    else
+    begin
+      ER := L.Col[I * 3];
+      EG := L.Col[I * 3 + 1];
+      EB := L.Col[I * 3 + 2];
+    end;
+    if (Fr <= 0) or (L.Mode in [bmNormal, bmDissolve, bmPassThrough]) then
+    begin
+      NR := ER;
+      NG := EG;
+      NB := EB;
+    end
+    else
+    begin
+      BkC.R := R; BkC.G := G; BkC.B := B;
+      SrC.R := ER; SrC.G := EG; SrC.B := EB;
+      BlendRGBF(L.Mode, BkC, SrC, Bl);
+      NR := (1 - Fr) * ER + Fr * Bl.R;
+      NG := (1 - Fr) * EG + Fr * Bl.G;
+      NB := (1 - Fr) * EB + Fr * Bl.B;
+    end;
+    A2 := Wa + Keep * A;
+    if A2 > 0 then
+    begin
+      R := (Wa * NR + Keep * A * R) / A2;
+      G := (Wa * NG + Keep * A * G) / A2;
+      B := (Wa * NB + Keep * A * B) / A2;
+    end;
+    A := A2;
+  end;
+end;
+
+(* an Abs layer covers pixel I *)
+function AbsAt(Rd: TFxRender; I: Integer): Boolean;
+var
+  K: Integer;
+  L: TFxLayer;
+begin
+  Result := False;
+  if not Rd.HasAbs then Exit;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if L.AbsCov and (L.Cov[I] > 0) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+(* ---- end vecstroke ---- *)
+
 function IsSeparate(Fx: TLayerFx; Mode: TBlendMode): Boolean;
 begin
   Result := (Mode <> bmNormal) and (Mode <> bmPassThrough) and not Fx.BlendInterior;
@@ -3182,6 +3402,11 @@ var
   Shape: TFxSingleArray;
   Reach, X, Y, W: Integer;
   Inf: Boolean;
+  (* ---- vecstroke ---- *)
+  Vec: TVecShape;
+  VX0, VY0, VX1, VY1: Double;
+  CW, CH: Integer;
+  (* ---- end vecstroke ---- *)
 begin
   Fx := ObjFx(O);
   Result := TLayerFxPass.Create;
@@ -3194,6 +3419,25 @@ begin
   if Result.Mode = bmDissolve then Result.Mode := bmNormal;
   if Content <> nil then TB := TightBounds8(Content, CL, CT)
   else TB := TightBounds16(Content16, CL, CT);
+  (* ---- vecstroke ---- the inside of a stroke that follows the path
+     paints inside the path where the pixels are transparent too *)
+  Vec := FxVecFor(O, Fx);
+  if (Vec <> nil) and not RectIsEmpty(TB) and Vec.Bounds(VX0, VY0, VX1, VY1) then
+  begin
+    if Content <> nil then
+    begin
+      CW := Content.Width;
+      CH := Content.Height;
+    end
+    else
+    begin
+      CW := Content16.Width;
+      CH := Content16.Height;
+    end;
+    TB := IntersectIntRect(UnionIntRect(TB, IntRect(Floor(VX0 + O.Left), Floor(VY0 + O.Top),
+      Ceil(VX1 + O.Left), Ceil(VY1 + O.Top))), IntRect(CL, CT, CL + CW, CT + CH));
+  end;
+  (* ---- end vecstroke ---- *)
   if Fx.Master then Reach := LayerFxReach(Fx) else Reach := 1;
   Inf := FillPastCanvas(Doc, O, TB, Content, Content16, CL, CT);
   if Inf then WR := Grow(TB, 2 * Reach) else WR := Grow(TB, Reach);
@@ -3208,7 +3452,7 @@ begin
         if (X < TB.Left) or (X >= TB.Right) or (Y < TB.Top) or (Y >= TB.Bottom) then
           Shape[(Y - WR.Top) * W + (X - WR.Left)] := MaskAt(Mask, X, Y);
   end;
-  Result.Render := GetRender(Doc, O, Fx, Shape, WR, Opacity);
+  Result.Render := GetRender(Doc, O, Fx, Shape, WR, Opacity, Vec, Mask);
   Result.TB := TB;
   if Result.Separate and not HasInner(TFxRender(Result.Render)) then Result.Separate := False;
 end;
@@ -3225,6 +3469,7 @@ var
   L: TFxLayer;
   Op, Fill, Paint, Cover, Alpha, W, D: Double;
   Full, Painted, Delta, Color, E, Bl, Own: TBlendRGB;
+  Cv: Double; (* vecstroke *)
 begin
   Rd := TFxRender(P.Render);
   Op := P.Opacity / 255;
@@ -3261,18 +3506,21 @@ begin
     end;
     BlendRGBF(L.Mode, Painted, E, Bl);
     BlendRGBF(L.Mode, Color, E, Own);
-    D := (1 - W) * Alpha + W * Cover;
+    (* ---- vecstroke ---- an Abs layer covers its share of the pixel *)
+    if L.AbsCov then Cv := Op else Cv := Cover;
+    (* ---- end vecstroke ---- *)
+    D := (1 - W) * Alpha + W * Cv;
     if D > 0 then
     begin
-      Color.R := ((1 - W) * Alpha * Color.R + W * Cover * Own.R) / D;
-      Color.G := ((1 - W) * Alpha * Color.G + W * Cover * Own.G) / D;
-      Color.B := ((1 - W) * Alpha * Color.B + W * Cover * Own.B) / D;
+      Color.R := ((1 - W) * Alpha * Color.R + W * Cv * Own.R) / D;
+      Color.G := ((1 - W) * Alpha * Color.G + W * Cv * Own.G) / D;
+      Color.B := ((1 - W) * Alpha * Color.B + W * Cv * Own.B) / D;
     end
     else
       Color := Own;
-    Delta.R := (1 - W) * Delta.R + W * Cover * (Bl.R - Bd.R);
-    Delta.G := (1 - W) * Delta.G + W * Cover * (Bl.G - Bd.G);
-    Delta.B := (1 - W) * Delta.B + W * Cover * (Bl.B - Bd.B);
+    Delta.R := (1 - W) * Delta.R + W * Cv * (Bl.R - Bd.R);
+    Delta.G := (1 - W) * Delta.G + W * Cv * (Bl.G - Bd.G);
+    Delta.B := (1 - W) * Delta.B + W * Cv * (Bl.B - Bd.B);
     Alpha := D;
     Painted.R := (1 - W) * Painted.R + W * Bl.R;
     Painted.G := (1 - W) * Painted.G + W * Bl.G;
@@ -3368,6 +3616,24 @@ begin
     for X := TB.Left to TB.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
+      (* ---- vecstroke ---- *)
+      if Rd.HasAbs then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        if (Src.A <> 0) or AbsAt(Rd, I) then
+        begin
+          R := Src.R / 255;
+          G := Src.G / 255;
+          B := Src.B / 255;
+          CanvasPixelAbs(Rd, I, Fill, Src.A / 255, Result.Separate, R, G, B, ARel);
+          D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
+            ClampF255(ARel * 255));
+        end
+        else
+          D^ := clTransparentPx;
+      end
+      else
+      (* ---- end vecstroke ---- *)
       if Src.A <> 0 then
       begin
         I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
@@ -3414,9 +3680,9 @@ begin
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
       S := P.Styled.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
-      if S.A <> 0 then
+      I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+      if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin
-        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
         B := P.Backdrop.PixelPtr(X - P.BR.Left, Y - P.BR.Top)^;
         Lc.R := S.R / 255; Lc.G := S.G / 255; Lc.B := S.B / 255;
         Bd.R := B.R / 255; Bd.G := B.G / 255; Bd.B := B.B / 255;
@@ -3508,6 +3774,26 @@ begin
     for X := TB.Left to TB.Right - 1 do
     begin
       Src := Content.PixelPtr(X - CL, Y - CT)^;
+      (* ---- vecstroke ---- *)
+      if Rd.HasAbs then
+      begin
+        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+        if (Src.A <> 0) or AbsAt(Rd, I) then
+        begin
+          R := Src.R / 65535;
+          G := Src.G / 65535;
+          B := Src.B / 65535;
+          CanvasPixelAbs(Rd, I, Fill, Src.A / 65535, Result.Separate, R, G, B, ARel);
+          D^ := Px16(R, G, B);
+          D^.A := ClampD65535(ARel * 65535);
+        end
+        else
+        begin
+          D^.R := 0; D^.G := 0; D^.B := 0; D^.A := 0;
+        end;
+      end
+      else
+      (* ---- end vecstroke ---- *)
       if Src.A <> 0 then
       begin
         I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
@@ -3556,9 +3842,9 @@ begin
     for X := P.BR.Left to P.BR.Right - 1 do
     begin
       S := P.Styled16.PixelPtr(X - P.TB.Left, Y - P.TB.Top)^;
-      if S.A <> 0 then
+      I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
+      if (S.A <> 0) or AbsAt(Rd, I) then (* vecstroke: AbsAt *)
       begin
-        I := (Y - Rd.WR.Top) * W + (X - Rd.WR.Left);
         B := P.Backdrop16.PixelPtr(X - P.BR.Left, Y - P.BR.Top)^;
         Lc.R := S.R / 65535; Lc.G := S.G / 65535; Lc.B := S.B / 65535;
         Bd.R := B.R / 65535; Bd.G := B.G / 65535; Bd.B := B.B / 65535;

@@ -100,7 +100,8 @@ uses
   ImgAdjust, ImgLayers, ImgPsdLayers,
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix *)
   ImgSmartObj, (* smartadj *)
-  ImgLayerFx, ImgLayerFxPsd; (* fxpsd: layer effects *)
+  ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
+  ImgPsdVector; (* vecstroke: vector paths of shape layers *)
 
 type
   TIntArray = array of Integer;
@@ -1782,6 +1783,9 @@ begin
             Delete(Why, 1, Pos(#10, Why));
           end;
         end;
+        (* ---- vecstroke ---- the shape's vector path (ImgPsdVector) *)
+        if not Obj.IsGroup and not Obj.IsAdjustment then PsdVecAttach(Obj, Layers[I].Keep, W, H);
+        (* ---- end vecstroke ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -2486,6 +2490,12 @@ begin
         (* ---- end labmix ---- *)
       end;
       if KeepOk then WriteKept(Extra, O.PsdKeep, Big, OwnAdj);
+      (* ---- vecstroke ---- a moved or re-kept shape keeps its path as a
+         vector mask (not when its own stroke reaches past the path) *)
+      if not KeepOk and not Recs[I].Divider and (ObjVecShape(O) <> nil) and
+        not (VecHasStroke(ObjVecShape(O)) and (ObjVecShape(O).Stroke.Align <> 0)) then
+        WriteBlock(Extra, 'vmsk', PsdVecBlock(ObjVecShape(O), Doc.Width, Doc.Height, O.Left, O.Top), Big);
+      (* ---- end vecstroke ---- *)
       (* ---- fxpsd ---- layer effects, fill opacity *)
       if not Recs[I].Divider then
       begin

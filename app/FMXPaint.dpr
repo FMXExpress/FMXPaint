@@ -141,6 +141,7 @@ uses
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',
+  ImgPsdVector in '..\src\ImgPsdVector.pas',
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
   FPLayerFx in 'FPLayerFx.pas',
