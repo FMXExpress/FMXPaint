@@ -318,6 +318,42 @@
           <Filename Value="../../src/ImgMaskFx.pas"/>
           <UnitName Value="ImgMaskFx"/>
         </Item>
+        <Item>
+          <Filename Value="../../src/ImgExposure.pas"/>
+          <UnitName Value="ImgExposure"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFxPrep.pas"/>
+          <UnitName Value="ImgFxPrep"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGradMap.pas"/>
+          <UnitName Value="ImgGradMap"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGradMapFx.pas"/>
+          <UnitName Value="ImgGradMapFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgShadowHigh.pas"/>
+          <UnitName Value="ImgShadowHigh"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartFx.pas"/>
+          <UnitName Value="ImgSmartFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartWarp.pas"/>
+          <UnitName Value="ImgSmartWarp"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTextBidi.pas"/>
+          <UnitName Value="ImgTextBidi"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTextWarp.pas"/>
+          <UnitName Value="ImgTextWarp"/>
+        </Item>
     </Files>
     <RequiredPkgs>
       <Item>
