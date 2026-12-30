@@ -119,6 +119,7 @@
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <!-- smartplus -->
         <DCCReference Include="..\src\ImgSmartFx.pas"/>
+        <DCCReference Include="..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\src\ImgSmartWarp.pas"/>
         <DCCReference Include="..\src\ImgSelCmd.pas"/>
         <!-- end smartplus -->

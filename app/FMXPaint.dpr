@@ -67,6 +67,7 @@ uses
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   (* ---- smartplus ---- *)
   ImgSmartFx in '..\src\ImgSmartFx.pas',
+  ImgSmartFx2 in '..\src\ImgSmartFx2.pas', (* smartfx2 *)
   ImgSmartWarp in '..\src\ImgSmartWarp.pas',
   ImgSelCmd in '..\src\ImgSelCmd.pas',
   (* ---- end smartplus ---- *)

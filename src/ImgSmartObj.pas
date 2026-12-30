@@ -52,7 +52,8 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp, ImgFilters, ImgMacro,
-  ImgSmartFx, ImgSmartWarp; (* smartplus: more filters, warps *)
+  ImgSmartFx, ImgSmartWarp, (* smartplus: more filters, warps *)
+  ImgSmartFx2; (* smartfx2: the reasons for kept filters *)
 
 type
   TSmartParams = array[0..2] of Single;
@@ -103,6 +104,10 @@ type
     NoRenderWhy: string;
     RenderLeft, RenderTop: Integer; (* Left / Top right after the last render or import *)
     Warp: TSmartWarp;          (* smartplus: the warp of the embedded picture (ImgSmartWarp) *)
+    (* ---- smartfx2: the filter mask in a PSD ---- *)
+    PlacedId: string;          (* the 'placed' id of the 'SoLd' block (the 'FEid' item's id) *)
+    FilterMaskPsdSig: Cardinal; (* SmartMaskSig of the mask as read from the PSD, 0 none *)
+    (* ---- end smartfx2 ---- *)
     constructor CreateSmart(const AName: string; ASource: TSmartSource);
     (* a smart object with O's pixels, position and layer properties *)
     constructor CreateFrom(O: TImgObject; ASource: TSmartSource);
@@ -186,6 +191,20 @@ function SmartPsdLayerBlock(S: TSmartObject): TBytes;
    layers need (ones the kept global blocks do not already hold); False
    when nothing is needed *)
 function SmartPsdGlobalBlock(Doc: TImgDocument; out Key: string; out Data: TBytes): Boolean;
+
+(* ---- smartfx2: filter masks written to PSD ---- *)
+(* the global filter-mask block ('FEid', or the kept block's key): an item
+   (Adobe's 'FXid' / 'FEid' layout, as psd-tools reads it) for each smart
+   object with a filter mask. An unchanged object keeps its item as read;
+   an edited one gets a new item under the 'placed' id its new 'SoLd'
+   carries; items of edited, unmasked or deleted smart objects are
+   dropped, items other layers' kept blocks refer to are kept. True when
+   the kept 'FXid' / 'FEid' blocks are to be replaced by Data (Data may be
+   empty: nothing to write). Call after the layers' blocks are made. *)
+function SmartPsdFilterMaskBlock(Doc: TImgDocument; out Key: string; out Data: TBytes): Boolean;
+(* a hash of a mask's position and pixels, 0 for nil *)
+function SmartMaskSig(M: TLayerMask): Cardinal;
+(* ---- end smartfx2 ---- *)
 
 (* the descriptor enumeration ('BlnM') of a blend mode, e.g. 'Mltp' *)
 function SmartBlendEnum(M: TBlendMode): string;
@@ -377,6 +396,8 @@ begin
   S.RenderLeft := RenderLeft;
   S.RenderTop := RenderTop;
   S.PsdKind := PsdKind;
+  S.PlacedId := PlacedId; (* smartfx2 *)
+  S.FilterMaskPsdSig := FilterMaskPsdSig;
   Result := S;
 end;
 
@@ -388,6 +409,7 @@ end;
 function TSmartObject.AllFiltersSupported(out Missing: string): Boolean;
 var
   I: Integer;
+  Why: string; (* smartfx2 *)
 begin
   Result := True;
   Missing := '';
@@ -397,6 +419,10 @@ begin
       Result := False;
       if Missing <> '' then Missing := Missing + ', ';
       Missing := Missing + Filters[I].Name;
+      (* ---- smartfx2: why it is kept ---- *)
+      Why := SmartFx2KeptWhy(Filters[I].PsClass, Filters[I].PsDesc);
+      if Why <> '' then Missing := Missing + ' (' + Why + ')';
+      (* ---- end smartfx2 ---- *)
     end;
 end;
 
@@ -1323,6 +1349,7 @@ begin
       SmartFxFromDesc(Fx, F, V, Dt);
       SetFxValues(Result, V);
       Result.Data := Dt;
+      if not SmartFxCanDraw(Fx, Dt) then Result.FilterName := ''; (* smartfx2: kept *)
     end
     else if (Result.Name = Trim(Cls)) and (SmartFxLeftOut(Cls) <> '') then
       Result.Name := SmartFxLeftOut(Cls);
@@ -1477,7 +1504,9 @@ begin
         begin
           S.FilterMask := FM;
           S.FilterMaskEnabled := MaskOn;
+          S.FilterMaskPsdSig := SmartMaskSig(FM); (* smartfx2 *)
         end;
+        S.PlacedId := Placed; (* smartfx2 *)
         (* ---- end smartplus ---- *)
       end;
       Doc.ReplaceObject(I, S);
@@ -1810,6 +1839,19 @@ begin
      Int64(H) * 2654435761 and $FFFFFFFFFFFF]));
 end;
 
+(* ---- smartfx2 ---- *)
+function NewPlacedId(Src: TSmartSource): string;
+var
+  H: Cardinal;
+begin
+  Inc(GUuidCounter);
+  H := DataHash(Src.Data) xor (Cardinal(GUuidCounter) * Cardinal(2654435761));
+  Result := LowerCase(Format('%.8x-%.4x-4%.3x-9%.3x-%.12x',
+    [H, (GUuidCounter * 40503) and $FFFF, (GUuidCounter * 7) and $FFF, Length(Src.Data) and $FFF,
+     (Int64(H) * 2246822519 + GUuidCounter) and $FFFFFFFFFFFF]));
+end;
+(* ---- end smartfx2 ---- *)
+
 function NewList(const Key: string): TPsdDescNode;
 begin
   Result := TPsdDescNode.Create(Key, 'VlLs');
@@ -1941,10 +1983,15 @@ begin
     Q[I].X := Q[I].X + (S.Left - S.RenderLeft);
     Q[I].Y := Q[I].Y + (S.Top - S.RenderTop);
   end;
+  (* ---- smartfx2: an object with a filter mask gets its own 'placed' id
+     (the 'FEid' item's id; duplicates of one source must not share it) ---- *)
+  if S.FilterMask <> nil then S.PlacedId := NewPlacedId(S.Source)
+  else S.PlacedId := S.Source.Uuid;
+  (* ---- end smartfx2 ---- *)
   D := PsdDescNew('null');
   try
     D.SetStr('Idnt', S.Source.Uuid);
-    D.SetStr('placed', S.Source.Uuid);
+    D.SetStr('placed', S.PlacedId); (* smartfx2 *)
     D.SetInt('PgNm', 1);
     D.SetInt('totalPages', 1);
     D.SetInt('Annt', 16);
@@ -1973,10 +2020,11 @@ begin
       FX := D.AddObj('filterFX', 'filterFXStyle');
       FX.SetBool('enab', S.FiltersEnabled);
       FX.SetBool('validAtPosition', True);
-      (* the filter mask's pixels are not written *)
-      FX.SetBool('filterMaskEnable', False);
+      (* ---- smartfx2: the mask's pixels go to the global 'FEid' block ---- *)
+      FX.SetBool('filterMaskEnable', (S.FilterMask <> nil) and S.FilterMaskEnabled);
       FX.SetBool('filterMaskLinked', True);
-      FX.SetBool('filterMaskExtendWithWhite', True);
+      FX.SetBool('filterMaskExtendWithWhite', (S.FilterMask = nil) or (S.FilterMask.DefaultColor >= 128));
+      (* ---- end smartfx2 ---- *)
       L := NewList('filterFXList');
       FX.Add(L);
       (* Photoshop lists the last applied filter first *)
@@ -2078,6 +2126,260 @@ begin
   end;
   Result := True;
 end;
+
+(* ---- smartfx2: the filter masks' global block ---- *)
+
+function SmartMaskSig(M: TLayerMask): Cardinal;
+var
+  X, Y: Integer;
+begin
+  Result := 0;
+  if M = nil then Exit;
+  Result := 2166136261;
+  Result := (Result xor Cardinal(M.Left)) * 16777619;
+  Result := (Result xor Cardinal(M.Top)) * 16777619;
+  Result := (Result xor Cardinal(M.Raster.Width)) * 16777619;
+  Result := (Result xor Cardinal(M.Raster.Height)) * 16777619;
+  Result := (Result xor M.DefaultColor) * 16777619;
+  for Y := 0 to M.Raster.Height - 1 do
+    for X := 0 to M.Raster.Width - 1 do
+      Result := (Result xor M.Raster[X, Y].R) * 16777619;
+  if Result = 0 then Result := 1;
+end;
+
+type
+  TFxItem = record
+    Id: string;
+    Body: TBytes;   (* the item without its u64 length *)
+    Used: Boolean;
+  end;
+  TFxItemArray = array of TFxItem;
+
+function FxItemsOf(const G: TBytes; out Items: TFxItemArray; out Key: string; out Version: Cardinal): Boolean;
+var
+  K, Ofs, Len, P, E, ItemEnd, N, J: Integer;
+  ItemLen: Int64;
+  Sig, Bk: string;
+begin
+  Result := False;
+  Items := nil;
+  Key := '';
+  Version := 1;
+  K := 0;
+  while PsdKeepBlock(G, K, Sig, Bk, Ofs, Len) do
+  begin
+    Inc(K);
+    if (Bk <> 'FXid') and (Bk <> 'FEid') then Continue;
+    if not Result then
+    begin
+      Key := Bk;
+      if Len >= 4 then Version := PdU32(G, Ofs);
+    end;
+    Result := True;
+    P := Ofs + 4;
+    E := Ofs + Len;
+    while P + 8 <= E do
+    begin
+      ItemLen := BeU64(G, P);
+      Inc(P, 8);
+      if (ItemLen <= 0) or (ItemLen > E - P) then Break;
+      ItemEnd := P + Integer(ItemLen);
+      N := G[P];
+      SetLength(Items, Length(Items) + 1);
+      Items[High(Items)].Id := '';
+      for J := 0 to N - 1 do
+        if P + 1 + J < ItemEnd then Items[High(Items)].Id := Items[High(Items)].Id + Chr(G[P + 1 + J]);
+      Items[High(Items)].Body := Copy(G, P, Integer(ItemLen));
+      Items[High(Items)].Used := False;
+      P := ItemEnd;
+      while (P - Ofs) mod 4 <> 0 do Inc(P);
+    end;
+  end;
+end;
+
+function TrimNul(const S: string): string;
+begin
+  Result := S;
+  while (Length(Result) > 0) and (Result[Length(Result)] = #0) do SetLength(Result, Length(Result) - 1);
+end;
+
+(* the 'placed' (else 'Idnt') id of an object's kept 'SoLd' block *)
+function KeptPlacedId(O: TImgObject): string;
+var
+  D: TPsdDescNode;
+begin
+  Result := '';
+  D := SoLdDesc(O);
+  if D = nil then Exit;
+  try
+    Result := TrimNul(D.GetStr('placed', ''));
+    if Result = '' then Result := TrimNul(D.GetStr('Idnt', ''));
+  finally
+    D.Free;
+  end;
+end;
+
+function BytesHave(const D: TBytes; const S: string): Boolean;
+var
+  I, J: Integer;
+  Ok: Boolean;
+begin
+  Result := False;
+  if S = '' then Exit;
+  for I := 0 to Length(D) - Length(S) do
+  begin
+    Ok := True;
+    for J := 1 to Length(S) do
+      if D[I + J - 1] <> (Ord(S[J]) and $FF) then
+      begin
+        Ok := False;
+        Break;
+      end;
+    if Ok then Exit(True);
+  end;
+end;
+
+(* a new item: the mask of S under Id; the filter's input channels are not
+   written (Photoshop recomputes them) *)
+function NewFxItem(Doc: TImgDocument; S: TSmartObject; const Id: string): TBytes;
+var
+  O, B: TPdOut;
+  I, X, Y, Depth: Integer;
+  M: TLayerMask;
+  V: Integer;
+begin
+  M := S.FilterMask;
+  if Doc.IsHiBit then Depth := 16 else Depth := 8;
+  B.B := nil;
+  B.N := 0;
+  PdW32(B, Cardinal(S.Top));
+  PdW32(B, Cardinal(S.Left));
+  PdW32(B, Cardinal(S.Top + S.Raster.Height));
+  PdW32(B, Cardinal(S.Left + S.Raster.Width));
+  PdW32(B, Depth);
+  PdW32(B, 3);
+  for I := 0 to 3 + 1 do PdW32(B, 0); (* channels + 2: not written *)
+  O.B := nil;
+  O.N := 0;
+  PdW8(O, Length(Id));
+  for I := 1 to Length(Id) do PdW8(O, Ord(Id[I]) and $FF);
+  PdW32(O, 1);
+  PdW64(O, B.N);
+  PdWBytes(O, PdDone(B));
+  (* the extra: the filter mask, raw *)
+  PdW8(O, 1);
+  PdW32(O, Cardinal(M.Top));
+  PdW32(O, Cardinal(M.Left));
+  PdW32(O, Cardinal(M.Top + M.Raster.Height));
+  PdW32(O, Cardinal(M.Left + M.Raster.Width));
+  PdW64(O, 2 + Int64(M.Raster.Width) * M.Raster.Height * (Depth div 8));
+  PdW16(O, 0);
+  for Y := 0 to M.Raster.Height - 1 do
+    for X := 0 to M.Raster.Width - 1 do
+    begin
+      V := M.Raster[X, Y].R;
+      if Depth = 16 then PdW16(O, V * 257) else PdW8(O, V);
+    end;
+  Result := PdDone(O);
+end;
+
+function SmartPsdFilterMaskBlock(Doc: TImgDocument; out Key: string; out Data: TBytes): Boolean;
+var
+  Items: TFxItemArray;
+  HasKept, AnyMask, Ref: Boolean;
+  Version: Cardinal;
+  I, J, K, Start: Integer;
+  S: TSmartObject;
+  Id: string;
+  Claimed: array of string;
+  O: TPdOut;
+  Item: TBytes;
+
+  procedure Emit(const B: TBytes);
+  begin
+    Start := O.N;
+    PdW64(O, Length(B));
+    PdWBytes(O, B);
+    while (O.N - Start) mod 4 <> 0 do PdW8(O, 0);
+  end;
+
+  function FindItem(const AId: string): Integer;
+  var
+    Q: Integer;
+  begin
+    FindItem := -1;
+    for Q := 0 to High(Items) do
+      if (AId <> '') and (Items[Q].Id = AId) then
+      begin
+        FindItem := Q;
+        Exit;
+      end;
+  end;
+
+begin
+  Key := '';
+  Data := nil;
+  HasKept := FxItemsOf(Doc.PsdGlobalKeep, Items, Key, Version);
+  AnyMask := False;
+  for I := 0 to Doc.Count - 1 do
+    if (Doc[I] is TSmartObject) and (TSmartObject(Doc[I]).FilterMask <> nil) then AnyMask := True;
+  Result := HasKept or AnyMask;
+  if not Result then Exit;
+  if Key = '' then Key := 'FEid';
+  if (Version < 1) or (Version > 3) then Version := 1;
+  O.B := nil;
+  O.N := 0;
+  PdW32(O, Version);
+  Claimed := nil;
+  for I := 0 to Doc.Count - 1 do
+  begin
+    if not (Doc[I] is TSmartObject) then Continue;
+    S := TSmartObject(Doc[I]);
+    Id := KeptPlacedId(S);
+    if Id <> '' then
+    begin
+      SetLength(Claimed, Length(Claimed) + 1);
+      Claimed[High(Claimed)] := Id;
+    end;
+    if S.FilterMask = nil then Continue;
+    if PsdKeepValid(S) and (Id <> '') then
+    begin
+      (* the kept 'SoLd' is written: its item as read while the mask is *)
+      J := FindItem(Id);
+      if (J >= 0) and not Items[J].Used and (SmartMaskSig(S.FilterMask) = S.FilterMaskPsdSig) then
+      begin
+        Items[J].Used := True;
+        Emit(Items[J].Body);
+      end
+      else
+        Emit(NewFxItem(Doc, S, Id));
+    end
+    else if not PsdKeepValid(S) and (S.PlacedId <> '') then
+      Emit(NewFxItem(Doc, S, S.PlacedId));
+  end;
+  (* items other (not smart-object) layers' kept blocks still refer to *)
+  for J := 0 to High(Items) do
+  begin
+    if Items[J].Used then Continue;
+    Ref := False;
+    for K := 0 to High(Claimed) do
+      if Claimed[K] = Items[J].Id then Ref := True;
+    if Ref then Continue;
+    for I := 0 to Doc.Count - 1 do
+      if not (Doc[I] is TSmartObject) and BytesHave(Doc[I].PsdKeep, Items[J].Id) then
+      begin
+        Ref := True;
+        Break;
+      end;
+    if not Ref then Continue;
+    Items[J].Used := True;
+    Item := Items[J].Body;
+    Emit(Item);
+  end;
+  if O.N > 4 then Data := PdDone(O);
+end;
+
+(* ---- end smartfx2 ---- *)
 
 (* ====================================================================== *)
 (* .fxp                                                                    *)

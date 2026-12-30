@@ -27,7 +27,8 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgPng, ImgPsd, ImgPsdLayers, ImgLayers,
   ImgAdjust, ImgTone, ImgFilters, ImgTransform, ImgWarp, ImgMask, ImgMacro, ImgZlib,
-  ImgPsdDesc, ImgSmartObj, ImgSmartFx, ImgSmartWarp, ImgSelCmd, ImgGuides;
+  ImgPsdDesc, ImgSmartObj, ImgSmartFx, ImgSmartWarp, ImgSelCmd, ImgGuides,
+  ImgSmartFx2; (* smartfx2 *)
 
 var
   Passed, Failed: Integer;
@@ -139,6 +140,9 @@ end;
 procedure Direct(I: Integer; const V: TSmartFxValues; R: TRaster);
 var
   A: TAdjustParams;
+  Crs: TCrsSettings; (* smartfx2 *)
+  LV: TFx2Values;
+  K: Integer;
 begin
   case SmartFxKind(I) of
     sfTwirl: PsTwirl(R, V[0]);
@@ -160,6 +164,20 @@ begin
     sfOilPaint: PsOilPaint(R, V[0], V[1], V[2], V[3], V[4] >= 0.5, V[5], V[6]);
     sfCrystallize: ApplyFilter(FindFilter('Crystallize'), R, nil, 0, 0, [V[0]], clBlackPx);
     sfEqualize: ApplyFilter(FindFilter('Equalize'), R, nil, 0, 0, [], clBlackPx);
+    (* smartfx2 (TestSmartFx2 tests these in detail) *)
+    sfCameraRaw:
+      begin
+        Crs := CrsDefaults;
+        for K := 0 to High(V) do Crs.V[K] := V[K];
+        CrsApply(Crs, R);
+      end;
+    sfLensCorr:
+      begin
+        LV := LensDefaults;
+        for K := 0 to Min(High(V), High(LV)) do LV[K] := V[K];
+        LensApply(LV, R);
+      end;
+    sfLiquify: ;
   else
     begin
       case SmartFxKind(I) of
@@ -263,6 +281,8 @@ begin
     sfDust: begin V[0] := 2; V[1] := 10; end;
     sfOilPaint: begin V[0] := 2; V[2] := 0.5; end;
     sfWave: begin V[1] := 6; V[2] := 20; V[3] := 2; V[4] := 6; end;
+    sfCameraRaw: begin V[2] := 0.5; V[3] := 20; V[11] := 30; end; (* smartfx2 *)
+    sfLensCorr: begin V[0] := 20; V[7] := -30; end;
   end;
 end;
 
@@ -320,8 +340,8 @@ begin
   if Bad <> '' then WriteLn('  differ:', Bad);
   Check(NOk = NAll, Format('every ImgSmartFx filter through a smart object = the effect called directly (%d of %d)',
     [NOk, NAll]));
-  Check(NChanged >= NAll - 2, Format('the filters change the picture (%d of %d; Curves and Channel Mixer at ' +
-    'their defaults do not)', [NChanged, NAll]));
+  Check(NChanged >= NAll - 3, Format('the filters change the picture (%d of %d; Curves and Channel Mixer at ' +
+    'their defaults and Liquify without a mesh do not)', [NChanged, NAll]));
   Check(SmartFxCount >= 30, Format('%d filters in ImgSmartFx', [SmartFxCount]));
   (* the Add list *)
   K := 0;
@@ -531,12 +551,12 @@ begin
   Check(Parse(N, F) and (F.FilterName = 'PS:Curves') and AdjustParamsFromBytes(F.Data, 0, Length(F.Data), A) and
     (Length(A.Curves.Points[tcMaster]) = 3) and (A.Curves.Points[tcMaster][1].X = 128) and
     (A.Curves.Points[tcMaster][1].Y = 170), 'descriptor: Curves (0,0) (128,170) (255,255)');
-  (* a filter left out *)
+  (* smartfx2: Camera Raw is drawn now; Liquify only with a mesh (TestSmartFx2) *)
   N := Item('Adobe Camera Raw Filter', 'Camera Raw Filter...');
-  Check(Parse(N, F) and (F.FilterName = '') and (Pos('Camera Raw', F.Name) > 0),
-    'descriptor: Camera Raw is listed by name, not drawn');
+  Check(Parse(N, F) and (F.FilterName = 'PS:Camera Raw Filter') and (Pos('Camera Raw', F.Name) > 0),
+    'descriptor: Camera Raw is listed by name and drawn');
   N := Item('LqFy', 'Liquify...');
-  Check(Parse(N, F) and (F.FilterName = ''), 'descriptor: Liquify is not drawn');
+  Check(Parse(N, F) and (F.FilterName = ''), 'descriptor: Liquify without a mesh is not drawn');
   (* written back: values set, Photoshop's other members kept *)
   N := Item('Twrl', 'Twirl...');
   N.Find('Fltr').SetInt('Angl', 120);
@@ -560,6 +580,11 @@ begin
   Used := 0;
   for K := 0 to SmartFxCount - 1 do
   begin
+    if SmartFxKind(K) = sfLiquify then (* smartfx2: needs a mesh, TestSmartFx2 *)
+    begin
+      Inc(Used);
+      Continue;
+    end;
     SmartFilterNew(SmartFxName(K), F);
     V := SmartFxDefaults(K);
     TestValues(K, V);
