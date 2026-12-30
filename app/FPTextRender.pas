@@ -14,9 +14,10 @@ unit FPTextRender;
   where they cannot be listed every family counts as installed.
 
   text3: kerning comes from the font's own tables, read with GDI
-  GetFontData ('GPOS', 'kern', 'cmap', 'head'; Windows only) and parsed by
-  the engine (ImgOtKern: the GPOS 'kern' feature's pair adjustments, else
-  the kern table). Fonts whose tables cannot be read fall back to GDI's
+  GetFontData ('GPOS', 'kern', 'cmap', 'head', text4: 'GDEF') and parsed
+  by the engine (ImgOtKern: the GPOS 'kern' feature's lookups, else the
+  kern table). text4: on macOS / iOS through Core Text, on Android and
+  Linux from the font's file (FPFontFiles; not compiled here). Fonts whose tables cannot be read fall back to GDI's
   kern pairs (GetKerningPairsW, textplus). A whole cluster of a complex script (Devanagari, Thai,
   ...) is drawn and measured as one string, so FMX's text output
   (DirectWrite, Core Text) shapes it.
@@ -27,7 +28,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   FMX.Types, FMX.Graphics,
-  ImgCore, ImgTextLayer;
+  ImgCore, ImgTextLayer, FPFontFiles;
 
 type
   TFmxTextRasterizer = class(TTxRasterizer)
@@ -248,7 +249,7 @@ var
   K: Integer;
   B: TAdvBox;
 begin
-  if (Ch = #13) or (Ch = #10) or (Ch = '') then Exit(0);
+  if (Ch = #13) or (Ch = #10) or (Ch = TxLineBreak) or (Ch = '') then Exit(0);
   Key := FontKey(F) + '|' + Ch;
   K := FAdv.IndexOf(Key);
   if K < 0 then
@@ -304,7 +305,7 @@ begin
       Bmp.Canvas.Fill.Kind := TBrushKind.Solid;
       Bmp.Canvas.Fill.Color := TAlphaColors.White;
       for I := 0 to High(G) do
-        if (G[I].Ch <> '') and (G[I].Ch <> ' ') and (G[I].Ch <> #13) then
+        if (G[I].Ch <> '') and (G[I].Ch <> ' ') and (G[I].Ch <> #13) and (G[I].Ch <> TxLineBreak) then
           Bmp.Canvas.FillText(RectF(G[I].X - X0, G[I].Y - Asc - Y0, G[I].X - X0 + F.Size * (4 + 1.2 * Length(G[I].Ch)),
             G[I].Y - Asc - Y0 + LineH + 2), G[I].Ch, False, 1, [], TTextAlign.Leading,
             TTextAlign.Leading);
@@ -417,7 +418,11 @@ var
 begin
   SetLength(Data, 0);
   Result := False;
-{$IFDEF MSWINDOWS}
+{$IFNDEF MSWINDOWS}
+  (* text4: Core Text on macOS / iOS, the font's file elsewhere *)
+  if HasPlatformFontTables then Result := PlatformFontTable(F, Tag, Data)
+  else Result := inherited FontTable(F, Tag, Data);
+{$ELSE}
   if Length(Tag) <> 4 then Exit;
   FillChar(LF, SizeOf(LF), 0);
   LF.lfHeight := -RefSize;
@@ -463,6 +468,8 @@ end;
 
 procedure InstallTextRasterizer;
 begin
+  (* text4: where the tables come from font files *)
+  InstallFontFileHook;
   TextRasterizer := FmxTextRasterizer;
 end;
 

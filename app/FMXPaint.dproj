@@ -244,6 +244,8 @@
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>
         <DCCReference Include="FPTextWarp.pas"/>
+        <DCCReference Include="..\src\ImgFontFiles.pas"/>
+        <DCCReference Include="FPFontFiles.pas"/>
         <DCCReference Include="FPMain.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

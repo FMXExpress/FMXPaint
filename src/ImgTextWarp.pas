@@ -44,6 +44,18 @@ unit ImgTextWarp;
   warped smart object to measure. Without Photoshop reference pixels the
   other styles stay the approximations above.
 
+  text4 (round 10): the Photoshop-made PSDs of other open-source PSD
+  projects were searched for warped text or smart objects with a preset
+  style (any warpStyle but warpNone / warpArc / warpCustom, in the TySh
+  or SoLd / SoLE warp descriptors, raw bytes of every .psd / .psb):
+  ag-psd (MIT; its test files have one warpArc text, warpCustom smart
+  objects and one warpCylinder), psd.js (MIT), psd.rb (MIT), psd_sdk
+  (BSD), psd-tools (MIT) and Adobe's generator-assets / generator-core
+  test data (MIT): about 900 files, no preset other than Arc. (Aspose.PSD's
+  example data, whose licence is not stated, has none either.) So no
+  preset envelope could be fitted: Arc stays the measured one, the other
+  14 stay the approximations above.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
