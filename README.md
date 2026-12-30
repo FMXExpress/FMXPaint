@@ -15,8 +15,13 @@ The engine (`src/`) has no UI dependencies and builds with both
 ## Features
 
 ### Editing
-- **Objects (layers)** with opacity, visibility, lock, thumbnails, drag to
-  reorder, merge down and flatten.
+- **Objects (layers)** with opacity, fill opacity (the Fill slider: fades
+  the pixels but not the layer effects), visibility, lock, thumbnails, drag
+  to reorder, merge down and flatten.
+- **Advanced blending** (Layer Effects > Blending Options): knockout
+  (shallow / deep), Blend Clipped Layers as Group, Blend Interior Effects
+  as Group and Transparency Shapes Layer, drawn as Photoshop does; macro
+  commands `object.fill-opacity` and `object.blending`.
 - **Layer groups**: nested, collapsible, with their own opacity and blend
   mode (Pass Through by default). Object > Group (Ctrl+G) / Ungroup
   (Ctrl+Shift+G).
@@ -43,6 +48,9 @@ The engine (`src/`) has no UI dependencies and builds with both
   Gradient Map, Channel Mixer, Photo Filter, Exposure, Black & White,
   Selective Colour, Vibrance, Colour Lookup (`.cube` / `.3dl` or a
   device-link profile), and a Filter layer that runs any effect live.
+  Curves use Photoshop's curve shape (a natural spline, which can overshoot
+  between close points); Brightness / Contrast has Photoshop's legacy
+  formula (exact, the default) and its modern one (approximated).
 - **Layer effects** (Object > Layer Effects, or right-click a row): drop and
   inner shadow, outer and inner glow, bevel and emboss, satin, colour /
   gradient / pattern overlay and stroke, with copy / paste between objects.
@@ -236,6 +244,12 @@ Each `tests/Test*.dpr` builds the same way.
     edges in 32-bit files are approximate. The dialog doesn't edit contours,
     textures or the middle stops of a gradient (they are kept from the
     file).
+  - Blending: fill opacity in the special modes (Colour / Linear Burn and
+    Dodge, Vivid / Linear Light, Difference) is exact, except on layers with
+    effects over transparency or with Transparency Shapes off, where the
+    fill isn't drawn; Hard Mix with fill, fill on Pass Through groups, CMYK
+    fill (inks rebuilt from RGB) and 32-bit files (Photoshop blends in
+    linear light) are approximate.
   - Masks: density and feather from PSD files are applied and saved, but
     can't be edited in FMXPaint.
   - Smart filters: Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur,
@@ -244,8 +258,10 @@ Each `tests/Test*.dpr` builds the same way.
     warped smart objects keep Photoshop's pixels; on open, the reason is
     listed. Re-rendering a smart object replaces painting done on it.
   - Adjustments: Shadows / Highlights, multi-stop and noise Gradient Maps
-    and 32-bit Exposure are not supported. Photoshop's Vibrance layers show
-    Photoshop's pixels, and Selective Colour is close but not exact. In
+    and 32-bit Exposure are not supported, and Hue / Saturation has no
+    Colorize or per-colour-range edits. Photoshop's Vibrance layers show
+    Photoshop's pixels; Selective Colour and modern Brightness / Contrast
+    are close but not exact; 16-bit Curves aren't checked against Photoshop. In
     CMYK files Curves, Levels, Channel Mixer and Invert apply in CMYK; the
     other types, and all adjustments in Lab files, apply in RGB.
   - Text: edited text is drawn with the installed fonts, so it may differ

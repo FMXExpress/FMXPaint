@@ -164,6 +164,13 @@ type
        "Blend clipped layers as group" off); else the effects go on the
        clipping group's composite *)
     ClipsOver: Boolean;
+    (* ---- blendopt ---- Advanced Blending (ImgBlendOpts): knockout (0 none,
+       1 shallow, 2 deep) and "Transparency shapes layer" (Photoshop's
+       'tsly', on by default: the layer's transparency shapes its blending
+       and its fill opacity) *)
+    Knockout: Byte;
+    TransShapes: Boolean;
+    (* ---- end blendopt ---- *)
     HasRef: Boolean;          (* the effects reference point, relative to the object *)
     RefX, RefY: Double;
     (* PSD round trip: the raw effect blocks as read (4-byte key, u32 length,
@@ -217,7 +224,12 @@ function DocHasLayerFx(Doc: TImgDocument): Boolean;
    {"enabled":true,"scale":100,"fill":255,"effects":[{"type":"drop-shadow",
     "enabled":true,"mode":"multiply","opacity":75,"color":"#000000",...},...]}
    Every effect key is optional (defaults: Photoshop's). Patterns are
-   {"id","name","width","height","data":base64 BGRA}. *)
+   {"id","name","width","height","data":base64 BGRA}.
+   ---- blendopt ---- the Advanced Blending options at the top level
+   (ImgBlendOpts), written when not at their defaults: "blend-interior"
+   (false), "clips-over" (false: "Blend clipped layers as group" on),
+   "knockout" (0 none, 1 shallow, 2 deep), "transparency-shapes" (true).
+   ---- end blendopt ---- *)
 function LayerFxToJson(Fx: TLayerFx; WithPsd: Boolean = True): string;
 (* raises an exception on malformed text *)
 function LayerFxFromJson(const S: string): TLayerFx;
@@ -260,6 +272,11 @@ type
     Backdrop: TRaster;        (* Separate: Buf under the object, over TB and CR *)
     Backdrop16: TRaster16;
     BR: TIntRect;
+    (* ---- blendopt ---- a special mode's fill opacity: the colours go
+       towards SpecN by SpecF and the fill itself is taken as 100 % *)
+    SpecFill: Boolean;
+    SpecN, SpecF: Double;
+    (* ---- end blendopt ---- *)
     destructor Destroy; override;
   end;
 
@@ -309,6 +326,7 @@ implementation
 
 uses
   ImgBlend, ImgJson, ImgFile, ImgUndo, ImgTone,
+  ImgBlendOpts, (* blendopt *)
   ImgPsdVector; (* vecstroke: strokes that follow a shape's path *)
 
 const
@@ -523,6 +541,7 @@ begin
   Master := True;
   ScaleFx := 100;
   FillOpacity := 255;
+  TransShapes := True; (* blendopt *)
 end;
 
 destructor TLayerFx.Destroy;
@@ -601,7 +620,8 @@ end;
 
 function TLayerFx.IsActive: Boolean;
 begin
-  Result := (Master and (EnabledCount > 0)) or (FillOpacity < 255);
+  Result := (Master and (EnabledCount > 0)) or (FillOpacity < 255)
+    (* ---- blendopt ---- *) or (Knockout <> 0) or ClipsOver or not TransShapes;
 end;
 
 procedure TLayerFx.Assign(Src: TLayerFx);
@@ -616,6 +636,8 @@ begin
   FillOpacity := Src.FillOpacity;
   BlendInterior := Src.BlendInterior;
   ClipsOver := Src.ClipsOver;
+  Knockout := Src.Knockout;       (* blendopt *)
+  TransShapes := Src.TransShapes; (* blendopt *)
   HasRef := Src.HasRef;
   RefX := Src.RefX;
   RefY := Src.RefY;
@@ -636,7 +658,25 @@ begin
 end;
 
 function TLayerFx.Signature: string;
+var
+  T: TLayerFx;
 begin
+  (* ---- blendopt ---- the blending options are not part of the effects'
+     signature (it tells whether the effect blocks read from a PSD file
+     still hold) *)
+  if (Knockout <> 0) or not TransShapes then
+  begin
+    T := Clone;
+    try
+      T.Knockout := 0;
+      T.TransShapes := True;
+      Result := LayerFxToJson(T, False);
+    finally
+      T.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end blendopt ---- *)
   Result := LayerFxToJson(Self, False);
 end;
 
@@ -669,12 +709,19 @@ var
   F: TLayerFx;
 begin
   F := ObjFx(O);
-  Result := (F <> nil) and F.IsActive and not O.IsAdjustment;
+  (* ---- blendopt ---- only effects: fill opacity and the other blending
+     options without effects are drawn by the compositor (ImgBlendOpts) *)
+  Result := (F <> nil) and F.Master and (F.EnabledCount > 0) and not O.IsAdjustment;
+  (* ---- end blendopt ---- *)
 end;
 
 function LayerFxClipsOver(O: TImgObject): Boolean;
 begin
-  Result := LayerFxActive(O) and ObjFx(O).ClipsOver;
+  (* ---- blendopt ---- with "Blend interior effects as group" (fitted on
+     the clipping-order files); without it the effects go over the clipped layers,
+     on the clipping group's composite *)
+  Result := LayerFxActive(O) and ObjFx(O).ClipsOver and ObjFx(O).BlendInterior;
+  (* ---- end blendopt ---- *)
 end;
 
 procedure ClearObjFx(O: TImgObject);
@@ -1194,6 +1241,10 @@ begin
     J.AddInt('fill', Fx.FillOpacity);
     if Fx.BlendInterior then J.AddBool('blend-interior', True);
     if Fx.ClipsOver then J.AddBool('clips-over', True);
+    (* ---- blendopt ---- *)
+    if Fx.Knockout <> 0 then J.AddInt('knockout', Fx.Knockout);
+    if not Fx.TransShapes then J.AddBool('transparency-shapes', False);
+    (* ---- end blendopt ---- *)
     if Fx.HasRef then
     begin
       J.AddNum('ref-x', Fx.RefX);
@@ -1226,6 +1277,8 @@ begin
     Result.FillOpacity := EnsureRange(J.GetInt('fill', 255), 0, 255);
     Result.BlendInterior := J.GetBool('blend-interior', False);
     Result.ClipsOver := J.GetBool('clips-over', False);
+    Result.Knockout := EnsureRange(J.GetInt('knockout', 0), 0, 2);           (* blendopt *)
+    Result.TransShapes := J.GetBool('transparency-shapes', True);          (* blendopt *)
     Result.HasRef := J.Has('ref-x');
     Result.RefX := J.GetNum('ref-x', 0);
     Result.RefY := J.GetNum('ref-y', 0);
@@ -3503,6 +3556,7 @@ begin
   Rd := TFxRender(P.Render);
   Op := P.Opacity / 255;
   Fill := P.Fx.FillOpacity / 255;
+  if P.SpecFill then Fill := 1; (* blendopt *)
   Paint := SA * M * Op;
   Cover := Rd.Shape[I] * Op;
   BlendRGBF(P.Mode, Bd, Lc, Full);
@@ -3637,6 +3691,15 @@ begin
   Result.OutT := TB.Top;
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- blendopt ---- the special modes: fill opacity moves the colours
+     towards the mode's neutral colour (ImgBlendOpts) *)
+  Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
+  if Result.SpecFill then
+  begin
+    Result.SpecF := Fill;
+    Fill := 1;
+  end;
+  (* ---- end blendopt ---- *)
   W := RectWidth(Rd.WR);
   Result.Styled := TRaster.Create(RectWidth(TB), RectHeight(TB));
   for Y := TB.Top to TB.Bottom - 1 do
@@ -3654,6 +3717,7 @@ begin
           R := Src.R / 255;
           G := Src.G / 255;
           B := Src.B / 255;
+          if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
           CanvasPixelAbs(Rd, I, Fill, Src.A / 255, Result.Separate, R, G, B, ARel);
           D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
             ClampF255(ARel * 255));
@@ -3669,6 +3733,7 @@ begin
         R := Src.R / 255;
         G := Src.G / 255;
         B := Src.B / 255;
+        if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
         CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
         D^ := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255),
           ClampF255(ARel * Src.A));
@@ -3795,6 +3860,15 @@ begin
   Result.OutT := TB.Top;
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- blendopt ---- the special modes: fill opacity moves the colours
+     towards the mode's neutral colour (ImgBlendOpts) *)
+  Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
+  if Result.SpecFill then
+  begin
+    Result.SpecF := Fill;
+    Fill := 1;
+  end;
+  (* ---- end blendopt ---- *)
   W := RectWidth(Rd.WR);
   Result.Styled16 := TRaster16.Create(RectWidth(TB), RectHeight(TB));
   for Y := TB.Top to TB.Bottom - 1 do
@@ -3812,6 +3886,7 @@ begin
           R := Src.R / 65535;
           G := Src.G / 65535;
           B := Src.B / 65535;
+          if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
           CanvasPixelAbs(Rd, I, Fill, Src.A / 65535, Result.Separate, R, G, B, ARel);
           D^ := Px16(R, G, B);
           D^.A := ClampD65535(ARel * 65535);
@@ -3829,6 +3904,7 @@ begin
         R := Src.R / 65535;
         G := Src.G / 65535;
         B := Src.B / 65535;
+        if Result.SpecFill then FillNeutralize(Result.SpecN, Result.SpecF, R, G, B); (* blendopt *)
         CanvasPixel(Rd, I, Fill, Result.Separate, R, G, B, ARel);
         D^ := Px16(R, G, B);
         D^.A := ClampD65535(ARel * Src.A);

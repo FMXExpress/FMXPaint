@@ -101,9 +101,17 @@ function PsdIsAdjustmentKey(const Key: string): Boolean;
 function PsdReadAdjustment(const Key: string; const D: TBytes; Ofs, Len: Integer;
   out P: TAdjustParams; out Exact: Boolean): Boolean;
 function PsdWriteAdjustment(const P: TAdjustParams; out Key: string; out D: TBytes): Boolean;
+(* ---- curvesbc ---- a second block to write after PsdWriteAdjustment's:
+   'CgEd' (the descriptor Photoshop reads first) for a modern
+   Brightness/Contrast; False = none *)
+function PsdWriteAdjustmentExtra(const P: TAdjustParams; out Key: string; out D: TBytes): Boolean;
+(* greyscale files store their curve and levels for the grey channel under
+   channel id 1 (read as red): moved to the composite (master) *)
+procedure PsdGrayChannelToMaster(var P: TAdjustParams);
+(* ---- end curvesbc ---- *)
 (* False when this program's version of the adjustment gives visibly
-   different results from Photoshop's for these settings (Curves with
-   bends: Photoshop draws a natural spline; Brightness/Contrast) *)
+   different results from Photoshop's for these settings (curvesbc:
+   Brightness/Contrast in its modern form) *)
 function PsdAdjustmentMatchesPhotoshop(const P: TAdjustParams): Boolean;
 
 (* ---- kept blocks ---- *)
@@ -135,7 +143,8 @@ implementation
 
 uses
   ImgFile, ImgIcc, ImgCmyk,
-  ImgPsdAdjMore; (* smartadj *)
+  ImgPsdAdjMore, (* smartadj *)
+  ImgAdjustPs; (* curvesbc *)
 
 (* ====================================================================== *)
 (* byte helpers                                                            *)
@@ -874,9 +883,28 @@ begin
   else if Key = 'curv' then
   begin
     if Len < 7 then Exit;
-    if D[Q] <> 0 then Exit; (* a lookup table: not a curve *)
     Ver := BU16(D, Q + 1);
     Mask := Integer(BU32(D, Q + 3));
+    (* ---- curvesbc ---- the mapping form (a curve drawn with the pencil):
+       256 output values per channel, kept as 256 points (ImgAdjustPs) *)
+    if D[Q] <> 0 then
+    begin
+      Inc(Q, 7);
+      P := AdjustDefaults(akCurves);
+      CurveSetReset(P.Curves);
+      for I := 0 to 31 do
+        if (Mask and (1 shl I)) <> 0 then
+        begin
+          if Q + 256 > E then Exit;
+          Pts := PsCurveMapToPoints(Copy(D, Q, 256));
+          Inc(Q, 256);
+          if ChanOf(I, C) then P.Curves.Points[C] := Pts
+          else if not CurveIsIdentity(Pts) then Exact := False;
+        end;
+      Result := True;
+      Exit;
+    end;
+    (* ---- end curvesbc ---- *)
     Inc(Q, 7);
     P := AdjustDefaults(akCurves);
     CurveSetReset(P.Curves);
@@ -924,6 +952,8 @@ begin
   else if (Key = 'brit') or (Key = 'CgEd') then
   begin
     P := AdjustDefaults(akBrightContrast);
+    (* ---- curvesbc ---- 'brit' alone: the legacy form; 'CgEd' (read
+       after it): modern unless its useLegacy is set *)
     if Key = 'brit' then
     begin
       if Len < 6 then Exit;
@@ -934,9 +964,20 @@ begin
     end
     else
     begin
-      P.Brightness := ClampI(PsdDescLong(D, Ofs, Len, 'Brgh', 0), -100, 100);
-      P.Contrast := ClampI(PsdDescLong(D, Ofs, Len, 'Cntr', 0), -100, 100);
+      P.BcModern := not PsdDescBool(D, Ofs, Len, 'useLegacy', False);
+      if P.BcModern then
+      begin
+        P.Brightness := ClampI(PsdDescLong(D, Ofs, Len, 'Brgh', 0), PsBrightMinModern, PsBrightMaxModern);
+        P.Contrast := ClampI(PsdDescLong(D, Ofs, Len, 'Cntr', 0), PsContrastMinModern, PsContrastMaxModern);
+      end
+      else
+      begin
+        P.Brightness := ClampI(PsdDescLong(D, Ofs, Len, 'Brgh', 0), -100, 100);
+        P.Contrast := ClampI(PsdDescLong(D, Ofs, Len, 'Cntr', 0), -100, 100);
+      end;
+      if PsdDescLong(D, Ofs, Len, 'means', PsBCMean) <> PsBCMean then Exact := False;
     end;
+    (* ---- end curvesbc ---- *)
     Result := True;
   end
   else if (Key = 'hue2') or (Key = 'hue ') then
@@ -1056,22 +1097,76 @@ end;
 
 function PsdAdjustmentMatchesPhotoshop(const P: TAdjustParams): Boolean;
 var
-  C: TToneChannel;
   Known: Boolean; (* smartadj *)
 begin
   (* ---- smartadj ---- *)
   Result := PsdAdjustmentMoreMatches(P, Known);
   if Known then Exit;
   (* ---- end smartadj ---- *)
+  (* ---- curvesbc ---- Curves: Photoshop's natural spline (ImgAdjustPs);
+     Brightness/Contrast: the legacy form is exact, the modern one is
+     approximated *)
   Result := True;
   case P.Kind of
-    akCurves:
-      for C := tcMaster to tcBlue do
-        if Length(P.Curves.Points[C]) > 2 then Result := False;
     akBrightContrast:
-      Result := (P.Brightness = 0) and (P.Contrast = 0);
+      Result := not P.BcModern or ((P.Brightness = 0) and (P.Contrast = 0));
+  end;
+  (* ---- end curvesbc ---- *)
+end;
+
+(* ---- curvesbc ---- *)
+function PsdWriteAdjustmentExtra(const P: TAdjustParams; out Key: string; out D: TBytes): Boolean;
+begin
+  Key := '';
+  D := nil;
+  Result := (P.Kind = akBrightContrast) and P.BcModern;
+  if not Result then Exit;
+  Key := 'CgEd';
+  D := PsBCDescriptorBlock(P.Brightness, P.Contrast, False);
+end;
+
+procedure PsdGrayChannelToMaster(var P: TAdjustParams);
+begin
+  case P.Kind of
+    akCurves:
+      if CurveIsIdentity(P.Curves.Points[tcMaster]) and not CurveIsIdentity(P.Curves.Points[tcRed]) then
+      begin
+        P.Curves.Points[tcMaster] := Copy(P.Curves.Points[tcRed]);
+        CurveReset(P.Curves.Points[tcRed]);
+      end;
+    akLevels:
+      if LevelsIsIdentity(P.Levels[tcMaster]) and not LevelsIsIdentity(P.Levels[tcRed]) then
+      begin
+        P.Levels[tcMaster] := P.Levels[tcRed];
+        LevelsReset(P.Levels[tcRed]);
+      end;
   end;
 end;
+
+(* ---- curvesbc ---- a curve with more points than Photoshop's point form
+   holds (a mapping read from a file, 256 points) is written as a mapping:
+   u8 1, u16 version 1, u32 channel mask, 256 output values per channel *)
+function CurvesWriteMap(const P: TAdjustParams; var O: TOut): Boolean;
+var
+  C: TToneChannel;
+  L: TToneLut;
+  I: Integer;
+begin
+  Result := False;
+  for C := tcMaster to tcBlue do
+    if Length(P.Curves.Points[C]) > 16 then Result := True;
+  if not Result then Exit;
+  O8(O, 1);
+  O16(O, 1);
+  O32(O, $F);
+  for C := tcMaster to tcBlue do
+  begin
+    BuildCurveLut(P.Curves.Points[C], L);
+    for I := 0 to 255 do O8(O, L[I]);
+  end;
+  while O.N mod 4 <> 0 do O8(O, 0);
+end;
+(* ---- end curvesbc ---- *)
 
 function PsdWriteAdjustment(const P: TAdjustParams; out Key: string; out D: TBytes): Boolean;
 var
@@ -1128,6 +1223,9 @@ begin
         while O.N mod 4 <> 0 do O8(O, 0);
       end;
     akCurves:
+      if CurvesWriteMap(P, O) then (* curvesbc: a mapping *)
+        Key := 'curv'
+      else
       begin
         Key := 'curv';
         Mask := 0;

@@ -52,6 +52,7 @@ uses
   ImgAdjust in '..\src\ImgAdjust.pas',
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
+  ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
   ImgPsdAdjMore in '..\src\ImgPsdAdjMore.pas', (* smartadj *)
   ImgSmartObj in '..\src\ImgSmartObj.pas', (* smartadj *)
   ImgHiBit in '..\src\ImgHiBit.pas',
@@ -147,6 +148,10 @@ uses
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
   ImgMaskCmd in '..\src\ImgMaskCmd.pas', (* maskcmd *)
+  (* ---- blendopt ---- *)
+  ImgBlendOpts in '..\src\ImgBlendOpts.pas',
+  ImgBlendOptsCmd in '..\src\ImgBlendOptsCmd.pas',
+  (* ---- end blendopt ---- *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';

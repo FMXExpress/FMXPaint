@@ -106,6 +106,7 @@
         <DCCReference Include="..\src\ImgAdjust.pas"/>
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
+        <DCCReference Include="..\src\ImgAdjustPs.pas"/>
         <DCCReference Include="..\src\ImgPsdAdjMore.pas"/>
         <DCCReference Include="..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\src\ImgHiBit.pas"/>
@@ -189,6 +190,10 @@
         <DCCReference Include="..\src\ImgLayerFxCmd.pas"/>
         <DCCReference Include="..\src\ImgAdjustCmd.pas"/>
         <DCCReference Include="..\src\ImgMaskCmd.pas"/>
+        <!-- blendopt -->
+        <DCCReference Include="..\src\ImgBlendOpts.pas"/>
+        <DCCReference Include="..\src\ImgBlendOptsCmd.pas"/>
+        <!-- end blendopt -->
         <DCCReference Include="FPLayerFx.pas"/>
         <!-- end fxpsd -->
         <DCCReference Include="FPAiNet.pas"/>

@@ -237,7 +237,8 @@ implementation
 
 uses
   ImgBlend, (* blend modes added for Photoshop parity *)
-  ImgHiFx; (* hifx: the other effects and resampling transforms at 16 bits *)
+  ImgHiFx, (* hifx: the other effects and resampling transforms at 16 bits *)
+  ImgAdjustPs; (* curvesbc: Photoshop's curves and Brightness/Contrast *)
 
 type
   TSingleArr = array of Single;
@@ -1202,18 +1203,20 @@ begin
   HiLevelsLut(S[tcAlpha], L.A);
 end;
 
-(* ImgTone's monotone spline at X / 257 (16-bit scale, fractional X),
-   result on the 16-bit scale, clamped, not rounded *)
+(* ImgTone's curve (Photoshop's natural spline, ImgAdjustPs) at X / 257
+   (16-bit scale, fractional X): evaluated at every 16-bit value, not a
+   256-entry table interpolated; result on the 16-bit scale, clamped, not
+   rounded *)
 type
   THiCurveEval = record
     Identity: Boolean;
-    Pts: TCurvePoints;
+    Spline: TPsSpline; (* curvesbc *)
   end;
 
 procedure HiCurvePrepare(const Pts: TCurvePoints; out E: THiCurveEval);
 begin
-  E.Pts := CurveNormalize(Pts);
-  E.Identity := (Length(E.Pts) = 0) or CurveIsIdentity(Pts);
+  PsSplinePrepare(Pts, E.Spline); (* curvesbc *)
+  E.Identity := (E.Spline.N = 0) or CurveIsIdentity(Pts);
 end;
 
 function HiCurveF(const E: THiCurveEval; X: Double): Double;
@@ -1221,7 +1224,7 @@ begin
   if E.Identity then
     Result := X
   else
-    Result := EvalCurve(E.Pts, X / 257) * 257;
+    Result := PsSplineEval(E.Spline, X / 257) * 257; (* curvesbc *)
   if Result < 0 then Result := 0;
   if Result > 65535 then Result := 65535;
 end;
@@ -1557,10 +1560,12 @@ end;
 type
   THiChannelFunc = function(X: Double; const P: array of Double; Ch: Integer): Double;
 
+(* ---- curvesbc ---- Photoshop's legacy Brightness/Contrast (ImgAdjustPs) *)
 function FnBrightContrast(X: Double; const P: array of Double; Ch: Integer): Double;
 begin
-  Result := P[2] * (X - 128) + 128 + P[0];
+  Result := PsBCLegacyF(Round(P[0]), Round(P[1]), X);
 end;
+(* ---- end curvesbc ---- *)
 
 function FnGamma(X: Double; const P: array of Double; Ch: Integer): Double;
 begin
@@ -1618,7 +1623,7 @@ var
   Orig: TRaster16;
   Px: TPixel16;
   Q: PPixel16;
-  RF, GF, BF, H, S, LL, HC, SC, LC, NR, NG, NB, AF, CF, B: Double;
+  RF, GF, BF, H, S, LL, HC, SC, LC, NR, NG, NB, AF: Double;
   Lum: Word;
 begin
   Kind := FilterKind(Index);
@@ -1652,12 +1657,9 @@ begin
       case Kind of
         hfBrightContrast:
           begin
-            B := Prm[0] * 2.55;
-            CF := Prm[1] * 2.55;
-            if CF > 254 then CF := 254;
-            FP[0] := B;
-            FP[1] := 0;
-            FP[2] := (259 * (CF + 255)) / (255 * (259 - CF));
+            FP[0] := Prm[0]; (* curvesbc *)
+            FP[1] := Prm[1];
+            FP[2] := 0;
             BuildFuncLut(FnBrightContrast, FP, 0, L.R);
           end;
         hfGamma:

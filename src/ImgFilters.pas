@@ -75,6 +75,9 @@ function LuminancePlane(R: TRaster): TBytePlane;
 
 implementation
 
+uses
+  ImgTone, ImgAdjustPs; (* curvesbc: Photoshop's Brightness/Contrast *)
+
 type
   TFParams = array[0..2] of Single;
   TFilterProc = procedure(R: TRaster; const P: TFParams; const C: TPixel);
@@ -184,19 +187,18 @@ end;
    ADJUST (16-bit versions of these: ImgHiBit)
    ====================================================================== *)
 
+(* ---- curvesbc ---- Photoshop's legacy Brightness/Contrast (ImgAdjustPs) *)
 procedure FltBrightContrast(R: TRaster; const P: TFParams; const C: TPixel);
 var
   L: TLut;
+  T: TToneLut;
   I: Integer;
-  B, CF, F: Single;
 begin
-  B := P[0] * 2.55;
-  CF := P[1] * 2.55;
-  if CF > 254 then CF := 254;
-  F := (259 * (CF + 255)) / (255 * (259 - CF));
-  for I := 0 to 255 do L[I] := ClampF255(F * (I - 128) + 128 + B);
+  PsBCLegacyLut(Round(P[0]), Round(P[1]), T);
+  for I := 0 to 255 do L[I] := T[I];
   ApplyLut(R, L, L, L);
 end;
+(* ---- end curvesbc ---- *)
 
 procedure FltHSL(R: TRaster; const P: TFParams; const C: TPixel);
 var
