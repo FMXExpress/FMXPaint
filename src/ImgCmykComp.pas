@@ -97,7 +97,8 @@ implementation
 
 uses
   ImgBlend, ImgTone, ImgAdjust, ImgAdjustPs, ImgWorkSpace, ImgWorkSpaceAdj, ImgCmyk, ImgCmykPlane,
-  ImgLayerFx, ImgBlendOpts, ImgVecMask, ImgPsdVector, ImgHiPar, ImgAdjustMore;
+  ImgLayerFx, ImgBlendOpts, ImgVecMask, ImgPsdVector, ImgHiPar, ImgAdjustMore,
+  ImgMaskFx; (* maskfeather *)
 
 type
   TCPx = record
@@ -252,6 +253,7 @@ begin
   if (Result <> nil) and O.IsAdjustment then Result := nil;
   if Result <> nil then Result.SyncToOwner(O);
   if O.VecShape <> nil then Result := VecMaskOn(O, Result);
+  Result := MaskFxOn(O, Result); (* maskfeather: density and feather *)
 end;
 
 function UnitTopFrom(Doc: TImgDocument; I, Last, Depth: Integer): Integer;
@@ -1057,6 +1059,7 @@ begin
     Exit;
   end;
   Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
   Result := Prepare(Doc, J);
   FreePreps(J.Adj);
@@ -1070,6 +1073,7 @@ begin
   Result := False;
   if (Doc = nil) or not Doc.CmykBlend then Exit;
   Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
   if not Prepare(Doc, J) then Exit;
   try
@@ -1231,6 +1235,7 @@ begin
   Result := False;
   if (Doc = nil) or not Doc.CmykBlend or not CmykCompositeEnabled then Exit;
   Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
   if not Prepare(Doc, BJ.J) then Exit;
   try
