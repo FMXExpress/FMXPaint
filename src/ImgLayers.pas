@@ -165,6 +165,7 @@ uses
   ImgPsdLayers, (* Lab mixing *)
   ImgWorkSpace, ImgWorkSpaceAdj, (* labmix: Lab / CMYK working space *)
   ImgLayersHi,  (* 16-bit documents *)
+  ImgVecMask,   (* vecshape: vector masks *)
   ImgLayerFx;   (* fxpsd: layer effects *)
 
 type
@@ -1035,6 +1036,9 @@ begin
   if (Result <> nil) and not Result.Enabled then Result := nil;
   if (Result <> nil) and O.IsAdjustment then Result := nil;
   if Result <> nil then Result.SyncToOwner(O);
+  (* ---- vecshape ---- the vector mask multiplies in *)
+  if O.VecShape <> nil then Result := VecMaskOn(O, Result);
+  (* ---- end vecshape ---- *)
 end;
 
 (* text gamma: Src over Dst with the coverage mixed in gamma space *)
@@ -1401,6 +1405,9 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- vecshape ---- the base's own stroke over its clipped layers *)
+    if Assigned(VecClipStroke8Hook) then VecClipStroke8Hook(O, Seed, T, C.CR.Left, C.CR.Top);
+    (* ---- end vecshape ---- *)
     if N > 0 then
     begin
       P := Seed.PixelPtr(0, 0);
@@ -1515,6 +1522,7 @@ var
 begin
   C.Doc := Doc;
   C.CR := R;
+  VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
 end;
@@ -1533,6 +1541,7 @@ begin
   C.CR := IntersectIntRect(R, IntRect(0, 0, Doc.Width, Doc.Height));
   if RectIsEmpty(C.CR) then Exit;
   Doc.SyncLayerMasks;
+  VecMasksPrepare(Doc); (* vecshape *)
   if Doc.MaskView and (Doc.ActiveLayer <> nil) and
     ((Doc.ActiveLayer.LayerMask <> nil) or Doc.ActiveLayer.IsAdjustment) then
   begin

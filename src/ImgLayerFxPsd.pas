@@ -56,6 +56,19 @@ function PsdFxIsFxKey(const Key: string): Boolean;
 function PsdReadPatterns(const D: TBytes; Ofs, Len: Integer; Ids, Names: TStrings): TList;
 function PsdWritePattern(R: TRaster; const Id, Name: string): TBytes;
 
+(* ---- vecshape ---- the content of a fill or shape layer (its 'SoCo' /
+   'GdFl' / 'PtFl' block, or the 'vscg' of a shape with a stroke) and of a
+   shape's own stroke (the 'strokeStyleContent' of its 'vstk', with the
+   stroke's opacity and blend mode) as a colour / gradient / pattern
+   overlay; nil when there is none or it cannot be read. Keep: the layer's
+   blocks (PsdKeep format); patterns come from GlobalKeep. *)
+function PsdFillContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TBytes): TLayerEffect;
+function PsdStrokeContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TBytes): TLayerEffect;
+(* the dash pattern of a shape's own stroke (lengths in stroke widths) and
+   its offset; empty when solid *)
+procedure PsdStrokeDashes(const Keep: TBytes; out Dashes: TFxSingleArray; out Offset: Double);
+(* ---- end vecshape ---- *)
+
 implementation
 
 uses
@@ -1592,5 +1605,143 @@ begin
   O32(O, Cardinal(Round(Doc.FxGlobalAltitude)));
   Result := OResult(O);
 end;
+
+
+(* ---- vecshape ---- fill layers and shape strokes drawn from their path *)
+
+function ContentEffect(Doc: TImgDocument; D: TPsdDesc; const Kind: string; Pats: TPatternTable): TLayerEffect;
+var
+  K: TFxKind;
+  Why: string;
+begin
+  if (Kind = 'GdFl') or ((Kind = '') and (D.GetObj('Grad') <> nil)) then K := fxGradientOverlay
+  else if (Kind = 'PtFl') or ((Kind = '') and (D.GetObj('Ptrn') <> nil)) then K := fxPatternOverlay
+  else K := fxColorOverlay;
+  Why := '';
+  Result := EffectFromDesc(Doc, K, D, Pats, Why);
+  Result.Enabled := True;
+  Result.Mode := bmNormal;
+  Result.Opacity := 100;
+  if K = fxGradientOverlay then
+  begin
+    (* a fill's gradient: 'gs99' when it has one, else classic *)
+    Result.Method := D.GetEnum('gs99', D.GetEnum('gradientsInterpolationMethod', 'Gcls'));
+    (* a fill without an angle runs left to right *)
+    Result.Angle := D.GetNum('Angl', 0);
+  end;
+end;
+
+function ReadContent(Doc: TImgDocument; const Keep, GlobalKeep: TBytes; Stroke: Boolean): TLayerEffect;
+var
+  I, Ofs, Len, P: Integer;
+  Sig, Key, Kind: string;
+  Top, C: TPsdDesc;
+  Pats: TPatternTable;
+begin
+  Result := nil;
+  Pats := TPatternTable.Create(GlobalKeep);
+  try
+    I := 0;
+    while PsdKeepBlock(Keep, I, Sig, Key, Ofs, Len) do
+    begin
+      Inc(I);
+      Kind := '';
+      if Stroke then
+      begin
+        if Key <> 'vstk' then Continue;
+        P := Ofs + 4;
+      end
+      else if (Key = 'SoCo') or (Key = 'GdFl') or (Key = 'PtFl') then
+      begin
+        Kind := Key;
+        P := Ofs + 4;
+      end
+      else if (Key = 'vscg') and (Len >= 8) then
+      begin
+        Kind := Chr(Keep[Ofs]) + Chr(Keep[Ofs + 1]) + Chr(Keep[Ofs + 2]) + Chr(Keep[Ofs + 3]);
+        P := Ofs + 8;
+      end
+      else
+        Continue;
+      if P >= Ofs + Len then Continue;
+      try
+        Top := PsdReadDescriptor(Keep, P, Ofs + Len);
+      except
+        Continue;
+      end;
+      try
+        if Stroke then
+        begin
+          C := Top.GetObj('strokeStyleContent');
+          if C <> nil then
+          begin
+            Result := ContentEffect(Doc, C, '', Pats);
+            Result.Opacity := Top.GetNum('strokeStyleOpacity', 100);
+            Result.Mode := DescToBlend(Top.GetEnum('strokeStyleBlendMode', 'Nrml'), bmNormal);
+          end;
+        end
+        else
+          Result := ContentEffect(Doc, Top, Kind, Pats);
+      finally
+        Top.Free;
+      end;
+      if Result <> nil then Exit;
+    end;
+  finally
+    Pats.Free;
+  end;
+end;
+
+function PsdFillContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TBytes): TLayerEffect;
+begin
+  Result := ReadContent(Doc, Keep, GlobalKeep, False);
+end;
+
+function PsdStrokeContentEffect(Doc: TImgDocument; const Keep, GlobalKeep: TBytes): TLayerEffect;
+begin
+  Result := ReadContent(Doc, Keep, GlobalKeep, True);
+end;
+
+procedure PsdStrokeDashes(const Keep: TBytes; out Dashes: TFxSingleArray; out Offset: Double);
+var
+  I, Ofs, Len, P, K, N: Integer;
+  Sig, Key: string;
+  Top, L: TPsdDesc;
+begin
+  Dashes := nil;
+  Offset := 0;
+  I := 0;
+  while PsdKeepBlock(Keep, I, Sig, Key, Ofs, Len) do
+  begin
+    Inc(I);
+    if (Key <> 'vstk') or (Len < 8) then Continue;
+    P := Ofs + 4;
+    try
+      Top := PsdReadDescriptor(Keep, P, Ofs + Len);
+    except
+      Exit;
+    end;
+    try
+      Offset := Top.GetNum('strokeStyleLineDashOffset', 0);
+      L := Top.GetList('strokeStyleLineDashSet');
+      if L <> nil then
+      begin
+        N := 0;
+        SetLength(Dashes, L.Count);
+        for K := 0 to L.Count - 1 do
+          if L[K].Kind in [dkDouble, dkUnitFloat, dkLong] then
+          begin
+            if L[K].Kind = dkLong then Dashes[N] := L[K].Int else Dashes[N] := L[K].Num;
+            Inc(N);
+          end;
+        SetLength(Dashes, N);
+      end;
+    finally
+      Top.Free;
+    end;
+    Exit;
+  end;
+end;
+(* ---- end vecshape ---- *)
 
 end.
