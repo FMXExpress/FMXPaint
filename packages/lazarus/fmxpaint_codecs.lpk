@@ -91,8 +91,16 @@
           <UnitName Value="ImgBlendOpts"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgClipFill.pas"/>
+          <UnitName Value="ImgClipFill"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgColorBalancePs.pas"/>
+          <UnitName Value="ImgColorBalancePs"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgCore.pas"/>
@@ -207,6 +215,10 @@
           <UnitName Value="ImgPdfParser"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPhotoFilter.pas"/>
+          <UnitName Value="ImgPhotoFilter"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgPng.pas"/>
           <UnitName Value="ImgPng"/>
         </Item>
@@ -285,6 +297,10 @@
         <Item>
           <Filename Value="../../src/ImgVecMask.pas"/>
           <UnitName Value="ImgVecMask"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgVibrance.pas"/>
+          <UnitName Value="ImgVibrance"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgWarp.pas"/>

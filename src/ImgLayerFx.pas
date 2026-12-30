@@ -316,6 +316,10 @@ type
        layers clipped to this one (TFxLayer.OverClips): LayerFxOverClips8 /
        16 draws them on the clipping group *)
     SkipOver: Boolean;
+    (* the Fill that faded folded interior effects (TFxLayer.Fold) in
+       Styled, else 1: the clipped layers of a SkipOver pass are masked by
+       the base's shape, not its Fill (ImgClipFill) *)
+    FoldFill: Double;
     (* ---- end comp12 ---- *)
     destructor Destroy; override;
   end;
@@ -2281,6 +2285,11 @@ type
     Cut: Boolean;
     (* ---- end shapestroke ---- *)
     OverClips: Boolean; (* comp12: an Inner Shadow (LayerFxOverClips8) *)
+    (* ---- comp12 ---- "Blend interior effects as group": an overlay,
+       Satin or Inner Glow folded into the layer's colour before its Fill
+       (Photoshop; Patchy's docs/ps-compat.md, advanced-blending.psd) *)
+    Fold: Boolean;
+    (* ---- end comp12 ---- *)
   end;
 
   TFxRender = class
@@ -2297,6 +2306,7 @@ type
     VecD: TFxSingleArray;
     VX0, VY0, VX1, VY1: Double;
     HasAbs: Boolean;
+    HasFold: Boolean; (* comp12: a TFxLayer.Fold *)
     (* ---- end vecstroke ---- *)
     (* ---- compose2 ---- a linear-light document's blender (ImgLinear32):
        the effects' soft edges and blend modes mix linear values; nil else *)
@@ -3297,6 +3307,7 @@ begin
         L.Solid := False;
         L.Col := OwnCol;
         L.Cov := OwnCov;
+        L.Fold := Fx.BlendInterior; (* comp12 *)
         Rd.Layers.Add(L);
       end;
     end;
@@ -3333,6 +3344,10 @@ begin
             end;
             L.Cov := Cov;
             L.OverClips := K = fxInnerShadow; (* comp12 *)
+            (* ---- comp12 ---- *)
+            L.Fold := Fx.BlendInterior and (K in [fxInnerGlow, fxSatin]);
+            if L.Fold then Rd.HasFold := True;
+            (* ---- end comp12 ---- *)
             Rd.Layers.Add(L);
           end;
         fxColorOverlay, fxGradientOverlay, fxPatternOverlay:
@@ -3346,6 +3361,10 @@ begin
             else E.FillType := 0;
             PaintOf(E, Fx, O, Doc, Rd, L, Cov);
             L.Cov := Cov;
+            (* ---- comp12 ---- *)
+            L.Fold := Fx.BlendInterior;
+            if L.Fold then Rd.HasFold := True;
+            (* ---- end comp12 ---- *)
             Rd.Layers.Add(L);
           end;
         fxStroke:
@@ -3622,9 +3641,15 @@ var
   W, ER, EG, EB, NR, NG, NB, A2: Double;
   BkC, SrC, Bl: TBlendRGB;
   Lin: Boolean; (* compose2 *)
+  Folding: Boolean; (* comp12 *)
 begin
   ARel := Fill;
   if Separate then Exit;
+  (* ---- comp12 ---- the folded effects (the lowest in the panel) go on
+     the layer's colour as if opaque; Fill then fades them with it *)
+  Folding := Rd.HasFold and (Filter <> 2);
+  if Folding then ARel := 1;
+  (* ---- end comp12 ---- *)
   Lin := Rd.LinB <> nil; (* compose2 *)
   if Lin then
   begin
@@ -3639,6 +3664,11 @@ begin
     (* ---- comp12 ---- 1: without the OverClips layers, 2: only them *)
     if (Filter = 1) and L.OverClips then Continue;
     if (Filter = 2) and not L.OverClips then Continue;
+    if Folding and not L.Fold then
+    begin
+      ARel := ARel * Fill;
+      Folding := False;
+    end;
     (* ---- end comp12 ---- *)
     W := L.Cov[I] * L.Opacity;
     if W <= 0 then Continue;
@@ -3694,6 +3724,7 @@ begin
     end;
     ARel := A2;
   end;
+  if Folding then ARel := ARel * Fill; (* comp12 *)
   if Lin then (* compose2 *)
   begin
     R := Lin32Encode(R);
@@ -4166,6 +4197,10 @@ begin
   Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- comp12 ---- *)
+  Result.FoldFill := 1;
+  if Result.SkipOver and Rd.HasFold then Result.FoldFill := Fill;
+  (* ---- end comp12 ---- *)
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
      towards the mode's neutral colour (ImgBlendOpts) *)
   Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
@@ -4266,6 +4301,7 @@ begin
   Result.SpecN := Prep.SpecN;
   Result.SpecF := Prep.SpecF;
   Result.SkipOver := Prep.SkipOver; (* comp12 *)
+  Result.FoldFill := Prep.FoldFill; (* comp12 *)
   PaintPass8(Result, Buf, CR);
 end;
 
@@ -4444,6 +4480,10 @@ begin
   Result.SR := TB; (* hifx16 *)
   if RectIsEmpty(TB) then Exit;
   Fill := Result.Fx.FillOpacity / 255;
+  (* ---- comp12 ---- *)
+  Result.FoldFill := 1;
+  if Result.SkipOver and Rd.HasFold then Result.FoldFill := Fill;
+  (* ---- end comp12 ---- *)
   (* ---- blendopt ---- the special modes: fill opacity moves the colours
      towards the mode's neutral colour (ImgBlendOpts) *)
   Result.SpecFill := FillSpecialFor(Result.Fx, Result.Mode, Result.SpecN);
@@ -4616,6 +4656,7 @@ begin
   Result.SpecN := Prep.SpecN;
   Result.SpecF := Prep.SpecF;
   Result.SkipOver := Prep.SkipOver; (* comp12 *)
+  Result.FoldFill := Prep.FoldFill; (* comp12 *)
   PaintPass16(Result, Buf, CR);
 end;
 

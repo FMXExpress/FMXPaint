@@ -75,7 +75,7 @@ uses
   ImgAdjustPs, (* curvesbc *)
   ImgHueSat, (* huesat *)
   ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
-  ImgPhotoFilter, ImgColorBalancePs, (* comp12 *)
+  ImgPhotoFilter, ImgColorBalancePs, ImgClipFill, (* comp12 *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgLinear32, (* compose2: HDR view *)
   ImgVecMask, (* vecshape: vector masks *)
@@ -1467,6 +1467,8 @@ begin
       if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
       if FX.Styled16 <> nil then
         T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+      (* comp12: the clipped layers masked by the base's shape, not its Fill *)
+      if (Mode = bmNormal) and not O.IsGroup and (FX.FoldFill > 0) then ClipFillPremix16(T, Buf, FX.FoldFill);
     end;
     (* ---- end fxpsd ---- *)
     Seed := T.Clone;

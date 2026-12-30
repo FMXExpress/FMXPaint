@@ -82,9 +82,11 @@
         <DCCReference Include="..\..\src\ImgAvif.pas"/>
         <DCCReference Include="..\..\src\ImgBlend.pas"/>
         <DCCReference Include="..\..\src\ImgBlendOpts.pas"/>
+        <DCCReference Include="..\..\src\ImgClipFill.pas"/>
         <DCCReference Include="..\..\src\ImgCmyk.pas"/>
         <DCCReference Include="..\..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\..\src\ImgCmykPlane.pas"/>
+        <DCCReference Include="..\..\src\ImgColorBalancePs.pas"/>
         <DCCReference Include="..\..\src\ImgCore.pas"/>
         <DCCReference Include="..\..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\..\src\ImgExposure.pas"/>
@@ -124,6 +126,7 @@
         <DCCReference Include="..\..\src\ImgPdf.pas"/>
         <DCCReference Include="..\..\src\ImgPdfCrypt.pas"/>
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
+        <DCCReference Include="..\..\src\ImgPhotoFilter.pas"/>
         <DCCReference Include="..\..\src\ImgPng.pas"/>
         <DCCReference Include="..\..\src\ImgPsd.pas"/>
         <DCCReference Include="..\..\src\ImgArtboard.pas"/>
@@ -152,6 +155,7 @@
         <DCCReference Include="..\..\src\ImgUndo.pas"/>
         <DCCReference Include="..\..\src\ImgVecFill.pas"/>
         <DCCReference Include="..\..\src\ImgVecMask.pas"/>
+        <DCCReference Include="..\..\src\ImgVibrance.pas"/>
         <DCCReference Include="..\..\src\ImgWarp.pas"/>
         <DCCReference Include="..\..\src\ImgWebP.pas"/>
         <DCCReference Include="..\..\src\ImgWebPLossless.pas"/>

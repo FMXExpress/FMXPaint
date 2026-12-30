@@ -170,6 +170,7 @@ uses
   ImgVecMask,   (* vecshape: vector masks *)
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
+  ImgClipFill,  (* comp12 *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
@@ -1655,6 +1656,8 @@ begin
       T.Clear(clTransparentPx);
       if FX.Styled <> nil then
         T.CopyRect(FX.Styled, FX.Styled.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+      (* comp12: the clipped layers masked by the base's shape, not its Fill *)
+      if (Mode = bmNormal) and not O.IsGroup and (FX.FoldFill > 0) then ClipFillPremix8(T, Buf, FX.FoldFill);
     end;
     (* ---- end fxpsd ---- *)
     Seed := T.Clone;

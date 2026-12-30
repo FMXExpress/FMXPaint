@@ -756,6 +756,48 @@ begin
   end;
 end;
 
+(* ---- comp12 ---- a base whose clipped layers are not blended as a
+   group, its interior effects blended as a group: the Inner Shadow goes
+   over the clipped layers (LayerFxOverClips), Fill fades the folded
+   overlay and Inner Glow but not the clipped layers (ImgClipFill) *)
+procedure TestComp12Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(300, 220);
+  try
+    O := Blob(D, 'Base', 160, 130, 30, 30, MakePixel(40, 60, 200));
+    SetOpts(O, 70, 0);
+    E := AddFx(O, fxColorOverlay);
+    E.Color := MakePixel(250, 200, 40);
+    E.Opacity := 80;
+    E := AddFx(O, fxInnerShadow);
+    E.Size := 9;
+    E.Distance := 6;
+    E.Mode := bmAdd;
+    E.Color := MakePixel(255, 255, 255);
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 12;
+    E.Mode := bmScreen;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 10;
+    EnsureObjFx(O).ClipsOver := True;
+    EnsureObjFx(O).BlendInterior := True;
+    O := Blob(D, 'Clip a', 120, 50, 10, 60, MakePixel(0, 0, 0));
+    SetClipped(D, D.Count - 1, True);
+    O := Blob(D, 'Clip b', 50, 150, 120, 20, MakePixel(250, 20, 20));
+    O.BlendMode := bmSoftLight;
+    SetClipped(D, D.Count - 1, True);
+    Finish(D);
+    CheckDoc(D, 'comp12 clipping');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end comp12 ---- *)
+
 procedure TestKnockout;
 var
   D: TImgDocument;
@@ -1289,6 +1331,7 @@ begin
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)
       TestTurnedPatternDocs; (* pat11 *)
+      TestComp12Docs; (* comp12 *)
     end;
     TestRandom;
   except
