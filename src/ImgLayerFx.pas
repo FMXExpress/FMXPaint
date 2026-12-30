@@ -1876,6 +1876,7 @@ begin
     if (Space = 0) and not (Method = 'Smoo') then T[I * 4 + 3] := EnsureRange(AlphaAt(G, BendK, Z), 0, 1)
     else T[I * 4 + 3] := EnsureRange(AlphaAt(G, 0, Z), 0, 1);
   end;
+  if Smooth then FxSmoothAlphaTable(G, N, T); (* pat12: Smooth eases the opacity too *)
 end;
 
 procedure FxGradientAt(const G: TFxGradient; const Method: string; Z: Double;

@@ -1238,6 +1238,67 @@ begin
 end;
 (* ---- end pat11 ---- *)
 
+(* ---- pat12 ---- Smooth gradients with opacity stops (ImgFxStroke
+   FxSmoothAlphaTable) and a half turn at 300 % (its held edge pixels) *)
+procedure TestPat12Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+
+  procedure SmoothGrad(E: TLayerEffect);
+  begin
+    E.FillType := 1;
+    E.Method := 'Smoo';
+    E.Angle := 60;
+    SetLength(E.Gradient.Stops, 2);
+    E.Gradient.Stops[0].Loc := 0;
+    E.Gradient.Stops[0].Mid := 50;
+    E.Gradient.Stops[0].Color := MakePixel(250, 30, 0);
+    E.Gradient.Stops[1].Loc := 4096;
+    E.Gradient.Stops[1].Mid := 50;
+    E.Gradient.Stops[1].Color := MakePixel(0, 60, 240);
+    SetLength(E.Gradient.Alphas, 3);
+    E.Gradient.Alphas[0].Loc := 0;
+    E.Gradient.Alphas[0].Mid := 50;
+    E.Gradient.Alphas[0].Opacity := 100;
+    E.Gradient.Alphas[1].Loc := 1800;
+    E.Gradient.Alphas[1].Mid := 50;
+    E.Gradient.Alphas[1].Opacity := 15;
+    E.Gradient.Alphas[2].Loc := 4096;
+    E.Gradient.Alphas[2].Mid := 50;
+    E.Gradient.Alphas[2].Opacity := 70;
+  end;
+
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Smooth overlay', 100, 80, 10, 10, MakePixel(200, 200, 60));
+    E := AddFx(O, fxGradientOverlay);
+    SmoothGrad(E);
+    O := Blob(D, 'Smooth stroke', 90, 70, 130, 15, MakePixel(240, 240, 240));
+    E := AddFx(O, fxStroke);
+    E.Size := 6;
+    E.Position := 0;
+    SmoothGrad(E);
+    O := Blob(D, 'Half turn 300 %', 110, 80, 60, 110, MakePixel(40, 90, 200));
+    E := AddFx(O, fxPatternOverlay);
+    E.Pattern := TRaster.Create(7, 9);
+    for Y := 0 to 8 do
+      for X := 0 to 6 do
+        E.Pattern[X, Y] := MakePixel((X * 59 + Y * 17) mod 256, (X * 13 + Y * 47) mod 256, 120, 200 + X * 5);
+    E.Scale := 300;
+    E.PatAngle := 180;
+    E.Opacity := 90;
+    Finish(D);
+    CheckDoc(D, 'pat12 smooth opacity and half turn');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end pat12 ---- *)
+
 (* random structured documents with random effects *)
 function RandomDoc: TImgDocument;
 const
@@ -1382,6 +1443,7 @@ begin
       TestBevel11Docs; (* bevel11 *)
       TestBevel12Docs; (* bevel12 *)
       TestTurnedPatternDocs; (* pat11 *)
+      TestPat12Docs; (* pat12 *)
     end;
     TestRandom;
   except
