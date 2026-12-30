@@ -461,6 +461,7 @@ uses
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
+  ImgMaskCmd, (* maskcmd: layer masks as commands *)
   FPTextEdit, (* ---- livetext: editing text objects ---- *)
   (* ---- fxpsd ---- *)
   ImgLayerFx, FPLayerFx;
@@ -947,6 +948,11 @@ begin
   AddMenu(Sub, 'E&nable / Disable', CmdLayerItem).TagFloat := 12;
   AddMenu(Sub, '&Link / Unlink', CmdLayerItem).TagFloat := 13;
   AddMenu(Sub, 'Load as Selec&tion', CmdLayerItem).TagFloat := 14;
+  (* ---- maskcmd ---- *)
+  AddMenu(Sub, 'Mask from Selecti&on', CmdLayerItem).TagFloat := 18;
+  AddMenu(Sub, '&Invert Mask', CmdLayerItem).TagFloat := 17;
+  AddMenu(Sub, 'Rese&t Mask', CmdLayerItem).TagFloat := 19;
+  (* ---- end maskcmd ---- *)
   AddMenu(Sub, '-', nil);
   AddMenu(Sub, '&Apply', CmdLayerItem).TagFloat := 15;
   AddMenu(Sub, '&Delete', CmdLayerItem).TagFloat := 16;
@@ -5202,7 +5208,7 @@ type
   end;
 
 const
-  LayerMenuCmds: array[0..16] of TLayerMenuCmd = (
+  LayerMenuCmds: array[0..19] of TLayerMenuCmd = (
     (Id: 'object.group'; Key: ''; Value: ''; Undo: 'Group Objects'),
     (Id: 'object.ungroup'; Key: ''; Value: ''; Undo: 'Ungroup'),
     (Id: 'object.new-group'; Key: ''; Value: ''; Undo: 'New Group'),
@@ -5219,7 +5225,12 @@ const
     (Id: 'object.mask-link'; Key: 'on'; Value: '*'; Undo: 'Link Layer Mask'),
     (Id: 'object.mask-to-selection'; Key: ''; Value: ''; Undo: 'Layer Mask to Selection'),
     (Id: 'object.mask-apply'; Key: ''; Value: ''; Undo: 'Apply Layer Mask'),
-    (Id: 'object.mask-delete'; Key: ''; Value: ''; Undo: 'Delete Layer Mask'));
+    (Id: 'object.mask-delete'; Key: ''; Value: ''; Undo: 'Delete Layer Mask'),
+    (* ---- maskcmd ---- *)
+    (Id: 'object.mask-invert'; Key: ''; Value: ''; Undo: 'Invert Layer Mask'),
+    (Id: 'object.mask-from-selection'; Key: ''; Value: ''; Undo: 'Layer Mask from Selection'),
+    (Id: 'object.mask-reset'; Key: ''; Value: ''; Undo: 'Reset Layer Mask'));
+    (* ---- end maskcmd ---- *)
 
 procedure TMainForm.CmdLayerItem(Sender: TObject);
 var
@@ -5237,7 +5248,10 @@ begin
   (* several selected rows: Group and Move into Group take them all *)
   if (K = 0) and LayerRunOnSelection('object.group', 'Group Objects') then Exit;
   if (K = 5) and LayerRunOnSelection('object.move-group', 'Move into Group') then Exit;
-  if (K >= 12) and (L.LayerMask = nil) then
+  (* maskcmd: an adjustment layer's mask is its own raster: Load as
+     Selection, Mask from Selection, Invert and Reset work on it too *)
+  if (K >= 12) and (K <> 18) and (L.LayerMask = nil) and
+    not (L.IsAdjustment and (K in [14, 17, 19])) then
   begin
     Msg('The active object has no layer mask');
     Exit;
@@ -5252,7 +5266,7 @@ begin
     Msg('The active object already has a layer mask');
     Exit;
   end;
-  if ((K = 10) or (K = 11)) and not CurDoc.HasSelection then
+  if ((K = 10) or (K = 11) or (K = 18)) and not CurDoc.HasSelection then
   begin
     Msg('Select an area first');
     Exit;

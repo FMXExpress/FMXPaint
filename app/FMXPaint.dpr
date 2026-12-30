@@ -144,6 +144,7 @@ uses
   ImgPsdVector in '..\src\ImgPsdVector.pas',
   ImgLayerFxCmd in '..\src\ImgLayerFxCmd.pas',
   ImgAdjustCmd in '..\src\ImgAdjustCmd.pas', (* adjmacro *)
+  ImgMaskCmd in '..\src\ImgMaskCmd.pas', (* maskcmd *)
   FPLayerFx in 'FPLayerFx.pas',
   (* ---- end fxpsd ---- *)
   FPMain in 'FPMain.pas';

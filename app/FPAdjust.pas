@@ -10,7 +10,8 @@ unit FPAdjust;
   Object > Adjustment Layer > Edit Adjustment...   (or double-click the row
       in the Objects palette) re-opens the dialog of the active adjustment.
   Object > Adjustment Layer > Mask from Selection / Mask to Selection /
-      Invert Mask / Reset Mask.
+      Invert Mask / Reset Mask (maskcmd: the object.mask-* commands of
+      ImgMaskCmd, through the host: undoable, recorded, batchable).
 
   Every dialog previews live on the document: the adjustment's parameters
   change and only the view is refreshed (ImgAdjust's caches keep the
@@ -43,6 +44,7 @@ uses
   FMX.Layouts, FMX.SpinBox, FMX.EditBox, FMX.Objects, FMX.Menus, FMX.Dialogs,
   ImgCore, ImgTone, ImgFilters, ImgAdjust, FPBridge, FPPlugins, FPDialogs, FPTone,
   ImgMacro, ImgAdjustCmd, (* adjmacro *)
+  ImgMaskCmd, (* maskcmd *)
   FPAdjustMore; (* smartadj *)
 
 (* the plain commands (no dialog): for macros and scripts *)
@@ -919,58 +921,41 @@ begin
   if Result = nil then Host.SetStatus('The active object is not an adjustment layer');
 end;
 
-procedure CmdMaskFromSelection(Host: TFPHost);
-var
-  A: TAdjustmentObject;
+(* ---- maskcmd: the mask items run the object.mask-* commands (ImgMaskCmd)
+   on the active adjustment layer, so they are undoable, recorded and
+   batchable ---- *)
+procedure RunMaskCmd(Host: TFPHost; const Id, UndoName: string);
 begin
-  A := RequireAdjustment(Host);
-  if A = nil then Exit;
+  if RequireAdjustment(Host) = nil then Exit;
+  Host.RunCommand(Id, nil, UndoName);
+end;
+
+procedure CmdMaskFromSelection(Host: TFPHost);
+begin
+  if RequireAdjustment(Host) = nil then Exit;
   if not Host.Doc.HasSelection then
   begin
     Host.SetStatus('There is no selection; the mask would be all white (Reset Mask)');
     Exit;
   end;
-  Host.Undo.Push('Adjustment Mask from Selection');
-  AdjustMaskFromSelection(Host.Doc, A);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunMaskCmd(Host, MaskFromSelectionId, 'Adjustment Mask from Selection');
 end;
 
 procedure CmdMaskToSelection(Host: TFPHost);
-var
-  A: TAdjustmentObject;
 begin
-  A := RequireAdjustment(Host);
-  if A = nil then Exit;
-  Host.Undo.Push('Selection from Adjustment Mask');
-  AdjustMaskToSelection(Host.Doc, A);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunMaskCmd(Host, MaskToSelectionId, 'Selection from Adjustment Mask');
 end;
 
 procedure CmdMaskInvert(Host: TFPHost);
-var
-  A: TAdjustmentObject;
 begin
-  A := RequireAdjustment(Host);
-  if A = nil then Exit;
-  Host.Undo.Push('Invert Adjustment Mask');
-  AdjustMaskInvert(A);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunMaskCmd(Host, MaskInvertId, 'Invert Adjustment Mask');
 end;
 
 procedure CmdMaskReset(Host: TFPHost);
-var
-  A: TAdjustmentObject;
 begin
-  A := RequireAdjustment(Host);
-  if A = nil then Exit;
-  Host.Undo.Push('Reset Adjustment Mask');
-  AdjustMaskReset(Host.Doc, A);
-  Host.Doc.Changed;
-  Host.DocChanged;
+  RunMaskCmd(Host, MaskResetId, 'Reset Adjustment Mask');
 end;
+(* ---- end maskcmd ---- *)
 
 (* ====================================================================== *)
 (* palette popup                                                           *)
