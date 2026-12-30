@@ -101,6 +101,7 @@ contains
   ImgSvgFilter in '..\..\src\ImgSvgFilter.pas',
   ImgSvgRaster in '..\..\src\ImgSvgRaster.pas',
   ImgTextBidi in '..\..\src\ImgTextBidi.pas',
+  ImgOtKern in '..\..\src\ImgOtKern.pas',
   ImgTextLayer in '..\..\src\ImgTextLayer.pas',
   ImgTextWarp in '..\..\src\ImgTextWarp.pas',
   ImgTiff in '..\..\src\ImgTiff.pas',

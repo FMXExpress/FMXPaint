@@ -33,6 +33,17 @@ unit ImgTextWarp;
   The horizontal and vertical distortions are a perspective-like taper.
   Vertical orientation applies the style along the other axis.
 
+  text3 (round 9): Photoshop turns each preset into a 4 x 4 bezier
+  envelope (what Warp > Custom shows), but the envelopes are not
+  published. A search of Adobe's documentation and forums, the
+  ImageMagick forum, Photopea's blog and scripting notes, psd-tools,
+  ag-psd and Aspose.PSD's documentation found no exact or near-exact
+  public definition of the 14 other presets (only that presets store
+  warpStyle / warpValue / warpPerspective(Other) / warpRotate and custom
+  warps 16 mesh points), and the PSD corpus has no warped text or
+  warped smart object to measure. Without Photoshop reference pixels the
+  other styles stay the approximations above.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 

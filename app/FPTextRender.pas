@@ -13,9 +13,11 @@ unit FPTextRender;
   Installed families come from the system (Windows: EnumFontFamiliesEx);
   where they cannot be listed every family counts as installed.
 
-  textplus: kerning pairs come from the font's kern table through GDI
-  (GetKerningPairsW, Windows only; fonts with only OpenType GPOS kerning
-  report none). A whole cluster of a complex script (Devanagari, Thai,
+  text3: kerning comes from the font's own tables, read with GDI
+  GetFontData ('GPOS', 'kern', 'cmap', 'head'; Windows only) and parsed by
+  the engine (ImgOtKern: the GPOS 'kern' feature's pair adjustments, else
+  the kern table). Fonts whose tables cannot be read fall back to GDI's
+  kern pairs (GetKerningPairsW, textplus). A whole cluster of a complex script (Devanagari, Thai,
   ...) is drawn and measured as one string, so FMX's text output
   (DirectWrite, Core Text) shapes it.
 *)
@@ -47,6 +49,7 @@ type
     procedure DrawGlyphs(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster); override;
     function Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single; override;
     function ShapesClusters: Boolean; override;
+    function FontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean; override;
     (* installed families, sorted (empty when they cannot be listed) *)
     procedure ListFamilies(L: TStrings);
   end;
@@ -333,6 +336,7 @@ var
   K: Integer;
   L: TStringList;
   B: TAdvBox;
+  B0: Single;
 {$IFDEF MSWINDOWS}
   DC: HDC;
   LF: TLogFont;
@@ -342,6 +346,9 @@ var
   S: string;
 {$ENDIF}
 begin
+  (* text3: the font's GPOS / kern tables *)
+  Result := inherited Kerning(F, Left, Right);
+  if FontKerning(F, 'x', 'x', B0) then Exit;
   Result := 0;
   if (Length(Left) <> 1) or (Length(Right) <> 1) or (F.Size <= 0) then Exit;
   K := FKern.IndexOf(FontKey(F));
@@ -394,6 +401,53 @@ begin
   if L.Count = 0 then Exit;
   K := L.IndexOf(Left + Right);
   if K >= 0 then Result := TAdvBox(L.Objects[K]).Adv * F.Size / RefSize;
+end;
+
+(* text3: a table of the font through GDI *)
+function TFmxTextRasterizer.FontTable(const F: TTxFont; const Tag: string; out Data: TBytes): Boolean;
+{$IFDEF MSWINDOWS}
+var
+  DC: HDC;
+  LF: TLogFont;
+  Fnt, Old: HFONT;
+  S: string;
+  T: DWORD;
+  N: DWORD;
+{$ENDIF}
+begin
+  SetLength(Data, 0);
+  Result := False;
+{$IFDEF MSWINDOWS}
+  if Length(Tag) <> 4 then Exit;
+  FillChar(LF, SizeOf(LF), 0);
+  LF.lfHeight := -RefSize;
+  if F.Bold then LF.lfWeight := FW_BOLD else LF.lfWeight := FW_NORMAL;
+  LF.lfItalic := Ord(F.Italic);
+  LF.lfCharSet := DEFAULT_CHARSET;
+  LF.lfOutPrecision := OUT_TT_PRECIS;
+  S := Copy(F.Family, 1, LF_FACESIZE - 1);
+  if S <> '' then Move(S[1], LF.lfFaceName[0], Length(S) * SizeOf(Char));
+  (* the tag as GetFontData wants it: the first character in the low byte *)
+  T := DWORD(Ord(Tag[1])) or (DWORD(Ord(Tag[2])) shl 8) or (DWORD(Ord(Tag[3])) shl 16) or
+    (DWORD(Ord(Tag[4])) shl 24);
+  Fnt := CreateFontIndirect(LF);
+  if Fnt = 0 then Exit;
+  DC := CreateCompatibleDC(0);
+  try
+    Old := SelectObject(DC, Fnt);
+    N := GetFontData(DC, T, 0, nil, 0);
+    if (N <> GDI_ERROR) and (N > 0) then
+    begin
+      SetLength(Data, N);
+      if GetFontData(DC, T, 0, @Data[0], N) = N then Result := True
+      else SetLength(Data, 0);
+    end;
+    SelectObject(DC, Old);
+  finally
+    DeleteDC(DC);
+    DeleteObject(Fnt);
+  end;
+{$ENDIF}
 end;
 
 function TFmxTextRasterizer.ShapesClusters: Boolean;

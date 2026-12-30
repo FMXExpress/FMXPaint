@@ -25,7 +25,9 @@ unit ImgTextCmds;
     text.warp     style bend horizontal vertical orientation
                   (textplus: Warp Text; style none removes the warp)
   text.set also takes kerning (metrics | optical | none) and kern (manual
-  kerning after each character, 1/1000 em) (textplus).
+  kerning after each character, 1/1000 em) (textplus), and hscale /
+  vscale, the horizontal / vertical glyph scale (1 = 100 %, drawn from
+  1 % to 1000 %) (text3).
 
   The commands work on the active object. Text uses line feeds between
   paragraphs (the model keeps #13).

@@ -351,6 +351,10 @@
           <UnitName Value="ImgTextBidi"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgOtKern.pas"/>
+          <UnitName Value="ImgOtKern"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgTextWarp.pas"/>
           <UnitName Value="ImgTextWarp"/>
         </Item>

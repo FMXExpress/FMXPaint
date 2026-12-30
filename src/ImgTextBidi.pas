@@ -3,17 +3,22 @@ unit ImgTextBidi;
 (*
   FMXPaint - right-to-left text for live text objects (ImgTextLayer):
 
-    - the Unicode Bidirectional Algorithm (UAX #9) for one paragraph:
-      the paragraph level (P2, P3), the weak types (W1 - W7), the neutral
-      types (N1, N2), the implicit levels (I1, I2), the line rules L1
-      (trailing white space and tabs at the paragraph level) and L2 (the
-      visual order). Not done: the explicit embeddings, overrides and
-      isolates (LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI count as
-      boundary neutrals and are ignored) and bracket pairs (N0): text
-      with them can be ordered differently from the reference. The
-      character classes come from a table generated from the Unicode
+    - the Unicode Bidirectional Algorithm (UAX #9, the whole of it as of
+      Unicode 18): paragraphs (P1, also at separators inside the text),
+      the paragraph level (P2, P3, skipping isolates), the explicit
+      embeddings, overrides and isolates (X1 - X10: LRE, RLE, LRO, RLO,
+      PDF, LRI, RLI, FSI, PDI, the depth limit of 125 and the overflow
+      counters), isolating run sequences, the weak types (W1 - W7), the
+      paired brackets (N0, with the canonical equivalents of the angle
+      brackets), the neutral types (N1, N2), the implicit levels (I1,
+      I2), the line rules L1 (separators, and white space and isolate
+      formatters before them and at the end of the line) and L2 (the
+      visual order). It passes every case of Unicode's BidiTest.txt and
+      BidiCharacterTest.txt (TestTextPlus, FMX_BIDI_TEST and
+      FMX_BIDI_CHAR_TEST). The character classes, mirrored glyphs and
+      paired brackets come from tables generated from the Unicode
       Character Database (ImgTextBidiData.inc).
-    - mirrored brackets in right-to-left runs (L4, for the common pairs);
+    - mirrored glyphs in right-to-left runs (L4, Bidi_Mirroring_Glyph);
     - Arabic shaping: each letter takes its isolated, initial, medial or
       final presentation form (U+FB50 - U+FEFF) from its neighbours'
       joining types, and lam + alef make the lam-alef ligatures. Fonts
@@ -37,36 +42,56 @@ uses
   SysUtils, Classes, Math;
 
 type
-  TBidiClass = (bcL, bcR, bcAL, bcEN, bcES, bcET, bcAN, bcCS, bcNSM, bcBN, bcB, bcS, bcWS, bcON);
+  TBidiClass = (bcL, bcR, bcAL, bcEN, bcES, bcET, bcAN, bcCS, bcNSM, bcBN, bcB, bcS, bcWS, bcON,
+    bcLRE, bcLRO, bcRLE, bcRLO, bcPDF, bcLRI, bcRLI, bcFSI, bcPDI);
   TBidiClassArray = array of TBidiClass;
   TBidiLevelArray = array of Byte;
   TBidiIntArray = array of Integer;
 
-(* the bidi class of a code point (see the header for what is covered) *)
+const
+  (* the deepest explicit level (BD2) *)
+  BidiMaxDepth = 125;
+
+(* the bidi class of a code point *)
 function BidiClassOf(C: Cardinal): TBidiClass;
 (* the classes of the UTF-16 units of S (both halves of a surrogate pair
    get the pair's class) *)
 procedure BidiClasses(const S: UnicodeString; out Cls: TBidiClassArray);
-(* P2 / P3: 1 when the first strong character is R or AL, 0 when it is L,
-   Default when there is none *)
+(* P2 / P3: 1 when the first strong character (outside isolates) of the
+   first paragraph is R or AL, 0 when it is L, Default when there is none *)
 function BidiParagraphLevel(const S: UnicodeString; Default: Integer = 0): Integer;
-(* the resolved embedding level of every UTF-16 unit of the paragraph S
-   (no paragraph separators inside). ParaLevel 0 / 1, or -1 to find it
-   (P2, P3). Rules L1 / L2 are applied per line by BidiLineLevels /
-   BidiVisualOrder. *)
+(* the resolved embedding level of every UTF-16 unit of S. S may hold
+   several paragraphs (P1: they end after each paragraph separator, class
+   B); ParaLevel 0 / 1 for all of them, or -1 to find each one's (P2,
+   P3). ResolvedParaLevel is the first paragraph's. The units the
+   algorithm removes (X9: BN and the embedding / override controls) take
+   the level of the unit before them. Rules L1 / L2 are applied per line
+   by BidiLineLevels / BidiVisualOrder. *)
 procedure BidiResolve(const S: UnicodeString; ParaLevel: Integer; out Levels: TBidiLevelArray;
-  out ResolvedParaLevel: Integer);
-(* L1 for the line [Start, Stop) of the paragraph: segment separators,
-   white space before them and at the end of the line take the
-   paragraph level. Levels is changed in place for that range. *)
+  out ResolvedParaLevel: Integer); overload;
+(* the same, with the paragraph level of every unit *)
+procedure BidiResolve(const S: UnicodeString; ParaLevel: Integer; out Levels: TBidiLevelArray;
+  out ParaLevels: TBidiLevelArray); overload;
+(* L1 for the line [Start, Stop) of the paragraph: segment and paragraph
+   separators, and the white space, isolate formatters and removed
+   characters before them and at the end of the line take the paragraph
+   level. Levels is changed in place for that range. *)
 procedure BidiLineLevels(const S: UnicodeString; var Levels: TBidiLevelArray; Start, Stop,
-  ParaLevel: Integer);
+  ParaLevel: Integer); overload;
+(* the same with a paragraph level per unit (from BidiResolve) *)
+procedure BidiLineLevels(const S: UnicodeString; var Levels: TBidiLevelArray; Start, Stop: Integer;
+  const ParaLevels: TBidiLevelArray); overload;
 (* L2: the visual order of the items with Levels (Order[visual] = logical) *)
 procedure BidiVisualOrder(const Levels: TBidiLevelArray; out Order: TBidiIntArray);
-(* L4: the mirrored character, or C itself *)
+(* L4: the mirrored character (Bidi_Mirroring_Glyph), or C itself *)
 function BidiMirror(C: Cardinal): Cardinal;
-(* True when S needs any bidi processing (has R, AL or AN characters) *)
+(* True when S needs any bidi processing (has R, AL or AN characters or
+   right-to-left embeddings, overrides or isolates) *)
 function BidiNeeded(const S: UnicodeString): Boolean;
+(* True for the classes rule X9 removes (BN, LRE, RLE, LRO, RLO, PDF) *)
+function BidiRemovedByX9(C: TBidiClass): Boolean;
+(* the Unicode version of the tables *)
+function BidiDataVersion: string;
 
 (* Arabic shaping of the paragraph S: Shaped has S's length; each unit is
    the presentation form to draw, #0 for the alef that a lam-alef
@@ -81,6 +106,7 @@ function IsCombiningMark(C: Cardinal): Boolean;
 (* the scripts grouped into clusters for a platform shaper *)
 function IsComplexScript(C: Cardinal): Boolean;
 
+
 implementation
 
 type
@@ -88,8 +114,21 @@ type
     Lo, Hi: Cardinal;
     Cls: TBidiClass;
   end;
+  TBidiPair = record
+    C, P: Cardinal;
+  end;
+  TBidiBracket = record
+    C, P: Cardinal;
+    Open: Boolean;
+  end;
+  TBidiCpArray = array of Cardinal;
 
 {$I ImgTextBidiData.inc}
+
+function BidiDataVersion: string;
+begin
+  Result := BidiUnicodeVersion;
+end;
 
 function BidiClassOf(C: Cardinal): TBidiClass;
 var
@@ -109,6 +148,11 @@ begin
     end;
   end;
   Result := bcL;
+end;
+
+function BidiRemovedByX9(C: TBidiClass): Boolean;
+begin
+  Result := C in [bcBN, bcLRE, bcRLE, bcLRO, bcRLO, bcPDF];
 end;
 
 function CodeAt(const S: UnicodeString; I: Integer): Cardinal;
@@ -149,13 +193,75 @@ begin
   end;
 end;
 
-function BidiParagraphLevel(const S: UnicodeString; Default: Integer): Integer;
+(* the code points of S, their classes and the unit each starts at *)
+procedure ToCodes(const S: UnicodeString; out Cp: TBidiCpArray; out Cls: TBidiClassArray;
+  out UnitOf: TBidiIntArray);
 var
-  Cls: TBidiClassArray;
+  I, N, M: Integer;
+  C: Cardinal;
+begin
+  N := Length(S);
+  SetLength(Cp, N);
+  SetLength(Cls, N);
+  SetLength(UnitOf, N);
+  M := 0;
+  I := 1;
+  while I <= N do
+  begin
+    C := CodeAt(S, I);
+    Cp[M] := C;
+    Cls[M] := BidiClassOf(C);
+    UnitOf[M] := I - 1;
+    Inc(M);
+    if C > $FFFF then Inc(I, 2) else Inc(I);
+  end;
+  SetLength(Cp, M);
+  SetLength(Cls, M);
+  SetLength(UnitOf, M);
+end;
+
+function IsIsolateInit(C: TBidiClass): Boolean;
+begin
+  Result := C in [bcLRI, bcRLI, bcFSI];
+end;
+
+(* BD9: the matching PDI of every isolate initiator of [P0, P1) (-1 =
+   none) and the initiator of every matched PDI *)
+procedure MatchIsolates(const Cls: TBidiClassArray; P0, P1: Integer; var MatchPdi, MatchInit: TBidiIntArray);
+var
+  Stack: TBidiIntArray;
+  Sp, I: Integer;
+begin
+  SetLength(Stack, P1 - P0 + 1);
+  Sp := 0;
+  for I := P0 to P1 - 1 do
+  begin
+    MatchPdi[I] := -1;
+    MatchInit[I] := -1;
+    if IsIsolateInit(Cls[I]) then
+    begin
+      Stack[Sp] := I;
+      Inc(Sp);
+    end
+    else if (Cls[I] = bcPDI) and (Sp > 0) then
+    begin
+      Dec(Sp);
+      MatchPdi[Stack[Sp]] := I;
+      MatchInit[I] := Stack[Sp];
+    end;
+  end;
+end;
+
+(* P2, P3 over [A, B): 0 / 1, or -1 when there is no strong character
+   outside isolates *)
+function FirstStrong(const Cls: TBidiClassArray; const MatchPdi: TBidiIntArray; A, B: Integer): Integer;
+var
   I: Integer;
 begin
-  BidiClasses(S, Cls);
-  for I := 0 to High(Cls) do
+  Result := -1;
+  I := A;
+  while I < B do
+  begin
     case Cls[I] of
       bcL:
         begin
@@ -167,9 +273,31 @@ begin
           Result := 1;
           Exit;
         end;
-      bcB: Break;
+      bcB: Exit;
+      bcLRI, bcRLI, bcFSI:
+        begin
+          if MatchPdi[I] < 0 then Exit;
+          I := MatchPdi[I];
+        end;
     end;
-  Result := Default;
+    Inc(I);
+  end;
+end;
+
+function BidiParagraphLevel(const S: UnicodeString; Default: Integer): Integer;
+var
+  Cp: TBidiCpArray;
+  Cls: TBidiClassArray;
+  UnitOf, MP, MI: TBidiIntArray;
+  N: Integer;
+begin
+  ToCodes(S, Cp, Cls, UnitOf);
+  N := Length(Cls);
+  SetLength(MP, N);
+  SetLength(MI, N);
+  MatchIsolates(Cls, 0, N, MP, MI);
+  Result := FirstStrong(Cls, MP, 0, N);
+  if Result < 0 then Result := Default;
 end;
 
 function BidiNeeded(const S: UnicodeString): Boolean;
@@ -180,155 +308,515 @@ begin
   BidiClasses(S, Cls);
   Result := False;
   for I := 0 to High(Cls) do
-    if Cls[I] in [bcR, bcAL, bcAN] then
+    if Cls[I] in [bcR, bcAL, bcAN, bcRLE, bcRLO, bcRLI] then
     begin
       Result := True;
       Exit;
     end;
 end;
 
+(* N0: the paired bracket of C (canonical equivalents folded), 0 = none *)
+function BracketOf(C: Cardinal; out Open: Boolean; out Pair: Cardinal): Boolean;
+var
+  Lo, Hi, Mid: Integer;
+begin
+  Lo := 0;
+  Hi := High(BidiBrackets);
+  Result := False;
+  Open := False;
+  Pair := 0;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    if C < BidiBrackets[Mid].C then Hi := Mid - 1
+    else if C > BidiBrackets[Mid].C then Lo := Mid + 1
+    else
+    begin
+      Open := BidiBrackets[Mid].Open;
+      Pair := BidiBrackets[Mid].P;
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function FoldBracket(C: Cardinal): Cardinal;
+begin
+  (* U+2329 / U+232A are canonically equivalent to U+3008 / U+3009 *)
+  if C = $2329 then Result := $3008
+  else if C = $232A then Result := $3009
+  else Result := C;
+end;
+
+(* L, or R for R / EN / AN; bcON for the rest *)
+function StrongDirOf(C: TBidiClass): TBidiClass;
+begin
+  case C of
+    bcL: Result := bcL;
+    bcR, bcAL, bcEN, bcAN: Result := bcR;
+  else
+    Result := bcON;
+  end;
+end;
+
 function IsNI(C: TBidiClass): Boolean;
 begin
-  Result := C in [bcB, bcS, bcWS, bcON];
+  Result := C in [bcB, bcS, bcWS, bcON, bcLRI, bcRLI, bcFSI, bcPDI];
 end;
 
-(* strong direction for N1: L, or R (R, AL, EN, AN) *)
-function StrongDir(C: TBidiClass): TBidiClass;
+function DirOfLevel(L: Integer): TBidiClass;
 begin
-  if C = bcL then Result := bcL
-  else Result := bcR;
+  if Odd(L) then Result := bcR else Result := bcL;
 end;
 
-procedure BidiResolve(const S: UnicodeString; ParaLevel: Integer; out Levels: TBidiLevelArray;
-  out ResolvedParaLevel: Integer);
+(* W1 - W7, N0 - N2, I1 - I2 on one isolating run sequence: the code
+   point indexes Idx (in order), level Lvl, sos and eos *)
+procedure ResolveSequence(const Cp: TBidiCpArray; const Orig: TBidiClassArray; var T: TBidiClassArray;
+  var Lev: TBidiLevelArray; const Idx: TBidiIntArray; M, Lvl: Integer; Sos, Eos: TBidiClass);
+const
+  MaxPairs = 63;
+type
+  TOpener = record
+    Br: Cardinal;
+    Pos: Integer;
+  end;
 var
-  Orig, T: TBidiClassArray;
-  Idx: TBidiIntArray;     (* the units that are not BN (X9) *)
-  N, M, I, J, K, RunStart, RunEnd, Lvl, PrevLvl, NextLvl: Integer;
-  Sos, Eos, LastStrong, Prev, Lead, Trail, E: TBidiClass;
+  Ty: TBidiClassArray;
+  I, J, K, NP, Sp: Integer;
+  Prev, LastStrong, Lead, Trail, E, D, Ctx: TBidiClass;
+  Stack: array[0..MaxPairs - 1] of TOpener;
+  PO, PC: TBidiIntArray;
+  Open, FoundE, FoundO, Full: Boolean;
+  Pair: Cardinal;
 begin
-  N := Length(S);
-  SetLength(Levels, N);
-  BidiClasses(S, Orig);
-  if ParaLevel < 0 then ParaLevel := BidiParagraphLevel(S, 0);
-  ResolvedParaLevel := ParaLevel;
-  for I := 0 to N - 1 do Levels[I] := ParaLevel;
-  if N = 0 then Exit;
-  (* X9: drop BN; no explicit embeddings (see the header), so the level
-     run is the whole paragraph and so is the isolating run sequence *)
-  SetLength(Idx, N);
-  SetLength(T, N);
-  M := 0;
-  for I := 0 to N - 1 do
-    if Orig[I] <> bcBN then
-    begin
-      Idx[M] := I;
-      T[M] := Orig[I];
-      Inc(M);
-    end;
-  SetLength(Idx, M);
-  SetLength(T, M);
-  if M = 0 then Exit;
-  Lvl := ParaLevel;
-  PrevLvl := ParaLevel;
-  NextLvl := ParaLevel;
-  RunStart := 0;
-  RunEnd := M - 1;
-  if Odd(Max(Lvl, PrevLvl)) then Sos := bcR else Sos := bcL;
-  if Odd(Max(Lvl, NextLvl)) then Eos := bcR else Eos := bcL;
+  SetLength(Ty, M);
+  for I := 0 to M - 1 do Ty[I] := T[Idx[I]];
   (* W1 *)
   Prev := Sos;
-  for I := RunStart to RunEnd do
+  for I := 0 to M - 1 do
   begin
-    if T[I] = bcNSM then T[I] := Prev;
-    Prev := T[I];
+    if Ty[I] = bcNSM then
+    begin
+      if Prev in [bcLRI, bcRLI, bcFSI, bcPDI] then Ty[I] := bcON
+      else Ty[I] := Prev;
+    end;
+    Prev := Ty[I];
   end;
   (* W2 *)
   LastStrong := Sos;
-  for I := RunStart to RunEnd do
+  for I := 0 to M - 1 do
   begin
-    if T[I] in [bcL, bcR, bcAL] then LastStrong := T[I]
-    else if (T[I] = bcEN) and (LastStrong = bcAL) then T[I] := bcAN;
+    if Ty[I] in [bcL, bcR, bcAL] then LastStrong := Ty[I]
+    else if (Ty[I] = bcEN) and (LastStrong = bcAL) then Ty[I] := bcAN;
   end;
   (* W3 *)
-  for I := RunStart to RunEnd do
-    if T[I] = bcAL then T[I] := bcR;
+  for I := 0 to M - 1 do
+    if Ty[I] = bcAL then Ty[I] := bcR;
   (* W4 *)
-  for I := RunStart + 1 to RunEnd - 1 do
+  for I := 1 to M - 2 do
   begin
-    if (T[I] = bcES) and (T[I - 1] = bcEN) and (T[I + 1] = bcEN) then T[I] := bcEN
-    else if (T[I] = bcCS) and (T[I - 1] = bcEN) and (T[I + 1] = bcEN) then T[I] := bcEN
-    else if (T[I] = bcCS) and (T[I - 1] = bcAN) and (T[I + 1] = bcAN) then T[I] := bcAN;
+    if (Ty[I] = bcES) and (Ty[I - 1] = bcEN) and (Ty[I + 1] = bcEN) then Ty[I] := bcEN
+    else if (Ty[I] = bcCS) and (Ty[I - 1] = bcEN) and (Ty[I + 1] = bcEN) then Ty[I] := bcEN
+    else if (Ty[I] = bcCS) and (Ty[I - 1] = bcAN) and (Ty[I + 1] = bcAN) then Ty[I] := bcAN;
   end;
   (* W5 *)
-  I := RunStart;
-  while I <= RunEnd do
+  I := 0;
+  while I < M do
   begin
-    if T[I] = bcET then
+    if Ty[I] = bcET then
     begin
       J := I;
-      while (J <= RunEnd) and (T[J] = bcET) do Inc(J);
-      (* [I, J) is a sequence of ET *)
-      if ((I > RunStart) and (T[I - 1] = bcEN)) or ((J <= RunEnd) and (T[J] = bcEN)) then
-        for K := I to J - 1 do T[K] := bcEN;
+      while (J < M) and (Ty[J] = bcET) do Inc(J);
+      if ((I > 0) and (Ty[I - 1] = bcEN)) or ((J < M) and (Ty[J] = bcEN)) then
+        for K := I to J - 1 do Ty[K] := bcEN;
       I := J;
     end
     else Inc(I);
   end;
   (* W6 *)
-  for I := RunStart to RunEnd do
-    if T[I] in [bcES, bcET, bcCS] then T[I] := bcON;
+  for I := 0 to M - 1 do
+    if Ty[I] in [bcES, bcET, bcCS] then Ty[I] := bcON;
   (* W7 *)
   LastStrong := Sos;
-  for I := RunStart to RunEnd do
+  for I := 0 to M - 1 do
   begin
-    if T[I] in [bcL, bcR] then LastStrong := T[I]
-    else if (T[I] = bcEN) and (LastStrong = bcL) then T[I] := bcL;
+    if Ty[I] in [bcL, bcR] then LastStrong := Ty[I]
+    else if (Ty[I] = bcEN) and (LastStrong = bcL) then Ty[I] := bcL;
+  end;
+  E := DirOfLevel(Lvl);
+  (* N0: BD16, the bracket pairs *)
+  SetLength(PO, M);
+  SetLength(PC, M);
+  NP := 0;
+  Sp := 0;
+  Full := False;
+  for I := 0 to M - 1 do
+  begin
+    if Full then Break;
+    if Ty[I] <> bcON then Continue;
+    if not BracketOf(Cp[Idx[I]], Open, Pair) then Continue;
+    if Open then
+    begin
+      if Sp = MaxPairs then
+      begin
+        Full := True;
+        Continue;
+      end;
+      Stack[Sp].Br := FoldBracket(Pair);
+      Stack[Sp].Pos := I;
+      Inc(Sp);
+    end
+    else
+      for J := Sp - 1 downto 0 do
+        if Stack[J].Br = FoldBracket(Cp[Idx[I]]) then
+        begin
+          PO[NP] := Stack[J].Pos;
+          PC[NP] := I;
+          Inc(NP);
+          Sp := J;
+          Break;
+        end;
+  end;
+  (* sort the pairs by their opening bracket (insertion sort) *)
+  for I := 1 to NP - 1 do
+  begin
+    J := I;
+    while (J > 0) and (PO[J - 1] > PO[J]) do
+    begin
+      K := PO[J]; PO[J] := PO[J - 1]; PO[J - 1] := K;
+      K := PC[J]; PC[J] := PC[J - 1]; PC[J - 1] := K;
+      Dec(J);
+    end;
+  end;
+  for I := 0 to NP - 1 do
+  begin
+    FoundE := False;
+    FoundO := False;
+    for K := PO[I] + 1 to PC[I] - 1 do
+    begin
+      D := StrongDirOf(Ty[K]);
+      if D = bcON then Continue;
+      if D = E then
+      begin
+        FoundE := True;
+        Break;
+      end;
+      FoundO := True;
+    end;
+    if FoundE then D := E
+    else if FoundO then
+    begin
+      Ctx := Sos;
+      for K := PO[I] - 1 downto 0 do
+      begin
+        D := StrongDirOf(Ty[K]);
+        if D <> bcON then
+        begin
+          Ctx := D;
+          Break;
+        end;
+      end;
+      if Ctx <> E then D := Ctx else D := E;
+    end
+    else Continue;
+    Ty[PO[I]] := D;
+    Ty[PC[I]] := D;
+    (* the marks that followed a bracket take its type *)
+    K := PO[I] + 1;
+    while (K < M) and (Orig[Idx[K]] = bcNSM) do
+    begin
+      Ty[K] := D;
+      Inc(K);
+    end;
+    K := PC[I] + 1;
+    while (K < M) and (Orig[Idx[K]] = bcNSM) do
+    begin
+      Ty[K] := D;
+      Inc(K);
+    end;
   end;
   (* N1, N2 *)
-  if Odd(Lvl) then E := bcR else E := bcL;
-  I := RunStart;
-  while I <= RunEnd do
+  I := 0;
+  while I < M do
   begin
-    if IsNI(T[I]) then
+    if IsNI(Ty[I]) then
     begin
       J := I;
-      while (J <= RunEnd) and IsNI(T[J]) do Inc(J);
-      if I > RunStart then Lead := StrongDir(T[I - 1]) else Lead := Sos;
-      if J <= RunEnd then Trail := StrongDir(T[J]) else Trail := Eos;
+      while (J < M) and IsNI(Ty[J]) do Inc(J);
+      if I > 0 then Lead := StrongDirOf(Ty[I - 1]) else Lead := Sos;
+      if J < M then Trail := StrongDirOf(Ty[J]) else Trail := Eos;
       for K := I to J - 1 do
-        if Lead = Trail then T[K] := Lead else T[K] := E;
+        if Lead = Trail then Ty[K] := Lead else Ty[K] := E;
       I := J;
     end
     else Inc(I);
   end;
   (* I1, I2 *)
-  for I := RunStart to RunEnd do
+  for I := 0 to M - 1 do
   begin
     J := Lvl;
     if not Odd(Lvl) then
     begin
-      if T[I] = bcR then J := Lvl + 1
-      else if T[I] in [bcAN, bcEN] then J := Lvl + 2;
+      if Ty[I] = bcR then J := Lvl + 1
+      else if Ty[I] in [bcAN, bcEN] then J := Lvl + 2;
     end
-    else if T[I] in [bcL, bcEN, bcAN] then J := Lvl + 1;
-    Levels[Idx[I]] := J;
+    else if Ty[I] in [bcL, bcEN, bcAN] then J := Lvl + 1;
+    Lev[Idx[I]] := J;
+    T[Idx[I]] := Ty[I];
   end;
-  (* the removed BN take the level of the unit before them *)
-  for I := 0 to N - 1 do
-    if Orig[I] = bcBN then
-    begin
-      if I > 0 then Levels[I] := Levels[I - 1] else Levels[I] := ParaLevel;
-    end;
-  (* a surrogate pair: one level *)
-  for I := 1 to N - 1 do
-    if (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) and (Ord(S[I]) >= $D800) and
-      (Ord(S[I]) <= $DBFF) then
-      Levels[I] := Levels[I - 1];
 end;
 
-procedure BidiLineLevels(const S: UnicodeString; var Levels: TBidiLevelArray; Start, Stop,
-  ParaLevel: Integer);
+(* one paragraph [P0, P1) of the code points: X1 - I2; MP / MI are
+   the isolate matches (MatchIsolates) *)
+procedure ResolveParagraph(const Cp: TBidiCpArray; const Orig: TBidiClassArray; var Lev: TBidiLevelArray;
+  const MP, MI: TBidiIntArray; P0, P1, ParaLevel: Integer);
+type
+  TEntry = record
+    Level: Integer;
+    Ovr: TBidiClass;  (* bcON = neutral, bcL, bcR *)
+    Isolate: Boolean;
+  end;
+var
+  T: TBidiClassArray;
+  Kept, RunStart, RunEnd, RunOfChar, Idx: TBidiIntArray;
+  Stack: array[0..BidiMaxDepth + 2] of TEntry;
+  Sp, I, J, K, NewL, OvIso, OvEmb, ValidIso, NK, NR, R, M, PrevL, SuccL, Lvl: Integer;
+  C: TBidiClass;
+  Rtl: Boolean;
+  Sos, Eos: TBidiClass;
+  Emb: TBidiLevelArray;
+begin
+  if P1 <= P0 then Exit;
+  SetLength(T, Length(Orig));
+  for I := P0 to P1 - 1 do T[I] := Orig[I];
+  (* X1 *)
+  Sp := 0;
+  Stack[0].Level := ParaLevel;
+  Stack[0].Ovr := bcON;
+  Stack[0].Isolate := False;
+  OvIso := 0;
+  OvEmb := 0;
+  ValidIso := 0;
+  (* X2 - X8 *)
+  for I := P0 to P1 - 1 do
+  begin
+    C := Orig[I];
+    case C of
+      bcRLE, bcLRE, bcRLO, bcLRO:
+        begin
+          if C in [bcRLE, bcRLO] then NewL := (Stack[Sp].Level + 1) or 1
+          else NewL := (Stack[Sp].Level + 2) and not 1;
+          if (NewL <= BidiMaxDepth) and (OvIso = 0) and (OvEmb = 0) then
+          begin
+            Inc(Sp);
+            Stack[Sp].Level := NewL;
+            if C = bcRLO then Stack[Sp].Ovr := bcR
+            else if C = bcLRO then Stack[Sp].Ovr := bcL
+            else Stack[Sp].Ovr := bcON;
+            Stack[Sp].Isolate := False;
+          end
+          else if OvIso = 0 then Inc(OvEmb);
+          Lev[I] := Stack[Sp].Level;
+        end;
+      bcRLI, bcLRI, bcFSI:
+        begin
+          Lev[I] := Stack[Sp].Level;
+          if Stack[Sp].Ovr <> bcON then T[I] := Stack[Sp].Ovr;
+          if C = bcFSI then
+          begin
+            if MP[I] >= 0 then J := MP[I] else J := P1;
+            Rtl := FirstStrong(Orig, MP, I + 1, J) = 1;
+          end
+          else Rtl := C = bcRLI;
+          if Rtl then NewL := (Stack[Sp].Level + 1) or 1
+          else NewL := (Stack[Sp].Level + 2) and not 1;
+          if (NewL <= BidiMaxDepth) and (OvIso = 0) and (OvEmb = 0) then
+          begin
+            Inc(ValidIso);
+            Inc(Sp);
+            Stack[Sp].Level := NewL;
+            Stack[Sp].Ovr := bcON;
+            Stack[Sp].Isolate := True;
+          end
+          else Inc(OvIso);
+        end;
+      bcPDI:
+        begin
+          if OvIso > 0 then Dec(OvIso)
+          else if ValidIso > 0 then
+          begin
+            OvEmb := 0;
+            while not Stack[Sp].Isolate do Dec(Sp);
+            Dec(Sp);
+            Dec(ValidIso);
+          end;
+          Lev[I] := Stack[Sp].Level;
+          if Stack[Sp].Ovr <> bcON then T[I] := Stack[Sp].Ovr;
+        end;
+      bcPDF:
+        begin
+          if OvIso > 0 then
+          else if OvEmb > 0 then Dec(OvEmb)
+          else if (not Stack[Sp].Isolate) and (Sp >= 1) then Dec(Sp);
+          Lev[I] := Stack[Sp].Level;
+        end;
+      bcB: Lev[I] := ParaLevel;
+      bcBN: Lev[I] := Stack[Sp].Level;
+    else
+      begin
+        Lev[I] := Stack[Sp].Level;
+        if Stack[Sp].Ovr <> bcON then T[I] := Stack[Sp].Ovr;
+      end;
+    end;
+  end;
+  (* the embedding levels (the resolved ones replace them sequence by
+     sequence) *)
+  SetLength(Emb, Length(Lev));
+  for I := P0 to P1 - 1 do Emb[I] := Lev[I];
+  (* X9: the kept characters; X10: their level runs *)
+  SetLength(Kept, P1 - P0);
+  SetLength(RunStart, P1 - P0);
+  SetLength(RunEnd, P1 - P0);
+  SetLength(RunOfChar, Length(Orig));
+  NK := 0;
+  NR := 0;
+  for I := P0 to P1 - 1 do
+  begin
+    if BidiRemovedByX9(Orig[I]) then Continue;
+    Kept[NK] := I;
+    if (NK = 0) or (Lev[Kept[NK - 1]] <> Lev[I]) then
+    begin
+      if NR > 0 then RunEnd[NR - 1] := NK - 1;
+      RunStart[NR] := NK;
+      Inc(NR);
+    end;
+    RunOfChar[I] := NR - 1;
+    Inc(NK);
+  end;
+  if NR > 0 then RunEnd[NR - 1] := NK - 1;
+  (* the isolating run sequences: a run that starts with a matched PDI
+     continues the sequence of its initiator *)
+  SetLength(Idx, NK);
+  for R := 0 to NR - 1 do
+  begin
+    I := Kept[RunStart[R]];
+    if (Orig[I] = bcPDI) and (MI[I] >= 0) then Continue;
+    M := 0;
+    K := R;
+    while True do
+    begin
+      for J := RunStart[K] to RunEnd[K] do
+      begin
+        Idx[M] := Kept[J];
+        Inc(M);
+      end;
+      I := Kept[RunEnd[K]];
+      if IsIsolateInit(Orig[I]) and (MP[I] >= 0) then K := RunOfChar[MP[I]]
+      else Break;
+    end;
+    Lvl := Emb[Idx[0]];
+    (* sos / eos *)
+    J := Idx[0] - 1;
+    while (J >= P0) and BidiRemovedByX9(Orig[J]) do Dec(J);
+    if J >= P0 then PrevL := Emb[J] else PrevL := ParaLevel;
+    Sos := DirOfLevel(Max(PrevL, Lvl));
+    I := Idx[M - 1];
+    if IsIsolateInit(Orig[I]) then SuccL := ParaLevel
+    else
+    begin
+      J := I + 1;
+      while (J < P1) and BidiRemovedByX9(Orig[J]) do Inc(J);
+      if J < P1 then SuccL := Emb[J] else SuccL := ParaLevel;
+    end;
+    Eos := DirOfLevel(Max(SuccL, Lvl));
+    ResolveSequence(Cp, Orig, T, Lev, Idx, M, Lvl, Sos, Eos);
+  end;
+  (* the removed characters: the level of the one before *)
+  for I := P0 to P1 - 1 do
+    if BidiRemovedByX9(Orig[I]) then
+    begin
+      if I > P0 then Lev[I] := Lev[I - 1] else Lev[I] := ParaLevel;
+    end;
+end;
+
+procedure ResolveAll(const S: UnicodeString; ParaLevel: Integer; out Levels, ParaLevels: TBidiLevelArray;
+  out FirstPara: Integer);
+var
+  Cp: TBidiCpArray;
+  Cls: TBidiClassArray;
+  UnitOf, MP, MI: TBidiIntArray;
+  Lev, PLv: TBidiLevelArray;
+  N, I, P0, P1, PL, U: Integer;
+begin
+  ToCodes(S, Cp, Cls, UnitOf);
+  N := Length(Cp);
+  SetLength(Lev, N);
+  SetLength(PLv, N);
+  SetLength(MP, N);
+  SetLength(MI, N);
+  FirstPara := -1;
+  P0 := 0;
+  while P0 < N do
+  begin
+    (* P1: the paragraph ends after its separator *)
+    P1 := P0;
+    while (P1 < N) and (Cls[P1] <> bcB) do Inc(P1);
+    if P1 < N then Inc(P1);
+    MatchIsolates(Cls, P0, P1, MP, MI);
+    if ParaLevel < 0 then
+    begin
+      PL := FirstStrong(Cls, MP, P0, P1);
+      if PL < 0 then PL := 0;
+    end
+    else PL := ParaLevel;
+    if FirstPara < 0 then FirstPara := PL;
+    ResolveParagraph(Cp, Cls, Lev, MP, MI, P0, P1, PL);
+    for I := P0 to P1 - 1 do PLv[I] := PL;
+    P0 := P1;
+  end;
+  if FirstPara < 0 then
+  begin
+    if ParaLevel < 0 then FirstPara := 0 else FirstPara := ParaLevel;
+  end;
+  SetLength(Levels, Length(S));
+  SetLength(ParaLevels, Length(S));
+  for I := 0 to N - 1 do
+  begin
+    U := UnitOf[I];
+    Levels[U] := Lev[I];
+    ParaLevels[U] := PLv[I];
+    if (I = N - 1) then P1 := Length(S) else P1 := UnitOf[I + 1];
+    for P0 := U + 1 to P1 - 1 do
+    begin
+      Levels[P0] := Lev[I];
+      ParaLevels[P0] := PLv[I];
+    end;
+  end;
+end;
+
+procedure BidiResolve(const S: UnicodeString; ParaLevel: Integer; out Levels: TBidiLevelArray;
+  out ResolvedParaLevel: Integer);
+var
+  PLv: TBidiLevelArray;
+begin
+  ResolveAll(S, ParaLevel, Levels, PLv, ResolvedParaLevel);
+end;
+
+procedure BidiResolve(const S: UnicodeString; ParaLevel: Integer; out Levels: TBidiLevelArray;
+  out ParaLevels: TBidiLevelArray);
+var
+  First: Integer;
+begin
+  ResolveAll(S, ParaLevel, Levels, ParaLevels, First);
+end;
+
+function L1Space(C: TBidiClass): Boolean;
+begin
+  Result := (C in [bcWS, bcLRI, bcRLI, bcFSI, bcPDI]) or BidiRemovedByX9(C);
+end;
+
+procedure BidiLineLevels(const S: UnicodeString; var Levels: TBidiLevelArray; Start, Stop: Integer;
+  const ParaLevels: TBidiLevelArray);
 var
   Cls: TBidiClassArray;
   I: Integer;
@@ -343,12 +831,23 @@ begin
   begin
     if Cls[I] in [bcS, bcB] then
     begin
-      Levels[I] := ParaLevel;
+      Levels[I] := ParaLevels[I];
       Trailing := True;
     end
-    else if Trailing and (Cls[I] in [bcWS, bcBN]) then Levels[I] := ParaLevel
+    else if Trailing and L1Space(Cls[I]) then Levels[I] := ParaLevels[I]
     else Trailing := False;
   end;
+end;
+
+procedure BidiLineLevels(const S: UnicodeString; var Levels: TBidiLevelArray; Start, Stop,
+  ParaLevel: Integer);
+var
+  PLv: TBidiLevelArray;
+  I: Integer;
+begin
+  SetLength(PLv, Length(Levels));
+  for I := 0 to High(PLv) do PLv[I] := ParaLevel;
+  BidiLineLevels(S, Levels, Start, Stop, PLv);
 end;
 
 procedure BidiVisualOrder(const Levels: TBidiLevelArray; out Order: TBidiIntArray);
@@ -393,33 +892,23 @@ begin
 end;
 
 function BidiMirror(C: Cardinal): Cardinal;
+var
+  Lo, Hi, Mid: Integer;
 begin
-  case C of
-    $28: Result := $29;
-    $29: Result := $28;
-    $3C: Result := $3E;
-    $3E: Result := $3C;
-    $5B: Result := $5D;
-    $5D: Result := $5B;
-    $7B: Result := $7D;
-    $7D: Result := $7B;
-    $AB: Result := $BB;
-    $BB: Result := $AB;
-    $2039: Result := $203A;
-    $203A: Result := $2039;
-    $2045: Result := $2046;
-    $2046: Result := $2045;
-    $2264: Result := $2265;
-    $2265: Result := $2264;
-    $3008: Result := $3009;
-    $3009: Result := $3008;
-    $300A: Result := $300B;
-    $300B: Result := $300A;
-    $300C: Result := $300D;
-    $300D: Result := $300C;
-  else
-    Result := C;
+  Lo := 0;
+  Hi := High(BidiMirrors);
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    if C < BidiMirrors[Mid].C then Hi := Mid - 1
+    else if C > BidiMirrors[Mid].C then Lo := Mid + 1
+    else
+    begin
+      Result := BidiMirrors[Mid].P;
+      Exit;
+    end;
   end;
+  Result := C;
 end;
 
 (* ---------------- Arabic shaping ---------------- *)

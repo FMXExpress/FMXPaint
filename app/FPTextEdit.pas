@@ -172,6 +172,7 @@ type
     FTrack: TSpinBox;
     FKern: TComboBox;   (* textplus: Metrics / Optical / 0 *)
     FLead: TSpinBox;
+    FHScale, FVScale: TSpinBox; (* text3: horizontal / vertical scale, % *)
     FAA: TComboBox;
     FColorValue: TPixel;
     procedure FontChange(Sender: TObject);
@@ -182,6 +183,7 @@ type
     procedure TrackChange(Sender: TObject);
     procedure KernChange(Sender: TObject);
     procedure LeadChange(Sender: TObject);
+    procedure ScaleChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
     procedure CommitClick(Sender: TObject);
     procedure CancelClick(Sender: TObject);
@@ -913,6 +915,8 @@ begin
       if sfColor in F then Prm.SetColor('color', S.Color);
       if sfTracking in F then Prm.SetInt('tracking', S.Tracking);
       if sfKernMode in F then Prm.SetStr('kerning', TxKernNames[S.KernMode]); (* textplus *)
+      if sfHScale in F then Prm.SetFloat('hscale', S.HScale); (* text3 *)
+      if sfVScale in F then Prm.SetFloat('vscale', S.VScale);
       if sfLeading in F then
       begin
         if S.AutoLeading then Prm.SetFloat('leading', 0) else Prm.SetFloat('leading', S.Leading);
@@ -1351,6 +1355,8 @@ begin
     FTrack.Value := S.Tracking;
     FKern.ItemIndex := Ord(S.KernMode);
     if S.AutoLeading then FLead.Value := 0 else FLead.Value := S.Leading;
+    FHScale.Value := Round(S.HScale * 1000) / 10;
+    FVScale.Value := Round(S.VScale * 1000) / 10;
     FAA.ItemIndex := Ord(AA);
   finally
     FFilling := False;
@@ -1450,6 +1456,25 @@ begin
   S.AutoLeading := FLead.Value <= 0;
   if FLead.Value > 0 then S.Leading := FLead.Value else S.Leading := 0;
   Editor.ApplyStyle(S, [sfLeading]);
+end;
+
+(* text3 *)
+procedure TTextOptionsBar.ScaleChange(Sender: TObject);
+var
+  S: TTxStyle;
+begin
+  if FFilling then Exit;
+  S := DefaultTxStyle;
+  if Sender = FHScale then
+  begin
+    S.HScale := Max(1, FHScale.Value) / 100;
+    Editor.ApplyStyle(S, [sfHScale]);
+  end
+  else
+  begin
+    S.VScale := Max(1, FVScale.Value) / 100;
+    Editor.ApplyStyle(S, [sfVScale]);
+  end;
 end;
 
 procedure TTextOptionsBar.AAChange(Sender: TObject);
@@ -1597,6 +1622,15 @@ begin
   B.FLead := Spin(0, 10000, 1, 1, 76, B.LeadChange);
   B.FLead.Hint := '0 = auto';
   B.FLead.ShowHint := True;
+  (* text3: horizontal / vertical scale *)
+  Lbl('H', 12);
+  B.FHScale := Spin(1, 1000, 5, 0, 72, B.ScaleChange);
+  B.FHScale.Hint := 'Horizontal scale (%)';
+  B.FHScale.ShowHint := True;
+  Lbl('V', 12);
+  B.FVScale := Spin(1, 1000, 5, 0, 72, B.ScaleChange);
+  B.FVScale.Hint := 'Vertical scale (%)';
+  B.FVScale.ShowHint := True;
   Lbl('Anti-alias', 58);
   B.FAA := TComboBox.Create(B);
   B.FAA.Parent := B;
