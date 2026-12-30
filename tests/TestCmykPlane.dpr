@@ -30,7 +30,7 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgLayersHi, ImgFile, ImgAdjust,
   ImgAdjustMore, ImgAdjustPs, ImgTone, ImgHiBit, ImgHiPar, ImgPsd, ImgPsdLayers, ImgCmyk, ImgWorkSpace,
-  ImgCmykPlane, ImgCmykComp, ImgLayerFx, ImgBlendOpts;
+  ImgCmykPlane, ImgCmykComp, ImgLayerFx, ImgBlendOpts, ImgMaskFx;
 
 var
   Passed, Failed: Integer;
@@ -511,6 +511,50 @@ begin
   end;
 end;
 
+(* a layer mask with density and feather (maskfeather) is applied by
+   the ink compositor too: the composite equals the one with the
+   effective mask baked into the mask's pixels, and differs from the
+   plain mask *)
+procedure TestMaskFx;
+var
+  Sp: TLayerSpecs;
+  D: TImgDocument;
+  M: TLayerMask;
+  X, Y: Integer;
+  RPlain, RFx, RBaked: TRaster;
+begin
+  WriteLn('mask density and feather on the inks');
+  SetLength(Sp, 2);
+  Sp[0] := Spec('Back', 'norm', 0, 0, 16, 12, 255, 255, 1, 8);
+  Sp[1] := Spec('Top', 'mul ', 0, 0, 16, 12, 255, 255, 2, 8);
+  D := LoadBytes(MakeCmykPsd(Sp, 16, 12, 8));
+  RPlain := nil;
+  RFx := nil;
+  RBaked := nil;
+  try
+    Check(AddLayerMask(D, 1, miRevealAll), 'mask added');
+    M := D[1].LayerMask;
+    (* the left half hidden *)
+    for Y := 0 to M.Raster.Height - 1 do
+      for X := 0 to (M.Raster.Width div 2) - 1 do
+        M.Raster[X, Y] := MakePixel(0, 0, 0, 255);
+    Check(CmykCompositeSupported(D), 'masked CMYK document composited from the inks');
+    RPlain := Comp(D);
+    Check(SetMaskFx(D, 1, 128, 2.5), 'density 50 % and feather 2.5 px set');
+    RFx := Comp(D);
+    Check(MaxDiff(RPlain, RFx) > 0, 'density and feather change the ink composite');
+    Check(BakeMaskFx(D, 1), 'effective mask baked into the pixels');
+    RBaked := Comp(D);
+    Check(MaxDiff(RFx, RBaked) <= 1, Format('ink composite with density and feather = with the baked mask (max %d)',
+      [MaxDiff(RFx, RBaked)]));
+  finally
+    RPlain.Free;
+    RFx.Free;
+    RBaked.Free;
+    D.Free;
+  end;
+end;
+
 procedure TestAdjust;
 var
   Sp: TLayerSpecs;
@@ -908,6 +952,7 @@ begin
   TestImport;
   TestValidity;
   TestBlend;
+  TestMaskFx;
   TestAdjust;
   TestNoInkCover;
   TestFallback;
