@@ -54,8 +54,19 @@ unit ImgTextWarp;
   negative bends other than Arc's, Arch and the vertical orientation are
   the logical continuation, not measured. The distortions taper the
   envelope's points (v scaled by 1 + 0.83 h u, u by 1 + 0.83 v' v): fitted
-  to the one horizontal-distortion file, close; vertical distortion is not
-  matched (Photoshop's is a much stronger, perspective-like squeeze).
+  to the one horizontal-distortion file, close (text12 rechecked it: alpha
+  IoU 0.718; the same taper normalised by the envelope's own bounds, other
+  strengths and a perspective like the vertical one below all came out
+  worse, 0.12 - 0.71).
+  text12 (round 12): the vertical distortion is a perspective of the flat
+  box ahead of the envelope (TxVDistMap: the far edge narrower, the text
+  foreshortened towards it, about 0.44 of its height at 50 %), fitted to
+  the one vertical-distortion file: alpha IoU 0.209 -> 0.465, mean
+  difference 3.94 -> 1.50 levels, > 8 levels 2.65 -> 1.40 % of the
+  pixels. Still well short of the other styles (0.84 - 0.92): the very
+  thin ends of Photoshop's text are not reproduced, and the same model
+  does not fit the horizontal file, so it is a fit, not Photoshop's
+  construction.
   Glyph shapes differ from Photoshop's rasterizer, so the fit was done on
   the alpha shape (alpha IoU 0.88 - 0.92 after, against 0.10 - 0.84
   before; an unwarped Roboto text compares at about 0.95).
@@ -119,6 +130,13 @@ type
 const
   (* warp11: the strength of the horizontal / vertical distortion *)
   TxWarpDistK = 0.83;
+
+var
+  (* text12: True = round 11's vertical distortion (a taper of the
+     envelope), for comparisons *)
+  TxVDistOld: Boolean = False;
+
+const
   TxWarpPsdNames: array[TTxWarpStyle] of string = ('warpNone', 'warpArc', 'warpArcLower',
     'warpArcUpper', 'warpArch', 'warpBulge', 'warpShellLower', 'warpShellUpper', 'warpFlag',
     'warpWave', 'warpFish', 'warpRise', 'warpFisheye', 'warpInflate', 'warpSqueeze', 'warpTwist');
@@ -148,6 +166,9 @@ procedure TxPresetMesh(St: TTxWarpStyle; Bd, L, T, R, B: Double; out P: TTxWarpM
 procedure TxWarpMeshOf(const W: TTxWarp; out P: TTxWarpMesh);
 (* TxWarpPoint with the envelope of W already made *)
 procedure TxWarpPointMesh(const W: TTxWarp; const P: TTxWarpMesh; X, Y: Double; out WX, WY: Double);
+(* text12: the vertical distortion's perspective of the flat warp box
+   (U, V: -1 .. 1), ahead of the envelope *)
+procedure TxVDistMap(D: Double; var U, V: Double);
 (* a 4 x 4 envelope on the box L, T, R, B at (X, Y) (straight on outside) *)
 procedure TxWarpMeshEval(const P: TTxWarpMesh; L, T, R, B, X, Y: Double; out OX, OY: Double);
 (* the box around the warped rectangle (L, T, R, B) (sampled edges) *)
@@ -465,10 +486,42 @@ begin
       U := (P[K].X - CX) / ((W.R - W.L) / 2);
       V := (P[K].Y - CY) / ((W.B - W.T) / 2);
       P[K].Y := CY + V * (1 + TxWarpDistK * W.HDist * U) * (W.B - W.T) / 2;
-      P[K].X := CX + U * (1 + TxWarpDistK * W.VDist * V) * (W.R - W.L) / 2;
+      (* text12: the vertical distortion is TxVDistMap's, before the
+         envelope *)
+      if TxVDistOld then P[K].X := CX + U * (1 + TxWarpDistK * W.VDist * V) * (W.R - W.L) / 2;
     end;
   end;
 end;
+
+(* ---- text12: vertical distortion ---- *)
+
+(* a point (U, V: -1 .. 1 across the warp box) moved by the vertical
+   distortion D: a perspective of the flat box, the far edge (the top for
+   D > 0) narrower and the text foreshortened towards it, ahead of the
+   bend's envelope. Fitted to the Photoshop-made psd-zoo text_warp
+   vdistort.psd (Arc 30 %, vertical distortion 50 %) by registering the
+   unwarped glyphs through it against Photoshop's layer alpha:
+   U' = A U / (1 + C V), V' = Q V / (1 + C V), C = -(1 - exp(-1.339 |D|)),
+   A = 1 - 0.222 |D|, Q = 1 / (1 + |D|)^2 (the fit at 50 %: A 0.889,
+   C -0.488, Q 0.442); outside the box the denominator stays at the
+   edge's. How it grows with D is a guess from the one file (bounded so
+   that 100 % stays finite). *)
+procedure TxVDistMap(D: Double; var U, V: Double);
+var
+  E, Sg, A, C, Q, Den, VV: Double;
+begin
+  if Abs(D) < 1e-9 then Exit;
+  E := Min(Abs(D), 1);
+  if D < 0 then Sg := -1 else Sg := 1;
+  VV := Sg * V;
+  C := -(1 - Exp(-1.339 * E));
+  A := 1 - 0.222 * E;
+  Q := 1 / Sqr(1 + E);
+  Den := 1 + C * Max(-1, Min(1, VV));
+  U := A * U / Den;
+  V := Sg * Q * VV / Den;
+end;
+(* ---- end text12 ---- *)
 
 (* ---- end warp11 ---- *)
 
@@ -484,8 +537,22 @@ begin
 end;
 
 procedure TxWarpPointMesh(const W: TTxWarp; const P: TTxWarpMesh; X, Y: Double; out WX, WY: Double);
+var
+  U, V: Double;
 begin
-  MeshEval(P, (X - W.L) / (W.R - W.L), (Y - W.T) / (W.B - W.T), WX, WY);
+  U := (X - W.L) / (W.R - W.L);
+  V := (Y - W.T) / (W.B - W.T);
+  (* ---- text12 ---- *)
+  if (Abs(W.VDist) > 1e-9) and not TxVDistOld then
+  begin
+    U := 2 * U - 1;
+    V := 2 * V - 1;
+    TxVDistMap(W.VDist, U, V);
+    U := (U + 1) / 2;
+    V := (V + 1) / 2;
+  end;
+  (* ---- end text12 ---- *)
+  MeshEval(P, U, V, WX, WY);
 end;
 
 function NewtonUnwarp(const W: TTxWarp; const M: TTxWarpMesh; WX, WY: Double; var X, Y: Double): Boolean;

@@ -27,7 +27,7 @@ program TestText12;
 
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
-  SysUtils, Classes, Math, ImgCore, ImgTextLayer, ImgOtKern;
+  SysUtils, Classes, Math, ImgCore, ImgTextLayer, ImgOtKern, ImgTextWarp;
 
 {$I TestText12_hb.inc}
 
@@ -362,6 +362,59 @@ begin
   end;
 end;
 
+(* ====================================================================== *)
+(* 4. vertical distortion                                                  *)
+(* ====================================================================== *)
+
+procedure TestVDist;
+var
+  U, V, U1, V1, U2, V2, X, Y, WX, WY, BX, BY: Double;
+  W: TTxWarp;
+  I, J, Bad: Integer;
+begin
+  U := 0.7;
+  V := -0.4;
+  TxVDistMap(0, U, V);
+  Check(Near(U, 0.7, 1e-12) and Near(V, -0.4, 1e-12), 'vdist: none is the identity');
+  (* 50 %: the top edge narrower, the bottom wider, the height foreshortened
+     (Photoshop's vdistort.psd fit: A 0.889, C -0.488, Q 0.442) *)
+  U1 := 1; V1 := -1; TxVDistMap(0.5, U1, V1);
+  U2 := 1; V2 := 1; TxVDistMap(0.5, U2, V2);
+  Check((U1 < 0.62) and (U1 > 0.57) and (U2 > 1.7) and (U2 < 1.77), Format('vdist 50 %%: top %.3f, bottom %.3f wide', [U1, U2]));
+  Check((V2 - V1 > 1.1) and (V2 - V1 < 1.25), Format('vdist 50 %%: height %.3f of 2', [V2 - V1]));
+  U := 0; V := 0; TxVDistMap(0.5, U, V);
+  Check(Near(U, 0) and Near(V, 0), 'vdist: the centre stays');
+  (* negative: the same upside down *)
+  U := 1; V := 1; TxVDistMap(-0.5, U, V);
+  Check(Near(U, U1, 1e-9) and Near(V, -V1, 1e-9), 'vdist -50 %: the bottom narrower');
+  (* 100 % and points beyond the box stay finite *)
+  U := 1; V := 3; TxVDistMap(1, U, V);
+  Check(not IsNan(U) and not IsInfinite(U) and (Abs(U) < 10) and (Abs(V) < 20), 'vdist 100 %: finite');
+  (* the warp of an Arc 30 % with it is undone by TxUnwarpPoint *)
+  W.Style := twArc;
+  W.Bend := 0.3;
+  W.HDist := 0;
+  W.VDist := 0.5;
+  W.Vertical := False;
+  W.L := 50; W.T := 96; W.R := 182; W.B := 127.6;
+  Bad := 0;
+  for I := 0 to 6 do
+    for J := 0 to 4 do
+    begin
+      X := W.L + (W.R - W.L) * I / 6;
+      Y := W.T + (W.B - W.T) * J / 4;
+      TxWarpPoint(W, X, Y, WX, WY);
+      BX := (W.L + W.R) / 2;
+      BY := (W.T + W.B) / 2;
+      if not TxUnwarpPoint(W, WX, WY, BX, BY) or not Near(BX, X, 0.05) or not Near(BY, Y, 0.05) then
+      begin
+        Inc(Bad);
+        WriteLn(Format('  %.2f,%.2f -> %.2f,%.2f -> %.2f,%.2f', [X, Y, WX, WY, BX, BY]));
+      end;
+    end;
+  Check(Bad = 0, 'vdist: the warp is undone within 0.05 px (' + IntToStr(Bad) + ' of 35 off)');
+end;
+
 begin
   Passed := 0;
   Failed := 0;
@@ -375,6 +428,7 @@ begin
   TestAttachHarfBuzz;
   TestLayoutCursive;
   TestScaleDrawing;
+  TestVDist;
   WriteLn('TestText12: ', Passed, ' passed, ', Failed, ' failed');
   if Failed > 0 then Halt(1);
 end.
