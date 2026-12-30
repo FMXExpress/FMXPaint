@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <Name Value="fmxpaint_codecs"/>
+    <Type Value="RunTimeOnly"/>
+    <Author Value="FMXPaint contributors"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <SearchPaths>
+        <IncludeFiles Value="../../src"/>
+        <OtherUnitFiles Value="../../src;../../lib"/>
+        <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)/fmxpaint_codecs"/>
+      </SearchPaths>
+      <Parsing>
+        <SyntaxOptions>
+          <SyntaxMode Value="Delphi"/>
+        </SyntaxOptions>
+      </Parsing>
+      <Other>
+        <CompilerMessages>
+          <IgnoredMessages idx5024="True" idx5023="True" idx3123="True" idx3124="True" idx5036="True" idx5093="True"/>
+        </CompilerMessages>
+      </Other>
+    </CompilerOptions>
+    <Description Value="FMXPaint codecs: AVIF, WebP, PSD/PSB, PNG 16, TIFF, JPEG, GIF, QOI, DDS, SVG, PDF ... in pure Object Pascal, with FPImage readers / writers."/>
+    <License Value="MIT (see LICENSE in the FMXPaint repository)"/>
+    <Version Major="1"/>
+    <Files>
+        <Item>
+          <Filename Value="../../lib/FxCodecs.pas"/>
+          <UnitName Value="FxCodecs"/>
+        </Item>
+        <Item>
+          <Filename Value="../../lib/FxPsd.pas"/>
+          <UnitName Value="FxPsd"/>
+        </Item>
+        <Item>
+          <Filename Value="../../lib/FxCodecs.FPImage.pas"/>
+          <UnitName Value="FxCodecs.FPImage"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAdjust.pas"/>
+          <UnitName Value="ImgAdjust"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAdjustMore.pas"/>
+          <UnitName Value="ImgAdjustMore"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAdjustPs.pas"/>
+          <UnitName Value="ImgAdjustPs"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAnim.pas"/>
+          <UnitName Value="ImgAnim"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Dec.pas"/>
+          <UnitName Value="ImgAv1Dec"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Enc.pas"/>
+          <UnitName Value="ImgAv1Enc"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Image.pas"/>
+          <UnitName Value="ImgAv1Image"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Post.pas"/>
+          <UnitName Value="ImgAv1Post"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Recon.pas"/>
+          <UnitName Value="ImgAv1Recon"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAv1Tables.pas"/>
+          <UnitName Value="ImgAv1Tables"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAvif.pas"/>
+          <UnitName Value="ImgAvif"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgBlend.pas"/>
+          <UnitName Value="ImgBlend"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgBlendOpts.pas"/>
+          <UnitName Value="ImgBlendOpts"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmyk.pas"/>
+          <UnitName Value="ImgCmyk"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCore.pas"/>
+          <UnitName Value="ImgCore"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgEngineData.pas"/>
+          <UnitName Value="ImgEngineData"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFile.pas"/>
+          <UnitName Value="ImgFile"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFilters.pas"/>
+          <UnitName Value="ImgFilters"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFormatsExtra.pas"/>
+          <UnitName Value="ImgFormatsExtra"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGif.pas"/>
+          <UnitName Value="ImgGif"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGuides.pas"/>
+          <UnitName Value="ImgGuides"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHeif.pas"/>
+          <UnitName Value="ImgHeif"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHiBit.pas"/>
+          <UnitName Value="ImgHiBit"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHiFx.pas"/>
+          <UnitName Value="ImgHiFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHiPar.pas"/>
+          <UnitName Value="ImgHiPar"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgIcc.pas"/>
+          <UnitName Value="ImgIcc"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgIccIO.pas"/>
+          <UnitName Value="ImgIccIO"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgIco.pas"/>
+          <UnitName Value="ImgIco"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgJpegCmyk.pas"/>
+          <UnitName Value="ImgJpegCmyk"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgJpegDec.pas"/>
+          <UnitName Value="ImgJpegDec"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgJpegEnc.pas"/>
+          <UnitName Value="ImgJpegEnc"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgJson.pas"/>
+          <UnitName Value="ImgJson"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLayerFx.pas"/>
+          <UnitName Value="ImgLayerFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLayerFxPsd.pas"/>
+          <UnitName Value="ImgLayerFxPsd"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLayers.pas"/>
+          <UnitName Value="ImgLayers"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLayersHi.pas"/>
+          <UnitName Value="ImgLayersHi"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgMacro.pas"/>
+          <UnitName Value="ImgMacro"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgMask.pas"/>
+          <UnitName Value="ImgMask"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdf.pas"/>
+          <UnitName Value="ImgPdf"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfCrypt.pas"/>
+          <UnitName Value="ImgPdfCrypt"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfParser.pas"/>
+          <UnitName Value="ImgPdfParser"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPng.pas"/>
+          <UnitName Value="ImgPng"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsd.pas"/>
+          <UnitName Value="ImgPsd"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdAdjMore.pas"/>
+          <UnitName Value="ImgPsdAdjMore"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdDesc.pas"/>
+          <UnitName Value="ImgPsdDesc"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdLayers.pas"/>
+          <UnitName Value="ImgPsdLayers"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdText.pas"/>
+          <UnitName Value="ImgPsdText"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPsdVector.pas"/>
+          <UnitName Value="ImgPsdVector"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartObj.pas"/>
+          <UnitName Value="ImgSmartObj"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSvg.pas"/>
+          <UnitName Value="ImgSvg"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSvgFilter.pas"/>
+          <UnitName Value="ImgSvgFilter"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSvgRaster.pas"/>
+          <UnitName Value="ImgSvgRaster"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTextLayer.pas"/>
+          <UnitName Value="ImgTextLayer"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTiff.pas"/>
+          <UnitName Value="ImgTiff"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTone.pas"/>
+          <UnitName Value="ImgTone"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTransform.pas"/>
+          <UnitName Value="ImgTransform"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgUndo.pas"/>
+          <UnitName Value="ImgUndo"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgVecFill.pas"/>
+          <UnitName Value="ImgVecFill"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgVecMask.pas"/>
+          <UnitName Value="ImgVecMask"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWarp.pas"/>
+          <UnitName Value="ImgWarp"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWebP.pas"/>
+          <UnitName Value="ImgWebP"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWebPLossless.pas"/>
+          <UnitName Value="ImgWebPLossless"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWebPLossy.pas"/>
+          <UnitName Value="ImgWebPLossy"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWorkSpace.pas"/>
+          <UnitName Value="ImgWorkSpace"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgWorkSpaceAdj.pas"/>
+          <UnitName Value="ImgWorkSpaceAdj"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgZlib.pas"/>
+          <UnitName Value="ImgZlib"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykComp.pas"/>
+          <UnitName Value="ImgCmykComp"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykPlane.pas"/>
+          <UnitName Value="ImgCmykPlane"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgHueSat.pas"/>
+          <UnitName Value="ImgHueSat"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgMaskFx.pas"/>
+          <UnitName Value="ImgMaskFx"/>
+        </Item>
+    </Files>
+    <RequiredPkgs>
+      <Item>
+        <PackageName Value="FCL"/>
+      </Item>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>
