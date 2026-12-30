@@ -1049,55 +1049,13 @@ begin
 end;
 
 function FxEngineLoad(Stream: TStream; const Ext: string): TObject;
-var
-  Doc: TImgDocument;
-  Hook: TPsdDocHook;
-  Fx: array of TImgObjectExtra;
-  I: Integer;
 begin
   if (Ext = '.heic') or (Ext = '.heif') then
   begin
     Result := LoadHeif(Stream);
     Exit;
   end;
-  Hook := PsdTextAfterReadHook;
-  if ((Ext <> '.psd') and (Ext <> '.psb')) or not Assigned(Hook) then
-  begin
-    Result := LoadImageFromStream(Stream, Ext);
-    Exit;
-  end;
-  (* PSD: the engine turns text layers into live text objects after reading
-     the file, and the new objects do not take over the layer effects read
-     with the layer. Run that step here, keeping each layer's effects. *)
-  PsdTextAfterReadHook := nil;
-  try
-    Doc := LoadImageFromStream(Stream, Ext);
-  finally
-    PsdTextAfterReadHook := Hook;
-  end;
-  try
-    SetLength(Fx, Doc.Count);
-    for I := 0 to Doc.Count - 1 do
-    begin
-      Fx[I] := Doc[I].LayerFx;
-      Doc[I].LayerFx := nil;
-    end;
-    try
-      Hook(Doc);
-    finally
-      for I := 0 to Doc.Count - 1 do
-        if I <= High(Fx) then
-        begin
-          if Doc[I].LayerFx = nil then Doc[I].LayerFx := Fx[I] else Fx[I].Free;
-          Fx[I] := nil;
-        end;
-      for I := 0 to High(Fx) do Fx[I].Free;
-    end;
-  except
-    Doc.Free;
-    raise;
-  end;
-  Result := Doc;
+  Result := LoadImageFromStream(Stream, Ext);
 end;
 
 (* takes the PSD preview object the engine added (PsdForcePreview) and the
