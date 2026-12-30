@@ -375,6 +375,7 @@ var
   NL, NT: Integer;
 begin
   if (Obj = nil) or (Obj.Raster = nil) then Exit;
+  if Assigned(ObjTransformHook) and ObjTransformHook(Doc, Obj, T) then Exit; (* textplus *)
   if Doc <> nil then Doc.SyncHi;
   Hi := ObjHi(Obj);
   if Hi = nil then

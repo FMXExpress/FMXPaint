@@ -131,6 +131,7 @@ type
     procedure WarnMissingFonts;
     procedure RunSteps(Steps: TMacro; const UndoName: string);
     procedure ToScreen(X, Y: Single; out P: TPointF);
+    procedure QuadPoly(L, T, R, B: Single; N: Integer; Closed: Boolean; out Poly: TPolygon);
   public
     Bar: TTextOptionsBar;
     NewStyle: TTxStyle;          (* for new text *)
@@ -169,6 +170,7 @@ type
     FColorBtn: TButton;
     FAlign: TComboBox;
     FTrack: TSpinBox;
+    FKern: TComboBox;   (* textplus: Metrics / Optical / 0 *)
     FLead: TSpinBox;
     FAA: TComboBox;
     FColorValue: TPixel;
@@ -178,6 +180,7 @@ type
     procedure ColorClick(Sender: TObject);
     procedure AlignChange(Sender: TObject);
     procedure TrackChange(Sender: TObject);
+    procedure KernChange(Sender: TObject);
     procedure LeadChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
     procedure CommitClick(Sender: TObject);
@@ -212,9 +215,10 @@ end;
 
 function TextObjectInfo(Obj: TImgObject): string;
 begin
-  if (Obj is TImgTextObject) and not TImgTextObject(Obj).Model.Warped then
+  if Obj is TImgTextObject then
   begin
     if TImgTextObject(Obj).IsStale then Result := 'text, painted over'
+    else if TImgTextObject(Obj).Model.Warped then Result := 'text, warped'
     else Result := 'text';
   end
   else
@@ -299,8 +303,32 @@ procedure TTextEditor.ToScreen(X, Y: Single; out P: TPointF);
 var
   DX, DY: Double;
 begin
-  TxToDoc(FObj.Model, X, Y, DX, DY);
+  (* textplus: through the warp of warped text *)
+  TxToDocWarped(FObj.Model, FFlow, X, Y, DX, DY);
   P := FView.DocToScreen(DX, DY);
+end;
+
+(* textplus: the outline of a rectangle in text coordinates on screen,
+   each edge in N pieces (warped text bends them); Closed repeats the
+   first point *)
+procedure TTextEditor.QuadPoly(L, T, R, B: Single; N: Integer; Closed: Boolean; out Poly: TPolygon);
+var
+  I, K: Integer;
+  F: Single;
+begin
+  if (FObj = nil) or not FObj.Model.Warped then N := 1;
+  SetLength(Poly, 4 * N + Ord(Closed));
+  K := 0;
+  for I := 0 to N - 1 do
+  begin
+    F := I / N;
+    ToScreen(L + (R - L) * F, T, Poly[K]);
+    ToScreen(R, T + (B - T) * F, Poly[K + N]);
+    ToScreen(R - (R - L) * F, B, Poly[K + 2 * N]);
+    ToScreen(L, B - (B - T) * F, Poly[K + 3 * N]);
+    Inc(K);
+  end;
+  if Closed then Poly[4 * N] := Poly[0];
 end;
 
 procedure TTextEditor.Relayout;
@@ -394,13 +422,6 @@ begin
   if Active then Commit;
   T := TextObjectAt(ADoc, Index);
   if T = nil then Exit;
-  if T.Model.Warped then
-  begin
-    TDialogService.ShowMessage('This text is warped (' + T.Model.WarpStyle + '). FMXPaint cannot ' +
-      'draw warped text, so it shows the pixels Photoshop drew and keeps the text as it is in ' +
-      'the file. To change it, edit it in Photoshop, or convert it to pixels (Object > Text).');
-    Exit;
-  end;
   if T.Locked then
   begin
     if FHost <> nil then FHost.SetStatus('The text object is locked');
@@ -637,7 +658,7 @@ begin
   Result := 0;
   if (FFlow = nil) or (FObj = nil) then Exit;
   D := FView.ScreenToDoc(S);
-  TxFromDoc(FObj.Model, D.X, D.Y, X, Y);
+  TxFromDocWarped(FObj.Model, FFlow, D.X, D.Y, X, Y);
   Result := FFlow.HitTest(X, Y);
 end;
 
@@ -650,7 +671,7 @@ begin
   Result := False;
   if (FFlow = nil) or (FObj = nil) then Exit;
   D := FView.ScreenToDoc(S);
-  TxFromDoc(FObj.Model, D.X, D.Y, X, Y);
+  TxFromDocWarped(FObj.Model, FFlow, D.X, D.Y, X, Y);
   M := 6 / Max(0.01, FView.Zoom * FObj.Model.Scale);
   if FObj.Model.IsBox then
   begin
@@ -881,7 +902,7 @@ begin
   if (FHost <> nil) and (FHost.Doc <> nil) and (FHost.Doc.ActiveLayer is TImgTextObject) then
   begin
     T := TImgTextObject(FHost.Doc.ActiveLayer);
-    if T.Model.Warped or T.Locked then Exit;
+    if T.Locked then Exit;
     Prm := TMacroParams.Create;
     try
       if sfFamily in F then Prm.SetStr('font', S.Family);
@@ -891,6 +912,7 @@ begin
       if sfUnderline in F then Prm.SetBool('underline', S.Underline);
       if sfColor in F then Prm.SetColor('color', S.Color);
       if sfTracking in F then Prm.SetInt('tracking', S.Tracking);
+      if sfKernMode in F then Prm.SetStr('kerning', TxKernNames[S.KernMode]); (* textplus *)
       if sfLeading in F then
       begin
         if S.AutoLeading then Prm.SetFloat('leading', 0) else Prm.SetFloat('leading', S.Leading);
@@ -920,7 +942,7 @@ begin
   if (FHost <> nil) and (FHost.Doc <> nil) and (FHost.Doc.ActiveLayer is TImgTextObject) then
   begin
     T := TImgTextObject(FHost.Doc.ActiveLayer);
-    if T.Model.Warped or T.Locked then Exit;
+    if T.Locked then Exit;
     Prm := TMacroParams.Create;
     try
       if pfAlign in F then Prm.SetStr('align', TxJustifyNames[P.Align]);
@@ -948,7 +970,7 @@ begin
   if (FHost <> nil) and (FHost.Doc <> nil) and (FHost.Doc.ActiveLayer is TImgTextObject) then
   begin
     T := TImgTextObject(FHost.Doc.ActiveLayer);
-    if T.Model.Warped or T.Locked then Exit;
+    if T.Locked then Exit;
     Prm := TMacroParams.Create;
     try
       Prm.SetStr('antialias', TxAntiAliasNames[A]);
@@ -1099,6 +1121,7 @@ begin
         FHasWantX := False;
         if (SelLen > 0) and not Ext then MoveCaret(SelStart, False)
         else if Ctrl then MoveCaret(WordLeft(FCaret), Ext)
+        else if FFlow <> nil then MoveCaret(FFlow.VisualMove(FCaret, -1), Ext) (* textplus: on screen *)
         else MoveCaret(FCaret - 1, Ext);
       end;
     vkRight:
@@ -1106,6 +1129,7 @@ begin
         FHasWantX := False;
         if (SelLen > 0) and not Ext then MoveCaret(SelStart + SelLen, False)
         else if Ctrl then MoveCaret(WordRight(FCaret), Ext)
+        else if FFlow <> nil then MoveCaret(FFlow.VisualMove(FCaret, 1), Ext)
         else MoveCaret(FCaret + 1, Ext);
       end;
     vkUp, vkDown:
@@ -1193,7 +1217,7 @@ procedure TTextEditor.DrawOverlay(ACanvas: TCanvas);
 var
   I, L, A, B, G: Integer;
   X0, X1, Top, Bot, X, T, Bt: Single;
-  P1, P2, P3, P4: TPointF;
+  P1, P2: TPointF;
   Poly: TPolygon;
   QL, QT, QR, QB: Single;
   Any: Boolean;
@@ -1230,12 +1254,8 @@ begin
   end;
   if Any then
   begin
-    ToScreen(QL, QT, P1);
-    ToScreen(QR, QT, P2);
-    ToScreen(QR, QB, P3);
-    ToScreen(QL, QB, P4);
-    SetLength(Poly, 5);
-    Poly[0] := P1; Poly[1] := P2; Poly[2] := P3; Poly[3] := P4; Poly[4] := P1;
+    (* textplus: the edges sampled, so warped text gets a warped frame *)
+    QuadPoly(QL, QT, QR, QB, 16, True, Poly);
     ACanvas.Stroke.Dash := TStrokeDash.Solid;
     ACanvas.Stroke.Color := $FF000000;
     ACanvas.DrawPolygon(Poly, 0.6);
@@ -1253,31 +1273,29 @@ begin
     for L := 0 to High(FFlow.Lines) do
     begin
       if (FFlow.Lines[L].Stop <= A) or (FFlow.Lines[L].Start >= B) then Continue;
-      X0 := 1E9;
-      X1 := -1E9;
+      Top := FFlow.Lines[L].Baseline - FFlow.Lines[L].Ascent;
+      Bot := FFlow.Lines[L].Baseline + FFlow.Lines[L].Descent;
+      Any := False;
+      (* textplus: a box per selected glyph, since right-to-left runs can
+         split a selection on screen *)
       for I := 0 to FFlow.Lines[L].GlyphCount - 1 do
       begin
         G := FFlow.Lines[L].FirstGlyph + I;
         if (FFlow.Glyphs[G].Index >= A) and (FFlow.Glyphs[G].Index < B) then
         begin
-          X0 := Min(X0, FFlow.Glyphs[G].X);
-          X1 := Max(X1, FFlow.Glyphs[G].X + Max(FFlow.Glyphs[G].Adv, 3));
+          X0 := FFlow.Glyphs[G].X;
+          X1 := FFlow.Glyphs[G].X + Max(FFlow.Glyphs[G].Adv, 3);
+          QuadPoly(X0, Top, X1, Bot, 3, False, Poly);
+          ACanvas.FillPolygon(Poly, 0.35);
+          Any := True;
         end;
       end;
-      if X1 < X0 then
+      if not Any then
       begin
         X0 := FFlow.Lines[L].X0;
-        X1 := X0 + 4;
+        QuadPoly(X0, Top, X0 + 4, Bot, 3, False, Poly);
+        ACanvas.FillPolygon(Poly, 0.35);
       end;
-      Top := FFlow.Lines[L].Baseline - FFlow.Lines[L].Ascent;
-      Bot := FFlow.Lines[L].Baseline + FFlow.Lines[L].Descent;
-      ToScreen(X0, Top, P1);
-      ToScreen(X1, Top, P2);
-      ToScreen(X1, Bot, P3);
-      ToScreen(X0, Bot, P4);
-      SetLength(Poly, 4);
-      Poly[0] := P1; Poly[1] := P2; Poly[2] := P3; Poly[3] := P4;
-      ACanvas.FillPolygon(Poly, 0.35);
     end;
   end;
   (* the caret *)
@@ -1331,6 +1349,7 @@ begin
     FColor.Fill.Color := PixelToAlphaColor(MakePixel(S.Color.R, S.Color.G, S.Color.B, 255));
     FAlign.ItemIndex := Ord(P.Align);
     FTrack.Value := S.Tracking;
+    FKern.ItemIndex := Ord(S.KernMode);
     if S.AutoLeading then FLead.Value := 0 else FLead.Value := S.Leading;
     FAA.ItemIndex := Ord(AA);
   finally
@@ -1408,6 +1427,18 @@ begin
   S := DefaultTxStyle;
   S.Tracking := Round(FTrack.Value);
   Editor.ApplyStyle(S, [sfTracking]);
+end;
+
+(* textplus *)
+procedure TTextOptionsBar.KernChange(Sender: TObject);
+var
+  S: TTxStyle;
+begin
+  if FFilling or (FKern.ItemIndex < 0) then Exit;
+  S := DefaultTxStyle;
+  S.KernMode := TTxKernMode(FKern.ItemIndex);
+  Editor.ApplyStyle(S, [sfKernMode]);
+  Refocus;
 end;
 
 procedure TTextOptionsBar.LeadChange(Sender: TObject);
@@ -1551,6 +1582,17 @@ begin
   CX := CX + 146;
   Lbl('Tracking', 52);
   B.FTrack := Spin(-1000, 10000, 10, 0, 64, B.TrackChange);
+  (* textplus: kerning (optical is drawn with the font's pairs, as metrics) *)
+  B.FKern := TComboBox.Create(B);
+  B.FKern.Parent := B;
+  B.FKern.SetBounds(CX, 8, 74, 24);
+  B.FKern.Items.Add('Metrics');
+  B.FKern.Items.Add('Optical');
+  B.FKern.Items.Add('0');
+  B.FKern.Hint := 'Kerning';
+  B.FKern.ShowHint := True;
+  B.FKern.OnChange := B.KernChange;
+  CX := CX + 80;
   Lbl('Leading', 48);
   B.FLead := Spin(0, 10000, 1, 1, 76, B.LeadChange);
   B.FLead.Hint := '0 = auto';

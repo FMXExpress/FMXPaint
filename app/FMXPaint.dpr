@@ -143,6 +143,12 @@ uses
   FPTextRender in 'FPTextRender.pas',
   FPTextEdit in 'FPTextEdit.pas',
   (* ---- end livetext ---- *)
+  (* ---- textplus ---- *)
+  ImgTextBidi in '..\src\ImgTextBidi.pas',
+  ImgTextWarp in '..\src\ImgTextWarp.pas',
+  ImgTextGeom in '..\src\ImgTextGeom.pas',
+  FPTextWarp in 'FPTextWarp.pas',
+  (* ---- end textplus ---- *)
   (* ---- fxpsd: layer effects ---- *)
   ImgLayerFx in '..\src\ImgLayerFx.pas',
   ImgLayerFxPsd in '..\src\ImgLayerFxPsd.pas',

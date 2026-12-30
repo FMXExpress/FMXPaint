@@ -19,6 +19,13 @@ unit ImgTextCmds;
                   paragraph settings to every paragraph it touches)
     text.model    data                    (the whole model, TTxModel.ToText)
     text.to-pixels                        (Object > Text > Convert to Pixels)
+    text.transform xx xy yx yy tx ty      (textplus: the text's transform, as
+                  Photoshop stores it: x' = xx x + yx y + tx,
+                  y' = xy x + yy y + ty; scales, rotates, skews; stays text)
+    text.warp     style bend horizontal vertical orientation
+                  (textplus: Warp Text; style none removes the warp)
+  text.set also takes kerning (metrics | optical | none) and kern (manual
+  kerning after each character, 1/1000 em) (textplus).
 
   The commands work on the active object. Text uses line feeds between
   paragraphs (the model keeps #13).
@@ -45,6 +52,13 @@ const
   TextCmdSet = 'text.set';
   TextCmdModel = 'text.model';
   TextCmdToPixels = 'text.to-pixels';
+  TextCmdTransform = 'text.transform'; (* textplus *)
+  TextCmdWarp = 'text.warp';           (* textplus *)
+
+(* textplus: the warp settings of a text.warp step into M *)
+procedure TextApplyWarp(M: TTxModel; P: TMacroParams);
+(* textplus: text.warp parameters for the model's warp *)
+procedure TextWarpParams(M: TTxModel; P: TMacroParams);
 
 (* the model-level parts of the commands (no rendering) *)
 procedure TextApplyReplace(M: TTxModel; P: TMacroParams);
@@ -63,7 +77,7 @@ function ParamToText(const S: string): UnicodeString;
 implementation
 
 uses
-  ImgFile;
+  ImgFile, ImgTextWarp, ImgTextGeom;
 
 const
   AlignChoices = 'left|right|center|justify-left|justify-right|justify-center|justify-all';
@@ -98,9 +112,26 @@ end;
 procedure CheckEditable(T: TImgTextObject);
 begin
   if T.Locked then raise EMacroError.Create('The text object is locked');
-  if T.Model.Warped then
-    raise EMacroError.Create('This text is warped (' + T.Model.WarpStyle + '). FMXPaint cannot ' +
-      'redraw warped text, so it keeps the pixels Photoshop drew; convert it to pixels to paint on it');
+  (* textplus: warped text is drawn here too, so it can be edited *)
+end;
+
+procedure TextApplyWarp(M: TTxModel; P: TMacroParams);
+var
+  St: TTxWarpStyle;
+begin
+  St := TxWarpStyleFromName(P.Str('style', 'none'));
+  M.SetWarp(St, P.Float('bend', 50), P.Float('horizontal', 0), P.Float('vertical', 0),
+    SameText(P.Str('orientation', 'horizontal'), 'vertical'));
+end;
+
+procedure TextWarpParams(M: TTxModel; P: TMacroParams);
+begin
+  P.SetStr('style', TxWarpNames[M.WarpStyleId]);
+  P.SetFloat('bend', M.WarpBend);
+  P.SetFloat('horizontal', M.WarpHDist);
+  P.SetFloat('vertical', M.WarpVDist);
+  if M.WarpVertical then P.SetStr('orientation', 'vertical')
+  else P.SetStr('orientation', 'horizontal');
 end;
 
 procedure TextApplyReplace(M: TTxModel; P: TMacroParams);
@@ -196,6 +227,16 @@ begin
   begin
     S.VScale := P.Float('vscale');
     Include(F, sfVScale);
+  end;
+  if P.Has('kerning') then
+  begin
+    S.KernMode := TxKernFromName(P.Str('kerning'), tkMetrics);
+    Include(F, sfKernMode);
+  end;
+  if P.Has('kern') then
+  begin
+    S.Kern := P.Int('kern');
+    Include(F, sfKern);
   end;
   if F <> [] then
   begin
@@ -355,6 +396,37 @@ begin
   RenderEdited(Doc, T);
 end;
 
+procedure ExecTransform(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  T: TImgTextObject;
+  M: TTxModel;
+begin
+  T := ActiveTextObject(Doc);
+  if T.Locked then raise EMacroError.Create('The text object is locked');
+  T.SyncPosition;
+  M := T.Model;
+  M.XX := P.Float('xx', 1);
+  M.XY := P.Float('xy', 0);
+  M.YX := P.Float('yx', 0);
+  M.YY := P.Float('yy', 1);
+  M.TX := P.Float('tx', M.TX);
+  M.TY := P.Float('ty', M.TY);
+  if Abs(M.XX * M.YY - M.XY * M.YX) < 1E-9 then
+    raise EMacroError.Create('text.transform: the transform collapses the text');
+  RenderEdited(Doc, T);
+end;
+
+procedure ExecWarp(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
+var
+  T: TImgTextObject;
+begin
+  T := ActiveTextObject(Doc);
+  CheckEditable(T);
+  T.SyncPosition;
+  TextApplyWarp(T.Model, P);
+  RenderEdited(Doc, T);
+end;
+
 procedure ExecToPixels(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams; Ctx: TMacroContext);
 begin
   ActiveTextObject(Doc);
@@ -381,6 +453,8 @@ begin
   if sfCaps in F then P.SetStr('caps', TxCapsNames[S.Caps]);
   if sfHScale in F then P.SetFloat('hscale', S.HScale);
   if sfVScale in F then P.SetFloat('vscale', S.VScale);
+  if sfKernMode in F then P.SetStr('kerning', TxKernNames[S.KernMode]);
+  if sfKern in F then P.SetInt('kern', S.Kern);
 end;
 
 procedure ParaParams(const A: TTxPara; F: TTxParaFields; P: TMacroParams);
@@ -405,7 +479,8 @@ begin
     if St.CommandId = TextCmdReplace then TextApplyReplace(M, R)
     else if St.CommandId = TextCmdSet then TextApplySet(M, R)
     else if St.CommandId = TextCmdModel then
-      M.FromText(StringReplace(R.Str('data', ''), '|', #10, [rfReplaceAll]));
+      M.FromText(StringReplace(R.Str('data', ''), '|', #10, [rfReplaceAll]))
+    else if St.CommandId = TextCmdWarp then TextApplyWarp(M, R);
   finally
     R.Free;
   end;
@@ -530,6 +605,15 @@ begin
       P.SetFloat('box-height', A.BoxB - A.BoxT);
     end;
     if P.Count > 0 then Local.Add(TextCmdSet, P);
+    (* textplus: the warp *)
+    if (A.WarpStyleId <> W.WarpStyleId) or (A.Warped and ((Abs(A.WarpBend - W.WarpBend) > 1e-9) or
+      (Abs(A.WarpHDist - W.WarpHDist) > 1e-9) or (Abs(A.WarpVDist - W.WarpVDist) > 1e-9) or
+      (A.WarpVertical <> W.WarpVertical))) then
+    begin
+      P.Clear;
+      TextWarpParams(A, P);
+      Local.Add(TextCmdWarp, P);
+    end;
     (* check: replay on Before *)
     W.Assign(B);
     for I := 0 to Local.Count - 1 do ApplyStep(W, Local[I]);
@@ -613,6 +697,8 @@ begin
      MPOptional(MPStr('caps', 'Caps', 'normal', CapsChoices)),
      MPOptional(MPFloat('hscale', 'Horizontal scale', 1, 0.01, 100)),
      MPOptional(MPFloat('vscale', 'Vertical scale', 1, 0.01, 100)),
+     MPOptional(MPStr('kerning', 'Kerning', 'metrics', 'metrics|optical|none')),
+     MPOptional(MPInt('kern', 'Manual kerning (1/1000 em)', 0, -1000, 10000)),
      MPOptional(MPStr('align', 'Alignment', 'left', AlignChoices)),
      MPOptional(MPFloat('first-indent', 'First-line indent', 0, -Big, Big)),
      MPOptional(MPFloat('start-indent', 'Start indent', 0, -Big, Big)),
@@ -628,6 +714,18 @@ begin
   RegisterMacroCommand(TextCmdModel, 'Text (All Settings)', 'Text',
     [MPStr('data', 'Model', '')], ExecModel);
   RegisterMacroCommand(TextCmdToPixels, 'Convert Text to Pixels', 'Text', [], ExecToPixels);
+  (* ---- textplus ---- *)
+  RegisterMacroCommand(TextCmdTransform, 'Transform Text', 'Text',
+    [MPFloat('xx', 'xx', 1, -Big, Big), MPFloat('xy', 'xy', 0, -Big, Big),
+     MPFloat('yx', 'yx', 0, -Big, Big), MPFloat('yy', 'yy', 1, -Big, Big),
+     MPFloat('tx', 'tx', 0, -Big, Big), MPFloat('ty', 'ty', 0, -Big, Big)], ExecTransform);
+  RegisterMacroCommand(TextCmdWarp, 'Warp Text', 'Text',
+    [MPStr('style', 'Style', 'arc', TxWarpChoices),
+     MPFloat('bend', 'Bend (%)', 50, -100, 100),
+     MPFloat('horizontal', 'Horizontal distortion (%)', 0, -100, 100),
+     MPFloat('vertical', 'Vertical distortion (%)', 0, -100, 100),
+     MPStr('orientation', 'Orientation', 'horizontal', 'horizontal|vertical')], ExecWarp);
+  (* ---- end textplus ---- *)
 end;
 
 initialization
