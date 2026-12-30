@@ -42,15 +42,22 @@ unit ImgMaskCmd;
         outside its raster)
     object.mask-reset  [index=]       the mask reveals everything again
     object.mask-set    [index=] [default=0..255] [enabled=] [linked=]
-        the mask's colour outside its raster, enabled, linked
+        [density=0..100] [feather=0..1000]
+        the mask's colour outside its raster, enabled, linked, and (mask
+        properties, maskfeather) its density in percent (100 = as painted;
+        lower lifts the hidden side: v' = 255 - d (255 - v)) and feather in
+        pixels (a blur of the mask: ImgMaskFx)
     object.mask-get    [index=]   (read-only query)
         {"ok":true,"index":..,"name":..,"object":"layer|group|adjustment",
          "has_mask":..,"kind":"layer|adjustment","enabled":..,"linked":..,
-         "bounds":{"x","y","width","height"},"default":..,"density":100,
-         "feather":0,"mean":..,"editing":..,"viewing":..}
-        (density and feather are always 100 % and 0 px: masks have no
-        density or feather setting; mean is the average mask value over
-        the document)
+         "bounds":{"x","y","width","height"},"default":..,"density":..,
+         "density_raw":..,"feather":..,"mean":..,"effective_mean":..,
+         "editing":..,"viewing":..}
+        (density: percent, density_raw 0..255, feather: pixels; adjustment
+        layers always 100 / 255 / 0; mean is the average mask value over
+        the document as painted, effective_mean with density and feather)
+
+  object.mask-apply applies the mask with its density and feather.
 
   Adjustment layers: add, delete, apply, enable, link and set are refused
   (the mask is part of the layer, always on and moving with it); invert,
@@ -68,7 +75,8 @@ unit ImgMaskCmd;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgJson, ImgMacro, ImgLayers, ImgAdjust;
+  SysUtils, Classes, Math, ImgCore, ImgJson, ImgMacro, ImgLayers, ImgAdjust,
+  ImgMaskFx; (* maskfeather: density and feather *)
 
 (* ---- engine operations on ordinary objects and groups (no undo push;
    False when the object has no layer mask) ---- *)
@@ -229,6 +237,8 @@ var
   Given: Boolean;
   S, Who: string;
   Init: TMaskInit;
+  Dens: Integer; (* maskfeather *)
+  Fea: Double;
 begin
   I := TargetIndex(Doc, P);
   Given := P.Has('index');
@@ -290,6 +300,7 @@ begin
       begin
         if O.IsGroup then
           raise EMacroError.Create(Who + ' is a group: its mask cannot be applied (it has no pixels)');
+        BakeMaskFx(Doc, I); (* maskfeather: with its density and feather *)
         ApplyLayerMask(Doc, I);
         if I = Doc.ActiveIndex then Doc.MaskTarget := False;
       end;
@@ -300,8 +311,19 @@ begin
     TagReset: ResetLayerMask(Doc, I);
     TagSet:
       begin
-        if not (P.Has('default') or P.Has('enabled') or P.Has('linked')) then
-          raise EMacroError.Create('Give default, enabled or linked');
+        if not (P.Has('default') or P.Has('enabled') or P.Has('linked') or P.Has('density') or
+          P.Has('feather')) then
+          raise EMacroError.Create('Give default, enabled, linked, density or feather');
+        (* ---- maskfeather ---- *)
+        if P.Has('density') or P.Has('feather') then
+        begin
+          Dens := O.LayerMask.Density;
+          Fea := O.LayerMask.Feather;
+          if P.Has('density') then Dens := DensityFromPercent(P.Float('density'));
+          if P.Has('feather') then Fea := EnsureRange(P.Float('feather'), 0, MaxMaskFeather);
+          SetMaskFx(Doc, I, Dens, Fea);
+        end;
+        (* ---- end maskfeather ---- *)
         if P.Has('enabled') then SetMaskEnabled(Doc, I, P.Bool('enabled'));
         if P.Has('linked') then SetMaskLinked(Doc, I, P.Bool('linked'));
         if P.Has('default') then
@@ -330,6 +352,34 @@ begin
   if Int64(Doc.Width) * Doc.Height = 0 then Result := 255
   else Result := Round(Sum / (Int64(Doc.Width) * Doc.Height));
 end;
+
+(* ---- maskfeather ---- the mean of the effective mask (density and
+   feather) over the document, without changing the mask *)
+function EffMean(Doc: TImgDocument; O: TImgObject; M: TLayerMask): Integer;
+var
+  C, E: TLayerMask;
+  X, Y: Integer;
+  Sum: Int64;
+begin
+  C := TLayerMask(M.Clone);
+  try
+    C.SyncToOwner(O);
+    C.FxCanvas := IntRect(0, 0, Doc.Width, Doc.Height);
+    E := MaskFxBuild(O, C);
+    try
+      Sum := 0;
+      for Y := 0 to Doc.Height - 1 do
+        for X := 0 to Doc.Width - 1 do Inc(Sum, E.ValueAt(X, Y));
+      if Int64(Doc.Width) * Doc.Height = 0 then Result := 255
+      else Result := Round(Sum / (Int64(Doc.Width) * Doc.Height));
+    finally
+      E.Free;
+    end;
+  finally
+    C.Free;
+  end;
+end;
+(* ---- end maskfeather ---- *)
 
 function QueryMaskGet(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams): string;
 var
@@ -399,9 +449,23 @@ begin
         B.AddInt('height', M.Raster.Height);
         N.AddInt('default', M.DefaultColor);
       end;
-      N.AddInt('density', 100);
-      N.AddInt('feather', 0);
+      (* ---- maskfeather ---- *)
+      if A <> nil then
+      begin
+        N.AddNum('density', 100);
+        N.AddInt('density_raw', 255);
+        N.AddNum('feather', 0);
+      end
+      else
+      begin
+        N.AddNum('density', RoundTo(DensityPercent(M.Density), -2));
+        N.AddInt('density_raw', M.Density);
+        N.AddNum('feather', M.Feather);
+      end;
       N.AddInt('mean', MaskMean(Doc, O, A, DX, DY));
+      if (A = nil) and MaskHasFx(M) then N.AddInt('effective_mean', EffMean(Doc, O, M))
+      else N.AddInt('effective_mean', MaskMean(Doc, O, A, DX, DY));
+      (* ---- end maskfeather ---- *)
       N.AddBool('editing', (I = Doc.ActiveIndex) and Doc.MaskTarget);
       N.AddBool('viewing', (I = Doc.ActiveIndex) and Doc.MaskView);
     end;
@@ -467,15 +531,20 @@ begin
     [IndexParam,
      MPOptional(MPInt('default', 'Value outside the mask''s area (0 hides, 255 shows)', 255, 0, 255)),
      MPOptional(MPBool('enabled', 'Enabled', True)),
-     MPOptional(MPBool('linked', 'Linked', True))],
+     MPOptional(MPBool('linked', 'Linked', True)),
+     MPOptional(MPFloat('density', 'Density (%)', 100, 0, 100)),
+     MPOptional(MPFloat('feather', 'Feather (pixels)', 0, 0, MaxMaskFeather))],
     TagSet, 'Changes the layer mask''s settings: default (its value outside its own area), ' +
-    'enabled, linked. Masks have no density or feather setting.');
+    'enabled, linked, density (percent: 100 = as painted, lower lets the hidden part show ' +
+    'through: 50 hides half as much) and feather (pixels: softens the mask''s edges). ' +
+    'Not for adjustment layers.');
   C := RegisterMacroQuery(MaskGetId, 'Get Layer Mask', 'Object/Layer Mask', [IndexParam],
     QueryMaskGet);
   C.Help := 'Returns the layer mask of an object: has_mask, kind (layer or adjustment), ' +
     'enabled, linked, bounds {x,y,width,height} of its raster, default (value outside it), ' +
-    'density (always 100), feather (always 0), mean (average value over the image: 255 all ' +
-    'shown, 0 all hidden), editing, viewing; without a mask the indices of the objects that ' +
+    'density (percent), density_raw (0..255), feather (pixels), mean (average value over ' +
+    'the image as painted: 255 all shown, 0 all hidden), effective_mean (the same with ' +
+    'density and feather), editing, viewing; without a mask the indices of the objects that ' +
     'have one. index: an object index (default: the active object).';
 end;
 

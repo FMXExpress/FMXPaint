@@ -104,7 +104,9 @@ uses
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
   ImgPsdVector, (* vecstroke: vector paths of shape layers *)
   ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
-  ImgBlendOpts; (* blendopt: Advanced Blending *)
+  ImgMaskFx, (* maskfeather: mask density and feather *)
+  ImgBlendOpts, (* blendopt: Advanced Blending *)
+  ImgCmykPlane, ImgCmykComp; (* cmykdata: the file's own CMYK channels *)
 
 type
   TIntArray = array of Integer;
@@ -878,8 +880,14 @@ begin
   Result.VecMasked := HasVector and not IsFill and (Result.AdjKey = '') and (Result.Section <> 3);
   if HasVector and not IsFill and not Result.VecMasked and not Result.HasReal and not Result.HasMask then
     PsdAddReason(Result.Reasons, 'vector masks');
-  if (Result.MParams <> 0) and not Result.VecMasked then
-    PsdAddReason(Result.Reasons, 'mask density or feather');
+  (* ---- maskfeather ---- the user mask's density and feather are the
+     raster mask's own (ImgMaskFx; named below when the layer gets no
+     mask); a vector mask's need the path drawn *)
+  if ((Result.MParams and 12) <> 0) and not Result.VecMasked then
+    PsdAddReason(Result.Reasons, 'vector mask density or feather of shape layers and adjustments');
+  if ((Result.MParams and 3) <> 0) and (Result.AdjKey <> '') then
+    PsdAddReason(Result.Reasons, 'mask density or feather of adjustment layers');
+  (* ---- end maskfeather ---- *)
   if IsFill and (Result.AdjKey = '') and
     ((Result.Right - Result.Left <= 0) or (Result.Bottom - Result.Top <= 0)) then
     Result.NoPixFill := True;
@@ -953,6 +961,28 @@ begin
   Result := (Integer(B[I * 2]) shl 8) or B[I * 2 + 1];
 end;
 
+(* ---- cmykdata ---- a CMYK layer's own C, M, Y, K channels (before they
+   are converted to RGB), nil when it has not all four *)
+function PsdCmykCapture(const L: TPsdLayer; Depth: Integer): TCmykPlane;
+var
+  P8, P16: TCmykPlanes;
+  C, Idx: Integer;
+begin
+  Result := nil;
+  SetLength(P8, 4);
+  SetLength(P16, 4);
+  for C := 0 to 3 do
+  begin
+    Idx := FindPlane(L, C);
+    if Idx < 0 then Exit;
+    P8[C] := L.Planes[Idx];
+    if Depth = 16 then P16[C] := L.Planes16[Idx] else P16[C] := nil;
+  end;
+  if Depth <> 16 then P16 := nil;
+  Result := CmykPlaneFromPsd(P8, P16, L.Right - L.Left, L.Bottom - L.Top);
+end;
+(* ---- end cmykdata ---- *)
+
 (* the colour channels of a layer -> RGB (ids 0, 1, 2) or grey (id 0) *)
 function ConvertLayerColour(var L: TPsdLayer; Mode, Depth, NColor: Integer; const Icc: TBytes): Integer;
 var
@@ -989,6 +1019,19 @@ begin
 end;
 
 (* the editable mask of a layer: the user mask (-2), else the real mask (-3) *)
+(* ---- maskfeather ---- the layer's user mask can hide something (a
+   mask that reveals all needs no density or feather) *)
+function PsdUserMaskHides(const L: TPsdLayer): Boolean;
+begin
+  (* with a mask rendered from the vector mask, the real user mask's
+     fields (no channel: nothing stored) *)
+  if L.HasReal or ((L.MFlags and 8) <> 0) then
+    Result := (L.RDefault = 0) or ((L.RRight > L.RLeft) and (L.RBottom > L.RTop))
+  else
+    Result := (L.MDefault = 0) or ((L.MRight > L.MLeft) and (L.MBottom > L.MTop));
+end;
+(* ---- end maskfeather ---- *)
+
 function LayerMaskOf(const L: TPsdLayer): TLayerMask;
 var
   PM, W, H: Integer;
@@ -1512,6 +1555,8 @@ var
   Depths: TIntArray;
   Pal8: TBytes; (* fxpsd *)
   AdjP: TAdjustParams; (* curvesbc *)
+  CmykCap, CmykKept: TCmykPlane; (* cmykdata *)
+  InkRedrawn: Boolean; (* maskfeather + cmykdata *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1781,6 +1826,7 @@ begin
       for I := 0 to High(Layers) do
       begin
         if Depths[I] < 0 then Continue;
+        CmykCap := nil; (* cmykdata *)
         if Layers[I].Section in [1, 2] then
         begin
           G := TImgGroup.CreateGroup(Layers[I].Name);
@@ -1823,6 +1869,7 @@ begin
         end
         else
         begin
+          if Mode = 4 then CmykCap := PsdCmykCapture(Layers[I], Depth); (* cmykdata *)
           NOut := ConvertLayerColour(Layers[I], Mode, Depth, NColor, Icc);
           Obj := LayerToObject(Layers[I], NOut = 3, I);
           if Obj.PsdKind = 0 then Obj.PsdKind := Layers[I].Kind;
@@ -1845,6 +1892,19 @@ begin
         Obj.Clipped := Layers[I].Clipping <> 0;
         if not Obj.IsAdjustment and (Obj.PsdKind <> PsdKindOther) then
           Obj.LayerMask := LayerMaskOf(Layers[I]);
+        (* ---- maskfeather ---- the user mask's density and feather *)
+        if ((Layers[I].MParams and 3) <> 0) and not Obj.IsAdjustment then
+        begin
+          if Obj.LayerMask <> nil then
+          begin
+            Obj.LayerMask.Density := EnsureRange(Layers[I].UDens, 0, 255);
+            if IsNan(Layers[I].UFeat) or (Layers[I].UFeat < 0) then Obj.LayerMask.Feather := 0
+            else Obj.LayerMask.Feather := Min(Layers[I].UFeat, MaxMaskFeather);
+          end
+          else if PsdUserMaskHides(Layers[I]) then
+            PsdAddReason(Reasons, 'mask density or feather');
+        end;
+        (* ---- end maskfeather ---- *)
         if Layers[I].Reasons <> '' then
         begin
           Why := Layers[I].Reasons + #10;
@@ -1871,6 +1931,34 @@ begin
           Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
           PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
         (* ---- end vecshape ---- *)
+        InkRedrawn := False; (* maskfeather + cmykdata *)
+        (* ---- maskfeather ---- a fill layer without a path fills the
+           canvas, but Photoshop stores its pixels only where its mask
+           shows before the feather: drawn again over the canvas *)
+        if Layers[I].IsFill and (Layers[I].AdjKey = '') and not Layers[I].NoPixFill and
+          (Obj.LayerMask <> nil) and (Obj.LayerMask.Feather > 0) and (ObjVecShapeRaw(Obj) = nil) and
+          ((Obj.Left > 0) or (Obj.Top > 0) or (Obj.Left + Obj.Raster.Width < W) or
+           (Obj.Top + Obj.Raster.Height < H)) then
+        begin
+          if not PsdVecFillDraw(Doc, Obj, Layers[I].Keep, GlobalKeep, Layers[I].FxBlocks, W, H,
+            Bps >= 2, Bps = 4, Mode, Reasons) then
+            PsdAddReason(Reasons, 'mask density or feather');
+          (* the pixels were drawn again: the file's inks no longer fit them *)
+          FreeAndNil(CmykCap);
+          InkRedrawn := True;
+          (* the mask stays where it is *)
+          Obj.LayerMask.OwnerLeft := Obj.Left;
+          Obj.LayerMask.OwnerTop := Obj.Top;
+        end;
+        (* ---- end maskfeather ---- *)
+        (* ---- cmykdata ---- the layer's inks: its CMYK channels, or the
+           private block FMXPaint writes in a CMYK document (ImgCmykPlane) *)
+        CmykKept := CmykPlaneTakeFromKeep(Layers[I].Keep);
+        if (CmykCap = nil) and not InkRedrawn then CmykCap := CmykKept else CmykKept.Free;
+        if Layers[I].NoPixFill or Obj.IsGroup or Obj.IsAdjustment then FreeAndNil(CmykCap);
+        if CmykCap <> nil then SetObjCmykPlaneKeepSig(Obj, CmykCap);
+        CmykCap := nil;
+        (* ---- end cmykdata ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -1969,6 +2057,10 @@ begin
       end;
       if SoftText and not Fitted then
         PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
+      (* ---- cmykdata ---- composited from the file's inks *)
+      CmykPlanesSealNew(Doc, False);
+      if CmykCompositeSupported(Doc) then Reasons := CmykInkReasons(Doc, Reasons);
+      (* ---- end cmykdata ---- *)
       PsdLastReasons := Reasons;
     end;
     if (Added = 0) or (HasMerged and (PsdForcePreview or
@@ -2003,6 +2095,7 @@ begin
       Doc.BitDepth := 16;
       Doc.SyncHi;
     end;
+    CmykPlanesSealNew(Doc, True); (* cmykdata *)
     (* ---- livetext ---- *)
     if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
     (* ---- end livetext ---- *)
@@ -2521,7 +2614,7 @@ begin
       (* ---- vecshape ---- the vector mask's density and feather (and the
          user mask's beside it): mask data with the parameters *)
       VParams := nil;
-      if not Recs[I].Divider then VParams := VecMaskParamBytes(O);
+      if not Recs[I].Divider then VParams := MaskParamBytes(O); (* maskfeather: raster masks too *)
       if Length(VParams) > 0 then
       begin
         K := 18 + Length(VParams);
@@ -2645,6 +2738,11 @@ begin
         if Length(AdjData) > 0 then WriteBlock(Extra, 'SoLd', AdjData, Big);
       end;
       (* ---- end smartadj ---- *)
+      (* ---- cmykdata ---- the layer's own inks while its pixels are
+         unchanged (private block, ImgCmykPlane) *)
+      if not Recs[I].Divider and (ObjCmykPlane(O) <> nil) then
+        WriteBlock(Extra, CmykPsdKey, CmykPlaneEncode(ObjCmykPlane(O), True), Big);
+      (* ---- end cmykdata ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;

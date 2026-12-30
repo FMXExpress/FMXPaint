@@ -32,6 +32,10 @@ unit ImgVecMask;
   where it was when it was attached (AnchorX / AnchorY) when the object
   moves.
 
+  The user mask's density and feather are the raster mask's own
+  (TLayerMask.Density / Feather, maskfeather); ImgMaskFx applies them to a
+  raster mask without a vector mask through VecMaskBuild (V = nil).
+
   PSD: the parameters come from the layer's mask data (flag bit 4: user
   and vector density and feather); Photoshop's rendering of the vector
   mask into the user mask channel (mask flag bit 3, "from render") is not
@@ -63,6 +67,14 @@ procedure VecMasksPrepare(Doc: TImgDocument);
 (* the effective mask as a new TLayerMask (caller owns it); Raster as for
    VecMaskOn; Domain: the document area that matters *)
 function VecMaskBuild(O: TImgObject; V: TVecShape; Raster: TLayerMask; const Domain: TIntRect): TLayerMask;
+(* ---- maskfeather ---- the document area O's mask is read in (its own
+   pixels; anywhere for a group); V may be nil in VecMaskBuild (the raster
+   mask alone, with its density and feather) *)
+function VecMaskDomain(O: TImgObject): TIntRect;
+(* an older file's user mask density / feather kept on the path (VSHP):
+   moved to O's raster mask (called once O has its mask) *)
+procedure VecMaskAdoptUser(O: TImgObject);
+(* ---- end maskfeather ---- *)
 (* feathers a W x H plane in place: Outside is its value past the edges *)
 procedure VecFeather(var P: TVecSingleArray; W, H: Integer; Feather: Double; Outside: Double);
 (* marks the object's path as its vector mask, with the PSD mask
@@ -72,6 +84,9 @@ procedure VecMaskSetup(O: TImgObject; VDensity: Integer; VFeather: Double; UDens
 (* the PSD mask parameters to write for O: the flags byte and the fields
    (empty when there are none) *)
 function VecMaskParamBytes(O: TImgObject): TBytes;
+(* the same for any object: also a raster mask's own density and feather
+   without a vector mask (maskfeather) *)
+function MaskParamBytes(O: TImgObject): TBytes;
 
 (* clipping bases' own strokes over their clipped layers (ImgVecFill sets
    these in its initialization; nil when it is not linked in): prepare
@@ -235,17 +250,32 @@ function VecMaskBuild(O: TImgObject; V: TVecShape; Raster: TLayerMask; const Dom
 var
   OX, OY, X, Y, W, H, VW, VH, UW, UH: Integer;
   UseVec, VecConst: Boolean;
-  Cv0, U0, VD, UD, Val, A, B: Double;
+  Cv0, U0, VD, UD, UF, Val, A, B: Double;
   X0, Y0, X1, Y1: Double;
   VR, UR, RR: TIntRect;
   VP, UP: TVecSingleArray;
   Px: PPixel;
   G: Byte;
 begin
-  VecMaskOrigin(O, V, OX, OY);
-  VD := V.VDensity / 255;
-  UD := V.UDensity / 255;
-  UseVec := not V.Disabled;
+  (* ---- maskfeather ---- V = nil: the raster mask alone; the user
+     mask's density and feather are the raster mask's own *)
+  OX := 0;
+  OY := 0;
+  VD := 1;
+  if V <> nil then
+  begin
+    VecMaskOrigin(O, V, OX, OY);
+    VD := V.VDensity / 255;
+  end;
+  UD := 1;
+  UF := 0;
+  if Raster <> nil then
+  begin
+    UD := Raster.Density / 255;
+    UF := Raster.Feather;
+  end;
+  UseVec := (V <> nil) and not V.Disabled;
+  (* ---- end maskfeather ---- *)
   (* the path's value away from it *)
   VecConst := True;
   Cv0 := 1;
@@ -270,7 +300,7 @@ begin
   if Raster <> nil then
   begin
     U0 := UD * (Raster.DefaultColor / 255) + (1 - UD);
-    UR := IntersectIntRect(Grow(Raster.DocRect, Reach(V.UFeather)), Grow(Domain, Reach(V.UFeather)));
+    UR := IntersectIntRect(Grow(Raster.DocRect, Reach(UF)), Grow(Domain, Reach(UF)));
   end;
   (* where the product is not constant *)
   RR := IntRect(0, 0, 0, 0);
@@ -280,7 +310,7 @@ begin
   W := RectWidth(RR);
   H := RectHeight(RR);
   Result := TLayerMask.CreateMask(Max(W, 0), Max(H, 0), 0);
-  Result.Name := 'Vector mask';
+  if V <> nil then Result.Name := 'Vector mask' else Result.Name := 'Mask'; (* maskfeather *)
   Result.Left := RR.Left;
   Result.Top := RR.Top;
   Result.DefaultColor := ClampF255(Cv0 * U0 * 255);
@@ -303,12 +333,20 @@ begin
   (* the user mask over UR, feathered *)
   UW := RectWidth(UR);
   UH := RectHeight(UR);
-  if (Raster <> nil) and (UW > 0) and (UH > 0) and (V.UFeather > 0) then
+  if (Raster <> nil) and (UW > 0) and (UH > 0) and (UF > 0) then
   begin
     SetLength(UP, UW * UH);
     for Y := 0 to UH - 1 do
-      for X := 0 to UW - 1 do UP[Y * UW + X] := Raster.ValueAt(X + UR.Left, Y + UR.Top) / 255;
-    VecFeather(UP, UW, UH, V.UFeather, Raster.DefaultColor / 255);
+      for X := 0 to UW - 1 do
+        (* ---- maskfeather ---- past the canvas the canvas edge repeats
+           (Photoshop: a mask filling the canvas keeps its edges) *)
+        if RectIsEmpty(Raster.FxCanvas) then
+          UP[Y * UW + X] := Raster.ValueAt(X + UR.Left, Y + UR.Top) / 255
+        else
+          UP[Y * UW + X] := Raster.ValueAt(EnsureRange(X + UR.Left, Raster.FxCanvas.Left,
+            Raster.FxCanvas.Right - 1), EnsureRange(Y + UR.Top, Raster.FxCanvas.Top,
+            Raster.FxCanvas.Bottom - 1)) / 255;
+    VecFeather(UP, UW, UH, UF, Raster.DefaultColor / 255);
   end;
   for Y := 0 to H - 1 do
   begin
@@ -351,7 +389,7 @@ end;
 function NeedsMask(V: TVecShape; Raster: TLayerMask): Boolean;
 begin
   Result := (V <> nil) and V.IsMask and
-    (not V.Disabled or ((Raster <> nil) and ((V.UDensity < 255) or (V.UFeather > 0))));
+    (not V.Disabled or ((Raster <> nil) and ((Raster.Density < 255) or (Raster.Feather > 0))));
 end;
 
 (* what the effective mask depends on, apart from the raster mask's
@@ -361,12 +399,14 @@ var
   OX, OY: Integer;
 begin
   VecMaskOrigin(O, V, OX, OY);
-  Result := Format('%d,%d,%d,%d,%d,%d,%g,%g,%d', [OX, OY, Ord(V.Invert), Ord(V.Disabled),
-    V.VDensity, V.UDensity, V.VFeather, V.UFeather, Ord(V.InitialFill)]);
+  Result := Format('%d,%d,%d,%d,%d,%g,%d', [OX, OY, Ord(V.Invert), Ord(V.Disabled),
+    V.VDensity, V.VFeather, Ord(V.InitialFill)]);
   Result := Format('%d,%d,%d,%d|', [O.Left, O.Top, O.Raster.Width, O.Raster.Height]) + Result;
   if Raster <> nil then
-    Result := Result + Format('|%p,%d,%d,%d,%d,%d', [Pointer(Raster), Raster.Left, Raster.Top,
-      Raster.Raster.Width, Raster.Raster.Height, Raster.DefaultColor]);
+    Result := Result + Format('|%p,%d,%d,%d,%d,%d,%d,%g,%d,%d,%d,%d', [Pointer(Raster), Raster.Left,
+      Raster.Top, Raster.Raster.Width, Raster.Raster.Height, Raster.DefaultColor, Raster.Density,
+      Raster.Feather, Raster.FxCanvas.Left, Raster.FxCanvas.Top, Raster.FxCanvas.Right,
+      Raster.FxCanvas.Bottom]);
 end;
 
 function RasterHash(Raster: TLayerMask): UInt64;
@@ -381,7 +421,7 @@ end;
 
 (* the area the mask is read in: an object's own pixels; a group's
    children can be anywhere *)
-function Domain(O: TImgObject): TIntRect;
+function VecMaskDomain(O: TImgObject): TIntRect;
 begin
   Result := O.DocRect;
   if O.IsGroup or RectIsEmpty(Result) then Result := IntRect(-32768, -32768, 32768, 32768);
@@ -390,7 +430,7 @@ end;
 procedure Rebuild(O: TImgObject; V: TVecShape; Raster: TLayerMask; const Key: string; Hash: UInt64);
 begin
   FreeAndNil(V.MaskCache);
-  V.MaskCache := VecMaskBuild(O, V, Raster, Domain(O));
+  V.MaskCache := VecMaskBuild(O, V, Raster, VecMaskDomain(O));
   V.MaskKey := Key;
   V.MaskHash := Hash;
 end;
@@ -464,11 +504,18 @@ begin
   V.AnchorX := O.Left;
   V.AnchorY := O.Top;
   V.VDensity := EnsureRange(VDensity, 0, 255);
-  V.UDensity := EnsureRange(UDensity, 0, 255);
   if IsNan(VFeather) or (VFeather < 0) then VFeather := 0;
-  if IsNan(UFeather) or (UFeather < 0) then UFeather := 0;
   V.VFeather := Min(VFeather, 1000);
-  V.UFeather := Min(UFeather, 1000);
+  (* ---- maskfeather ---- the user mask's are the raster mask's own *)
+  V.UDensity := 255;
+  V.UFeather := 0;
+  if O.LayerMask <> nil then
+  begin
+    if IsNan(UFeather) or (UFeather < 0) then UFeather := 0;
+    O.LayerMask.Density := EnsureRange(UDensity, 0, 255);
+    O.LayerMask.Feather := Min(UFeather, 1000);
+  end;
+  (* ---- end maskfeather ---- *)
   V.Changed;
 end;
 
@@ -489,26 +536,58 @@ begin
   B[High(B)] := V;
 end;
 
+(* ---- maskfeather ---- V may be nil: the raster mask's own only *)
+function ParamBytes(O: TImgObject; V: TVecShape): TBytes;
+var
+  M: TLayerMask;
+  F: Byte;
+begin
+  Result := nil;
+  M := O.LayerMask;
+  if O.IsAdjustment then M := nil;
+  F := 0;
+  if (M <> nil) and (M.Density < 255) then F := F or 1;
+  if (M <> nil) and (M.Feather > 0) then F := F or 2;
+  if (V <> nil) and (V.VDensity < 255) then F := F or 4;
+  if (V <> nil) and (V.VFeather > 0) then F := F or 8;
+  if F = 0 then Exit;
+  PutU8(Result, F);
+  if (F and 1) <> 0 then PutU8(Result, M.Density);
+  if (F and 2) <> 0 then PutF64BE(Result, M.Feather);
+  if (F and 4) <> 0 then PutU8(Result, V.VDensity);
+  if (F and 8) <> 0 then PutF64BE(Result, V.VFeather);
+end;
+
 function VecMaskParamBytes(O: TImgObject): TBytes;
 var
   V: TVecShape;
-  F: Byte;
 begin
   Result := nil;
   V := ObjVecMask(O);
   if V = nil then Exit;
-  F := 0;
-  if (V.UDensity < 255) and (O.LayerMask <> nil) then F := F or 1;
-  if (V.UFeather > 0) and (O.LayerMask <> nil) then F := F or 2;
-  if V.VDensity < 255 then F := F or 4;
-  if V.VFeather > 0 then F := F or 8;
-  if F = 0 then Exit;
-  PutU8(Result, F);
-  if (F and 1) <> 0 then PutU8(Result, V.UDensity);
-  if (F and 2) <> 0 then PutF64BE(Result, V.UFeather);
-  if (F and 4) <> 0 then PutU8(Result, V.VDensity);
-  if (F and 8) <> 0 then PutF64BE(Result, V.VFeather);
+  Result := ParamBytes(O, V);
 end;
+
+function MaskParamBytes(O: TImgObject): TBytes;
+begin
+  Result := ParamBytes(O, ObjVecMask(O));
+end;
+
+procedure VecMaskAdoptUser(O: TImgObject);
+var
+  V: TVecShape;
+begin
+  V := ObjVecShapeRaw(O);
+  if V = nil then Exit;
+  if (O.LayerMask <> nil) and ((V.UDensity < 255) or (V.UFeather > 0)) then
+  begin
+    O.LayerMask.Density := V.UDensity;
+    O.LayerMask.Feather := V.UFeather;
+  end;
+  V.UDensity := 255;
+  V.UFeather := 0;
+end;
+(* ---- end maskfeather ---- *)
 
 initialization
   GLock := TMultiReadExclusiveWriteSynchronizer.Create;
