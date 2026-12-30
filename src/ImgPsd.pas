@@ -104,7 +104,8 @@ uses
   ImgLayerFx, ImgLayerFxPsd, (* fxpsd: layer effects *)
   ImgPsdVector, (* vecstroke: vector paths of shape layers *)
   ImgVecMask, ImgVecFill, (* vecshape: vector masks, fill layers drawn from their path *)
-  ImgBlendOpts; (* blendopt: Advanced Blending *)
+  ImgBlendOpts, (* blendopt: Advanced Blending *)
+  ImgCmykPlane, ImgCmykComp; (* cmykdata: the file's own CMYK channels *)
 
 type
   TIntArray = array of Integer;
@@ -953,6 +954,28 @@ begin
   Result := (Integer(B[I * 2]) shl 8) or B[I * 2 + 1];
 end;
 
+(* ---- cmykdata ---- a CMYK layer's own C, M, Y, K channels (before they
+   are converted to RGB), nil when it has not all four *)
+function PsdCmykCapture(const L: TPsdLayer; Depth: Integer): TCmykPlane;
+var
+  P8, P16: TCmykPlanes;
+  C, Idx: Integer;
+begin
+  Result := nil;
+  SetLength(P8, 4);
+  SetLength(P16, 4);
+  for C := 0 to 3 do
+  begin
+    Idx := FindPlane(L, C);
+    if Idx < 0 then Exit;
+    P8[C] := L.Planes[Idx];
+    if Depth = 16 then P16[C] := L.Planes16[Idx] else P16[C] := nil;
+  end;
+  if Depth <> 16 then P16 := nil;
+  Result := CmykPlaneFromPsd(P8, P16, L.Right - L.Left, L.Bottom - L.Top);
+end;
+(* ---- end cmykdata ---- *)
+
 (* the colour channels of a layer -> RGB (ids 0, 1, 2) or grey (id 0) *)
 function ConvertLayerColour(var L: TPsdLayer; Mode, Depth, NColor: Integer; const Icc: TBytes): Integer;
 var
@@ -1512,6 +1535,7 @@ var
   Depths: TIntArray;
   Pal8: TBytes; (* fxpsd *)
   AdjP: TAdjustParams; (* curvesbc *)
+  CmykCap, CmykKept: TCmykPlane; (* cmykdata *)
   Icc, GlobalKeep: TBytes;
   G: TImgGroup;
 
@@ -1781,6 +1805,7 @@ begin
       for I := 0 to High(Layers) do
       begin
         if Depths[I] < 0 then Continue;
+        CmykCap := nil; (* cmykdata *)
         if Layers[I].Section in [1, 2] then
         begin
           G := TImgGroup.CreateGroup(Layers[I].Name);
@@ -1823,6 +1848,7 @@ begin
         end
         else
         begin
+          if Mode = 4 then CmykCap := PsdCmykCapture(Layers[I], Depth); (* cmykdata *)
           NOut := ConvertLayerColour(Layers[I], Mode, Depth, NColor, Icc);
           Obj := LayerToObject(Layers[I], NOut = 3, I);
           if Obj.PsdKind = 0 then Obj.PsdKind := Layers[I].Kind;
@@ -1871,6 +1897,14 @@ begin
           Layers[I].FxBlocks, W, H, Bps >= 2, Bps = 4, Mode, Reasons) then
           PsdAddReason(Reasons, 'fill or shape layers stored without pixels');
         (* ---- end vecshape ---- *)
+        (* ---- cmykdata ---- the layer's inks: its CMYK channels, or the
+           private block FMXPaint writes in a CMYK document (ImgCmykPlane) *)
+        CmykKept := CmykPlaneTakeFromKeep(Layers[I].Keep);
+        if CmykCap = nil then CmykCap := CmykKept else CmykKept.Free;
+        if Layers[I].NoPixFill or Obj.IsGroup or Obj.IsAdjustment then FreeAndNil(CmykCap);
+        if CmykCap <> nil then SetObjCmykPlaneKeepSig(Obj, CmykCap);
+        CmykCap := nil;
+        (* ---- end cmykdata ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -1969,6 +2003,10 @@ begin
       end;
       if SoftText and not Fitted then
         PsdAddReason(Reasons, 'text edges may be blended with a text gamma (a Photoshop colour setting)');
+      (* ---- cmykdata ---- composited from the file's inks *)
+      CmykPlanesSealNew(Doc, False);
+      if CmykCompositeSupported(Doc) then Reasons := CmykInkReasons(Doc, Reasons);
+      (* ---- end cmykdata ---- *)
       PsdLastReasons := Reasons;
     end;
     if (Added = 0) or (HasMerged and (PsdForcePreview or
@@ -2003,6 +2041,7 @@ begin
       Doc.BitDepth := 16;
       Doc.SyncHi;
     end;
+    CmykPlanesSealNew(Doc, True); (* cmykdata *)
     (* ---- livetext ---- *)
     if Assigned(PsdTextAfterReadHook) then PsdTextAfterReadHook(Doc);
     (* ---- end livetext ---- *)
@@ -2645,6 +2684,11 @@ begin
         if Length(AdjData) > 0 then WriteBlock(Extra, 'SoLd', AdjData, Big);
       end;
       (* ---- end smartadj ---- *)
+      (* ---- cmykdata ---- the layer's own inks while its pixels are
+         unchanged (private block, ImgCmykPlane) *)
+      if not Recs[I].Divider and (ObjCmykPlane(O) <> nil) then
+        WriteBlock(Extra, CmykPsdKey, CmykPlaneEncode(ObjCmykPlane(O), True), Big);
+      (* ---- end cmykdata ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;

@@ -243,6 +243,10 @@ type
        with a signature of the parameters it belongs to *)
     WsAdjust: TBytes;
     (* ---- end labmix ---- *)
+    (* ---- cmykdata ---- the CMYK channels the object was read with
+       (ImgCmykPlane.TCmykPlane), nil = none *)
+    CmykData: TImgObjectExtra;
+    (* ---- end cmykdata ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -1195,6 +1199,7 @@ begin
   LayerMask.Free; (* layers *)
   LayerFx.Free; (* fxpsd *)
   VecShape.Free; (* vecstroke *)
+  CmykData.Free; (* cmykdata *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1262,6 +1267,10 @@ begin
   if Source.VecShape <> nil then VecShape := Source.VecShape.CloneExtra;
   (* ---- end vecstroke ---- *)
   WsAdjust := Copy(Source.WsAdjust, 0, Length(Source.WsAdjust)); (* labmix *)
+  (* ---- cmykdata ---- *)
+  FreeAndNil(CmykData);
+  if Source.CmykData <> nil then CmykData := Source.CmykData.CloneExtra;
+  (* ---- end cmykdata ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);
