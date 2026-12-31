@@ -86,9 +86,9 @@ unit ImgFxGlow;
     pixel below full coverage plus that pixel's coverage (Patchy's
     notes; was a chamfer distance): PhotoCraft
     inner-glow-center-precise-choke30 0.70 -> 0.29.
-  - Gradient outer glow: the alpha is the lower of the gradient's opacity
-    and the raw coverage / 0.12 (FxGlowGradientMapEx mode 1; Patchy's
-    notes): PhotoCraft outer-glow-gradient 18.2 -> 3.55.
+  - Gradient outer glow: bevel13's raw coverage / 0.12 rule (PhotoCraft
+    outer-glow-gradient 18.2 -> 3.55) was replaced at the round 13 merge by
+    pat13's fade-in ramp in FxGlowGradientMap (the same file 14.3 -> 1.1).
 
   All of it works on Single planes and keeps no state: safe from several
   threads at once.
