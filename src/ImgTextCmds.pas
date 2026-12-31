@@ -27,7 +27,9 @@ unit ImgTextCmds;
   text.set also takes kerning (metrics | optical | none) and kern (manual
   kerning after each character, 1/1000 em) (textplus), and hscale /
   vscale, the horizontal / vertical glyph scale (1 = 100 %, drawn from
-  1 % to 1000 %) (text3).
+  1 % to 1000 %) (text3), ligatures / dligatures (text15) and lang, the
+  text's language (a BCP 47 code 'sr' or an OpenType tag 'SRB'; '' = the
+  font's default), which picks the font's language forms (text16).
 
   The commands work on the active object. Text uses line feeds between
   paragraphs (the model keeps #13).
