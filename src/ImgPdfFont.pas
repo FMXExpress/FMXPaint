@@ -10,9 +10,12 @@ unit ImgPdfFont;
     Symbol / ZapfDingbats);
   - composite fonts (Type0): the CMap (Identity-H / -V, embedded CMap
     streams with codespace ranges, cidrange / cidchar and usecmap,
+    the predefined CJK CMaps (pdf15: bundled, ImgPdfCMaps; other
     predefined CMap files from PdfCMapDirs when present), the descendant
     CIDFontType0 / CIDFontType2 with /W, /DW, /W2, /DW2 (vertical
-    writing) and /CIDToGIDMap;
+    writing) and /CIDToGIDMap; pdf15: installed substitutes for vertical
+    text use their GSUB 'vrt2' / 'vert' forms, and CIDs of the four CJK
+    collections find their characters through the bundled CMaps;
   - font programs: /FontFile (Type 1, ImgType1Font), /FontFile2
     (TrueType: 'glyf' outlines through ImgGlyphOutline, the cmap
     subtables (3,1) (3,0) (1,0) in formats 0 / 4 / 6 / 12, 'post' glyph

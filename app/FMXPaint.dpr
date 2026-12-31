@@ -138,6 +138,11 @@ uses
   ImgPdfRender in '..\src\ImgPdfRender.pas',
   ImgPdfText in '..\src\ImgPdfText.pas',
   (* ---- end pdf14 ---- *)
+  (* ---- pdf15 ---- *)
+  ImgPdfCcitt in '..\src\ImgPdfCcitt.pas',
+  ImgPdfJbig2 in '..\src\ImgPdfJbig2.pas',
+  ImgPdfCMaps in '..\src\ImgPdfCMaps.pas',
+  (* ---- end pdf15 ---- *)
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
   (* ---- svgplus ---- *)
   ImgSvgFilter in '..\src\ImgSvgFilter.pas',

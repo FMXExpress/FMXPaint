@@ -190,6 +190,11 @@
         <DCCReference Include="..\src\ImgPdfRender.pas"/>
         <DCCReference Include="..\src\ImgPdfText.pas"/>
         <!-- end pdf14 -->
+        <!-- pdf15 -->
+        <DCCReference Include="..\src\ImgPdfCcitt.pas"/>
+        <DCCReference Include="..\src\ImgPdfJbig2.pas"/>
+        <DCCReference Include="..\src\ImgPdfCMaps.pas"/>
+        <!-- end pdf15 -->
         <DCCReference Include="..\src\ImgSvgRaster.pas"/>
         <!-- svgplus -->
         <DCCReference Include="..\src\ImgSvgFilter.pas"/>

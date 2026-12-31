@@ -110,6 +110,11 @@ contains
   ImgPdfText in '..\..\src\ImgPdfText.pas',
   ImgFontFiles in '..\..\src\ImgFontFiles.pas',
   (* ---- end pdf14 ---- *)
+  (* ---- pdf15 ---- *)
+  ImgPdfCcitt in '..\..\src\ImgPdfCcitt.pas',
+  ImgPdfJbig2 in '..\..\src\ImgPdfJbig2.pas',
+  ImgPdfCMaps in '..\..\src\ImgPdfCMaps.pas',
+  (* ---- end pdf15 ---- *)
   ImgPdfCrypt in '..\..\src\ImgPdfCrypt.pas',
   ImgPdfParser in '..\..\src\ImgPdfParser.pas',
   ImgPhotoFilter in '..\..\src\ImgPhotoFilter.pas',

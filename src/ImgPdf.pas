@@ -25,7 +25,10 @@ unit ImgPdf;
     1..16 bits per component, /Decode arrays, /ImageMask stencils,
     /SMask soft masks, /Mask stencil and colour-key masks. DCTDecode (and
     JPXDecode) go through PdfJpegDecoder / PdfJpxDecoder callbacks the app
-    installs; CCITT fax and JBIG2 images are skipped with a message;
+    installs; pdf15: CCITTFaxDecode (ImgPdfCcitt: T.4 1-D / 2-D, T.6,
+    every DecodeParms entry) and JBIG2Decode (ImgPdfJbig2: generic,
+    refinement, text, pattern / halftone regions, JBIG2Globals) are
+    decoded;
   - a page is put back together from its images at the native resolution
     of its largest image (scans come out pixel for pixel), or each image
     becomes an object at its position;

@@ -142,6 +142,11 @@
         <DCCReference Include="..\..\src\ImgPdfText.pas"/>
         <DCCReference Include="..\..\src\ImgFontFiles.pas"/>
         <!-- end pdf14 -->
+        <!-- pdf15 -->
+        <DCCReference Include="..\..\src\ImgPdfCcitt.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfJbig2.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfCMaps.pas"/>
+        <!-- end pdf15 -->
         <DCCReference Include="..\..\src\ImgPdfCrypt.pas"/>
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\..\src\ImgPhotoFilter.pas"/>

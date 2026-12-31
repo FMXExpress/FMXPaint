@@ -17,11 +17,33 @@ unit ImgPdfRender;
   - ExtGState: LW LC LJ ML D Font, CA / ca, BM (all the separable and
     non-separable blend modes, ImgCore.BlendPixel), SMask (luminosity and
     alpha soft masks from a transparency group, /BC backdrop, /TR
-    transfer function);
+    transfer function); pdf15: TR / TR2 transfer functions (one function
+    or one per component, /Identity, /Default) applied to every painted
+    colour and image sample; OP / op / OPM overprint; BG / BG2 and UCR /
+    UCR2 (used for the DeviceRGB -> CMYK step of the overprint
+    simulation); SA stroke adjustment; HT halftones, FL and SM are read
+    and ignored (a screen rendering is continuous-tone, as in Acrobat,
+    Poppler and pdf.js);
+  - pdf15 overprint simulation (TPdfRenderOptions.OverprintPreview, off
+    by default): the page keeps colourant planes (C, M, Y, K and eight
+    spot colours) beside its pixels; DeviceCMYK paints its components
+    (with OPM 1 a zero component leaves the colourant alone when
+    overprinting), Separation / DeviceN their named colourants (process
+    names to C, M, Y, K, others as spots, All and None), other spaces and
+    images through DeviceRGB -> CMYK with BG / UCR; an overprinting paint
+    shows the combined colourants (spots through their alternate CMYK),
+    as Poppler's and Acrobat's overprint preview do. Groups are flattened
+    to the page's colours before they join the planes;
+  - pdf15 stroke adjustment (on by default, /SA false or
+    StrokeAdjust := False turn it off): the side edges and butt /
+    projecting cap ends of axis-aligned strokes at least a pixel wide go
+    to whole pixels, at least one pixel apart, as Poppler's;
   - form XObjects (/Matrix, /BBox clipping, /Resources; transparency
     groups: isolated groups get their own buffer, non-isolated ones are
     drawn over a copy of the backdrop and faded back, which is exact for
-    the group alpha; knockout is not done), image XObjects and inline
+    the group alpha; pdf15: knockout groups (/K) draw each object over the
+    group's initial backdrop and in place of what the group held, by the
+    object's shape), image XObjects and inline
     images at their CTM (ImgPdf's decoders: all colour spaces, masks, soft
     masks; box-filtered when shrunk, bilinear when enlarged up to 4x,
     pixel replication beyond, as Poppler does), stencil masks in the fill
@@ -45,9 +67,10 @@ unit ImgPdfRender;
   sub-scanlines); compositing in 8-bit straight alpha over white paper.
   Rendering is single-threaded.
 
-  Not done: knockout groups, overprint, transfer functions of the
-  graphics state, halftones, JBIG2 / CCITT images (ImgPdf), text in
-  OCMD visibility expressions other than /AnyOn.
+  Not done: halftone screens (read, not drawn, by design), overprint of
+  a group's own colourants (a group joins the planes by its RGB result),
+  more than eight spot colours at once (later ones are approximated
+  through RGB), text in OCMD visibility expressions other than /AnyOn.
 
   Compiles with Free Pascal ({$MODE DELPHI}) and Delphi 11+.
 *)
