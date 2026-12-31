@@ -104,6 +104,7 @@
         <DCCReference Include="..\src\ImgCmykFill.pas"/>
         <DCCReference Include="..\src\ImgCmykGrad.pas"/>
         <DCCReference Include="..\src\ImgCmykFx.pas"/>
+        <DCCReference Include="..\src\ImgCmykFxMix.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\src\ImgChanBlend.pas"/>

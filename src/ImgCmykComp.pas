@@ -69,11 +69,15 @@ unit ImgCmykComp;
   effects: TwelveMonkeys fruit-cmyk-MeSa, max 238 -> 39); clipped layers
   blended separately ("Blend clipped layers as group" off); a frame's
   stroke (ImgFrame) in its colour's inks. (cmyk14) Effects in Dissolve,
-  Darker / Lighter Color (ImgCmykFxMix). Not: a group with effects that
-  knocks out,
-  clipping bases with effects whose clipped layers knock out or with
-  "Blend interior effects as group" ('clips over'), text gamma,
-  adjustments with clipped layers, Pass Through groups as a clipping
+  Darker / Lighter Color (ImgCmykFxMix); a group with effects that
+  knocks out (its composite's shape, as a layer: no Photoshop
+  reference); a clipping base with effects that knocks out, or with
+  clipped layers that knock out to an object's inks (the Background, as
+  the bands give it; not inside a Pass Through group, nor to the
+  transparency of an isolated one); a clipping base with effects and
+  "Blend interior effects as group" ('clips over', as ImgLayers). Not:
+  a 'clips over' base that knocks out, text gamma, adjustments with
+  clipped layers, Pass Through groups as a clipping
   base, clipping bases with their own vector stroke, filter adjustments
   (and, at 16 bits, the adjustments that go through RGB).
   It is used only when at least one object has valid inks.
@@ -1151,11 +1155,28 @@ end;
 procedure FxKnockout(const J: TJob; K: Integer; Buf, Styled: TCBuf);
 var
   O: TImgObject;
-  X, Sh: TCBuf;
+  X, Sh, Own: TCBuf; (* cmyk14: Own *)
+  S: Integer; (* cmyk14 *)
 begin
   O := J.Doc[K];
-  if (ObjKnockout(O) = KnockNone) or O.IsGroup then Exit;
+  if ObjKnockout(O) = KnockNone then Exit;
   X := KnockInks(J, ObjKnockout(O) = KnockShallow);
+  (* ---- cmyk14 ---- a group: its isolated composite over the band (as
+     a knockout group without effects, DrawKnockoutInks) knocks out *)
+  if O.IsGroup then
+  begin
+    S := ChildStart(J.Doc, K);
+    Sh := TCBuf.CreateRect(J.CR);
+    Own := nil;
+    try
+      ArtboardPaintInks(J, O, Sh);
+      RenderLevel(ChildJob(J, S, K, True, Sh, Own), S, K - 1, O.Depth + 1, Sh);
+    finally
+      Own.Free;
+    end;
+  end
+  else
+  (* ---- end cmyk14 ---- *)
   Sh := ObjInks(J, K);
   try
     MixShapeInks(J, Buf, X, Sh, O.Opacity, J.Masks[K]);
@@ -1322,9 +1343,79 @@ begin
 end;
 (* ---- end cmyk13 ---- *)
 
+(* ---- cmyk14 ---- the area a clipping group with effects (base O,
+   objects First..Last) is composited on, as LayerFxGroupArea *)
+function ClipArea(Doc: TImgDocument; O: TImgObject; First, Last: Integer; const CR: TIntRect): TIntRect;
+var
+  I, Reach: Integer;
+  P: TImgObject;
+  Lim: TIntRect;
+begin
+  Result := CR;
+  if ObjFx(O) = nil then Exit;
+  Reach := LayerFxReach(ObjFx(O));
+  if Reach <= 0 then Exit;
+  Lim := IntRect(CR.Left - Reach, CR.Top - Reach, CR.Right + Reach, CR.Bottom + Reach);
+  for I := First to Last do
+  begin
+    P := Doc[I];
+    if P.IsGroup or P.IsAdjustment or not P.Visible then Continue;
+    Result := UnionIntRect(Result, IntersectIntRect(P.DocRect, Lim));
+  end;
+end;
+(* ---- end cmyk14 ---- *)
+
+(* ---- cmyk14 ---- the knockout backdrops of object K as the bands see
+   them (ChildJob through its groups, outermost first): Deep / Sh the
+   objects whose inks they are (-1: transparent); ShBand: shallow knocks
+   out to a copy of the band (a Pass Through group), which a composite
+   prepared before the bands cannot have *)
+procedure KnockCtxOf(Doc: TImgDocument; K, TopDeep: Integer; out Deep, Sh: Integer; out ShBand: Boolean);
+var
+  Anc: TIntArr;
+  N, P, I: Integer;
+  A: TImgObject;
+begin
+  Deep := TopDeep;
+  Sh := TopDeep;
+  ShBand := False;
+  Anc := nil;
+  N := 0;
+  I := K;
+  while True do
+  begin
+    P := I + 1;
+    while (P < Doc.Count) and (Doc[P].Depth >= Doc[I].Depth) do Inc(P);
+    if (P >= Doc.Count) or not Doc[P].IsGroup or (Doc[P].Depth >= Doc[I].Depth) then Break;
+    SetLength(Anc, N + 1);
+    Anc[N] := P;
+    Inc(N);
+    I := P;
+  end;
+  for I := N - 1 downto 0 do
+  begin
+    A := Doc[Anc[I]];
+    if (A.BlendMode = bmPassThrough) and (ObjKnockout(A) = KnockNone) and
+      not (LayerFxActive(A) and CmykFxSupported(A)) then
+    begin
+      ShBand := True;
+      Sh := -1;
+    end
+    else
+    begin
+      Deep := -1;
+      Sh := -1;
+      ShBand := False;
+    end;
+  end;
+end;
+(* ---- end cmyk14 ---- *)
+
 (* before the bands: the two stand-in passes of every object with effects;
    (cmyk13) a group's from its composite, a clipping base's from the
    clipping group's, each after the objects it is made of *)
+function UnitLayer(const J: TJob; S, K: Integer): TCBuf; forward; (* cmyk14 *)
+
 procedure FxPrepareAll(var J: TJob);
 var
   N, K: Integer;
@@ -1342,6 +1433,8 @@ var
     ClipS, ClipK: TIntArr;
     JJ: TJob;
     Mode: TBlendMode;
+    KD, KS: Integer; (* cmyk14 *)
+    KB, Over: Boolean; (* cmyk14 *)
   begin
     if Done[K] then Exit;
     Done[K] := True;
@@ -1373,13 +1466,40 @@ var
     Own := nil;
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
+    (* ---- cmyk14 ---- 'clips over': on the base's own pixels (a group's
+       composite), with what goes over the clipped layers left out *)
+    Over := (NC > 0) and LayerFxClipsOver(O);
+    if Over and O.IsGroup then
+    begin
+      JJ.CR := LayerFxGroupArea(J.Doc, S, K - 1, IntRect(0, 0, J.Doc.Width, J.Doc.Height));
+      C := UnitLayer(JJ, S, K);
+    end
+    else if Over then
+    begin
+      JJ.CR := O.DocRect;
+      C := ObjInks(JJ, K);
+    end
+    else
+    (* ---- end cmyk14 ---- *)
     if O.IsGroup or (NC > 0) then
     begin
       (* the composite over the document, and as far past it as the
          effects reach back in from *)
-      if NC > 0 then Area := LayerFxGroupArea(J.Doc, S, ClipK[NC - 1], IntRect(0, 0, J.Doc.Width, J.Doc.Height))
+      (* cmyk14: by the base's own reach (LayerFxGroupArea takes the
+         effects of the object after Last) *)
+      if NC > 0 then Area := ClipArea(J.Doc, O, S, ClipK[NC - 1], IntRect(0, 0, J.Doc.Width, J.Doc.Height))
       else Area := LayerFxGroupArea(J.Doc, S, K - 1, IntRect(0, 0, J.Doc.Width, J.Doc.Height));
       JJ.CR := Area;
+      (* ---- cmyk14 ---- the clipped layers' knockouts: their backdrops
+         as the bands would have them (Prepare leaves out the others) *)
+      if NC > 0 then
+      begin
+        KnockCtxOf(J.Doc, K, J.KoDeepObj, KD, KS, KB);
+        JJ.KoDeepObj := KD;
+        JJ.KoShObj := KS;
+        JJ.KoSh := nil;
+      end;
+      (* ---- end cmyk14 ---- *)
       if NC > 0 then C := ClipComposite(JJ, S, K, ClipS, ClipK, NC)
       else
       begin
@@ -1400,8 +1520,8 @@ var
       begin
         CA16 := InkProxy16(C, 0);
         CB16 := InkProxy16(C, 1);
-        J.FxA[K] := LayerFxPrepare16(J.Doc, OA, CA16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
-        J.FxB[K] := LayerFxPrepare16(J.Doc, OB, CB16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
+        J.FxA[K] := LayerFxPrepare16(J.Doc, OA, CA16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim, Over); (* cmyk14: Over *)
+        J.FxB[K] := LayerFxPrepare16(J.Doc, OB, CB16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim, Over);
         (* ---- cmyk14 ---- *)
         if CmykMixNeeded(TLayerFxPass(J.FxA[K])) then
           CmykMixStyled16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), OA, CA16, CB16, C.L, C.T, Mode, J.Ws);
@@ -1411,8 +1531,8 @@ var
       begin
         CA := InkProxy8(C, 0);
         CB := InkProxy8(C, 1);
-        J.FxA[K] := LayerFxPrepare8(J.Doc, OA, CA, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
-        J.FxB[K] := LayerFxPrepare8(J.Doc, OB, CB, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
+        J.FxA[K] := LayerFxPrepare8(J.Doc, OA, CA, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim, Over); (* cmyk14: Over *)
+        J.FxB[K] := LayerFxPrepare8(J.Doc, OB, CB, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim, Over);
         (* ---- cmyk14 ---- *)
         if CmykMixNeeded(TLayerFxPass(J.FxA[K])) then
           CmykMixStyled8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), OA, CA, CB, C.L, C.T, Mode, J.Ws);
@@ -1624,6 +1744,194 @@ begin
 end;
 (* ---- end cmyk13 ---- *)
 
+(* ---- cmyk14 ---- a clipping base with effects, "Blend clipped layers
+   as group" off and "Blend interior effects as group" on ('clips over',
+   ImgLayers): its outer effects onto the backdrop; its styled pixels
+   (interior effects but those that go over the clipped layers) taken as
+   opaque, the clipped layers drawn on them, the Inner Shadow over them
+   (LayerFxOverClips), the base's alpha back; blended with its mode *)
+type
+  TCmyk14Alpha = array of Double;
+
+procedure DrawClipsOverFx(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf);
+var
+  O: TImgObject;
+  A0, B0, A, B: TRaster;
+  A016, B016, A16, B16: TRaster16;
+  PA, PB: TLayerFxPass;
+  T, Seed: TCBuf;
+  Mode: TBlendMode;
+  Mix: Boolean;
+  NoClips: TIntArr;
+  TA: TCmyk14Alpha;
+  I, C: Integer;
+  F, Al, AS_: Double;
+  P, Q: PCPx;
+begin
+  O := J.Doc[K];
+  Mode := O.BlendMode;
+  if Mode = bmPassThrough then Mode := bmNormal;
+  NoClips := nil;
+  A0 := nil; B0 := nil; A := nil; B := nil;
+  A016 := nil; B016 := nil; A16 := nil; B16 := nil;
+  PA := nil; PB := nil;
+  Seed := nil;
+  Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+  try
+    (* the outer effects *)
+    if not J.Q8 then
+    begin
+      A016 := InkProxy16(Buf, 0);
+      B016 := InkProxy16(Buf, 1);
+      A16 := TRaster16(A016.CloneHi);
+      B16 := TRaster16(B016.CloneHi);
+      if Mix then
+        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB)
+      else
+      begin
+        PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
+        PB := LayerFxApply16(TLayerFxPass(J.FxB[K]), B16, Buf.Rect);
+      end;
+      InkMerge16(J, Buf, A016, B016, A16, B16);
+      FreeAndNil(A016); FreeAndNil(B016); FreeAndNil(A16); FreeAndNil(B16);
+    end
+    else
+    begin
+      A0 := InkProxy8(Buf, 0);
+      B0 := InkProxy8(Buf, 1);
+      A := TRaster.Create(1, 1);
+      A.Assign(A0);
+      B := TRaster.Create(1, 1);
+      B.Assign(B0);
+      if Mix then
+        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB)
+      else
+      begin
+        PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
+        PB := LayerFxApply8(TLayerFxPass(J.FxB[K]), B, Buf.Rect);
+      end;
+      InkMerge8(J, Buf, A0, B0, A, B);
+      FreeAndNil(A0); FreeAndNil(B0); FreeAndNil(A); FreeAndNil(B);
+    end;
+    (* the base's styled pixels over the band *)
+    Seed := TCBuf.CreateRect(J.CR);
+    if (PA.Styled <> nil) and (PB.Styled <> nil) then T := StyledInks(J, PA.Styled, PB.Styled, PA.OutL, PA.OutT)
+    else if (PA.Styled16 <> nil) and (PB.Styled16 <> nil) then
+      T := StyledInks(J, PA.Styled16, PB.Styled16, PA.OutL, PA.OutT)
+    else T := nil;
+    if T <> nil then
+    try
+      BlendBuf(J, Seed, T, bmNormal, 255, nil, NoFill);
+    finally
+      T.Free;
+    end;
+    (* the clipped layers masked by the base's shape, not its Fill
+       (ImgClipFill.ClipFillPremix8, on the stored values) *)
+    F := PA.FoldFill;
+    if (Mode = bmNormal) and not O.IsGroup and (F > 0) and (F < 1) then
+      for I := 0 to High(Seed.Px) do
+      begin
+        P := @Seed.Px[I];
+        Q := Buf.At(Seed.L + I mod Seed.W, Seed.T + I div Seed.W);
+        if (P^.A > 0) and (Q^.A >= 1) then
+        begin
+          Al := P^.A;
+          AS_ := Min(1, Al / F);
+          for C := 0 to 3 do P^.V[C] := (Al * P^.V[C] + (AS_ - Al) * Q^.V[C]) / AS_;
+          P^.A := AS_;
+          P^.Ex := 0;
+          QzPx(J, P^);
+        end;
+      end;
+    SetLength(TA, Length(Seed.Px));
+    for I := 0 to High(Seed.Px) do
+    begin
+      TA[I] := Seed.Px[I].A;
+      Seed.Px[I].A := 1;
+    end;
+    for I := 0 to NClips - 1 do DrawUnit(J, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* the Inner Shadow over the clipped layers *)
+    if PA.SkipOver then
+    begin
+      if not J.Q8 then
+      begin
+        A016 := InkProxy16(Seed, 0);
+        B016 := InkProxy16(Seed, 1);
+        A16 := TRaster16(A016.CloneHi);
+        B16 := TRaster16(B016.CloneHi);
+        if Mix then CmykMixOverClips16(PA, PB, A16, B16, Seed.Rect, J.Ws)
+        else
+        begin
+          LayerFxOverClips16(PA, A16, Seed.Rect);
+          LayerFxOverClips16(PB, B16, Seed.Rect);
+        end;
+        InkMerge16(J, Seed, A016, B016, A16, B16);
+        FreeAndNil(A016); FreeAndNil(B016); FreeAndNil(A16); FreeAndNil(B16);
+      end
+      else
+      begin
+        A0 := InkProxy8(Seed, 0);
+        B0 := InkProxy8(Seed, 1);
+        A := TRaster.Create(1, 1);
+        A.Assign(A0);
+        B := TRaster.Create(1, 1);
+        B.Assign(B0);
+        if Mix then CmykMixOverClips8(PA, PB, A, B, Seed.Rect, J.Ws)
+        else
+        begin
+          LayerFxOverClips8(PA, A, Seed.Rect);
+          LayerFxOverClips8(PB, B, Seed.Rect);
+        end;
+        InkMerge8(J, Seed, A0, B0, A, B);
+        FreeAndNil(A0); FreeAndNil(B0); FreeAndNil(A); FreeAndNil(B);
+      end;
+    end;
+    for I := 0 to High(Seed.Px) do Seed.Px[I].A := TA[I];
+    BlendBuf(J, Buf, Seed, Mode, O.Opacity, J.Masks[K], NoFill);
+    (* the interior effects over the backdrop on their own *)
+    if PA.Separate then
+    begin
+      if not J.Q8 then
+      begin
+        A016 := InkProxy16(Buf, 0);
+        B016 := InkProxy16(Buf, 1);
+        A16 := TRaster16(A016.CloneHi);
+        B16 := TRaster16(B016.CloneHi);
+        if Mix then CmykMixEnd16(PA, PB, A16, B16, Buf.Rect, J.Ws)
+        else
+        begin
+          LayerFxEnd16(PA, A16, Buf.Rect);
+          LayerFxEnd16(PB, B16, Buf.Rect);
+        end;
+        InkMerge16(J, Buf, A016, B016, A16, B16);
+      end
+      else
+      begin
+        A0 := InkProxy8(Buf, 0);
+        B0 := InkProxy8(Buf, 1);
+        A := TRaster.Create(1, 1);
+        A.Assign(A0);
+        B := TRaster.Create(1, 1);
+        B.Assign(B0);
+        if Mix then CmykMixEnd8(PA, PB, A, B, Buf.Rect, J.Ws)
+        else
+        begin
+          LayerFxEnd8(PA, A, Buf.Rect);
+          LayerFxEnd8(PB, B, Buf.Rect);
+        end;
+        InkMerge8(J, Buf, A0, B0, A, B);
+      end;
+    end;
+  finally
+    PA.Free; PB.Free;
+    Seed.Free;
+    A0.Free; B0.Free; A.Free; B.Free;
+    A016.Free; B016.Free; A16.Free; B16.Free;
+  end;
+end;
+(* ---- end cmyk14 ---- *)
+
 procedure DrawUnitBody(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
   Buf: TCBuf);
 var
@@ -1638,6 +1946,13 @@ begin
     ApplyAdjust(J, K, Buf);
     Exit;
   end;
+  (* ---- cmyk14 ---- 'clips over' *)
+  if (NClips > 0) and LayerFxClipsOver(O) and (Length(J.FxA) > K) and (J.FxA[K] <> nil) then
+  begin
+    DrawClipsOverFx(J, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  (* ---- end cmyk14 ---- *)
   (* ---- cmyk13 ---- effects prepared on the group's or the clipping
      group's composite *)
   if (O.IsGroup or (NClips > 0)) and (Length(J.FxA) > K) and (J.FxA[K] <> nil) then
@@ -1873,6 +2188,8 @@ end;
 function Prepare(Doc: TImgDocument; var J: TJob): Boolean;
 var
   I, N, NInk, Bi: Integer;
+  KD, KS: Integer; (* cmyk14 *)
+  KB: Boolean; (* cmyk14 *)
   O, B: TImgObject;
   Hi: Boolean;
   Shown: TBoolArr;
@@ -1919,7 +2236,7 @@ begin
       if not Shown[I] then Continue;
       (* ---- cmyk13 ---- knockout and "Blend clipped layers as group" off
          are drawn here; not a group with effects that knocks out *)
-      if (ObjKnockout(O) <> KnockNone) and O.IsGroup and LayerFxActive(O) then Exit;
+      (* cmyk14: a group with effects that knocks out too (FxKnockout) *)
       (* ---- end cmyk13 ---- *)
       if LayerFxActive(O) and not CmykFxSupported(O) then Exit; (* cmyk12 *)
       if O.TextGammaBlend and (Doc.TextGamma > 0) and (Abs(Doc.TextGamma - 1) > 0.001) then Exit;
@@ -1958,9 +2275,19 @@ begin
              clipped layers painted over its effects, nor with knockouts
              in the clipping group (its composite would depend on the
              backdrop), nor knocking out itself *)
-          if LayerFxActive(B) and (LayerFxClipsOver(B) or (ObjKnockout(B) <> KnockNone)) then Exit;
-          if LayerFxActive(B) and ((ObjKnockout(O) <> KnockNone) or
-            (O.IsGroup and RangeHasKnockout(Doc, ChildStart(Doc, I), I - 1))) then Exit;
+          (* ---- cmyk14 ---- a base that knocks out (FxKnockout), clipped
+             layers that knock out to a backdrop known before the bands
+             (KnockCtxOf), groups with knockouts clipped to it *)
+          if LayerFxActive(B) and LayerFxClipsOver(B) and (ObjKnockout(B) <> KnockNone) then Exit;
+          (* to an object's inks only: a hole to transparency would take
+             the base's alpha back (ClipComposite) *)
+          if LayerFxActive(B) and (ObjKnockout(O) <> KnockNone) then
+          begin
+            KnockCtxOf(Doc, I, J.KoDeepObj, KD, KS, KB);
+            if (ObjKnockout(O) = KnockShallow) and (KB or (KS < 0)) then Exit;
+            if (ObjKnockout(O) = KnockDeep) and (KD < 0) then Exit;
+          end;
+          (* ---- end cmyk14 ---- *)
           (* ---- end cmyk13 ---- *)
           if B.IsGroup and (B.BlendMode = bmPassThrough) then Exit;
           if (B.VecShape <> nil) and (ObjVecShape(B) <> nil) then Exit;

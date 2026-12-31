@@ -57,6 +57,7 @@ contains
   ImgCmykFill in '..\..\src\ImgCmykFill.pas',
   ImgCmykGrad in '..\..\src\ImgCmykGrad.pas',
   ImgCmykFx in '..\..\src\ImgCmykFx.pas',
+  ImgCmykFxMix in '..\..\src\ImgCmykFxMix.pas',
   ImgCmykPlane in '..\..\src\ImgCmykPlane.pas',
   ImgColorBalancePs in '..\..\src\ImgColorBalancePs.pas',
   ImgCore in '..\..\src\ImgCore.pas',

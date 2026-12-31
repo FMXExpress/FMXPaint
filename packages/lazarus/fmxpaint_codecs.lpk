@@ -383,6 +383,10 @@
           <UnitName Value="ImgCmykFx"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgCmykFxMix.pas"/>
+          <UnitName Value="ImgCmykFxMix"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmykPlane.pas"/>
           <UnitName Value="ImgCmykPlane"/>
         </Item>

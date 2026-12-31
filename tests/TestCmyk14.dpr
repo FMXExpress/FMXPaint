@@ -966,6 +966,186 @@ begin
   end;
 end;
 
+procedure SetKo(O: TImgObject; V: Byte);
+var
+  B: TBlendOptions;
+begin
+  B := GetBlendOptions(O);
+  B.Knockout := V;
+  SetBlendOptions(O, B);
+end;
+
+procedure TestKnockouts(Depth: Integer);
+var
+  Sp: TLayerSpecs;
+  D, D2: TImgDocument;
+  A, B, A2: TRaster;
+  Tag: string;
+  F: TFxSpecs;
+begin
+  Tag := Format(' (%d bits)', [Depth]);
+  WriteLn('knockout with effects: a group, a clipping base, clipped layers' + Tag);
+  (* a group with a stroke that knocks out to the Background, fill 40 % *)
+  SetLength(Sp, 5);
+  Sp[0] := Layer('Background', 'norm', 0, 0, 30, 20, 20, 10, 60, 0, Depth);
+  Sp[1] := Layer('Mid', 'norm', 0, 0, 30, 20, 0, 90, 90, 0, Depth);
+  Sp[2] := Divider(Depth);
+  Sp[3] := Layer('L', 'norm', 8, 5, 14, 10, 70, 20, 0, 10, Depth);
+  Sp[4] := Folder('Group', 'norm', Depth);
+  SetLength(F, 1);
+  F[0] := FxS('FrFX', 'Nrml', 100, 0, 0, 0, 100, 2, 0, 'OutF');
+  Sp[4].Extra := Cat(Cat(Sp[4].Extra, FxBlock(F, False)), Cat(Knock(KnockDeep), FillOp(102)));
+  D := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  (* the same without the layer it knocks out *)
+  Sp[1] := Layer('Mid', 'norm', 0, 0, 1, 1, 0, 90, 90, 0, Depth);
+  Sp[1].Opacity := 0;
+  D2 := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  A := nil;
+  A2 := nil;
+  B := nil;
+  try
+    Check(D[D.Count - 1].IsGroup and (ObjKnockout(D[D.Count - 1]) = KnockDeep), 'the group knocks out' + Tag);
+    Check(CmykCompositeSupported(D), 'a group with effects that knocks out: on the inks' + Tag);
+    A := CompBy(D, True);
+    A2 := CompBy(D2, True);
+    Check(Diff(A[15, 10], A2[15, 10]) <= 1, 'under the group: the Background, not the layer between' + Tag);
+    Check(Diff(A[2, 2], VRgb(Vec4(0, 90, 90, 0))) <= 3, 'outside: the layer between' + Tag);
+    Check(Diff(A[7, 10], VRgb(Vec4(0, 0, 0, 100))) <= 1, 'the group''s stroke' + Tag);
+  finally
+    A.Free;
+    A2.Free;
+    D.Free;
+    D2.Free;
+  end;
+  (* a clipping base with a stroke; a layer clipped to it knocks out to
+     the Background with fill 0 *)
+  SetLength(Sp, 4);
+  Sp[0] := Layer('Background', 'norm', 0, 0, 30, 20, 20, 10, 60, 0, Depth);
+  Sp[1] := Layer('Mid', 'norm', 0, 0, 30, 20, 0, 90, 90, 0, Depth);
+  Sp[2] := Layer('Base', 'norm', 5, 4, 20, 12, 70, 20, 0, 10, Depth);
+  SetLength(F, 1);
+  F[0] := FxS('FrFX', 'Nrml', 100, 0, 0, 0, 100, 2, 0, 'OutF');
+  Sp[2].Extra := FxBlock(F, False);
+  Sp[3] := Layer('Hole', 'norm', 10, 0, 6, 20, 50, 50, 50, 50, Depth);
+  Sp[3].Clip := 1;
+  Sp[3].Extra := Cat(Knock(KnockDeep), FillOp(0));
+  D := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  A := nil;
+  B := nil;
+  try
+    Check(D[3].Clipped and (ObjKnockout(D[3]) = KnockDeep), 'clipped, knocks out' + Tag);
+    Check(CmykCompositeSupported(D), 'a clipped knockout under a base with effects: on the inks' + Tag);
+    A := CompBy(D, True);
+    B := CompBy(D, False);
+    Check(Diff(A[12, 10], VRgb(Vec4(20, 10, 60, 0))) <= 3, 'the clipped layer: a hole to the Background' + Tag);
+    Check(Diff(A[7, 10], VRgb(Vec4(70, 20, 0, 10))) <= 3, 'the base beside it' + Tag);
+    Check(Diff(A[12, 0], VRgb(Vec4(0, 90, 90, 0))) <= 3, 'outside the base: the layer between' + Tag);
+    Check(Diff(A[12, 10], B[12, 10]) <= 2, 'as the general compositor there' + Tag);
+    (* the base knocks out itself *)
+    D[2].Name := 'Base';
+    SetKo(D[2], KnockDeep);
+    D.Changed;
+    Check(CmykCompositeSupported(D), 'a base with effects that knocks out: on the inks' + Tag);
+    (* shallow: to the group's backdrop; in a Pass Through group that is a
+       band's copy: not prepared before the bands *)
+    SetKo(D[2], KnockNone);
+    SetKo(D[3], KnockShallow);
+    D.Changed;
+    Check(CmykCompositeSupported(D), 'shallow at the top level: on the inks' + Tag);
+  finally
+    A.Free;
+    B.Free;
+    D.Free;
+  end;
+  SetLength(Sp, 6);
+  Sp[0] := Layer('Background', 'norm', 0, 0, 30, 20, 20, 10, 60, 0, Depth);
+  Sp[1] := Divider(Depth);
+  Sp[2] := Layer('Base', 'norm', 5, 4, 20, 12, 70, 20, 0, 10, Depth);
+  SetLength(F, 1);
+  F[0] := FxS('FrFX', 'Nrml', 100, 0, 0, 0, 100, 2, 0, 'OutF');
+  Sp[2].Extra := FxBlock(F, False);
+  Sp[3] := Layer('Hole', 'norm', 10, 0, 6, 20, 50, 50, 50, 50, Depth);
+  Sp[3].Clip := 1;
+  Sp[3].Extra := Cat(Knock(KnockShallow), FillOp(0));
+  Sp[4] := Folder('Pass', 'pass', Depth);
+  Sp[5] := Layer('Top', 'norm', 0, 18, 30, 2, 10, 10, 10, 10, Depth);
+  D := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  try
+    Check(not CmykCompositeSupported(D), 'shallow inside a Pass Through group: the general compositor' + Tag);
+    Check(D[3].IsGroup, 'the group' + Tag);
+    D[3].BlendMode := bmNormal;
+    D.Changed;
+    (* inside an isolated group: to transparency, where the base's alpha
+       would come back: the general compositor *)
+    Check(not CmykCompositeSupported(D), 'shallow inside an isolated group: the general compositor' + Tag);
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TestClipsOver(Depth: Integer);
+var
+  Sp: TLayerSpecs;
+  D: TImgDocument;
+  A, B, M: TRaster;
+  Tag: string;
+  F: TFxSpecs;
+  I: Integer;
+  Same: Boolean;
+begin
+  Tag := Format(' (%d bits)', [Depth]);
+  WriteLn('''clips over'': the base''s Inner Shadow over its clipped layers, on the inks' + Tag);
+  SetLength(Sp, 3);
+  Sp[0] := Layer('Background', 'norm', 0, 0, 40, 30, 30, 40, 0, 60, Depth);
+  Sp[1] := Layer('Base', 'norm', 6, 5, 28, 20, 10, 20, 70, 40, Depth);
+  SetLength(F, 2);
+  (* white effects: the same colour in RGB and in inks *)
+  F[0] := FxS('IrSh', 'Scrn', 90, 0, 0, 0, 0, 3, 4, '');
+  F[1] := FxS('FrFX', 'Nrml', 100, 0, 0, 0, 0, 2, 0, 'OutF');
+  (* "Blend clipped layers as group" off, "Blend interior effects as group" on *)
+  Sp[1].Extra := Cat(Cat(FxBlock(F, True), RawBlock('clbl', [0, 0, 0, 0])), FillOp(180));
+  Sp[2] := Layer('Clip', 'mul ', 10, 0, 20, 30, 60, 0, 10, 0, Depth);
+  Sp[2].Clip := 1;
+  D := LoadBytes(MakeCmykPsd(Sp, 40, 30, Depth));
+  A := nil;
+  B := nil;
+  M := nil;
+  try
+    Check(LayerFxClipsOver(D[1]), 'clips over read' + Tag);
+    Check(CmykCompositeSupported(D), 'composited from the inks' + Tag);
+    A := CompBy(D, True);
+    B := CompBy(D, False);
+    (* the mixes differ only by the profile's curve (stored values vs RGB) *)
+    Check(MaxDiff(A, B) <= 12, Format('near the general compositor (white effects)%s (%d)', [Tag, MaxDiff(A, B)]));
+    (* the shadow falls on the clipped layer near the base's top left *)
+    Check(A[11, 6].G > A[20, 15].G + 20, 'the Inner Shadow over the clipped layer' + Tag);
+    M := CompMix(D, True);
+    Check(MaxDiff(A, M) <= 1, Format('ImgCmykFxMix: as the two passes%s (%d)', [Tag, MaxDiff(A, M)]));
+    FreeAndNil(A);
+    FreeAndNil(B);
+    A := TRaster.Create(D.Width, D.Height);
+    B := TRaster.Create(D.Width, D.Height);
+    HiBandMinPixels := 1;
+    HiParallelInstall(1);
+    D.Changed;
+    D.Composite(A, False);
+    HiParallelInstall(4);
+    D.Changed;
+    D.Composite(B, False);
+    HiParallelInstall(1);
+    Same := True;
+    for I := 0 to D.Width * D.Height - 1 do
+      if (A.Data[I].R <> B.Data[I].R) or (A.Data[I].G <> B.Data[I].G) or (A.Data[I].B <> B.Data[I].B) then
+        Same := False;
+    Check(Same, 'four bands as one' + Tag);
+  finally
+    A.Free;
+    B.Free;
+    M.Free;
+    D.Free;
+  end;
+end;
+
 procedure TestBands(Depth: Integer);
 var
   Sp: TLayerSpecs;
@@ -1040,6 +1220,10 @@ begin
     TestNoiseLab;
     TestMixedStroke(8);
     TestMixedStroke(16);
+    TestKnockouts(8);
+    TestKnockouts(16);
+    TestClipsOver(8);
+    TestClipsOver(16);
     TestBands(8);
     TestBands(16);
   except
