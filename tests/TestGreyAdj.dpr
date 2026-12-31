@@ -78,14 +78,19 @@ begin
   Check(Abs(PsLevelsGamma(0.3, 0.67) - Power(0.3, 1 / 0.67)) < 1e-12, 'levels: gamma 0.67 is the power curve');
   Check(PsLevelsGamma(0.5, 1) = 0.5, 'levels: gamma 1 is the identity');
   Check((PsLevelsGamma(0, 2) = 0) and (PsLevelsGamma(1, 2) = 1), 'levels: ends fixed');
-  (* gamma > 1: a line from black that meets the power curve *)
+  (* ---- cmyk15 ---- gamma > 1: a cubic toe from black (slope 2^g) that
+     meets the power curve in value and slope (Patchy's fit, ImgLevelsPs) *)
   G := 1.78;
   S := PsLevelsToeSlope(G);
-  Check(Abs(S - 3.06) < 1e-9, 'levels: toe slope 2 g - 1/2');
-  C := Power(S, 1 / (1 / G - 1));
-  Check(Abs(PsLevelsGamma(C * 0.5, G) - S * C * 0.5) < 1e-12, 'levels: straight below the join');
-  Check(Abs(PsLevelsGamma(C * 2, G) - Power(C * 2, 1 / G)) < 1e-12, 'levels: power curve above the join');
-  Check(Abs(S * C - Power(C, 1 / G)) < 1e-9, 'levels: continuous at the join');
+  Check(Abs(S - Power(2, G)) < 1e-9, 'levels: slope 2^g at black');
+  C := PsLevelsToeEnd(G);
+  Check(Abs(C - Power(2, -G - 1 / (G - 1))) < 1e-12, 'levels: the toe ends at 2^(-g - 1/(g - 1))');
+  Check(Abs(PsLevelsGamma(1e-7, G) / 1e-7 - S) < 1e-3 * S, 'levels: leaves black at that slope');
+  Check(Abs(PsLevelsGamma(C * 2, G) - Power(C * 2, 1 / G)) < 1e-12, 'levels: power curve above the toe');
+  Check(Abs(PsLevelsGamma(C * (1 - 1e-9), G) - Power(C, 1 / G)) < 1e-6, 'levels: continuous at the join');
+  Check(Abs((PsLevelsGamma(C, G) - PsLevelsGamma(C * (1 - 1e-6), G)) / (C * 1e-6) -
+    Power(C, 1 / G - 1) / G) < 1e-3 * Power(C, 1 / G - 1) / G, 'levels: smooth at the join');
+  (* ---- end cmyk15 ---- *)
   Ok := True;
   Prev := -1;
   for I := 0 to 1000 do
