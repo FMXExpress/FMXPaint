@@ -247,6 +247,18 @@
           <UnitName Value="ImgPdfText"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPdfCcitt.pas"/>
+          <UnitName Value="ImgPdfCcitt"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfJbig2.pas"/>
+          <UnitName Value="ImgPdfJbig2"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfCMaps.pas"/>
+          <UnitName Value="ImgPdfCMaps"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFontFiles.pas"/>
           <UnitName Value="ImgFontFiles"/>
         </Item>

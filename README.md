@@ -446,12 +446,16 @@ Each `tests/Test*.dpr` builds the same way.
   layers keeping font, size, colour and rotation (macro `pdf.place-page`).
   Fonts that aren't embedded are replaced by installed ones, falling back
   to any installed font, and to boxes with a warning when there is none.
-  Not supported: knockout groups, overprint, halftones, transfer
-  functions, and JBIG2 / CCITT images (skipped). Text is drawn without
-  hinting, so small text differs slightly from other renderers. The
-  ToUnicode handling is adapted from FMXExpress pdftotext (MIT); glyph
-  names come from the Adobe Glyph List (BSD-3) and encoding tables from
-  pdf.js (Apache-2.0).
+  Knockout groups, transfer functions, JBIG2 and CCITT fax images and
+  vertical CJK text are drawn; overprinting can be simulated (an option
+  of the page picker). Halftone screens are ignored, as in other screen
+  renderers. Text is drawn without hinting, so small text differs
+  slightly from other renderers. The ToUnicode handling is adapted from
+  FMXExpress pdftotext (MIT); glyph names come from the Adobe Glyph List
+  (BSD-3), encoding tables from pdf.js (Apache-2.0), the CCITT and JBIG2
+  decoders are adapted from pdf.js (Apache-2.0), and the predefined CJK
+  CMaps are Adobe's cmap-resources (BSD-3; copyright 1990-2023 Adobe, the
+  licence is in `src/ImgPdfCMapData.inc`).
 - SVG: the BackgroundImage filter input is treated as empty, and text on a
   path ignores `textLength` and stretching. SVG export writes each layer,
   or the flattened image, as an embedded picture.
