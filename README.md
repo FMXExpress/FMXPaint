@@ -265,7 +265,7 @@ All codecs marked *native* are implemented in Object Pascal in `src/`.
 | HEIC / HEIF | yes | – | through the operating system's codec (Windows) |
 | Camera RAW, JPEG XL | yes | – | through the operating system's codecs where installed |
 | GIF | yes | yes | native; animation, large-file streaming, high-colour GIFs |
-| PDF | yes | yes | native; page picker, encrypted / damaged files; export one page per object or frame |
+| PDF | yes | yes | native; page picker, encrypted / damaged files; pages rendered by FMXPaint's own renderer on every platform (or the Windows renderer), page text optionally as editable text layers; export one page per object or frame |
 | SVG / SVGZ | yes | yes | native rasteriser at a chosen DPI: gradients, patterns, markers, text on a path, filters; export as images per object |
 | BMP, ICO, CUR, TGA, PCX, PPM / PGM / PBM | yes | yes | native |
 | QOI, DDS, XPM, XBM, SGI, Sun Raster, WBMP, Farbfeld | yes | yes | native |
@@ -440,8 +440,18 @@ Each `tests/Test*.dpr` builds the same way.
     is compiled but hasn't been run on those platforms yet.
   - Files written by FMXPaint with edited text, smart objects or layer
     effects are checked with psd-tools, not yet in Photoshop itself.
-- PDF: text and vector pages are rendered by the Windows PDF renderer
-  (Windows 10 / 11); otherwise only the images on a page are imported.
+- PDF: pages are drawn by FMXPaint's own pure-Pascal renderer on every
+  platform (on Windows 10 / 11 the Windows PDF renderer is the default and
+  the built-in one an option). Page text can come in as editable text
+  layers keeping font, size, colour and rotation (macro `pdf.place-page`).
+  Fonts that aren't embedded are replaced by installed ones, falling back
+  to any installed font, and to boxes with a warning when there is none.
+  Not supported: knockout groups, overprint, halftones, transfer
+  functions, and JBIG2 / CCITT images (skipped). Text is drawn without
+  hinting, so small text differs slightly from other renderers. The
+  ToUnicode handling is adapted from FMXExpress pdftotext (MIT); glyph
+  names come from the Adobe Glyph List (BSD-3) and encoding tables from
+  pdf.js (Apache-2.0).
 - SVG: the BackgroundImage filter input is treated as empty, and text on a
   path ignores `textLength` and stretching. SVG export writes each layer,
   or the flattened image, as an embedded picture.

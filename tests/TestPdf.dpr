@@ -742,6 +742,8 @@ var
   Mean: Double;
   Info: TPdfPageInfo;
   Msg: string;
+  DocP: TImgDocument;   (* pdf14 *)
+  Inked: Boolean;       (* pdf14 *)
 begin
   WriteLn('-- import fixtures');
   if not FileExists(WorkDir + 'fx' + PathDelim + 'manifest.txt') then
@@ -815,12 +817,20 @@ begin
           begin
             Info := Rd.PageInfo(0);
             Check((Info.ImageCount = 0) and Info.HasVector and not Info.IsImagePage, Name + ' vector page');
+            (* ---- pdf14: the built-in renderer draws vector pages ---- *)
+            DocP := PdfPageToDocument(Rd, 0, DefaultPdfImportOptions);
             try
-              PdfPageToDocument(Rd, 0, DefaultPdfImportOptions).Free;
-              Check(False, Name + ': should report that rendering is needed');
-            except
-              on E: EImgFormat do Check(Pos('render', E.Message) > 0, Name + ' message: ' + E.Message);
+              Check((DocP.Count = 1) and (DocP.Width > 10) and (DocP.Height > 10), Name + ' rendered');
+              Got := DocP[0].Raster;
+              Inked := False;
+              for K := 0 to Got.Height - 1 do
+                for N := 0 to Got.Width - 1 do
+                  if (Got.PixelPtr(N, K)^.R < 200) or (Got.PixelPtr(N, K)^.G < 200) then Inked := True;
+              Check(Inked, Name + ': the drawing is visible');
+            finally
+              DocP.Free;
             end;
+            (* ---- end pdf14 ---- *)
           end
           else
           begin

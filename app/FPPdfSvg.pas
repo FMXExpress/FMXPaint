@@ -7,8 +7,11 @@ unit FPPdfSvg;
     images, FMX text for SVG <text>, and on Windows 10+ full page rendering
     of PDF files through the Windows.Data.Pdf WinRT API (declared here and
     loaded at run time, so older systems simply do without it).
+    pdf14: elsewhere, and on request on Windows, pages are rendered by the
+    built-in renderer (ImgPdfRender).
   - Import dialogs: PDF (page picker with thumbnails, render or extract
-    images, resolution, pages as objects or separate images) and SVG
+    images, resolution, renderer, text as editable text layers, pages as
+    objects or separate images) and SVG
     (output size / resolution).
   - Export dialogs: PDF (compression, paper, placement, margins, pages)
     and SVG (objects as images or flattened).
@@ -77,6 +80,7 @@ uses
   Winapi.Windows, Winapi.ActiveX,
 {$ENDIF}
   System.IOUtils,
+  ImgPdfRender, ImgPdfFont, (* pdf14: the built-in page renderer *)
   ImgJpegCmyk; (* Pascal JPEG decoder, colour-managed CMYK *)
 
 function IsPdfSvgExt(const Ext: string): Boolean;
@@ -447,6 +451,88 @@ var
 begin
   Result := RtStatics(Statics);
 end;
+
+(* ---- pdf14: a font's file through GDI, for the built-in PDF renderer
+   when no file of the family is in the font folders (Wine serves its
+   own and the host's fonts this way). Only a face GDI has under exactly
+   that family name; a collection (.ttc) is returned whole with the
+   index of the face. ---- *)
+function GdiFontData(const Family: string; Bold, Italic: Boolean; out Data: TBytes;
+  out Index: Integer): Boolean;
+const
+  TagTtcf = $66637474;   (* 'ttcf' as GetFontData wants it *)
+var
+  DC: HDC;
+  F, Old: HFONT;
+  LF: TLogFont;
+  N, NT, Ofs, K: Cardinal;
+  Face: array[0..LF_FACESIZE] of Char;
+  Head: TBytes;
+  function U32(const B: TBytes; P: Cardinal): Cardinal;
+  begin
+    U32 := (Cardinal(B[P]) shl 24) or (Cardinal(B[P + 1]) shl 16) or (Cardinal(B[P + 2]) shl 8) or B[P + 3];
+  end;
+begin
+  Result := False;
+  Data := nil;
+  Index := 0;
+  if (Family = '') or (Length(Family) >= LF_FACESIZE) then Exit;
+  FillChar(LF, SizeOf(LF), 0);
+  LF.lfHeight := -64;
+  if Bold then LF.lfWeight := FW_BOLD else LF.lfWeight := FW_NORMAL;
+  LF.lfItalic := Ord(Italic);
+  LF.lfCharSet := DEFAULT_CHARSET;
+  LF.lfOutPrecision := OUT_TT_ONLY_PRECIS;
+  StrPLCopy(LF.lfFaceName, Family, LF_FACESIZE - 1);
+  F := CreateFontIndirect(LF);
+  if F = 0 then Exit;
+  DC := CreateCompatibleDC(0);
+  try
+    Old := SelectObject(DC, F);
+    try
+      FillChar(Face, SizeOf(Face), 0);
+      if GetTextFace(DC, LF_FACESIZE, @Face[0]) = 0 then Exit;
+      if not SameText(string(PChar(@Face[0])), Family) then Exit;
+      N := GetFontData(DC, TagTtcf, 0, nil, 0);
+      if (N <> GDI_ERROR) and (N > 12) and (N < 256 * 1024 * 1024) then
+      begin
+        (* a collection: the whole file, and the face whose table
+           directory is the one GDI selected *)
+        SetLength(Data, N);
+        if GetFontData(DC, TagTtcf, 0, @Data[0], N) <> N then Exit;
+        SetLength(Head, 12);
+        if GetFontData(DC, 0, 0, @Head[0], 12) <> 12 then Exit;
+        NT := (Cardinal(Head[4]) shl 8) or Head[5];
+        SetLength(Head, 12 + 16 * NT);
+        if GetFontData(DC, 0, 0, @Head[0], Length(Head)) <> Cardinal(Length(Head)) then Exit;
+        for K := 0 to U32(Data, 8) - 1 do
+        begin
+          if 16 + 4 * K > N then Break;
+          Ofs := U32(Data, 12 + 4 * K);
+          if (Ofs + Cardinal(Length(Head)) <= N) and CompareMem(@Data[Ofs], @Head[0], Length(Head)) then
+          begin
+            Index := K;
+            Result := True;
+            Exit;
+          end;
+        end;
+        Data := nil;
+        Exit;
+      end;
+      N := GetFontData(DC, 0, 0, nil, 0);
+      if (N = GDI_ERROR) or (N < 12) or (N > 256 * 1024 * 1024) then Exit;
+      SetLength(Data, N);
+      Result := GetFontData(DC, 0, 0, @Data[0], N) = N;
+      if not Result then Data := nil;
+    finally
+      SelectObject(DC, Old);
+    end;
+  finally
+    DeleteDC(DC);
+    DeleteObject(F);
+  end;
+end;
+(* ---- end pdf14 ---- *)
 {$ELSE}
 function PdfPageRenderingAvailable: Boolean;
 begin
@@ -468,6 +554,11 @@ type
     FNative, FEach: TCheckBox;
     FInfo: TLabel;
     FCanRender: Boolean;
+    (* ---- pdf14 ---- *)
+    FHasSystem: Boolean;      (* Windows.Data.Pdf can render *)
+    FEngine: TComboBox;       (* nil without the system renderer *)
+    FTextLayers, FKeepText: TCheckBox;
+    (* ---- end pdf14 ---- *)
     procedure Build(const Title: string; const P: TPdfOpenParams);
     procedure ListChange(Sender: TObject);
     procedure AllClick(Sender: TObject);
@@ -478,6 +569,7 @@ type
 
 const
   MaxThumbPages = 200;
+  MaxBuiltinThumbPages = 60;   (* pdf14: thumbnails drawn by the built-in renderer *)
 
 function PageThumb(R: TPdfReader; Index: Integer; CanRender: Boolean): TRaster;
 var
@@ -492,6 +584,14 @@ begin
     Full := nil;
     if CanRender and not Info.IsImagePage and Assigned(PdfPageRenderer) then
       Full := PdfPageRenderer(R.Data, Index, DPI);
+    (* ---- pdf14: the built-in renderer ---- *)
+    if (Full = nil) and not Info.IsImagePage and (Index < MaxBuiltinThumbPages) then
+    try
+      Full := PdfRenderPage(R, Index, DPI);
+    except
+      on E: Exception do Full := nil;
+    end;
+    (* ---- end pdf14 ---- *)
     if Full = nil then Full := R.RenderPageImages(Index, DPI, clWhitePx);
     try
       if Full <> nil then Result := MakeThumbnail(Full, 96, 96);
@@ -512,11 +612,14 @@ var
   Img: TImage;
   S: string;
 begin
-  FCanRender := Assigned(PdfPageRenderer) and PdfPageRenderingAvailable;
+  (* ---- pdf14: the built-in renderer is always there ---- *)
+  FHasSystem := Assigned(PdfPageRenderer) and PdfPageRenderingAvailable;
+  FCanRender := True;
+  (* ---- end pdf14 ---- *)
   AddLabel('Pages of ' + Title, 10, 8, 300);
   FList := TListBox.Create(Self);
   FList.Parent := Self;
-  FList.SetBounds(10, 32, 300, 380);
+  FList.SetBounds(10, 32, 300, 460);
   FList.ShowCheckboxes := True;
   FList.ItemHeight := 104;
   for I := 0 to FReader.PageCount - 1 do
@@ -536,7 +639,7 @@ begin
       if P.Pages[K] = I then It.IsChecked := True;
     if I < MaxThumbPages then
     begin
-      Th := PageThumb(FReader, I, FCanRender);
+      Th := PageThumb(FReader, I, FHasSystem);   (* pdf14 *)
       if Th <> nil then
       try
         Img := TImage.Create(It);
@@ -552,8 +655,8 @@ begin
       end;
     end;
   end;
-  AddButton('All', 10, 418, 70).OnClick := AllClick;
-  AddButton('None', 86, 418, 70).OnClick := NoneClick;
+  AddButton('All', 10, 498, 70).OnClick := AllClick;
+  AddButton('None', 86, 498, 70).OnClick := NoneClick;
 
   AddLabel('Method', 325, 32, 200);
   if FCanRender then
@@ -571,10 +674,23 @@ begin
   if P.Import.DPI > 0 then FDPI := AddSpin(450, 118, 100, 10, 1200, P.Import.DPI)
   else FDPI := AddSpin(450, 118, 100, 10, 1200, 150);
   FEach := AddCheck('Each image as its own object', 325, 152, P.Import.EachImage, 285);
-  AddLabel('Several pages', 325, 186, 200);
-  FLayout := AddCombo(325, 208, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
-  FInfo := AddLabel('', 325, 250, 285);
+  (* ---- pdf14 ---- *)
+  AddLabel('Renderer', 325, 184, 90);
+  if FHasSystem then
+  begin
+    FEngine := AddCombo(420, 182, 190, ['Windows', 'Built-in'], Ord(P.Import.Engine = peBuiltin));
+    FEngine.OnChange := OptChange;
+  end
+  else
+    AddLabel('Built-in', 420, 184, 190);
+  FTextLayers := AddCheck('Text as editable text layers', 325, 214, P.Import.TextLayers, 285);
+  FTextLayers.OnChange := OptChange;
+  FKeepText := AddCheck('Keep the text in the page image too', 345, 240, P.Import.KeepPageText, 265);
+  AddLabel('Several pages', 325, 274, 200);
+  FLayout := AddCombo(325, 296, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
+  FInfo := AddLabel('', 325, 334, 285);
   FInfo.Height := 150;
+  (* ---- end pdf14 ---- *)
   FInfo.WordWrap := True;
   FInfo.VertTextAlign := TTextAlign.Leading;
   AddOkCancel('Open');
@@ -603,6 +719,10 @@ begin
       if Info.HasVector then S := S + #10'Contains drawings';
       if not FCanRender and (Info.HasText or Info.HasVector) then
         S := S + #10'Only the images of this page can be imported: rendering whole pages needs Windows 10 or later.';
+      (* ---- pdf14 ---- *)
+      if FTextLayers.IsChecked and FHasSystem and (FEngine.ItemIndex = 0) then
+        S := S + #10'Text layers use the built-in renderer.';
+      (* ---- end pdf14 ---- *)
     end;
     if Info.Unsupported <> '' then S := S + #10'Skipped: ' + Info.Unsupported;
   except
@@ -634,6 +754,13 @@ begin
   if Render then FNative.IsChecked := False;
   FDPI.Enabled := not FNative.IsChecked;
   FEach.Enabled := not Render;
+  (* ---- pdf14 ---- *)
+  if FTextLayers <> nil then
+  begin
+    FTextLayers.Enabled := FMode.ItemIndex <> 2;
+    FKeepText.Enabled := FTextLayers.Enabled and FTextLayers.IsChecked;
+  end;
+  (* ---- end pdf14 ---- *)
 end;
 
 function TPdfOpenDlg.Params: TPdfOpenParams;
@@ -661,6 +788,12 @@ begin
   if FNative.IsChecked and FNative.Enabled then Result.Import.DPI := 0
   else Result.Import.DPI := FDPI.Value;
   Result.Import.EachImage := FEach.IsChecked and FEach.Enabled;
+  (* ---- pdf14 ---- *)
+  if FHasSystem and (FEngine.ItemIndex = 0) then Result.Import.Engine := peSystem
+  else Result.Import.Engine := peBuiltin;
+  Result.Import.TextLayers := FTextLayers.IsChecked and FTextLayers.Enabled;
+  Result.Import.KeepPageText := FKeepText.IsChecked;
+  (* ---- end pdf14 ---- *)
   Result.Separate := FLayout.ItemIndex = 1;
 end;
 
@@ -668,7 +801,7 @@ function DlgPdfOpen(R: TPdfReader; const Title: string; var P: TPdfOpenParams): 
 var
   D: TPdfOpenDlg;
 begin
-  D := TPdfOpenDlg.CreateDlg('Open PDF', 620, 460);
+  D := TPdfOpenDlg.CreateDlg('Open PDF', 620, 540);   (* pdf14: taller *)
   try
     D.FReader := R;
     D.Build(Title, P);
@@ -890,6 +1023,25 @@ var
   LastSvgDPI: Integer = 96;
   LastSvgWhite: Boolean = False;
 
+(* ---- pdf14 ---- *)
+procedure ReportPdfFontWarnings(R: TPdfReader);
+var
+  I, N: Integer;
+  S: string;
+begin
+  S := '';
+  N := 0;
+  for I := 0 to R.PdfFile.Warnings.Count - 1 do
+    if Copy(R.PdfFile.Warnings[I], 1, 5) = 'font ' then
+    begin
+      Inc(N);
+      if N <= 8 then S := S + R.PdfFile.Warnings[I] + #10;
+    end;
+  if N > 8 then S := S + Format('(%d more)', [N - 8]) + #10;
+  if S <> '' then ShowMessage('Some fonts of the PDF are not installed:' + #10#10 + S);
+end;
+(* ---- end pdf14 ---- *)
+
 function ImportPdf(const FileName: string; out Docs: TDocumentArray; out Titles: TTitleArray): Boolean;
 var
   Data: TBytes;
@@ -937,6 +1089,9 @@ begin
       SetLength(Titles, 1);
       Titles[0] := Base;
     end;
+    (* ---- pdf14: fonts the renderer had to replace or could not draw ---- *)
+    ReportPdfFontWarnings(R);
+    (* ---- end pdf14 ---- *)
     Result := True;
   finally
     R.Free;
@@ -1049,6 +1204,7 @@ initialization
   SvgTextRenderer := FmxSvgText;
 {$IFDEF MSWINDOWS}
   PdfPageRenderer := WinRtRenderPdfPage;
+  PdfFontDataHook := GdiFontData;   (* pdf14 *)
 finalization
   CachedDoc := nil;
 {$ENDIF}
