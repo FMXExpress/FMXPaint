@@ -4376,7 +4376,7 @@ begin
   FxNeutralMix(L.Mode, R, G, B, W);
   S := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255));
   S.A := 255;
-  if Opacity > 0 then BlendPixel(D, S, L.Mode, Opacity);
+  if Opacity > 0 then BlendPixelPs(D, S, L.Mode, Opacity); (* prec14: was BlendPixel *)
 end;
 
 (* ---- end fxbevel ---- *)
@@ -4428,7 +4428,7 @@ begin
             ClampF255(L.Col[I * 3 + 2] * 255));
           S.A := 255;
           if L.Soft then FxEdgeSoft8(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
-          else BlendPixelAt(D^, S, L.Mode, Min(Cov, 255), X, Y);
+          else BlendPixelPsAt(D^, S, L.Mode, Min(Cov, 255), X, Y); (* prec14: was BlendPixelAt *)
         end;
         Inc(D);
       end;

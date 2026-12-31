@@ -52,6 +52,7 @@ contains
   ImgBlendOpts in '..\..\src\ImgBlendOpts.pas',
   ImgClipFill in '..\..\src\ImgClipFill.pas',
   ImgComp13 in '..\..\src\ImgComp13.pas',
+  ImgPrec14 in '..\..\src\ImgPrec14.pas',
   ImgCmyk in '..\..\src\ImgCmyk.pas',
   ImgCmykComp in '..\..\src\ImgCmykComp.pas',
   ImgCmykFill in '..\..\src\ImgCmykFill.pas',

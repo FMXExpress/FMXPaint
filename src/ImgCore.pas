@@ -77,6 +77,7 @@ type
     (* Copies a rectangle of Source to (DX,DY) in Self, clipped, no blending *)
     procedure CopyRect(Source: TRaster; const SrcRect: TIntRect; DX, DY: Integer);
     (* Alpha-composites Source onto Self at (DX,DY) *)
+    (* prec14: mixes as a layer in the compositors (BlendPixelLayerAt) *)
     procedure Draw(Source: TRaster; DX, DY: Integer; Opacity: Byte = 255;
       Mode: TBlendMode = bmNormal);
     procedure Crop(const R: TIntRect);
@@ -400,6 +401,11 @@ type
        0 or 1 = no scale. A power of 2. *)
     LinearScale: Double;
     (* ---- end compose2 ---- *)
+    (* ---- prec14 ---- the 8-bit mixes truncate as before instead of
+       rounding (BlendPixelTrunc): set for PSD files whose merged image was
+       not made by Photoshop (ImgPrec14.PsdTruncWriter); not saved *)
+    BlendTrunc8: Boolean;
+    (* ---- end prec14 ---- *)
     (* the object at ActiveIndex, never the mask *)
     function ActiveLayer: TImgObject;
     (* some object is a group, nested, clipped or has an enabled mask, or
@@ -502,6 +508,23 @@ procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Cover
    draws as Normal) *)
 procedure BlendPixelAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
   X, Y: Integer);
+(* ---- prec14 ---- the compositors' mixes (ImgPrec14): over an opaque
+   backdrop Photoshop rounds to the nearest level where BlendPixel (kept
+   for tools and filters) truncates.
+   BlendPixelLayer(At): a layer's own pixels; Normal, Darken, Lighten,
+   Multiply, Screen and Overlay rounded.
+   BlendPixelPs(At): layer effects; Normal, Darken and Lighten rounded.
+   BlendPixelTrunc(At): the truncating mix (= BlendPixel), named so. *)
+procedure BlendPixelTrunc(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+procedure BlendPixelTruncAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+procedure BlendPixelLayerAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+procedure BlendPixelLayer(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+procedure BlendPixelPs(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+procedure BlendPixelPsAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+(* ---- end prec14 ---- *)
 procedure RGBToHSL(R, G, B: Byte; out H, S, L: Single);   (* H 0..360, S/L 0..1 *)
 procedure HSLToRGB(H, S, L: Single; out R, G, B: Byte);
 function BlendModeName(M: TBlendMode): string;
@@ -647,7 +670,26 @@ begin
   end;
 end;
 
-procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+(* ---- prec14 ---- Multiply, Screen and Overlay rounded (as Photoshop) *)
+function BlendChannelRnd(D, S: Integer; Mode: TBlendMode): Integer; inline;
+begin
+  case Mode of
+    bmMultiply: Result := (D * S + 127) div 255;
+    bmScreen: Result := 255 - ((255 - D) * (255 - S) + 127) div 255;
+    bmOverlay:
+      if D < 128 then Result := (2 * D * S + 127) div 255
+      else Result := 255 - (2 * (255 - D) * (255 - S) + 127) div 255;
+  else
+    Result := BlendChannel(D, S, Mode);
+  end;
+end;
+(* ---- end prec14 ---- *)
+
+(* ---- prec14 ---- Rnd: an opaque backdrop mixed with rounding (the
+   modes ImgPrec14 measured): 0 none (truncated), 1 Normal, Darken and
+   Lighten, 2 also Multiply, Screen and Overlay *)
+procedure BlendPixelEx(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  Rnd: Integer);
 var
   SA, DA, OA: Integer;
   SR, SG, SB: Integer;
@@ -666,6 +708,14 @@ begin
     SG := Src.G + ((SG - Src.G) * DA) div 255;
     SB := Src.B + ((SB - Src.B) * DA) div 255;
   end
+  (* ---- prec14 ---- *)
+  else if (Rnd >= 2) and (DA = 255) and (Mode in [bmMultiply, bmScreen, bmOverlay]) then
+  begin
+    SR := BlendChannelRnd(Dst.R, Src.R, Mode);
+    SG := BlendChannelRnd(Dst.G, Src.G, Mode);
+    SB := BlendChannelRnd(Dst.B, Src.B, Mode);
+  end
+  (* ---- end prec14 ---- *)
   else
   begin
     (* the blended colour is only used where there is a destination *)
@@ -675,6 +725,16 @@ begin
   end;
   if DA = 255 then
   begin
+    (* ---- prec14 ---- *)
+    if ((Rnd >= 1) and (Mode in [bmNormal, bmDissolve, bmPassThrough, bmDarken, bmLighten])) or
+      ((Rnd >= 2) and (Mode in [bmMultiply, bmScreen, bmOverlay])) then
+    begin
+      Dst.R := (SR * SA + Dst.R * (255 - SA) + 127) div 255;
+      Dst.G := (SG * SA + Dst.G * (255 - SA) + 127) div 255;
+      Dst.B := (SB * SA + Dst.B * (255 - SA) + 127) div 255;
+      Exit;
+    end;
+    (* ---- end prec14 ---- *)
     Dst.R := Dst.R + ((SR - Dst.R) * SA) div 255;
     Dst.G := Dst.G + ((SG - Dst.G) * SA) div 255;
     Dst.B := Dst.B + ((SB - Dst.B) * SA) div 255;
@@ -691,6 +751,62 @@ begin
   Dst.B := Clamp255((SB * SA + (Dst.B * DA * (255 - SA)) div 255) div OA);
   Dst.A := OA;
 end;
+
+(* ---- prec14 ---- *)
+procedure BlendPixel(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+begin
+  BlendPixelEx(Dst, Src, Mode, Coverage, 0);
+end;
+
+procedure BlendPixelPs(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+begin
+  BlendPixelEx(Dst, Src, Mode, Coverage, 1);
+end;
+
+procedure BlendPixelTrunc(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+begin
+  BlendPixelEx(Dst, Src, Mode, Coverage, 0);
+end;
+
+procedure BlendPixelLevelAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y, Level: Integer);
+var
+  P: TPixel;
+begin
+  if Mode <> bmDissolve then
+  begin
+    BlendPixelEx(Dst, Src, Mode, Coverage, Level);
+    Exit;
+  end;
+  if not DissolveKeep(X, Y, (Src.A * Coverage + 127) div 255) then Exit;
+  P := Src;
+  P.A := 255;
+  BlendPixelEx(Dst, P, bmNormal, 255, Level);
+end;
+
+procedure BlendPixelLayer(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte);
+begin
+  BlendPixelEx(Dst, Src, Mode, Coverage, 2);
+end;
+
+procedure BlendPixelTruncAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+begin
+  BlendPixelLevelAt(Dst, Src, Mode, Coverage, X, Y, 0);
+end;
+
+procedure BlendPixelPsAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+begin
+  BlendPixelLevelAt(Dst, Src, Mode, Coverage, X, Y, 1);
+end;
+
+procedure BlendPixelLayerAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  X, Y: Integer);
+begin
+  BlendPixelLevelAt(Dst, Src, Mode, Coverage, X, Y, 2);
+end;
+(* ---- end prec14 ---- *)
 
 procedure BlendPixelAt(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
   X, Y: Integer);
@@ -886,7 +1002,7 @@ begin
     D := @FData[Y * FWidth + X0];
     for X := X0 to X1 - 1 do
     begin
-      if S^.A <> 0 then BlendPixelAt(D^, S^, Mode, Opacity, X, Y);
+      if S^.A <> 0 then BlendPixelLayerAt(D^, S^, Mode, Opacity, X, Y); (* prec14: was BlendPixelAt *)
       Inc(S); Inc(D);
     end;
   end;
@@ -1527,6 +1643,7 @@ begin
   GreyMode := Source.GreyMode; (* greyadj *)
   GreyIcc := Source.GreyIcc; (* greyadj: shared, never written in place *)
   LinearScale := Source.LinearScale; (* compose2 *)
+  BlendTrunc8 := Source.BlendTrunc8; (* prec14 *)
 end;
 
 function TImgDocument.Clone: TImgDocument;
@@ -1960,6 +2077,29 @@ begin
   Result := FMask[X, Y];
 end;
 
+(* ---- prec14 ---- Dest.Draw at a rounding level (BlendPixelEx) *)
+procedure DrawObjLevel(Dest: TRaster; Obj: TImgObject; Level: Integer);
+var
+  R: TIntRect;
+  X, Y: Integer;
+  P, S: PPixel;
+begin
+  if Obj.Opacity = 0 then Exit;
+  R := IntersectIntRect(IntRect(0, 0, Dest.Width, Dest.Height), Obj.DocRect);
+  if RectIsEmpty(R) then Exit;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    P := Dest.PixelPtr(R.Left, Y);
+    S := Obj.Raster.PixelPtr(R.Left - Obj.Left, Y - Obj.Top);
+    for X := R.Left to R.Right - 1 do
+    begin
+      if S^.A <> 0 then BlendPixelLevelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y, Level);
+      Inc(P); Inc(S);
+    end;
+  end;
+end;
+(* ---- end prec14 ---- *)
+
 procedure TImgDocument.Composite(Dest: TRaster; Checker: Boolean);
 var
   I, X, Y: Integer;
@@ -2001,7 +2141,7 @@ begin
   begin
     Obj := GetObject(I);
     if Obj.Visible then
-      Dest.Draw(Obj.Raster, Obj.Left, Obj.Top, Obj.Opacity, Obj.BlendMode);
+      DrawObjLevel(Dest, Obj, 2 - 2 * Ord(BlendTrunc8)); (* prec14: was Dest.Draw *)
   end;
 end;
 
@@ -2069,7 +2209,8 @@ begin
       S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
       for X := OR_.Left to OR_.Right - 1 do
       begin
-        if S^.A <> 0 then BlendPixelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y);
+        if S^.A <> 0 then
+          BlendPixelLevelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y, 2 - 2 * Ord(BlendTrunc8)); (* prec14 *)
         Inc(P); Inc(S);
       end;
     end;

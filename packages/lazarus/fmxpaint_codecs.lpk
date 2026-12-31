@@ -99,6 +99,10 @@
           <UnitName Value="ImgComp13"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPrec14.pas"/>
+          <UnitName Value="ImgPrec14"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
         </Item>
