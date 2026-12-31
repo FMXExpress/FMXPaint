@@ -94,6 +94,11 @@ type
     FN: Integer;
     (* text13: the glyphs attached (cursive or mark) by the last Position *)
     FLastAtt: TOtIntArray;
+    (* rtl14: the ligature component each mark follows (1-based, 0 = the
+       last one) for the run being positioned, and the glyphs' characters *)
+    FLigComp: TOtIntArray;
+    FRevCmap: TOtCardArray;
+    FRevDone: Boolean;
     function CollectKernLookups(const ScriptTag, LangTag, Feats: string; out L, KL: TOtIntArray;
       out HasKern: Boolean): Boolean;
     function KernTableValue(G1, G2: Integer): Integer;
@@ -160,6 +165,19 @@ type
     (* text13: True when the script's language system has GPOS mark
        attachment ('mark' / 'mkmk' lookups) *)
     function HasMarkLookups(const Script: string): Boolean;
+    (* ---- rtl14 ---- *)
+    (* Position with the ligature component (1-based) each mark glyph
+       follows, for mark-to-ligature attachment (0 = the last component,
+       as before); LigComps may be empty *)
+    function PositionLig(const Glyphs, Marks, LigComps: TOtIntArray; const Script, Lang: string;
+      out Pos: TOtPosArray): Boolean;
+    (* the lowest character cmap maps to glyph G (0 = none) *)
+    function CharOfGlyph(G: Integer): Cardinal;
+    (* the 'cmap' table loaded *)
+    property CmapData: TBytes read FCmap;
+    (* the GDEF table loaded *)
+    property GdefData: TBytes read FGdef;
+    (* ---- end rtl14 ---- *)
     property UnitsPerEm: Integer read FUpem;
     (* True when the font has a GPOS 'kern' feature (the kern table is
        then not used) *)
@@ -186,6 +204,17 @@ function OtScriptTags(const Script: string): string;
    HarfBuzz synthesises when a font has no GDEF classes) in the common
    ranges *)
 function OtIsMark(C: Cardinal): Boolean;
+
+(* ---- rtl14: the table readers, for ImgOtGsub and ImgGlyphOutline ---- *)
+function OtU16(const D: TBytes; P: Integer): Integer;
+function OtS16(const D: TBytes; P: Integer): Integer;
+function OtU32(const D: TBytes; P: Integer): Cardinal;
+function OtTag(const D: TBytes; P: Integer): string;
+(* the coverage index of glyph G in the coverage table at P (-1 = not covered) *)
+function OtCoverage(const D: TBytes; P, G: Integer): Integer;
+(* the class of glyph G in the class definition table at P *)
+function OtClassDef(const D: TBytes; P, G: Integer): Integer;
+(* ---- end rtl14 ---- *)
 
 const
   (* text12: the GPOS features HarfBuzz applies to horizontal text *)
@@ -528,6 +557,38 @@ begin
       end;
   end;
 end;
+
+(* ---- rtl14 ---- *)
+function OtU16(const D: TBytes; P: Integer): Integer;
+begin
+  Result := U16(D, P);
+end;
+
+function OtS16(const D: TBytes; P: Integer): Integer;
+begin
+  Result := S16(D, P);
+end;
+
+function OtU32(const D: TBytes; P: Integer): Cardinal;
+begin
+  Result := U32(D, P);
+end;
+
+function OtTag(const D: TBytes; P: Integer): string;
+begin
+  Result := Tag4(D, P);
+end;
+
+function OtCoverage(const D: TBytes; P, G: Integer): Integer;
+begin
+  Result := CoverageIndex(D, P, G);
+end;
+
+function OtClassDef(const D: TBytes; P, G: Integer): Integer;
+begin
+  Result := ClassOf(D, P, G);
+end;
+(* ---- end rtl14 ---- *)
 
 function TOtKern.KernTableValue(G1, G2: Integer): Integer;
 var
@@ -998,6 +1059,10 @@ begin
     LA := Arr2 + U16(FGpos, Arr2 + 2 + 2 * BI);
     Comps := U16(FGpos, LA);
     if Comps = 0 then Exit;
+    (* rtl14: the component the mark follows, when known *)
+    if (I <= High(FLigComp)) and (FLigComp[I] >= 1) and (FLigComp[I] <= Comps) then
+      Result := ApplyMarkArray(MarkArr, MI, LA, Comps, FLigComp[I] - 1, ClassCount, J, I)
+    else
     Result := ApplyMarkArray(MarkArr, MI, LA, Comps, Comps - 1, ClassCount, J, I);
   end
   else Result := ApplyMarkArray(MarkArr, MI, Arr2, U16(FGpos, Arr2), BI, ClassCount, J, I);
@@ -1508,6 +1573,90 @@ begin
   Result := (I >= 0) and (I <= High(FLastAtt)) and (FLastAtt[I] <> 0);
 end;
 
+(* ---- rtl14 ---- *)
+function TOtKern.PositionLig(const Glyphs, Marks, LigComps: TOtIntArray; const Script, Lang: string;
+  out Pos: TOtPosArray): Boolean;
+begin
+  FLigComp := LigComps;
+  try
+    Result := Position(Glyphs, Marks, Script, Lang, Pos);
+  finally
+    SetLength(FLigComp, 0);
+  end;
+end;
+
+procedure RevSet(var R: TOtCardArray; G: Integer; C: Cardinal);
+var
+  K, Old: Integer;
+begin
+  if (G <= 0) or (G > 65535) then Exit;
+  if G > High(R) then
+  begin
+    Old := Length(R);
+    SetLength(R, G + 1);
+    for K := Old to High(R) do R[K] := 0;
+  end;
+  if (R[G] = 0) or (C < R[G]) then R[G] := C;
+end;
+
+function TOtKern.CharOfGlyph(G: Integer): Cardinal;
+var
+  T, Seg, S, StartC, EndC, Delta, RO, C, Gl, N, K: Integer;
+  SC, EC, GS, CC: Cardinal;
+begin
+  if not FRevDone then
+  begin
+    FRevDone := True;
+    SetLength(FRevCmap, 0);
+    T := FCmapSub;
+    if T >= 0 then
+      case U16(FCmap, T) of
+        4:
+          begin
+            Seg := U16(FCmap, T + 6) div 2;
+            for S := 0 to Seg - 1 do
+            begin
+              EndC := U16(FCmap, T + 14 + 2 * S);
+              StartC := U16(FCmap, T + 16 + 2 * Seg + 2 * S);
+              Delta := U16(FCmap, T + 16 + 4 * Seg + 2 * S);
+              RO := U16(FCmap, T + 16 + 6 * Seg + 2 * S);
+              if (EndC = $FFFF) and (StartC = $FFFF) then Continue;
+              for C := StartC to EndC do
+              begin
+                if RO = 0 then Gl := (C + Delta) and $FFFF
+                else
+                begin
+                  Gl := U16(FCmap, T + 16 + 6 * Seg + 2 * S + RO + 2 * (C - StartC));
+                  if Gl <> 0 then Gl := (Gl + Delta) and $FFFF;
+                end;
+                if FCmapSymbol and (C >= $F000) and (C <= $F0FF) then RevSet(FRevCmap, Gl, Cardinal(C - $F000))
+                else RevSet(FRevCmap, Gl, Cardinal(C));
+              end;
+            end;
+          end;
+        12:
+          begin
+            N := Integer(U32(FCmap, T + 12));
+            for K := 0 to N - 1 do
+            begin
+              SC := U32(FCmap, T + 16 + 12 * K);
+              EC := U32(FCmap, T + 16 + 12 * K + 4);
+              GS := U32(FCmap, T + 16 + 12 * K + 8);
+              if (EC < SC) or (EC - SC > $10FFFF) then Continue;
+              CC := SC;
+              while CC <= EC do
+              begin
+                RevSet(FRevCmap, Integer(GS + (CC - SC)), CC);
+                Inc(CC);
+              end;
+            end;
+          end;
+      end;
+  end;
+  if (G > 0) and (G <= High(FRevCmap)) then Result := FRevCmap[G] else Result := 0;
+end;
+(* ---- end rtl14 ---- *)
+
 function TOtKern.HasMarkLookups(const Script: string): Boolean;
 var
   Feats: string;
@@ -1598,6 +1747,7 @@ begin
   FNumHM := U16(Hhea, 34);
   if 4 * FNumHM > Length(FHmtx) then FNumHM := Length(FHmtx) div 4;
   FScripts.Clear;
+  FRevDone := False; (* rtl14 *)
   FUpem := U16(Head, 18);
   if (FUpem < 16) or (FUpem > 16384) then FUpem := 1000;
   ChooseCmap;
