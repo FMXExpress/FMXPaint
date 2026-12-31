@@ -179,6 +179,10 @@ type
     FSubstScale: Double;
     FSymbolic: Boolean;
     FMatrix: TAffine;          (* glyph space -> text space *)
+    (* substituted fonts: other installed fonts for the characters the
+       substitute does not have (loaded on the first miss) *)
+    FFallbacks: TObjectList;
+    FFallbacksTried: Boolean;
     (* Type 3 *)
     FCharProcs: TPdfObj;
     FResources: TPdfObj;
@@ -194,6 +198,8 @@ type
     function UnicodeOfCode(Code: Cardinal; N: Integer): UnicodeString;
     function GetVertical: Boolean;
     function CidUni: TPdfToUnicode;
+    procedure LoadFallbacks;
+    function FallbackPath(Code: Cardinal; N: Integer; PixelsPerEm: Double; Path: TCurvePath): Boolean;
   public
     constructor Create(F: TPdfFile; Dict: TPdfObj);
     destructor Destroy; override;
@@ -1255,6 +1261,7 @@ begin
   FCMap.Free;
   FToUni.Free;
   FCidUni.Free;
+  FFallbacks.Free;
   inherited;
 end;
 
@@ -1613,6 +1620,147 @@ begin
   Result := Pos(LowerCase(Part), LowerCase(Name)) > 0;
 end;
 
+(* False for a font with no outlines (bitmap-only TrueType such as Wine's
+   courier.ttf) *)
+function SfntHasOutlines(Sf: TPdfSfnt): Boolean;
+const
+  Probe: array[0..5] of Cardinal = ($41, $61, $30, $3B1, $F041, $F061);
+var
+  I, G, Seen: Integer;
+  P: TCurvePath;
+  W: Double;
+  Ok: Boolean;
+begin
+  Seen := 0;
+  for I := 0 to High(Probe) do
+  begin
+    G := Sf.UnicodeGlyph(Probe[I]);
+    if G <= 0 then G := Sf.CmapGlyph(3, 0, Probe[I]);
+    if G <= 0 then Continue;
+    Inc(Seen);
+    P := TCurvePath.Create;
+    try
+      if Sf.IsCff then Ok := Sf.Cff.GlyphPath(G, P, W) else Ok := Sf.GlyphPath(G, 64, P);
+      if Ok and (P.NOps > 0) then
+      begin
+        Result := True;
+        Exit;
+      end;
+    finally
+      P.Free;
+    end;
+  end;
+  Result := Seen = 0;
+end;
+
+function LoadSfntFamily(const Family: string; Bold, Italic: Boolean): TPdfSfnt;
+var
+  Path: string;
+  Idx: Integer;
+  D: TBytes;
+begin
+  Result := nil;
+  D := nil;
+  if TxFindFontFile(Family, Bold, Italic, Path, Idx) then D := PdfFontFileBytes(Path)
+  else if Assigned(PdfFontDataHook) then
+    try
+      if not PdfFontDataHook(Family, Bold, Italic, D, Idx) then D := nil;
+    except
+      on Exception do D := nil;
+    end;
+  if Length(D) = 0 then Exit;
+  Result := TPdfSfnt.Create;
+  if not (Result.Load(D, Idx) and SfntHasOutlines(Result)) then FreeAndNil(Result);
+end;
+
+procedure TPdfFont.LoadFallbacks;
+const
+  Names: array[0..13] of string = ('Arial', 'Liberation Sans', 'DejaVu Sans', 'Segoe UI', 'Noto Sans',
+    'Tahoma', 'Arial Unicode MS', 'Segoe UI Symbol', 'DejaVu Serif', 'Cambria Math', 'Droid Sans Fallback',
+    'Noto Sans CJK JP', 'Microsoft YaHei', 'MS Gothic');
+var
+  I, Idx: Integer;
+  Sf: TPdfSfnt;
+  Path: string;
+begin
+  FFallbacksTried := True;
+  FFallbacks := TObjectList.Create(True);
+  for I := 0 to High(Names) do
+  begin
+    Sf := LoadSfntFamily(Names[I], False, False);
+    if Sf <> nil then FFallbacks.Add(Sf);
+    if FFallbacks.Count >= 8 then Exit;
+  end;
+  if (FFallbacks.Count = 0) and TxAnyFontFile(False, False, Path, Idx) then
+  begin
+    Sf := TPdfSfnt.Create;
+    if Sf.Load(PdfFontFileBytes(Path), Idx) then FFallbacks.Add(Sf) else Sf.Free;
+  end;
+end;
+
+function TPdfFont.FallbackPath(Code: Cardinal; N: Integer; PixelsPerEm: Double; Path: TCurvePath): Boolean;
+var
+  T: UnicodeString;
+  U: Cardinal;
+  I, G, K: Integer;
+  Sf: TPdfSfnt;
+  Tmp: TCurvePath;
+  W, Sc: Double;
+  M: TAffine;
+  Ok: Boolean;
+begin
+  Result := False;
+  T := CodeText(Code, N);
+  if T = '' then Exit;
+  U := Ord(T[1]);
+  if (Length(T) >= 2) and (U >= $D800) and (U <= $DBFF) then
+    U := ((U - $D800) shl 10) + (Cardinal(Ord(T[2])) - $DC00) + $10000;
+  if (U <= 32) or (Abs(FMatrix.A) < 1E-12) then Exit;
+  if not FFallbacksTried then LoadFallbacks;
+  for I := 0 to FFallbacks.Count - 1 do
+  begin
+    Sf := TPdfSfnt(FFallbacks[I]);
+    G := Sf.UnicodeGlyph(U);
+    if G <= 0 then Continue;
+    Tmp := TCurvePath.Create;
+    try
+      if Sf.IsCff then
+      begin
+        Ok := Sf.Cff.GlyphPath(G, Tmp, W);
+        Sf.Cff.FontMatrix(M);
+        Sc := M.A;
+      end
+      else
+      begin
+        Ok := Sf.GlyphPath(G, PixelsPerEm, Tmp);
+        Sc := 1 / Max(1, Sf.UnitsPerEm);
+      end;
+      if Ok and (Tmp.NOps > 0) then
+      begin
+        (* into this font's glyph space *)
+        Sc := Sc / FMatrix.A;
+        K := 0;
+        for G := 0 to Tmp.NOps - 1 do
+          case Tmp.Ops[G] of
+            0: begin Path.MoveTo(Tmp.Coords[K] * Sc, Tmp.Coords[K + 1] * Sc); Inc(K, 2); end;
+            1: begin Path.LineTo(Tmp.Coords[K] * Sc, Tmp.Coords[K + 1] * Sc); Inc(K, 2); end;
+            2:
+              begin
+                Path.CubicTo(Tmp.Coords[K] * Sc, Tmp.Coords[K + 1] * Sc, Tmp.Coords[K + 2] * Sc,
+                  Tmp.Coords[K + 3] * Sc, Tmp.Coords[K + 4] * Sc, Tmp.Coords[K + 5] * Sc);
+                Inc(K, 6);
+              end;
+            3: Path.Close;
+          end;
+        Result := True;
+        Exit;
+      end;
+    finally
+      Tmp.Free;
+    end;
+  end;
+end;
+
 procedure TPdfFont.Substitute(Desc: TPdfObj);
 var
   Base, Fam, Path: string;
@@ -1630,7 +1778,7 @@ var
     Result := False;
     if Length(D) = 0 then Exit;
     FSfnt := TPdfSfnt.Create;
-    if FSfnt.Load(D, Index) then
+    if FSfnt.Load(D, Index) and SfntHasOutlines(FSfnt) then
     begin
       FSource := gsSfnt;
       FSubstituted := True;
@@ -1683,8 +1831,12 @@ begin
     else if Fam = 'Courier' then Cands.Add('Nimbus Mono PS');
     if NameHas(Base, 'symbol') then
     begin
+      (* the Symbol font's names map to Unicode (alpha -> U+03B1): fonts
+         with Unicode Greek and math, not a font named Symbol, whose
+         clones differ (Wine's has placeholder boxes) *)
+      for I := Cands.Count - 1 downto 0 do
+        if NameHas(Cands[I], 'symbol') then Cands.Delete(I);
       Cands.Add('Standard Symbols PS');
-      Cands.Add('Symbol');
       Cands.Add('OpenSymbol');
     end
     else if NameHas(Base, 'dingbat') then
@@ -1962,6 +2114,22 @@ begin
             if Names[Code] <> '' then G := FSfnt.UnicodeGlyph(GlyphNameToUnicode(Names[Code]));
           end;
           if (G = 0) and FSfnt.IsCff and (Nm <> '') then G := Max(0, FSfnt.Cff.GlyphOfName(Nm));
+          (* a symbol font with only a (3, 0) cmap (Windows' Symbol): the
+             glyph's code in the Symbol encoding, at U+F000 + code *)
+          if (G = 0) and FSfnt.HasCmap(3, 0) then
+          begin
+            if Nm <> '' then
+            begin
+              PdfEncodingNames(peSymbol, Names);
+              for K := 32 to 255 do
+                if Names[K] = Nm then
+                begin
+                  G := FSfnt.CmapGlyph(3, 0, $F000 + Cardinal(K));
+                  Break;
+                end;
+            end;
+            if G = 0 then G := FSfnt.CmapGlyph(3, 0, $F000 + Code);
+          end;
         end
         else if FSfnt.IsCff then
         begin
@@ -2012,6 +2180,12 @@ begin
   Result := False;
   if FSource in [gsNone, gsType3] then Exit;
   G := GlyphOfCode(Code, N);
+  (* a substitute without the character: another installed font *)
+  if FSubstituted and (FSource = gsSfnt) and (G <= 0) then
+  begin
+    Result := FallbackPath(Code, N, PixelsPerEm, Path);
+    if Result then Exit;
+  end;
   if G < 0 then Exit;
   if (FSource = gsSfnt) and not FSfnt.IsCff then
   begin

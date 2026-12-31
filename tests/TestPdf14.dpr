@@ -716,6 +716,23 @@ begin
       Rd.Free;
     end;
     Check(Ink > 60, 'drawn with an installed font (' + IntToStr(Ink) + ' dark pixels)');
+    (* the Symbol font (not embedded): Greek through Unicode fonts *)
+    Rd := TPdfReader.Create(SimplePage('BT /S 24 Tf 5 40 Td 0 g (abgdp) Tj ET',
+      '<< /Font << /S << /Type /Font /Subtype /Type1 /BaseFont /Symbol >> >> >>'));
+    try
+      R := PdfRenderPage(Rd, 0, 72);
+      try
+        Ink2 := 0;
+        for Y := 35 to 62 do
+          for X := 0 to 99 do
+            if At(R, X, Y).R < 128 then Inc(Ink2);
+        Check(Ink2 > 40, 'Symbol drawn (' + IntToStr(Ink2) + ' dark pixels)');
+      finally
+        R.Free;
+      end;
+    finally
+      Rd.Free;
+    end;
   end
   else
     WriteLn('   (no fonts installed: only the box fallback is checked)');
