@@ -117,7 +117,7 @@ uses
   ImgChanBlend, ImgArtboard, (* compose2: channels left out of the blend; artboards *)
   ImgFxPrep, (* hifx16: WarmAdjustments *)
   ImgCmykFx, (* cmyk12: layer effects on the inks *)
-  ImgFrame, ImgCmykFill, ImgCmykGrad; (* cmyk13: frame strokes in their inks *)
+  ImgFrameHook, ImgCmykGrad; (* cmyk13: frame strokes in their inks *)
 
 type
   TCPx = record
@@ -1518,7 +1518,7 @@ end;
 procedure DrawFrameStroke(const J: TJob; K: Integer; Buf: TCBuf);
 var
   O, S: TImgObject;
-  F: TFrame;
+  Mode: TBlendMode;
   R: TIntRect;
   T: TCBuf;
   Ink: TCmykInk;
@@ -1531,13 +1531,9 @@ var
   V: TWsVec;
 begin
   O := J.Doc[K];
-  if (O.Opacity = 0) or not O.IsGroup then Exit;
-  F := ObjFrame(O);
-  if F = nil then Exit;
-  S := FrameStrokeObject(J.Doc, O);
+  if (O.Opacity = 0) or not O.IsGroup or (O.Frame = nil) or not Assigned(CmykFrameStrokeHook) then Exit;
+  S := CmykFrameStrokeHook(J.Doc, O, Mode, HasInk, Ink);
   if S = nil then Exit;
-  HasInk := False;
-  if (F.Content <> nil) and (F.Content.Kind = fxColorOverlay) then HasInk := CmykStrokeColourInk(F.Vstk, Ink);
   R := IntersectIntRect(Buf.Rect, IntRect(S.Left, S.Top, S.Left + S.Raster.Width, S.Top + S.Raster.Height));
   if RectIsEmpty(R) then Exit;
   Hi := nil;
@@ -1586,7 +1582,7 @@ begin
         Inc(D);
       end;
     end;
-    BlendBuf(J, Buf, T, F.Mode, O.Opacity, nil, NoFill);
+    BlendBuf(J, Buf, T, Mode, O.Opacity, nil, NoFill);
   finally
     T.Free;
   end;
@@ -2158,7 +2154,7 @@ begin
       end;
     if BJ.Bands < 1 then BJ.Bands := 1;
     FxPrepareAll(BJ.J); (* cmyk12: before the bands *)
-    FramePrepare(Doc); (* cmyk13: frame strokes, before the bands *)
+    if Assigned(FramePrepareHook) then FramePrepareHook(Doc); (* cmyk13: frame strokes, before the bands *)
     HiRunBands(RenderBand, @BJ, BJ.Bands);
   finally
     FxFreeAll(BJ.J); (* cmyk12 *)

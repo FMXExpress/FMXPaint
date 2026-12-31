@@ -126,7 +126,7 @@ implementation
 
 uses
   ImgFile, ImgVecMask, ImgVecFill, ImgLayerFxPsd, ImgPsdLayers, ImgPsdDesc, ImgFrameHook,
-  ImgCmykFill; (* cmyk13 *)
+  ImgCmykFill, ImgCmykGrad; (* cmyk13 *)
 
 var
   GLock: TMultiReadExclusiveWriteSynchronizer;
@@ -384,6 +384,23 @@ begin
     GLock.EndRead;
   end;
 end;
+
+(* ---- cmyk13 ---- the stroke for the CMYK compositor (ImgCmykComp) *)
+function HookCmykStroke(Doc: TImgDocument; O: TImgObject; out Mode: TBlendMode;
+  out HasInk: Boolean; out Ink: TCmykInk): TImgObject;
+var
+  F: TFrame;
+begin
+  Mode := bmNormal;
+  HasInk := False;
+  Result := nil;
+  F := ObjFrame(O);
+  if F = nil then Exit;
+  Result := FrameStrokeObject(Doc, O);
+  Mode := F.Mode;
+  if (F.Content <> nil) and (F.Content.Kind = fxColorOverlay) then HasInk := CmykStrokeColourInk(F.Vstk, Ink);
+end;
+(* ---- end cmyk13 ---- *)
 
 procedure HookStroke8(O: TImgObject; Buf: TRaster; BL, BT: Integer);
 var
@@ -959,6 +976,7 @@ initialization
   FrameStroke8Hook := HookStroke8;
   FrameStroke16Hook := HookStroke16;
   FrameBoundsHook := HookBounds;
+  CmykFrameStrokeHook := HookCmykStroke; (* cmyk13 *)
   RegisterFxpLateChunk('FRMG', SaveFrameChunk, LoadFrameChunk); (* after the groups exist *)
 
 finalization
@@ -966,6 +984,7 @@ finalization
   FrameStroke8Hook := nil;
   FrameStroke16Hook := nil;
   FrameBoundsHook := nil;
+  CmykFrameStrokeHook := nil; (* cmyk13 *)
   FreeAndNil(GLock);
 
 end.

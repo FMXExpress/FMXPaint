@@ -83,6 +83,15 @@ function CmykPatternStored(P: TRaster; Ws: TWsBlender): TFxSingleArray;
 (* the pattern has registered inks *)
 function CmykPatternHasInks(P: TRaster): Boolean;
 
+(* ---- a frame's stroke (set by ImgFrame): group O's stroke drawn (nil:
+   none), its blend mode, and the inks of its colour when it is a CMYK
+   colour (HasInk) ---- *)
+type
+  TCmykFrameStroke = function(Doc: TImgDocument; O: TImgObject; out Mode: TBlendMode;
+    out HasInk: Boolean; out Ink: TCmykInk): TImgObject;
+var
+  CmykFrameStrokeHook: TCmykFrameStroke = nil;
+
 implementation
 
 { ---------- gradients ---------- }
