@@ -68,8 +68,9 @@ unit ImgCmykComp;
   shape; with effects, the object's own pixels knock out under its
   effects: TwelveMonkeys fruit-cmyk-MeSa, max 238 -> 39); clipped layers
   blended separately ("Blend clipped layers as group" off); a frame's
-  stroke (ImgFrame) in its colour's inks. Not: effects in Darker /
-  Lighter Color or Dissolve, a group with effects that knocks out,
+  stroke (ImgFrame) in its colour's inks. (cmyk14) Effects in Dissolve,
+  Darker / Lighter Color (ImgCmykFxMix). Not: a group with effects that
+  knocks out,
   clipping bases with effects whose clipped layers knock out or with
   "Blend interior effects as group" ('clips over'), text gamma,
   adjustments with clipped layers, Pass Through groups as a clipping
@@ -117,6 +118,7 @@ uses
   ImgChanBlend, ImgArtboard, (* compose2: channels left out of the blend; artboards *)
   ImgFxPrep, (* hifx16: WarmAdjustments *)
   ImgCmykFx, (* cmyk12: layer effects on the inks *)
+  ImgCmykFxMix, (* cmyk14: Darker / Lighter Color *)
   ImgFrameHook, ImgCmykGrad; (* cmyk13: frame strokes in their inks *)
 
 type
@@ -1176,6 +1178,7 @@ var
   T: TCBuf;
   Hi: Boolean;
   Mode: TBlendMode; (* cmyk13 *)
+  Mix: Boolean; (* cmyk14 *)
 begin
   O := J.Doc[K];
   (* ---- cmyk13 ---- a group's or a clipping group's: Pass Through as
@@ -1194,8 +1197,16 @@ begin
       B016 := InkProxy16(Buf, 1);
       A16 := TRaster16(A016.CloneHi);
       B16 := TRaster16(B016.CloneHi);
-      PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
-      PB := LayerFxApply16(TLayerFxPass(J.FxB[K]), B16, Buf.Rect);
+      (* ---- cmyk14 ---- *)
+      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+      if Mix then
+        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB)
+      else
+      begin
+        PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
+        PB := LayerFxApply16(TLayerFxPass(J.FxB[K]), B16, Buf.Rect);
+      end;
+      (* ---- end cmyk14 ---- *)
       InkMerge16(J, Buf, A016, B016, A16, B16);
       if (PA.Styled16 = nil) or (PB.Styled16 = nil) then FxKnockout(J, K, Buf, nil); (* cmyk13 *)
       if (PA.Styled16 <> nil) and (PB.Styled16 <> nil) then
@@ -1215,8 +1226,12 @@ begin
         B016 := InkProxy16(Buf, 1);
         A16 := TRaster16(A016.CloneHi);
         B16 := TRaster16(B016.CloneHi);
-        LayerFxEnd16(PA, A16, Buf.Rect);
-        LayerFxEnd16(PB, B16, Buf.Rect);
+        if Mix then CmykMixEnd16(PA, PB, A16, B16, Buf.Rect, J.Ws) (* cmyk14 *)
+        else
+        begin
+          LayerFxEnd16(PA, A16, Buf.Rect);
+          LayerFxEnd16(PB, B16, Buf.Rect);
+        end;
         InkMerge16(J, Buf, A016, B016, A16, B16);
       end;
     end
@@ -1228,8 +1243,16 @@ begin
       A.Assign(A0);
       B := TRaster.Create(1, 1);
       B.Assign(B0);
-      PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
-      PB := LayerFxApply8(TLayerFxPass(J.FxB[K]), B, Buf.Rect);
+      (* ---- cmyk14 ---- *)
+      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+      if Mix then
+        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB)
+      else
+      begin
+        PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
+        PB := LayerFxApply8(TLayerFxPass(J.FxB[K]), B, Buf.Rect);
+      end;
+      (* ---- end cmyk14 ---- *)
       InkMerge8(J, Buf, A0, B0, A, B);
       if (PA.Styled = nil) or (PB.Styled = nil) then FxKnockout(J, K, Buf, nil); (* cmyk13 *)
       if (PA.Styled <> nil) and (PB.Styled <> nil) then
@@ -1251,8 +1274,12 @@ begin
         A.Assign(A0);
         B := TRaster.Create(1, 1);
         B.Assign(B0);
-        LayerFxEnd8(PA, A, Buf.Rect);
-        LayerFxEnd8(PB, B, Buf.Rect);
+        if Mix then CmykMixEnd8(PA, PB, A, B, Buf.Rect, J.Ws) (* cmyk14 *)
+        else
+        begin
+          LayerFxEnd8(PA, A, Buf.Rect);
+          LayerFxEnd8(PB, B, Buf.Rect);
+        end;
         InkMerge8(J, Buf, A0, B0, A, B);
       end;
     end;
@@ -1375,6 +1402,10 @@ var
         CB16 := InkProxy16(C, 1);
         J.FxA[K] := LayerFxPrepare16(J.Doc, OA, CA16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
         J.FxB[K] := LayerFxPrepare16(J.Doc, OB, CB16, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
+        (* ---- cmyk14 ---- *)
+        if CmykMixNeeded(TLayerFxPass(J.FxA[K])) then
+          CmykMixStyled16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), OA, CA16, CB16, C.L, C.T, Mode, J.Ws);
+        (* ---- end cmyk14 ---- *)
       end
       else
       begin
@@ -1382,6 +1413,10 @@ var
         CB := InkProxy8(C, 1);
         J.FxA[K] := LayerFxPrepare8(J.Doc, OA, CA, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
         J.FxB[K] := LayerFxPrepare8(J.Doc, OB, CB, C.L, C.T, J.Masks[K], Mode, O.Opacity, Lim);
+        (* ---- cmyk14 ---- *)
+        if CmykMixNeeded(TLayerFxPass(J.FxA[K])) then
+          CmykMixStyled8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), OA, CA, CB, C.L, C.T, Mode, J.Ws);
+        (* ---- end cmyk14 ---- *)
       end;
     finally
       C.Free;

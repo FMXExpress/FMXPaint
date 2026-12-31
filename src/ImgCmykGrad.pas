@@ -94,7 +94,131 @@ var
 
 implementation
 
+uses
+  ImgIcc, ImgCmyk, ImgNoiseGrad; (* cmyk14: noise gradients separated as Photoshop does *)
+
 { ---------- gradients ---------- }
+
+(* ---- cmyk14 ---- a noise gradient in a CMYK document. Photoshop picks
+   the colours in the gradient's model and converts them to the
+   document's inks itself; psd-tools gradients/noise-gradient-cmyk,
+   noise-gradient-lab and noise-gradient-rgb (one seed, the three models)
+   show how: an RGB or HSB colour is taken in the working RGB space (Adobe
+   RGB (1998) there: in the Lab file the RGB-model ramp is Adobe RGB's
+   colours, within 2 levels of 255, and in the RGB file, tagged Adobe RGB,
+   the Lab-model ramp is the Lab colour in Adobe RGB), and a Lab colour
+   as it is; each then goes through the CMYK profile (the file's
+   rendering intent and black point compensation, as its layers).
+   GAdobeM holds that working space. *)
+var
+  GLabSrc: TBytes = nil; (* linear ProPhoto RGB: Lab carried into a transform *)
+  GLabM: TIccMat3;        (* its XYZ (D50) to linear RGB *)
+  GAdobeM: TIccMat3;      (* linear Adobe RGB to XYZ (D50) *)
+  GSrgbM: TIccMat3;       (* XYZ (D50) to linear sRGB *)
+  GLabLock: TMultiReadExclusiveWriteSynchronizer = nil;
+
+function LabSource: TBytes;
+var
+  M: TIccMat3;
+begin
+  GLabLock.BeginWrite;
+  try
+    if Length(GLabSrc) = 0 then
+    begin
+      GAdobeM := IccPrimariesToD50(0.64, 0.33, 0.21, 0.71, 0.15, 0.06, 0.3127, 0.3290);
+      M := IccPrimariesToD50(0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290);
+      IccInvert3(M, GSrgbM);
+      M := IccPrimariesToD50(0.7347, 0.2653, 0.1596, 0.8404, 0.0366, 0.0001, 0.3457, 0.3585);
+      if IccInvert3(M, GLabM) then
+        GLabSrc := IccMakeRGBProfile('Lab carrier', 0.7347, 0.2653, 0.1596, 0.8404, 0.0366, 0.0001,
+          0.3457, 0.3585, IccCurveIdentity);
+    end;
+    Result := GLabSrc;
+  finally
+    GLabLock.EndWrite;
+  end;
+end;
+
+(* a ramp entry of the RGB / HSB models (CmykNoiseRgb, 0..1) as XYZ (D50) *)
+procedure NoiseRgbToXYZ(R, G, B: Double; out XYZ: TIccVec3);
+var
+  L: array[0..2] of Double;
+  C: Integer;
+begin
+  L[0] := Power(EnsureRange(R, 0, 1), 563 / 256);
+  L[1] := Power(EnsureRange(G, 0, 1), 563 / 256);
+  L[2] := Power(EnsureRange(B, 0, 1), 563 / 256);
+  for C := 0 to 2 do XYZ[C] := GAdobeM[C][0] * L[0] + GAdobeM[C][1] * L[1] + GAdobeM[C][2] * L[2];
+end;
+
+function SrgbEnc(V: Double): Double;
+begin
+  if V <= 0 then Result := 0
+  else if V >= 1 then Result := 1
+  else if V <= 0.0031308 then Result := 12.92 * V
+  else Result := 1.055 * Power(V, 1 / 2.4) - 0.055;
+end;
+
+(* the inks (1 = full ink) of the noise gradient G at CmykDenseN + 1
+   evenly spaced places. Through the CMYK profile's own B2A table when it
+   has one, else (an untagged file: ImgCmyk's default profile, which has
+   none) the colour taken to sRGB (clipped) and separated as the
+   document's other colours are (Ws). *)
+function NoiseInks(const G: TFxGradient; Ws: TWsBlender; out Inks: TCmykInkArr): Boolean;
+var
+  Prof, Src: TBytes;
+  X: TIccTransform;
+  NT: TNoiseTable;
+  I, E, C: Integer;
+  Inp, Outp: TIccChanVec;
+  Lab, XYZ: TIccVec3;
+  V: TWsVec;
+  Lin: array[0..2] of Double;
+begin
+  Result := False;
+  Inks := nil;
+  Prof := WsCmykProfile(Ws);
+  if (Length(Prof) = 0) or (Length(LabSource) = 0) then Exit;
+  if G.NModel = NoiseModelLab then
+    NoiseGradientModelTable(G.NSeed, G.NRough, G.NModel, G.NRestrict, G.NTransp, G.NMin, G.NMax, NT)
+  else
+    NoiseGradientTable(G.NSeed, G.NRough, G.NModel, G.NRestrict, G.NTransp, G.NMin, G.NMax, NT);
+  (* the colour as XYZ (D50) carried in linear ProPhoto RGB *)
+  Src := LabSource;
+  X := IccCachedTransform(Src, Prof, CmykIntent, CmykBPC);
+  if (X <> nil) and (X.OutputChannels <> 4) then X := nil;
+  for I := 0 to High(Inp) do Inp[I] := 0;
+  SetLength(Inks, CmykDenseN + 1);
+  for I := 0 to CmykDenseN do
+  begin
+    E := (I * (NoiseEntries - 1)) div CmykDenseN;
+    if G.NModel = NoiseModelLab then
+    begin
+      Lab[0] := NT[E * 4] * 100;
+      Lab[1] := NT[E * 4 + 1] * 255 - 128;
+      Lab[2] := NT[E * 4 + 2] * 255 - 128;
+      IccLabToXYZ(Lab, XYZ);
+    end
+    else
+      NoiseRgbToXYZ(NT[E * 4], NT[E * 4 + 1], NT[E * 4 + 2], XYZ);
+    if X <> nil then
+    begin
+      for C := 0 to 2 do
+        Inp[C] := Max(0, GLabM[C][0] * XYZ[0] + GLabM[C][1] * XYZ[1] + GLabM[C][2] * XYZ[2]);
+      X.EvalFloat(Inp, Outp);
+      for C := 0 to 3 do Inks[I][C] := EnsureRange(Outp[C], 0, 1);
+    end
+    else
+    begin
+      for C := 0 to 2 do
+        Lin[C] := GSrgbM[C][0] * XYZ[0] + GSrgbM[C][1] * XYZ[1] + GSrgbM[C][2] * XYZ[2];
+      Ws.ToSpace(SrgbEnc(Lin[0]), SrgbEnc(Lin[1]), SrgbEnc(Lin[2]), V);
+      for C := 0 to 3 do Inks[I][C] := 1 - EnsureRange(V[C], 0, 1);
+    end;
+  end;
+  Result := True;
+end;
+(* ---- end cmyk14 ---- *)
 
 function CmykGradMixedInRgb(const G: TFxGradient; const Method: string): Boolean;
 begin
@@ -113,12 +237,15 @@ var
   D: TCmykInk;
 begin
   FxGradientTable(G, Method, CmykDenseN, T);
+  if not (G.Noise and NoiseInks(G, Ws, Inks)) then (* cmyk14 *)
+  begin
   SetLength(Inks, CmykDenseN + 1);
   for I := 0 to CmykDenseN do
   begin
     Ws.ToSpace(T[I * 4], T[I * 4 + 1], T[I * 4 + 2], V);
     for C := 0 to 3 do Inks[I][C] := 1 - EnsureRange(V[C], 0, 1);
   end;
+  end; (* cmyk14 *)
   (* the stops' own inks: the separation moved onto them *)
   NS := Length(G.Stops);
   if (not G.Noise) and (NS > 0) and (Length(StopInks) = NS) then
@@ -320,8 +447,10 @@ end;
 initialization
   GPats := TList.Create;
   GPatLock := TMultiReadExclusiveWriteSynchronizer.Create;
+  GLabLock := TMultiReadExclusiveWriteSynchronizer.Create; (* cmyk14 *)
 
 finalization
   FreePats;
+  FreeAndNil(GLabLock); (* cmyk14 *)
 
 end.

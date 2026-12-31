@@ -691,7 +691,7 @@ begin
     Check(CmykCompositeSupported(D), 'an effect in Hue: supported (on the inks)');
     ObjFx(D[1])[0].Mode := bmDarkerColor;
     D.Changed;
-    Check(not CmykCompositeSupported(D), 'an effect in Darker Color: not supported');
+    Check(CmykCompositeSupported(D), 'an effect in Darker Color: supported (cmyk14: ImgCmykFxMix)');
     (* ---- end cmyk13 ---- *)
     ClearObjFx(D[1]);
     D.Changed;

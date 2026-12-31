@@ -12,19 +12,18 @@ unit ImgCmykFill;
   - a solid colour: the descriptor's own C, M, Y, K ('CMYC'), exactly;
   - a gradient (Classic interpolation, 'Gcls'): the stops' own C, M, Y, K,
     mixed channel by channel in the stored values with the stops'
-    midpoints and the smoothness bend, exactly as the RGB Classic mixes
+    midpoints and the smoothness (cmyk14: pat13's Catmull-Rom rule), as the RGB Classic mixes
     R, G and B (ImgLayerFx StopsAt; turning stops tested on the inks).
     The place along the gradient comes from ImgVecFill itself: the layer
     drawn again with a black-to-white ramp, whose value is the position.
     Patchy cmyk-render smart-gradient-16 (a linear gradient made in
     CMYK, its fill stored without pixels) then matches Photoshop's merged
-    image. psd-tools 4x4_8bit_cmyk / 4x4_16bit_cmyk were converted from
-    the RGB file of the same name: their stops are the RGB stops
-    converted, and their pixels the RGB gradient converted (mixed in RGB,
-    e.g. half-way from red to yellow C 0 M 48 Y 94.5, not the inks' mean
-    C 4.7 M 48 Y 88.6); Photoshop does not draw such a fill again after
-    the mode change, so gradient fills drawn here are named with a
-    reason;
+    image. (cmyk14) With the Classic rule of round 13 (midpoints mapped
+    linearly to half way, Catmull-Rom smoothness) psd-tools
+    4x4_8bit_cmyk / 4x4_16bit_cmyk match too (max 3 / 1 of 255; with the
+    old power-curve midpoint they were 37 / 36 off, which had been put
+    down to a conversion from RGB), so gradient fills drawn here no
+    longer carry a reason;
   - a shape's own stroke of a solid colour: its inks, mixed with the
     fill's by the share of the stroke in each pixel (cmyk13: the fill and
     the stroke each drawn alone, the stroke over the fill by their alpha).
@@ -76,6 +75,16 @@ type
     MixStopInks: TCmykInkArr;
     MixZ: TFxSingleArray;
     (* ---- end cmyk13 ---- *)
+    (* ---- cmyk14 ---- a stroke mixed as light (MixS: MixGS, ...), and a
+       fill and a stroke both drawn (MixBoth): each one's alpha (MixFa,
+       MixSa) and the inks of the one not mixed as light (MixFixed, 4 a
+       pixel, 1 = full ink) *)
+    MixF, MixS, MixBoth: Boolean;
+    MixGS: TFxGradient;
+    MixMethodS: string;
+    MixStopInksS: TCmykInkArr;
+    MixZS, MixFa, MixSa, MixFixed: TFxSingleArray;
+    (* ---- end cmyk14 ---- *)
   end;
 
 (* ImgVecFill (a CMYK file): O was just drawn by RenderVecFill(O, V, OX,
@@ -107,7 +116,6 @@ uses
   ImgWorkSpace; (* cmyk13 *)
 
 const
-  GradReason = 'gradient fill layers in CMYK files: a file converted from RGB keeps the colours Photoshop mixed in RGB';
   (* cmyk13 *)
   MixReason = 'Perceptual, Linear and Smooth gradient fills in CMYK files: mixed as in RGB and separated (no Photoshop reference)';
 
@@ -194,8 +202,12 @@ end;
 
 { ---------- Classic gradients on the inks ---------- }
 
-(* ImgLayerFx's segment bend: midpoint, then the smoothness *)
-function Bend(U: Double; Mid: Integer; BendK: Double): Double;
+(* ---- cmyk14 ---- the Classic rule of ImgLayerFx (pat13) on the inks:
+   the midpoint maps each side of it linearly to half way; with
+   smoothness, each ink is a cubic Hermite curve between its stops whose
+   tangents are Catmull-Rom's pulled towards the chord by the smoothness
+   (ImgFxStroke.FxClassicValue), held to the segment's two values *)
+function MidMap(U: Double; Mid: Integer): Double;
 var
   M: Double;
 begin
@@ -203,46 +215,20 @@ begin
   if (Mid <> 50) and (Mid > 0) and (Mid < 100) then
   begin
     M := Mid / 100;
-    U := Power(U, Ln(0.5) / Ln(M));
+    if U <= M then U := U / (2 * M) else U := 0.5 + (U - M) / (2 * (1 - M));
   end;
-  Result := (1 - BendK) * U + BendK * U * U * (3 - 2 * U);
-end;
-
-(* ImgFxStroke.FxClassicTurn on the inks: the colour turns back at stop I *)
-function InkTurn(const G: TFxGradient; const Inks: TCmykInkArr; I: Integer): Boolean;
-var
-  K: Integer;
-  A, B: TCmykInk;
-  NA, NB, Dot: Double;
-begin
-  Result := False;
-  if (I <= 0) or (I >= High(G.Stops)) then Exit;
-  if (G.Stops[I].Loc <= G.Stops[I - 1].Loc) or (G.Stops[I + 1].Loc <= G.Stops[I].Loc) then Exit;
-  NA := 0;
-  NB := 0;
-  Dot := 0;
-  for K := 0 to 3 do
-  begin
-    A[K] := Inks[I][K] - Inks[I - 1][K];
-    B[K] := Inks[I + 1][K] - Inks[I][K];
-    NA := NA + A[K] * A[K];
-    NB := NB + B[K] * B[K];
-    Dot := Dot + A[K] * B[K];
-  end;
-  if (NA < 1e-18) or (NB < 1e-18) then Exit;
-  Result := Dot / Sqrt(NA * NB) < -0.9;
+  Result := U;
 end;
 
 procedure CmykGradientInkAt(const G: TFxGradient; const Inks: TCmykInkArr; Z: Double; out Ink: TCmykInk);
 var
   I, N, K, C: Integer;
-  U, X0, X1, BendK: Double;
-  T0, T1: Boolean;
+  U, X0, X1, S, Prev, Next: Double;
 begin
   N := Min(Length(G.Stops), Length(Inks));
   for C := 0 to 3 do Ink[C] := 0;
   if N = 0 then Exit;
-  BendK := EnsureRange(G.Smooth / 100, 0, 1) / 2;
+  S := EnsureRange(G.Smooth / 100, 0, 1);
   if (N = 1) or (Z * 4096 <= G.Stops[0].Loc) then
   begin
     Ink := Inks[0];
@@ -259,15 +245,21 @@ begin
   X0 := G.Stops[K].Loc / 4096;
   X1 := G.Stops[K + 1].Loc / 4096;
   if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
-  T0 := InkTurn(G, Inks, K);
-  T1 := InkTurn(G, Inks, K + 1);
-  if (BendK > 0) and (T0 or T1) then
-    U := FxClassicBend(Bend(U, G.Stops[K + 1].Mid, 0), BendK, T0, T1)
-  else
-    U := Bend(U, G.Stops[K + 1].Mid, BendK);
+  U := MidMap(U, G.Stops[K + 1].Mid);
   for C := 0 to 3 do
-    Ink[C] := EnsureRange(Inks[K][C] + U * (Inks[K + 1][C] - Inks[K][C]), 0, 1);
+  begin
+    if S > 0 then
+    begin
+      if K > 0 then Prev := Inks[K][C] - Inks[K - 1][C] else Prev := 0;
+      if K + 2 <= N - 1 then Next := Inks[K + 2][C] - Inks[K + 1][C] else Next := 0;
+      Ink[C] := FxClassicValue(Inks[K][C], Inks[K + 1][C], Prev, Next, U, S);
+    end
+    else
+      Ink[C] := Inks[K][C] + U * (Inks[K + 1][C] - Inks[K][C]);
+    Ink[C] := EnsureRange(Ink[C], 0, 1);
+  end;
 end;
+(* ---- end cmyk14 ---- *)
 
 { ---------- drawing ---------- }
 
@@ -329,6 +321,15 @@ begin
   Y := DY - P.T;
   Result := (X >= 0) and (Y >= 0) and (X < P.W) and (Y < P.H);
   if Result then V := P.V[Y * P.W + X] else V := 0;
+end;
+
+(* ---- cmyk14 ---- the probe's alpha at document pixel (DX, DY) *)
+function ProbeAlpha(const P: TProbe; DX, DY: Integer): Double;
+begin
+  if (DX - P.L >= 0) and (DY - P.T >= 0) and (DX - P.L < P.W) and (DY - P.T < P.H) then
+    Result := P.A[(DY - P.T) * P.W + (DX - P.L)]
+  else
+    Result := 0;
 end;
 
 (* ---- cmyk13 ---- the inks of a fill's or a stroke's content at every
@@ -522,10 +523,11 @@ begin
       SD := ContentDesc(Keep, True);
       if (SD = nil) or not PrepContent(Stroke, SD, True, V, OX, OY, Dashes, DashOffset, Canvas, GradBox,
         PatAX, PatAY, SC) then Exit;
-      if SC.Kind = CkMixed then Exit;
     end;
-    Mixed := (Fill <> nil) and (FC.Kind = CkMixed);
-    if Mixed and (Stroke <> nil) then Exit;
+    (* ---- cmyk14 ---- a fill or a stroke mixed as light: its inks once
+       the profile is known (MixedInks), the other one's now *)
+    Mixed := ((Fill <> nil) and (FC.Kind = CkMixed)) or ((Stroke <> nil) and (SC.Kind = CkMixed));
+    (* ---- end cmyk14 ---- *)
     (* both: each one's own alpha, the stroke over the fill *)
     if (Fill <> nil) and (Stroke <> nil) then
     begin
@@ -539,33 +541,75 @@ begin
     MaxV := Pl.MaxValue;
     if Mixed then
     begin
+      (* ---- cmyk14 ---- *)
       Pl.Mixed := True;
-      Pl.MixG := FC.G;
-      Pl.MixMethod := FC.Method;
-      Pl.MixStopInks := FC.Inks;
-      SetLength(Pl.MixZ, W * H);
+      Pl.MixF := (Fill <> nil) and (FC.Kind = CkMixed);
+      Pl.MixS := (Stroke <> nil) and (SC.Kind = CkMixed);
+      Pl.MixBoth := (Fill <> nil) and (Stroke <> nil);
+      if Pl.MixF then
+      begin
+        Pl.MixG := FC.G;
+        Pl.MixMethod := FC.Method;
+        Pl.MixStopInks := FC.Inks;
+        SetLength(Pl.MixZ, W * H);
+      end;
+      if Pl.MixS then
+      begin
+        Pl.MixGS := SC.G;
+        Pl.MixMethodS := SC.Method;
+        Pl.MixStopInksS := SC.Inks;
+        SetLength(Pl.MixZS, W * H);
+      end;
+      if Pl.MixBoth then
+      begin
+        SetLength(Pl.MixFa, W * H);
+        SetLength(Pl.MixSa, W * H);
+        if not (Pl.MixF and Pl.MixS) then SetLength(Pl.MixFixed, W * H * 4);
+      end;
+      (* ---- end cmyk14 ---- *)
     end;
     for Y := 0 to H - 1 do
       for X := 0 to W - 1 do
       begin
         I := (Y * W + X) * 4;
+        (* ---- cmyk14 ---- *)
         if Mixed then
         begin
-          if ProbeAt(FC.Pos, O.Left + X, O.Top + Y, Z) then Pl.MixZ[I div 4] := Round(Z * 4096) / 4096
-          else Pl.MixZ[I div 4] := -1;
+          if Pl.MixF then
+          begin
+            if ProbeAt(FC.Pos, O.Left + X, O.Top + Y, Z) then Pl.MixZ[I div 4] := Round(Z * 4096) / 4096
+            else Pl.MixZ[I div 4] := -1;
+          end;
+          if Pl.MixS then
+          begin
+            if ProbeAt(SC.Pos, O.Left + X, O.Top + Y, Z) then Pl.MixZS[I div 4] := Round(Z * 4096) / 4096
+            else Pl.MixZS[I div 4] := -1;
+          end;
+          if Pl.MixBoth then
+          begin
+            Pl.MixFa[I div 4] := ProbeAlpha(FAP, O.Left + X, O.Top + Y);
+            Pl.MixSa[I div 4] := ProbeAlpha(SAP, O.Left + X, O.Top + Y);
+            if not Pl.MixF then
+            begin
+              ContentInkAt(FC, O.Left + X, O.Top + Y, Ink);
+              for C := 0 to 3 do Pl.MixFixed[I + C] := Ink[C];
+            end
+            else if not Pl.MixS then
+            begin
+              ContentInkAt(SC, O.Left + X, O.Top + Y, Ink);
+              for C := 0 to 3 do Pl.MixFixed[I + C] := Ink[C];
+            end;
+          end;
           for C := 0 to 3 do Pl.Data[I + C] := MaxV;
           Continue;
         end;
+        (* ---- end cmyk14 ---- *)
         if Fill <> nil then ContentInkAt(FC, O.Left + X, O.Top + Y, FInk);
         if Stroke <> nil then ContentInkAt(SC, O.Left + X, O.Top + Y, SInk);
         if (Fill <> nil) and (Stroke <> nil) then
         begin
-          Fa := 0;
-          if (O.Left + X - FAP.L >= 0) and (O.Top + Y - FAP.T >= 0) and (O.Left + X - FAP.L < FAP.W) and
-            (O.Top + Y - FAP.T < FAP.H) then Fa := FAP.A[(O.Top + Y - FAP.T) * FAP.W + (O.Left + X - FAP.L)];
-          Sa := 0;
-          if (O.Left + X - SAP.L >= 0) and (O.Top + Y - SAP.T >= 0) and (O.Left + X - SAP.L < SAP.W) and
-            (O.Top + Y - SAP.T < SAP.H) then Sa := SAP.A[(O.Top + Y - SAP.T) * SAP.W + (O.Left + X - SAP.L)];
+          Fa := ProbeAlpha(FAP, O.Left + X, O.Top + Y); (* cmyk14 *)
+          Sa := ProbeAlpha(SAP, O.Left + X, O.Top + Y);
           (* the stroke over the fill, straight alpha *)
           Wt := Sa + Fa * (1 - Sa);
           if Wt > 0 then
@@ -584,9 +628,11 @@ begin
       end;
     Pl.Fresh := True;
     Pl.NeedRgb := True;
-    if (Fill <> nil) and (FC.Kind in [CkClassic, CkStripes]) then PsdAddReason(Reasons, GradReason);
-    if Mixed and not FC.G.Noise then PsdAddReason(Reasons, MixReason);
-    if Mixed and FC.G.Noise then
+    (* cmyk14: the fill's or the stroke's *)
+    if ((Fill <> nil) and (FC.Kind = CkMixed) and not FC.G.Noise) or
+      ((Stroke <> nil) and (SC.Kind = CkMixed) and not SC.G.Noise) then PsdAddReason(Reasons, MixReason);
+    if ((Fill <> nil) and (FC.Kind = CkMixed) and FC.G.Noise) or
+      ((Stroke <> nil) and (SC.Kind = CkMixed) and SC.G.Noise) then
       PsdAddReason(Reasons, 'noise gradient fill layers in CMYK files: the noise is not Photoshop''s');
     SetObjCmykPlaneKeepSig(O, Pl);
     Result := True;
@@ -613,23 +659,65 @@ end;
 procedure MixedInks(Doc: TImgDocument; P: TCmykFillPlane);
 var
   Ws: TWsBlender;
-  DG: TFxGradient;
-  DInks: TCmykInkArr;
+  DG, DGS: TFxGradient;
+  DInks, DInksS: TCmykInkArr;
   I, C, MaxV: Integer;
-  Ink: TCmykInk;
+  Ink, FInk, SInk: TCmykInk;
+  Fa, Sa, Wt: Double;
+  Has: Boolean;
 begin
   P.Mixed := False;
   Ws := WsBlenderOf(wsCmyk, Doc.CmykBlendIcc);
   if Ws = nil then Exit;
-  CmykDenseGradient(P.MixG, P.MixMethod, Ws, P.MixStopInks, DG, DInks);
+  (* cmyk14: the fill's and / or the stroke's (MixF / MixS; a plane of
+     round 13 had only MixZ, the fill's) *)
+  if not P.MixF and not P.MixS then P.MixF := Length(P.MixZ) > 0;
+  if P.MixF then CmykDenseGradient(P.MixG, P.MixMethod, Ws, P.MixStopInks, DG, DInks);
+  if P.MixS then CmykDenseGradient(P.MixGS, P.MixMethodS, Ws, P.MixStopInksS, DGS, DInksS);
   MaxV := P.MaxValue;
-  for I := 0 to Min(High(P.MixZ), P.Width * P.Height - 1) do
+  for I := 0 to P.Width * P.Height - 1 do
   begin
-    if P.MixZ[I] < 0 then Continue;
-    CmykGradientInkAt(DG, DInks, P.MixZ[I], Ink);
+    for C := 0 to 3 do
+    begin
+      FInk[C] := 0;
+      SInk[C] := 0;
+    end;
+    Has := False;
+    if P.MixF and (I <= High(P.MixZ)) and (P.MixZ[I] >= 0) then
+    begin
+      CmykGradientInkAt(DG, DInks, P.MixZ[I], FInk);
+      Has := True;
+    end;
+    if P.MixS and (I <= High(P.MixZS)) and (P.MixZS[I] >= 0) then
+    begin
+      CmykGradientInkAt(DGS, DInksS, P.MixZS[I], SInk);
+      Has := True;
+    end;
+    if P.MixBoth and (I <= High(P.MixFa)) then
+    begin
+      if Length(P.MixFixed) > I * 4 + 3 then
+      begin
+        if P.MixF then
+          for C := 0 to 3 do SInk[C] := P.MixFixed[I * 4 + C]
+        else
+          for C := 0 to 3 do FInk[C] := P.MixFixed[I * 4 + C];
+      end;
+      Fa := P.MixFa[I];
+      Sa := P.MixSa[I];
+      Wt := Sa + Fa * (1 - Sa);
+      if Wt <= 0 then Continue;
+      for C := 0 to 3 do Ink[C] := (SInk[C] * Sa + FInk[C] * Fa * (1 - Sa)) / Wt;
+    end
+    else if not Has then Continue
+    else if P.MixF then Ink := FInk
+    else Ink := SInk;
     for C := 0 to 3 do P.Data[I * 4 + C] := EnsureRange(Round((1 - Ink[C]) * MaxV), 0, MaxV);
   end;
   P.MixZ := nil;
+  P.MixZS := nil;
+  P.MixFa := nil;
+  P.MixSa := nil;
+  P.MixFixed := nil;
 end;
 (* ---- end cmyk13 ---- *)
 

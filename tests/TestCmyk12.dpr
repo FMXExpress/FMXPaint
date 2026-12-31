@@ -618,7 +618,7 @@ begin
     (* ---- cmyk13 ---- Hue is drawn on the inks now; Darker Color is not *)
     ObjFx(D[1])[0].Mode := bmDarkerColor;
     D.Changed;
-    Check(not CmykCompositeSupported(D), 'an effect in Darker Color: the general compositor' + Tag);
+    Check(CmykCompositeSupported(D), 'an effect in Darker Color: on the inks (cmyk14)' + Tag);
     (* ---- end cmyk13 ---- *)
   finally
     A.Free;
