@@ -16,7 +16,8 @@ unit ImgTextWarp;
   the 17 CC0 psd-zoo text_warp files (Photoshop 27.3, Roboto: 14 styles
   at bend 50 %, every one but Arch, plus Arc at -50 % and Arc 30 % with
   50 % horizontal / vertical distortion), by registering the unwarped glyphs through the
-  envelope against Photoshop's layer alpha. W, H are the box's size, Th =
+  envelope against Photoshop's layer alpha (the list below is that fit;
+  text13 replaced it by Photoshop's constructions, see below). W, H are the box's size, Th =
   |bend| x 90 degrees; "an arc" below is the cubic bezier of a circular
   arc through the edge's corners with half angle Th (its inner points on
   the end tangents, 4/3 tan(Th/2) R from the ends):
@@ -49,24 +50,9 @@ unit ImgTextWarp;
                  with the sides in)
     Twist        the four inner points moved round their ring, clockwise,
                  by 0.98 bend of the box
-  Only bend 50 % (and Arc's -50 % and 30 %) could be measured: how each
-  placement grows with the bend (angles for the arcs, linear otherwise),
-  negative bends other than Arc's, Arch and the vertical orientation are
-  the logical continuation, not measured. The distortions taper the
-  envelope's points (v scaled by 1 + 0.83 h u, u by 1 + 0.83 v' v): fitted
-  to the one horizontal-distortion file, close (text12 rechecked it: alpha
-  IoU 0.718; the same taper normalised by the envelope's own bounds, other
-  strengths and a perspective like the vertical one below all came out
-  worse, 0.12 - 0.71).
-  text12 (round 12): the vertical distortion is a perspective of the flat
-  box ahead of the envelope (TxVDistMap: the far edge narrower, the text
-  foreshortened towards it, about 0.44 of its height at 50 %), fitted to
-  the one vertical-distortion file: alpha IoU 0.209 -> 0.465, mean
-  difference 3.94 -> 1.50 levels, > 8 levels 2.65 -> 1.40 % of the
-  pixels. Still well short of the other styles (0.84 - 0.92): the very
-  thin ends of Photoshop's text are not reproduced, and the same model
-  does not fit the horizontal file, so it is a fit, not Photoshop's
-  construction.
+  Only bend 50 % (and Arc's -50 % and 30 %) could be measured; the
+  distortions were fitted (a taper; text12: a perspective of the flat
+  box for the vertical one, alpha IoU 0.465). Superseded by text13 below.
   Glyph shapes differ from Photoshop's rasterizer, so the fit was done on
   the alpha shape (alpha IoU 0.88 - 0.92 after, against 0.10 - 0.84
   before; an unwarped Roboto text compares at about 0.95).
@@ -99,6 +85,26 @@ unit ImgTextWarp;
   14 stay the approximations above. (Superseded by
   warp11 above: psd-zoo, CC0, has Photoshop-made files for 14 presets.)
 
+  text13 (round 13): the constructions are now Photoshop's own, adapted
+  from Patchy (MIT; see "Photoshop's own preset constructions" below),
+  which reproduces the control points Photoshop 2026 bakes for all 15
+  presets at bends -100 .. 100, both orientations and the distortions
+  (its COM captures, within 2.4e-6 px). Low-order meshes (4 x 2 Arc,
+  Arch, Bulge, Flag, Fish, Rise, Arc Lower / Upper; 4 x 3 Wave; 3 x 3
+  quadratic Inflate / Squeeze) are raised to the 4 x 4 patch exactly,
+  after the distortions, which scale the native rows and columns. On the
+  psd-zoo references (scratch harness, our glyphs against Photoshop's
+  layer alpha): horizontal distortion IoU 0.718 -> 0.851, vertical
+  0.465 -> 0.727, the 14 bend-50 styles unchanged within 0.001 (the
+  warp11 fits had found the same envelopes) but Shell Upper / Lower and
+  Fisheye slightly closer; Patchy's own Photoshop-made
+  photoshop-warp-text.psd (Squeeze -70 %, vertical, distortions 25 / -10)
+  0.340 -> 0.708. Arch has no pixel reference, but its construction is
+  among those Patchy pinned to Photoshop's bakes (bends -100, -50, 50,
+  100). The strong distortions fold the patch over near the ends: the
+  text layer draws warped text forwards through a lattice of the warp
+  (ImgTextLayer), so both layers show, as in Photoshop.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -126,15 +132,6 @@ type
     X, Y: Double;
   end;
   TTxWarpMesh = array[0..15] of TTxWarpPt;
-
-const
-  (* warp11: the strength of the horizontal / vertical distortion *)
-  TxWarpDistK = 0.83;
-
-var
-  (* text12: True = round 11's vertical distortion (a taper of the
-     envelope), for comparisons *)
-  TxVDistOld: Boolean = False;
 
 const
   TxWarpPsdNames: array[TTxWarpStyle] of string = ('warpNone', 'warpArc', 'warpArcLower',
@@ -166,10 +163,6 @@ procedure TxPresetMesh(St: TTxWarpStyle; Bd, L, T, R, B: Double; out P: TTxWarpM
 procedure TxWarpMeshOf(const W: TTxWarp; out P: TTxWarpMesh);
 (* TxWarpPoint with the envelope of W already made *)
 procedure TxWarpPointMesh(const W: TTxWarp; const P: TTxWarpMesh; X, Y: Double; out WX, WY: Double);
-(* text12: the vertical distortion's perspective of the flat warp box
-   (U, V: -1 .. 1), ahead of the envelope *)
-procedure TxVDistMap(D: Double; var U, V: Double);
-(* a 4 x 4 envelope on the box L, T, R, B at (X, Y) (straight on outside) *)
 procedure TxWarpMeshEval(const P: TTxWarpMesh; L, T, R, B, X, Y: Double; out OX, OY: Double);
 (* the box around the warped rectangle (L, T, R, B) (sampled edges) *)
 procedure TxWarpBounds(const W: TTxWarp; L, T, R, B: Double; out WL, WT, WR, WB: Double);
@@ -210,216 +203,374 @@ begin
   B3 := T * T * T;
 end;
 
-(* the four control points of a circular arc from angle -Th to Th about
-   (CX, CY), radius Rd, above the centre (Up: y = CY - Rd cos phi) or below
-   it; left to right *)
-procedure ArcCtrl(CX, CY, Rd, Th: Double; Up: Boolean; var P: TTxWarpMesh; Row: Integer);
+(* ---- text13: Photoshop's own preset constructions ---------------------
+
+   Adapted from Patchy (src/core/warp_mesh.cpp, generate_style_warp_mesh
+   and apply_warp_distortion; MIT licence, Copyright (c) 2026 Seth A.
+   Robinson, https://github.com/SethRobinson/Patchy), whose constructions
+   reproduce the control points Photoshop 2026 itself bakes for every
+   preset (COM captures, max difference 2.4e-6 px). Over the box's
+   width W and height H, Th = |bend| x 90 degrees, "an arc row" the cubic
+   bezier of a circular arc over a horizontal chord with central angle
+   2 Th (handles (4/3) tan(Th/2) R along the end tangents):
+     Arc          4 x 2: the top corners swing out about the bottom
+                  corners (radius H), both rows arcs (bend < 0: mirrored)
+     Arc Lower    4 x 2: the top row straight, the bottom an arc row
+                  (outward for bend > 0, into the box below 0); Arc Upper
+                  the same mirrored
+     Arch         4 x 2: both rows arcs bowing the same way
+     Bulge        4 x 2: the top row up, the bottom row down
+     Flag         4 x 2: the inner points -D / +D, D = 2 H bend
+     Wave         4 x 3: edges straight, the middle row +D / -D
+     Fish         4 x 2: the top row -D / +D, the bottom row +D / -D
+     Rise         4 x 2: the left two columns down by D
+     Fisheye      4 x 4: the four inner points towards their corners by
+                  bend / 50
+     Inflate      3 x 3 (quadratic): the edge midpoints out by (W or H)
+                  bend / 2 (Squeeze: the sides in)
+     Twist        4 x 4: the inner ring turned by (W, H) |bend|; the same
+                  in both orientations
+     Shell Lower  4 x 4: two straight rows; the third's end points turned
+                  by Th about the top corners, the bottom row an arc
+                  (bend < 0: into the box); Shell Upper mirrored
+   The vertical orientation is the construction over (H, W) with the axes
+   swapped. The distortions then scale every row about the midpoint of
+   its two end points by 1 + (2 v - 1) vertical, and after that every
+   column by 1 + (2 u - 1) horizontal. Lower orders are raised to the
+   4 x 4 cubic patch exactly. *)
+
+type
+  TNatMesh = record
+    UO, VO: Integer;
+    X, Y: array[0..15] of Double;
+  end;
+
+procedure NAddRow(var M: TNatMesh; X0, X1, X2, X3, Y0, Y1, Y2, Y3: Double);
 var
-  K, Sg, C, S: Double;
+  K: Integer;
 begin
-  if Up then Sg := -1 else Sg := 1;
-  K := 4 / 3 * Tan(Th / 2) * Rd;
-  C := Cos(Th);
+  K := M.VO * 4;
+  M.X[K] := X0; M.X[K + 1] := X1; M.X[K + 2] := X2; M.X[K + 3] := X3;
+  M.Y[K] := Y0; M.Y[K + 1] := Y1; M.Y[K + 2] := Y2; M.Y[K + 3] := Y3;
+  M.UO := 4;
+  Inc(M.VO);
+end;
+
+procedure NIdRow(var M: TNatMesh; W, Y: Double);
+begin
+  NAddRow(M, 0, W / 3, 2 * W / 3, W, Y, Y, Y, Y);
+end;
+
+(* the arc row over the chord (AX, Y) .. (BX, Y), half angle Th, bulging
+   up (towards -y) or down *)
+procedure NArcRow(var M: TNatMesh; AX, BX, Y, Th: Double; Up: Boolean);
+var
+  S, C, Rd, Hd, DY: Double;
+begin
   S := Sin(Th);
-  P[Row * 4].X := CX - Rd * S;
-  P[Row * 4].Y := CY + Sg * Rd * C;
-  P[Row * 4 + 3].X := CX + Rd * S;
-  P[Row * 4 + 3].Y := P[Row * 4].Y;
-  (* along the tangents at the ends *)
-  P[Row * 4 + 1].X := P[Row * 4].X + K * C;
-  P[Row * 4 + 1].Y := P[Row * 4].Y + K * Sg * S;
-  P[Row * 4 + 2].X := P[Row * 4 + 3].X - K * C;
-  P[Row * 4 + 2].Y := P[Row * 4 + 3].Y + K * Sg * S;
+  C := Cos(Th);
+  Rd := (BX - AX) / (2 * S);
+  Hd := 4 / 3 * Tan(Th / 2) * Rd;
+  if Up then DY := -Hd * S else DY := Hd * S;
+  NAddRow(M, AX, AX + Hd * C, BX - Hd * C, BX, Y, Y + DY, Y + DY, Y);
 end;
 
-(* the edge Row (0 top, 3 bottom) as an arc through its corners with half
-   angle |Bd| x 90 degrees, bulging up (Up) or down *)
-procedure EdgeArc(Bd, L, W, Y: Double; Up: Boolean; var P: TTxWarpMesh; Row: Integer);
-var
-  Th, Rd, CX, CY: Double;
-begin
-  Th := Min(Abs(Bd), 0.999) * Pi / 2;
-  Rd := W / 2 / Sin(Th);
-  CX := L + W / 2;
-  if Up then CY := Y + Rd * Cos(Th) else CY := Y - Rd * Cos(Th);
-  ArcCtrl(CX, CY, Rd, Th, Up, P, Row);
-end;
-
-(* rows 1 and 2 between rows 0 and 3 *)
-procedure RowsBetween(var P: TTxWarpMesh);
+procedure NIdentity(var M: TNatMesh; W, H: Double; UO, VO: Integer);
 var
   I, J: Integer;
 begin
-  for J := 1 to 2 do
-    for I := 0 to 3 do
+  M.UO := UO;
+  M.VO := VO;
+  for J := 0 to VO - 1 do
+    for I := 0 to UO - 1 do
     begin
-      P[J * 4 + I].X := (1 - J / 3) * P[I].X + (J / 3) * P[12 + I].X;
-      P[J * 4 + I].Y := (1 - J / 3) * P[I].Y + (J / 3) * P[12 + I].Y;
+      M.X[J * UO + I] := W * I / (UO - 1);
+      M.Y[J * UO + I] := H * J / (VO - 1);
     end;
 end;
 
-(* upside down about the box's middle (rows reversed, so that the text
-   stays upright) *)
-procedure MirrorRows(var P: TTxWarpMesh; T, B: Double);
+(* upside down: y -> H - y, rows reversed *)
+procedure NMirror(var M: TNatMesh; H: Double);
 var
-  Q: TTxWarpMesh;
+  Q: TNatMesh;
   I, J: Integer;
 begin
-  Q := P;
-  for J := 0 to 3 do
-    for I := 0 to 3 do
+  Q := M;
+  for J := 0 to M.VO - 1 do
+    for I := 0 to M.UO - 1 do
     begin
-      P[J * 4 + I].X := Q[(3 - J) * 4 + I].X;
-      P[J * 4 + I].Y := T + B - Q[(3 - J) * 4 + I].Y;
+      M.X[J * M.UO + I] := Q.X[(M.VO - 1 - J) * M.UO + I];
+      M.Y[J * M.UO + I] := H - Q.Y[(M.VO - 1 - J) * M.UO + I];
     end;
+end;
+
+(* x and y swapped, the layout transposed *)
+procedure NSwap(var M: TNatMesh);
+var
+  Q: TNatMesh;
+  I, J: Integer;
+begin
+  Q := M;
+  M.UO := Q.VO;
+  M.VO := Q.UO;
+  for J := 0 to Q.VO - 1 do
+    for I := 0 to Q.UO - 1 do
+    begin
+      M.X[I * Q.VO + J] := Q.Y[J * Q.UO + I];
+      M.Y[I * Q.VO + J] := Q.X[J * Q.UO + I];
+    end;
+end;
+
+(* the horizontal construction over W x H (origin at the box's top left);
+   Bend in percent *)
+procedure NStyle(St: TTxWarpStyle; Bend, W, H: Double; out M: TNatMesh);
+var
+  Th, D, S, C, Rd, T, CornX, CornY, MX, MY: Double;
+  I, J, K: Integer;
+begin
+  Bend := EnsureRange(Bend, -100, 100);
+  Th := Abs(Bend) * Pi / 200;
+  D := 2 * H * Bend / 100;
+  M.UO := 4;
+  M.VO := 0;
+  if (Abs(Bend) < 1e-9) or (St = twNone) then
+  begin
+    NIdentity(M, W, H, 4, 2);
+    Exit;
+  end;
+  case St of
+    twArcLower, twArcUpper:
+      begin
+        NIdRow(M, W, 0);
+        NArcRow(M, 0, W, H, Th, Bend < 0);
+        if St = twArcUpper then NMirror(M, H);
+      end;
+    twFish:
+      begin
+        NIdRow(M, W, 0);
+        NIdRow(M, W, H);
+        M.Y[1] := M.Y[1] - D;
+        M.Y[2] := M.Y[2] + D;
+        M.Y[5] := M.Y[5] + D;
+        M.Y[6] := M.Y[6] - D;
+      end;
+    twFishEye:
+      begin
+        NIdentity(M, W, H, 4, 4);
+        T := Bend / 50;
+        for J := 1 to 2 do
+          for I := 1 to 2 do
+          begin
+            K := J * 4 + I;
+            if I = 1 then CornX := 0 else CornX := W;
+            if J = 1 then CornY := 0 else CornY := H;
+            M.X[K] := M.X[K] + T * (CornX - M.X[K]);
+            M.Y[K] := M.Y[K] + T * (CornY - M.Y[K]);
+          end;
+      end;
+    twInflate, twSqueeze:
+      begin
+        NIdentity(M, W, H, 3, 3);
+        MX := W * Bend / 200;
+        MY := H * Bend / 200;
+        M.Y[1] := M.Y[1] - MY;
+        M.Y[7] := M.Y[7] + MY;
+        if St = twInflate then
+        begin
+          M.X[3] := M.X[3] - MX;
+          M.X[5] := M.X[5] + MX;
+        end
+        else
+        begin
+          M.X[3] := M.X[3] + MX;
+          M.X[5] := M.X[5] - MX;
+        end;
+      end;
+    twTwist:
+      begin
+        NIdentity(M, W, H, 4, 4);
+        MX := W * Abs(Bend) / 100;
+        MY := H * Abs(Bend) / 100;
+        if Bend > 0 then
+        begin
+          M.X[5] := M.X[5] + MX;
+          M.Y[6] := M.Y[6] + MY;
+          M.X[10] := M.X[10] - MX;
+          M.Y[9] := M.Y[9] - MY;
+        end
+        else
+        begin
+          M.Y[5] := M.Y[5] + MY;
+          M.X[6] := M.X[6] - MX;
+          M.Y[10] := M.Y[10] - MY;
+          M.X[9] := M.X[9] + MX;
+        end;
+      end;
+    twShellLower, twShellUpper:
+      begin
+        S := Sin(Th);
+        C := Cos(Th);
+        NIdRow(M, W, 0);
+        NIdRow(M, W, H / 3);
+        if Bend > 0 then
+        begin
+          Rd := 2 * H / 3;
+          NAddRow(M, -Rd * S, W / 3, 2 * W / 3, W + Rd * S, Rd * C, 2 * H / 3, 2 * H / 3, Rd * C);
+          NArcRow(M, -H * S, W + H * S, H * C, Th, False);
+        end
+        else
+        begin
+          Rd := H / 3;
+          NAddRow(M, -Rd * S, W / 3, 2 * W / 3, W + Rd * S, H - Rd * C, 2 * H / 3, 2 * H / 3, H - Rd * C);
+          NArcRow(M, 0, W, H, Th, True);
+        end;
+        if St = twShellUpper then NMirror(M, H);
+      end;
+    twArc:
+      begin
+        S := Sin(Th);
+        NArcRow(M, -H * S, W + H * S, H * (1 - Cos(Th)), Th, True);
+        NArcRow(M, 0, W, H, Th, True);
+        if Bend < 0 then NMirror(M, H);
+      end;
+    twArch, twBulge:
+      begin
+        NArcRow(M, 0, W, 0, Th, Bend > 0);
+        if St = twBulge then NArcRow(M, 0, W, H, Th, not (Bend > 0))
+        else NArcRow(M, 0, W, H, Th, Bend > 0);
+      end;
+    twFlag:
+      begin
+        NIdRow(M, W, 0);
+        NIdRow(M, W, H);
+        M.Y[1] := M.Y[1] - D;
+        M.Y[2] := M.Y[2] + D;
+        M.Y[5] := M.Y[5] - D;
+        M.Y[6] := M.Y[6] + D;
+      end;
+    twWave:
+      begin
+        NIdRow(M, W, 0);
+        NIdRow(M, W, H / 2);
+        NIdRow(M, W, H);
+        M.Y[5] := M.Y[5] + D;
+        M.Y[6] := M.Y[6] - D;
+      end;
+  else (* twRise *)
+    begin
+      NIdRow(M, W, 0);
+      NIdRow(M, W, H);
+      M.Y[0] := M.Y[0] + D;
+      M.Y[1] := M.Y[1] + D;
+      M.Y[4] := M.Y[4] + D;
+      M.Y[5] := M.Y[5] + D;
+    end;
+  end;
+end;
+
+(* the distortions (HD horizontal, VD vertical, -1 .. 1): the rows first,
+   each scaled about the midpoint of its end points, then the columns *)
+procedure NDistort(var M: TNatMesh; HD, VD: Double);
+var
+  I, J, A, Z: Integer;
+  MX, MY, Sc: Double;
+begin
+  VD := EnsureRange(VD, -1, 1);
+  HD := EnsureRange(HD, -1, 1);
+  if (VD <> 0) and (M.VO > 1) then
+    for J := 0 to M.VO - 1 do
+    begin
+      A := J * M.UO;
+      Z := A + M.UO - 1;
+      MX := (M.X[A] + M.X[Z]) / 2;
+      MY := (M.Y[A] + M.Y[Z]) / 2;
+      Sc := 1 + (2 * J / (M.VO - 1) - 1) * VD;
+      for I := A to Z do
+      begin
+        M.X[I] := MX + (M.X[I] - MX) * Sc;
+        M.Y[I] := MY + (M.Y[I] - MY) * Sc;
+      end;
+    end;
+  if (HD <> 0) and (M.UO > 1) then
+    for I := 0 to M.UO - 1 do
+    begin
+      A := I;
+      Z := (M.VO - 1) * M.UO + I;
+      MX := (M.X[A] + M.X[Z]) / 2;
+      MY := (M.Y[A] + M.Y[Z]) / 2;
+      Sc := 1 + (2 * I / (M.UO - 1) - 1) * HD;
+      for J := 0 to M.VO - 1 do
+      begin
+        A := J * M.UO + I;
+        M.X[A] := MX + (M.X[A] - MX) * Sc;
+        M.Y[A] := MY + (M.Y[A] - MY) * Sc;
+      end;
+    end;
+end;
+
+(* the control points of a 2 / 3 / 4 point bezier raised to 4 *)
+procedure Raise4(N: Integer; const A: array of Double; out B0, B1, B2, B3: Double);
+begin
+  case N of
+    2:
+      begin
+        B0 := A[0]; B1 := (2 * A[0] + A[1]) / 3; B2 := (A[0] + 2 * A[1]) / 3; B3 := A[1];
+      end;
+    3:
+      begin
+        B0 := A[0]; B1 := (A[0] + 2 * A[1]) / 3; B2 := (2 * A[1] + A[2]) / 3; B3 := A[2];
+      end;
+  else
+    begin
+      B0 := A[0]; B1 := A[1]; B2 := A[2]; B3 := A[3];
+    end;
+  end;
+end;
+
+(* raised to the 4 x 4 patch exactly, moved to (L, T) *)
+procedure NTo4(const M: TNatMesh; L, T: Double; out P: TTxWarpMesh);
+var
+  RX, RY: array[0..15] of Double; (* rows raised: M.VO rows of 4 *)
+  CX, CY: array[0..3] of Double;
+  I, J: Integer;
+begin
+  for J := 0 to M.VO - 1 do
+  begin
+    for I := 0 to M.UO - 1 do
+    begin
+      CX[I] := M.X[J * M.UO + I];
+      CY[I] := M.Y[J * M.UO + I];
+    end;
+    Raise4(M.UO, CX, RX[J * 4], RX[J * 4 + 1], RX[J * 4 + 2], RX[J * 4 + 3]);
+    Raise4(M.UO, CY, RY[J * 4], RY[J * 4 + 1], RY[J * 4 + 2], RY[J * 4 + 3]);
+  end;
+  for I := 0 to 3 do
+  begin
+    for J := 0 to M.VO - 1 do
+    begin
+      CX[J] := RX[J * 4 + I];
+      CY[J] := RY[J * 4 + I];
+    end;
+    Raise4(M.VO, CX, P[I].X, P[4 + I].X, P[8 + I].X, P[12 + I].X);
+    Raise4(M.VO, CY, P[I].Y, P[4 + I].Y, P[8 + I].Y, P[12 + I].Y);
+  end;
+  for I := 0 to 15 do
+  begin
+    P[I].X := P[I].X + L;
+    P[I].Y := P[I].Y + T;
+  end;
 end;
 
 procedure TxPresetMesh(St: TTxWarpStyle; Bd, L, T, R, B: Double; out P: TTxWarpMesh);
 var
-  W, H, Th, Rd, CX, CY, D, E, Sx, Ty: Double;
-  I, J, K: Integer;
-  C: TTxWarpPt;
+  M: TNatMesh;
 begin
-  W := R - L;
-  H := B - T;
-  for J := 0 to 3 do
-    for I := 0 to 3 do
-    begin
-      P[J * 4 + I].X := L + W * I / 3;
-      P[J * 4 + I].Y := T + H * J / 3;
-    end;
-  if (Abs(Bd) < 1e-9) or (W <= 0) or (H <= 0) then Exit;
-  Th := Min(Abs(Bd), 0.999) * Pi / 2;
-  Rd := W / 2 / Sin(Th);
-  CX := L + W / 2;
-  D := 2 * Bd * H;
-  case St of
-    twArc:
-      begin
-        (* bend > 0: the bottom corners stay, the bottom edge an arc through
-           them, the top edge the concentric arc one box height further out,
-           the sides radii; bend < 0 is the same upside down *)
-        CY := B + Rd * Cos(Th);
-        ArcCtrl(CX, CY, Rd + H, Th, True, P, 0);
-        ArcCtrl(CX, CY, Rd, Th, True, P, 3);
-        RowsBetween(P);
-        if Bd < 0 then MirrorRows(P, T, B);
-      end;
-    twArcLower:
-      begin
-        EdgeArc(Bd, L, W, B, Bd < 0, P, 3);
-        RowsBetween(P);
-      end;
-    twArcUpper:
-      begin
-        EdgeArc(Bd, L, W, T, Bd > 0, P, 0);
-        RowsBetween(P);
-      end;
-    twArch:
-      begin
-        (* no Photoshop reference: both edges bend as Arc Upper's top edge *)
-        EdgeArc(Bd, L, W, T, Bd > 0, P, 0);
-        EdgeArc(Bd, L, W, B, Bd > 0, P, 3);
-        RowsBetween(P);
-      end;
-    twBulge:
-      begin
-        EdgeArc(Bd, L, W, T, Bd > 0, P, 0);
-        EdgeArc(Bd, L, W, B, Bd < 0, P, 3);
-        RowsBetween(P);
-      end;
-    twShellLower, twShellUpper:
-      begin
-        (* Shell Upper: Arc's top edge, the bottom edge straight,
-           the inner points where they were; each side as measured: its
-           first inner point a third of the way down the line from the top
-           corner to the bottom one, its second straight above the bottom
-           corner, half way down; Shell Lower is Shell Upper upside down,
-           and a negative bend turns either upside down (as Arc's; not
-           measured) *)
-        CY := B + Rd * Cos(Th);
-        ArcCtrl(CX, CY, Rd + H, Th, True, P, 0);
-        for K := 0 to 1 do
-        begin
-          I := 3 * K;
-          C := P[I];
-          Sx := L + W * I / 3;
-          P[4 + I].X := C.X + (Sx - C.X) / 3;
-          P[4 + I].Y := C.Y + (B - C.Y) / 3;
-          P[8 + I].X := Sx;
-          (* half way at bend 50 % (measured), two thirds at 0 *)
-          P[8 + I].Y := C.Y + (B - C.Y) * (2 / 3 - Min(Abs(Bd), 1.0) / 3);
-        end;
-        if (St = twShellLower) = (Bd > 0) then MirrorRows(P, T, B);
-      end;
-    twFlag:
-      for J := 0 to 3 do
-      begin
-        P[J * 4 + 1].Y := P[J * 4 + 1].Y - D;
-        P[J * 4 + 2].Y := P[J * 4 + 2].Y + D;
-      end;
-    twWave:
-      for J := 1 to 2 do
-      begin
-        P[J * 4 + 1].Y := P[J * 4 + 1].Y + 2 / 3 * D;
-        P[J * 4 + 2].Y := P[J * 4 + 2].Y - 2 / 3 * D;
-      end;
-    twFish:
-      begin
-        P[1].Y := P[1].Y - D;
-        P[2].Y := P[2].Y + D;
-        P[13].Y := P[13].Y + D;
-        P[14].Y := P[14].Y - D;
-        RowsBetween(P);
-      end;
-    twRise:
-      for J := 0 to 3 do
-      begin
-        P[J * 4].Y := P[J * 4].Y + D;
-        P[J * 4 + 1].Y := P[J * 4 + 1].Y + D;
-      end;
-    twFishEye:
-      begin
-        (* the four inner points out towards the corners (at bend 50 % right
-           above / below them), the top and bottom edges' a little out *)
-        Sx := 2 / 3 * Bd * W;
-        Ty := 0.573 * Bd * H;
-        E := 0.055 * Bd * H;
-        P[1].Y := P[1].Y - E; P[2].Y := P[2].Y - E;
-        P[13].Y := P[13].Y + E; P[14].Y := P[14].Y + E;
-        P[5].X := P[5].X - Sx; P[5].Y := P[5].Y - Ty;
-        P[6].X := P[6].X + Sx; P[6].Y := P[6].Y - Ty;
-        P[9].X := P[9].X - Sx; P[9].Y := P[9].Y + Ty;
-        P[10].X := P[10].X + Sx; P[10].Y := P[10].Y + Ty;
-      end;
-    twInflate, twSqueeze:
-      begin
-        (* the edges' inner points out by a third of the bend (Squeeze: the
-           sides in), the inner points a third of that *)
-        E := Bd / 3;
-        if St = twInflate then Sx := E * W else Sx := -E * W;
-        Ty := E * H;
-        P[1].Y := P[1].Y - Ty; P[2].Y := P[2].Y - Ty;
-        P[13].Y := P[13].Y + Ty; P[14].Y := P[14].Y + Ty;
-        P[4].X := P[4].X - Sx; P[8].X := P[8].X - Sx;
-        P[7].X := P[7].X + Sx; P[11].X := P[11].X + Sx;
-        P[5].X := P[5].X - Sx / 3; P[5].Y := P[5].Y - Ty / 3;
-        P[6].X := P[6].X + Sx / 3; P[6].Y := P[6].Y - Ty / 3;
-        P[9].X := P[9].X - Sx / 3; P[9].Y := P[9].Y + Ty / 3;
-        P[10].X := P[10].X + Sx / 3; P[10].Y := P[10].Y + Ty / 3;
-      end;
-    twTwist:
-      begin
-        (* the four inner points turned round the middle: each moves along
-           the ring of the four, clockwise *)
-        E := 0.98 * Bd;
-        P[5].X := P[5].X + E * W;
-        P[6].Y := P[6].Y + E * H;
-        P[10].X := P[10].X - E * W;
-        P[9].Y := P[9].Y - E * H;
-      end;
-  end;
+  if (R - L <= 0) or (B - T <= 0) then NIdentity(M, R - L, B - T, 4, 2)
+  else NStyle(St, Bd * 100, R - L, B - T, M);
+  NTo4(M, L, T, P);
 end;
+
+(* ---- end text13 ---- *)
 
 (* the patch at (U, V), straight on outside the unit square (along the
    edge's slope), so that the margins do not fold over *)
@@ -458,70 +609,25 @@ end;
 
 procedure TxWarpMeshOf(const W: TTxWarp; out P: TTxWarpMesh);
 var
-  K: Integer;
-  Q: TTxWarpMesh;
-  CX, CY, U, V: Double;
+  M: TNatMesh;
+  BW, BH: Double;
 begin
-  if W.Vertical then
+  (* text13: Photoshop's construction (above): the style's mesh, the
+     vertical orientation over the swapped box (Twist: the same in both),
+     then the distortions *)
+  BW := W.R - W.L;
+  BH := W.B - W.T;
+  if (BW <= 0) or (BH <= 0) then NIdentity(M, BW, BH, 4, 2)
+  else if W.Vertical and (W.Style <> twTwist) then
   begin
-    (* along the other axis: swap x and y *)
-    TxPresetMesh(W.Style, W.Bend, W.T, W.L, W.B, W.R, Q);
-    for K := 0 to 15 do
-    begin
-      (* the swapped patch's (u, v) is the text's (v, u) *)
-      P[(K mod 4) * 4 + K div 4].X := Q[K].Y;
-      P[(K mod 4) * 4 + K div 4].Y := Q[K].X;
-    end;
+    NStyle(W.Style, W.Bend * 100, BH, BW, M);
+    NSwap(M);
   end
-  else TxPresetMesh(W.Style, W.Bend, W.L, W.T, W.R, W.B, P);
-  (* the distortions taper the envelope: horizontal, one side taller than
-     the other; vertical, one end wider (the strength fitted to a
-     Photoshop-made Arc 30 % with horizontal distortion 50 %) *)
-  if (Abs(W.HDist) > 1e-9) or (Abs(W.VDist) > 1e-9) then
-  begin
-    CX := (W.L + W.R) / 2;
-    CY := (W.T + W.B) / 2;
-    for K := 0 to 15 do
-    begin
-      U := (P[K].X - CX) / ((W.R - W.L) / 2);
-      V := (P[K].Y - CY) / ((W.B - W.T) / 2);
-      P[K].Y := CY + V * (1 + TxWarpDistK * W.HDist * U) * (W.B - W.T) / 2;
-      (* text12: the vertical distortion is TxVDistMap's, before the
-         envelope *)
-      if TxVDistOld then P[K].X := CX + U * (1 + TxWarpDistK * W.VDist * V) * (W.R - W.L) / 2;
-    end;
-  end;
+  else NStyle(W.Style, W.Bend * 100, BW, BH, M);
+  NDistort(M, W.HDist, W.VDist);
+  NTo4(M, W.L, W.T, P);
 end;
 
-(* ---- text12: vertical distortion ---- *)
-
-(* a point (U, V: -1 .. 1 across the warp box) moved by the vertical
-   distortion D: a perspective of the flat box, the far edge (the top for
-   D > 0) narrower and the text foreshortened towards it, ahead of the
-   bend's envelope. Fitted to the Photoshop-made psd-zoo text_warp
-   vdistort.psd (Arc 30 %, vertical distortion 50 %) by registering the
-   unwarped glyphs through it against Photoshop's layer alpha:
-   U' = A U / (1 + C V), V' = Q V / (1 + C V), C = -(1 - exp(-1.339 |D|)),
-   A = 1 - 0.222 |D|, Q = 1 / (1 + |D|)^2 (the fit at 50 %: A 0.889,
-   C -0.488, Q 0.442); outside the box the denominator stays at the
-   edge's. How it grows with D is a guess from the one file (bounded so
-   that 100 % stays finite). *)
-procedure TxVDistMap(D: Double; var U, V: Double);
-var
-  E, Sg, A, C, Q, Den, VV: Double;
-begin
-  if Abs(D) < 1e-9 then Exit;
-  E := Min(Abs(D), 1);
-  if D < 0 then Sg := -1 else Sg := 1;
-  VV := Sg * V;
-  C := -(1 - Exp(-1.339 * E));
-  A := 1 - 0.222 * E;
-  Q := 1 / Sqr(1 + E);
-  Den := 1 + C * Max(-1, Min(1, VV));
-  U := A * U / Den;
-  V := Sg * Q * VV / Den;
-end;
-(* ---- end text12 ---- *)
 
 (* ---- end warp11 ---- *)
 
@@ -542,16 +648,6 @@ var
 begin
   U := (X - W.L) / (W.R - W.L);
   V := (Y - W.T) / (W.B - W.T);
-  (* ---- text12 ---- *)
-  if (Abs(W.VDist) > 1e-9) and not TxVDistOld then
-  begin
-    U := 2 * U - 1;
-    V := 2 * V - 1;
-    TxVDistMap(W.VDist, U, V);
-    U := (U + 1) / 2;
-    V := (V + 1) / 2;
-  end;
-  (* ---- end text12 ---- *)
   MeshEval(P, U, V, WX, WY);
 end;
 

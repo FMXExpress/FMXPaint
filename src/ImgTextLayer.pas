@@ -236,6 +236,14 @@ type
        available *)
     function FontPositions(const F: TTxFont; const Chars: TTxStrArray; const Lang: string;
       out Adj: TTxGlyphAdjArray): Boolean;
+    (* text13: 1 when the font has a glyph for the code point C, 0 when it
+       has not, -1 when its tables are not available *)
+    function FontHasChar(const F: TTxFont; C: Cardinal): Integer;
+    (* text13: True when the font's GPOS positions the marks of the run (a
+       base, then its combining marks): it attaches every one, or it has
+       mark attachment for the script (a mark it does not attach then
+       stays at its pen position, as in HarfBuzz) *)
+    function FontAttachesMarks(const F: TTxFont; const Chars: TTxStrArray): Boolean;
     (* text4: the file that holds the font (and its index in a
        collection), for the default FontTable; the default asks
        TextFontFileHook (none installed: False) *)
@@ -333,6 +341,9 @@ type
 var
   (* installed by the app; nil = the box rasterizer *)
   TextRasterizer: TTxRasterizer = nil;
+  (* text13: False = combining marks drawn with their base by the
+     rasterizer (as before round 13), for comparisons *)
+  TxSeparateMarks: Boolean = True;
   (* used when a family is not installed *)
   TextFallbackFamily: string = 'Arial';
   (* families a render could not find since the last ClearMissingFonts
@@ -415,7 +426,7 @@ function TxKernFromName(const S: string; Def: TTxKernMode): TTxKernMode;
 implementation
 
 uses
-  ImgFile, ImgTextBidi, ImgOtKern;
+  ImgFile, ImgTextBidi, ImgOtKern, ImgUniCompose;
 
 function TxStr(const U: UnicodeString): string;
 begin
@@ -1476,6 +1487,14 @@ begin
     Result := $10000 + ((Result - $D800) shl 10) + (Cardinal(Ord(S[2])) - $DC00);
 end;
 
+(* text13: the UTF-16 form of a code point *)
+function TxCodeStr(C: Cardinal): UnicodeString;
+begin
+  if C >= $10000 then
+    Result := WideChar($D800 + ((C - $10000) shr 10)) + WideChar($DC00 + ((C - $10000) and $3FF))
+  else Result := WideChar(C);
+end;
+
 function LastCode(const S: UnicodeString): Cardinal;
 var
   N: Integer;
@@ -1570,6 +1589,38 @@ begin
       Adj[I].DY := P[I].YPlace * Sc;
     end;
 end;
+
+(* ---- text13 ---- *)
+function TTxRasterizer.FontHasChar(const F: TTxFont; C: Cardinal): Integer;
+var
+  Ot: TOtKern;
+begin
+  Result := -1;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  Result := Ord(Ot.GlyphOf(C) > 0);
+end;
+
+function TTxRasterizer.FontAttachesMarks(const F: TTxFont; const Chars: TTxStrArray): Boolean;
+var
+  Ot: TOtKern;
+  Codes: TOtCardArray;
+  P: TOtPosArray;
+  I: Integer;
+begin
+  Result := False;
+  if Length(Chars) < 2 then Exit;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  SetLength(Codes, Length(Chars));
+  for I := 0 to High(Chars) do Codes[I] := FirstCode(Chars[I]);
+  if not Ot.PositionChars(Codes, '', P) then Exit;
+  Result := True;
+  for I := 1 to High(Chars) do
+    if not Ot.Attached(I) then Result := False;
+  if not Result then Result := Ot.HasMarkLookups(OtScriptOf(Codes[0]));
+end;
+(* ---- end text13 ---- *)
 
 function TTxRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
 begin
@@ -1803,6 +1854,96 @@ var
   SegScript, Sc2: string;
   SegChars: TTxStrArray;
   SegAdj: TTxGlyphAdjArray;
+  (* text13 *)
+  NMk, NLeft: Integer;
+  MkLeft: TTxStrArray;
+
+  (* text13: the combining marks after the base Disp (text position I, K
+     units): NMk of them taken into the cluster; Disp becomes the
+     composite where the font has it, and the NLeft marks left over
+     (Left, in canonical order) are drawn separately when the font's GPOS
+     attaches every one of them (else NMk = 0: drawn as before) *)
+  procedure MarkCluster(I, K: Integer; const St: TTxStyle; Sz: Single; var Disp: UnicodeString;
+    out NMk, NLeft: Integer; var Left: TTxStrArray);
+  var
+    AF: TTxFont;
+    Mk: array of Cardinal;
+    Cc: array of Integer;
+    Q, Z, T, LastCc: Integer;
+    Cur, Comp: Cardinal;
+    Run: TTxStrArray;
+  begin
+    NMk := 0;
+    NLeft := 0;
+    SetLength(Mk, 0);
+    Q := I + K;
+    while (Q <= N) and (Ord(M.Text[Q]) < $D800) and IsCombiningMark(Ord(M.Text[Q])) and
+      (UcCombiningClass(Ord(M.Text[Q])) > 0) and (M.RunIndexAt(Q - 1) = M.RunIndexAt(I - 1)) do
+    begin
+      SetLength(Mk, Length(Mk) + 1);
+      Mk[High(Mk)] := Ord(M.Text[Q]);
+      Inc(Q);
+    end;
+    if Length(Mk) = 0 then Exit;
+    (* a mark the font does not know, or a mark the cluster would go on
+       with (one this does not take), is left to the platform *)
+    if (Q <= N) and IsCombiningMark(Ord(M.Text[Q])) then Exit;
+    AF.Family := ResolveFamily(R, St.Family);
+    AF.Bold := St.Bold;
+    AF.Italic := St.Italic;
+    AF.Size := Sz;
+    Cur := FirstCode(Disp);
+    if R.FontHasChar(AF, Cur) <> 1 then Exit;
+    (* canonical order: stable, by combining class *)
+    SetLength(Cc, Length(Mk));
+    for Z := 0 to High(Mk) do Cc[Z] := UcCombiningClass(Mk[Z]);
+    for Z := 1 to High(Mk) do
+    begin
+      T := Z;
+      while (T > 0) and (Cc[T - 1] > Cc[T]) do
+      begin
+        Comp := Mk[T]; Mk[T] := Mk[T - 1]; Mk[T - 1] := Comp;
+        LastCc := Cc[T]; Cc[T] := Cc[T - 1]; Cc[T - 1] := LastCc;
+        Dec(T);
+      end;
+    end;
+    (* composed while not blocked by a mark of the same class left over *)
+    SetLength(Left, Length(Mk));
+    LastCc := -1;
+    for Z := 0 to High(Mk) do
+    begin
+      if Cc[Z] <> LastCc then
+      begin
+        Comp := UcCompose(Cur, Mk[Z]);
+        if (Comp <> 0) and (R.FontHasChar(AF, Comp) = 1) then
+        begin
+          Cur := Comp;
+          Continue;
+        end;
+      end;
+      if R.FontHasChar(AF, Mk[Z]) <> 1 then
+      begin
+        NLeft := 0;
+        Exit;
+      end;
+      Left[NLeft] := WideChar(Mk[Z]);
+      Inc(NLeft);
+      LastCc := Cc[Z];
+    end;
+    if NLeft > 0 then
+    begin
+      SetLength(Run, NLeft + 1);
+      Run[0] := TxCodeStr(Cur);
+      for Z := 0 to NLeft - 1 do Run[Z + 1] := Left[Z];
+      if not R.FontAttachesMarks(AF, Run) then
+      begin
+        NLeft := 0;
+        Exit;
+      end;
+    end;
+    Disp := TxCodeStr(Cur);
+    NMk := Length(Mk);
+  end;
 
   procedure GetMetrics(const AF: TTxFont; out AA, AD: Single);
   begin
@@ -1911,6 +2052,21 @@ begin
         Disp := Disp + M.Text[I + K];
         Inc(K);
       end;
+    (* ---- text13: a base and its combining marks: composed where the
+       font has the precomposed character (HarfBuzz's normalisation), the
+       marks left over drawn as glyphs of their own where the font's GPOS
+       attaches them (positioned with the run, FontPositions) *)
+    NMk := 0;
+    NLeft := 0;
+    if TxSeparateMarks and (Ch <> #13) and (Ch <> TxLineBreak) and (Length(Disp) = K) and
+      not Odd(CharLevel[I - 1]) and not IsComplexScript(FirstCode(Disp)) and (St.KernMode <> tkNone) then
+      MarkCluster(I, K, St, Sz, Disp, NMk, NLeft, MkLeft);
+    if NMk > 0 then
+    begin
+      Ch := Copy(M.Text, I, K + NMk);
+      Inc(K, NMk);
+    end;
+    (* ---- end text13 ---- *)
     if (Ch <> #13) and (Ch <> TxLineBreak) then
       while (I + K <= N) and IsCombiningMark(Ord(M.Text[I + K])) do
       begin
@@ -1947,6 +2103,19 @@ begin
     Glyphs[NG].OffX := 0;
     Glyphs[NG].OffY := 0;
     Inc(NG);
+    (* ---- text13: the marks as glyphs of their own (no advance, no
+       text of their own: the base glyph holds the cluster) ---- *)
+    for QK := 0 to NLeft - 1 do
+    begin
+      Glyphs[NG] := Glyphs[NG - 1 - QK];
+      Glyphs[NG].Count := 0;
+      Glyphs[NG].Ch := MkLeft[QK];
+      Glyphs[NG].Adv := 0;
+      Glyphs[NG].Space := False;
+      Glyphs[NG].Brk := False;
+      Inc(NG);
+    end;
+    (* ---- end text13 ---- *)
     Inc(I, K);
   end;
   SetLength(Glyphs, NG);
@@ -2896,6 +3065,153 @@ begin
   DY := Y0;
 end;
 
+(* ---- text13: warped text ----------------------------------------------
+
+   The flat text (Src, its pixel (0, 0) at text-space SL, ST) is carried
+   through the warp forwards: a lattice of the text area (2 px cells, the
+   warp evaluated at its nodes, then the transform A B C D TX TY), each
+   cell two triangles, every output pixel inside a triangle sampled from
+   the triangle's own linear map. Where the warp folds over (the strong
+   distortions do near the ends) both layers are drawn, as Photoshop
+   fills the warped outlines; strongly squeezed parts are sampled over
+   the output pixel's footprint (NS x NS points). Dst's pixel (0, 0) is
+   the document pixel (DL, DT). *)
+procedure DrawWarped(Src: TRaster; SL, ST: Integer; const Warp: TTxWarp; A, B, C, D, TX, TY: Double;
+  Dst: TRaster; DL, DT: Integer);
+const
+  Step = 2.0;
+var
+  Mesh: TTxWarpMesh;
+  NX, NY, I, J, T: Integer;
+  GX, GY, SX, SY: array of Double;
+  X0s, Y0s, Wd, Ht, QX, QY, WX, WY: Double;
+  N0, N1, N2: Integer;
+
+  function SrcPx(XI, YI: Integer): TPixel;
+  var
+    P: TPixel;
+  begin
+    if (XI < 0) or (YI < 0) or (XI >= Src.Width) or (YI >= Src.Height) then P := MakePixel(0, 0, 0, 0)
+    else P := Src.PixelPtr(XI, YI)^;
+    SrcPx := P;
+  end;
+
+  procedure Tri(K0, K1, K2: Integer);
+  var
+    E1X, E1Y, E2X, E2Y, Det, AX, BX, AY, BY, J1X, J1Y, J2X, J2Y, Ext, PX, PY, Ua, Ub, FX, FY, OX, OY,
+      WX0, WY0, W00, W10, W01, W11, SumA, SR, SG, SB: Double;
+    XA, XB, YA, YB, X, Y, NS, Si, Sj, DX, DY: Integer;
+    P00, P10, P01, P11, Q: TPixel;
+    Pd: PPixel;
+  begin
+    E1X := GX[K1] - GX[K0];
+    E1Y := GY[K1] - GY[K0];
+    E2X := GX[K2] - GX[K0];
+    E2Y := GY[K2] - GY[K0];
+    Det := E1X * E2Y - E1Y * E2X;
+    if Abs(Det) < 1e-9 then Exit;
+    AX := E2Y / Det;
+    BX := -E1Y / Det;
+    AY := -E2X / Det;
+    BY := E1X / Det;
+    (* the source's change per output pixel across and down *)
+    J1X := (SX[K1] - SX[K0]) * AX + (SX[K2] - SX[K0]) * BX;
+    J1Y := (SY[K1] - SY[K0]) * AX + (SY[K2] - SY[K0]) * BX;
+    J2X := (SX[K1] - SX[K0]) * AY + (SX[K2] - SX[K0]) * BY;
+    J2Y := (SY[K1] - SY[K0]) * AY + (SY[K2] - SY[K0]) * BY;
+    Ext := Max(Hypot(J1X, J1Y), Hypot(J2X, J2Y));
+    NS := 1;
+    if Ext > 2 then NS := Min(6, Ceil(Ext));
+    XA := Max(0, Floor(Min(GX[K0], Min(GX[K1], GX[K2])) - 0.5));
+    XB := Min(Dst.Width - 1, Ceil(Max(GX[K0], Max(GX[K1], GX[K2])) - 0.5));
+    YA := Max(0, Floor(Min(GY[K0], Min(GY[K1], GY[K2])) - 0.5));
+    YB := Min(Dst.Height - 1, Ceil(Max(GY[K0], Max(GY[K1], GY[K2])) - 0.5));
+    for Y := YA to YB do
+      for X := XA to XB do
+      begin
+        PX := X + 0.5 - GX[K0];
+        PY := Y + 0.5 - GY[K0];
+        Ua := AX * PX + AY * PY;
+        Ub := BX * PX + BY * PY;
+        if (Ua < -1e-7) or (Ub < -1e-7) or (Ua + Ub > 1 + 1e-7) then Continue;
+        FX := SX[K0] + (SX[K1] - SX[K0]) * Ua + (SX[K2] - SX[K0]) * Ub;
+        FY := SY[K0] + (SY[K1] - SY[K0]) * Ua + (SY[K2] - SY[K0]) * Ub;
+        SumA := 0;
+        SR := 0;
+        SG := 0;
+        SB := 0;
+        for Sj := 0 to NS - 1 do
+          for Si := 0 to NS - 1 do
+          begin
+            OX := (Si + 0.5) / NS - 0.5;
+            OY := (Sj + 0.5) / NS - 0.5;
+            WX0 := FX + J1X * OX + J2X * OY;
+            WY0 := FY + J1Y * OX + J2Y * OY;
+            DX := Floor(WX0);
+            DY := Floor(WY0);
+            if (DX < -1) or (DY < -1) or (DX >= Src.Width) or (DY >= Src.Height) then Continue;
+            WX0 := WX0 - DX;
+            WY0 := WY0 - DY;
+            P00 := SrcPx(DX, DY);
+            P10 := SrcPx(DX + 1, DY);
+            P01 := SrcPx(DX, DY + 1);
+            P11 := SrcPx(DX + 1, DY + 1);
+            W00 := (1 - WX0) * (1 - WY0) * P00.A;
+            W10 := WX0 * (1 - WY0) * P10.A;
+            W01 := (1 - WX0) * WY0 * P01.A;
+            W11 := WX0 * WY0 * P11.A;
+            SumA := SumA + W00 + W10 + W01 + W11;
+            SR := SR + W00 * P00.R + W10 * P10.R + W01 * P01.R + W11 * P11.R;
+            SG := SG + W00 * P00.G + W10 * P10.G + W01 * P01.G + W11 * P11.G;
+            SB := SB + W00 * P00.B + W10 * P10.B + W01 * P01.B + W11 * P11.B;
+          end;
+        if SumA / (NS * NS) < 0.5 then Continue;
+        Q.R := Round(SR / SumA);
+        Q.G := Round(SG / SumA);
+        Q.B := Round(SB / SumA);
+        Q.A := Min(255, Round(SumA / (NS * NS)));
+        (* folded layers and shared edges: the stronger coverage *)
+        Pd := Dst.PixelPtr(X, Y);
+        if Q.A > Pd^.A then Pd^ := Q;
+      end;
+  end;
+
+begin
+  TxWarpMeshOf(Warp, Mesh);
+  X0s := SL - 1;
+  Y0s := ST - 1;
+  Wd := Src.Width + 2;
+  Ht := Src.Height + 2;
+  NX := Max(1, Ceil(Wd / Step));
+  NY := Max(1, Ceil(Ht / Step));
+  SetLength(GX, (NX + 1) * (NY + 1));
+  SetLength(GY, Length(GX));
+  SetLength(SX, Length(GX));
+  SetLength(SY, Length(GX));
+  for J := 0 to NY do
+    for I := 0 to NX do
+    begin
+      T := J * (NX + 1) + I;
+      QX := X0s + Wd * I / NX;
+      QY := Y0s + Ht * J / NY;
+      TxWarpPointMesh(Warp, Mesh, QX, QY, WX, WY);
+      GX[T] := A * WX + C * WY + TX - DL;
+      GY[T] := B * WX + D * WY + TY - DT;
+      SX[T] := QX - SL - 0.5;
+      SY[T] := QY - ST - 0.5;
+    end;
+  for J := 0 to NY - 1 do
+    for I := 0 to NX - 1 do
+    begin
+      N0 := J * (NX + 1) + I;
+      N1 := N0 + 1;
+      N2 := N0 + NX + 1;
+      Tri(N0, N1, N2);
+      Tri(N2 + 1, N2, N1);
+    end;
+end;
+(* ---- end text13 ---- *)
+
 function RenderTextModel(M: TTxModel; R: TTxRasterizer; out ALeft, ATop: Integer): TRaster;
 var
   S: Double;
@@ -2914,6 +3230,7 @@ var
   Warped: Boolean;
   UX, UY: Double;
   RowOk: Boolean;
+  Exit2: Boolean; (* text13 *)
 
   function Px4(XI, YI: Integer): TPixel;
   begin
@@ -2994,6 +3311,15 @@ begin
         IB := -B / Det;
         IC := -C / Det;
         ID := A / Det;
+        (* ---- text13: warped text through a lattice of the warp ---- *)
+        if Warped then
+        begin
+          DrawWarped(I, IL, IT, Warp, A, B, C, D, M.TX, M.TY, Result, X0, Y0);
+          Exit2 := True;
+        end
+        else Exit2 := False;
+        if not Exit2 then
+        (* ---- end text13 ---- *)
         for Y := 0 to Result.Height - 1 do
         begin
           RowOk := False;

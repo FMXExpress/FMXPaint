@@ -21,6 +21,12 @@ unit FPTextRender;
   kern pairs (GetKerningPairsW, textplus). A whole cluster of a complex script (Devanagari, Thai,
   ...) is drawn and measured as one string, so FMX's text output
   (DirectWrite, Core Text) shapes it.
+
+  text13: a base and its combining marks come composed where the font has
+  the precomposed character; marks the font's GPOS positions come as
+  glyphs of their own (ImgTextLayer), each drawn alone at its offset in
+  DrawGlyphs like any glyph; a cluster the font does not position stays
+  one string for FMX's text output.
 *)
 
 interface

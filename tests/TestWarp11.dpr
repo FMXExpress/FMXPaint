@@ -109,10 +109,12 @@ begin
   Pt(W, 0, 1, X2, Y2);
   Check(Near(Y, -30) and Near(X2, 10 - H * Sin(Th), 1e-6) and Near(Y2, -30 + H * Cos(Th), 1e-6),
     'shell lower: top straight, bottom corner out');
+  (* text13: Photoshop's Shell Upper -50 % keeps the top corners and arcs
+     the top edge into the box (Patchy's construction) *)
   W := MkW(twShellUpper, -0.5);
   Pt(W, 0, 0, X, Y);
-  Pt(W, 0, 1, X2, Y2);
-  Check(Near(X, 10) and Near(Y, -30) and Near(X2, 10 - H * Sin(Th), 1e-6), 'shell upper -50: upside down');
+  Pt(W, 0.5, 0, X2, Y2);
+  Check(Near(X, 10) and Near(Y, -30) and (Y2 > -30 + 1), 'shell upper -50: top edge into the box');
 end;
 
 procedure TestLinear;
@@ -208,6 +210,9 @@ begin
     for K := 0 to 7 do
     begin
       Bd := -0.5 + (K div 2) / 3; (* -0.5, -1/6, 1/6, 0.5 *)
+      (* text13: Photoshop's shells at -50 % fold over on a box this flat
+         (the edge's arc rises above the row before it) *)
+      if (St in [twShellLower, twShellUpper]) and (Bd < -0.4) then Continue;
       W := MkW(St, Bd);
       W.Vertical := Odd(K);
       if W.Vertical then
@@ -276,14 +281,14 @@ begin
   UX := Y2 - Y;
   Pt(W, 1, 0, X, Y);
   Pt(W, 1, 1, X2, Y2);
-  Check((Y2 - Y > UX) and Near(Y2 - Y, 40 * (1 + TxWarpDistK * 0.5), 1e-6), 'horizontal distortion: right side taller');
+  (* text13: Photoshop's columns scaled by 1 + (2 u - 1) h *)
+  Check((Y2 - Y > UX) and Near(Y2 - Y, 40 * 1.5, 1e-6) and Near(UX, 40 * 0.5, 1e-6), 'horizontal distortion: right side taller');
   W := MkW(twArcLower, 0.0);
   W.VDist := 0.5;
   Pt(W, 0, 1, X, Y);
   Pt(W, 1, 1, X2, Y2);
-  (* text12: the vertical distortion is a perspective of the flat box
-     (TxVDistMap): the bottom wider by A / (1 + C) *)
-  Check(Near(X2 - X, 180 * (1 - 0.222 * 0.5) / Exp(-1.339 * 0.5), 1e-6), 'vertical distortion: the bottom wider');
+  (* text13: Photoshop's rows scaled by 1 + (2 v - 1) v' *)
+  Check(Near(X2 - X, 180 * 1.5, 1e-6), 'vertical distortion: the bottom wider');
   (* the mesh of a preset: the corners of the straight styles stay *)
   TxPresetMesh(twSqueeze, 0.5, 0, 0, 90, 30, Q);
   Check(Near(Q[0].X, 0) and Near(Q[3].X, 90) and Near(Q[12].Y, 30) and Near(Q[15].Y, 30), 'squeeze mesh: corners stay');
