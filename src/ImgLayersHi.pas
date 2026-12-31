@@ -2770,9 +2770,18 @@ begin
   GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 end;
 
+(* ---- cmyk15 ---- the adjustment kernel for ImgCmykComp (adjustments
+   through RGB at 16 bits) *)
+procedure CmykKernel16(A: TImgObject; R: TRaster16);
+begin
+  if A is TAdjustmentObject then AdjustKernel(TAdjustmentObject(A), R);
+end;
+(* ---- end cmyk15 ---- *)
+
 initialization
   InitHiperf; (* hiperf *)
   HiLayerCompositeProc := HiLayersCompositeHi;
+  CmykAdjKernel16 := CmykKernel16; (* cmyk15 *)
 
 finalization
   FreeAndNil(GLutLock); (* hiperf *)
