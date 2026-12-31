@@ -29,7 +29,8 @@ uses
   ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgNoiseGrad, ImgFxPrep, 
   ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
   ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, ImgOtGsub, 
-  ImgGlyphOutline, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
+  ImgGlyphOutline, ImgTextShape, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, 
+  ImgSmartSh;
 
 implementation
 

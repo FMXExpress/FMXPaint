@@ -62,7 +62,8 @@ unit ImgTextLayer;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTextWarp, ImgOtKern, ImgTxGrapheme;
+  SysUtils, Classes, Math, ImgCore, ImgTextWarp, ImgOtKern, ImgTxGrapheme,
+  ImgTextShape; (* text15 *)
 
 const
   (* text4: a line break inside a paragraph (Shift+Enter; Photoshop's
@@ -94,6 +95,10 @@ type
     HScale, VScale: Single;(* text3: horizontal / vertical glyph scale (1 = 100 %) *)
     KernMode: TTxKernMode; (* textplus *)
     Kern: Integer;         (* textplus: manual kerning after each character, 1/1000 em *)
+    (* text15: the font's standard ligatures ('liga', 'clig'; Photoshop's
+       Ligatures, on by default) and discretionary ones ('dlig';
+       Photoshop's DLigatures / Alternate Ligatures) *)
+    Ligatures, DLigatures: Boolean;
   end;
 
   TTxRun = record
@@ -111,7 +116,8 @@ type
   TTxParaArray = array of TTxPara;
 
   TTxStyleField = (sfFamily, sfBold, sfItalic, sfSize, sfColor, sfTracking, sfLeading,
-    sfBaseline, sfUnderline, sfStrike, sfCaps, sfHScale, sfVScale, sfKernMode, sfKern);
+    sfBaseline, sfUnderline, sfStrike, sfCaps, sfHScale, sfVScale, sfKernMode, sfKern,
+    sfLigatures); (* text15: Ligatures and DLigatures *)
   TTxStyleFields = set of TTxStyleField;
   TTxParaField = (pfAlign, pfFirstIndent, pfStartIndent, pfEndIndent, pfSpaceBefore,
     pfSpaceAfter, pfAutoLead);
@@ -277,6 +283,20 @@ type
     (* FontAttachesMarks for a glyph run (a base, then marks) *)
     function FontAttachesMarksG(const F: TTxFont; const Script: string; const Gids, LigComps: TOtIntArray): Boolean;
     (* ---- end rtl14 ---- *)
+    (* ---- text15 ---- *)
+    (* True when the font's tables shape Script (ImgTextShape: GSUB with
+       the script's features, GPOS, and outlines to draw the glyphs) *)
+    function FontShapesScript(const F: TTxFont; const Script: string): Boolean;
+    (* the run Codes (logical order, one script) shaped by the font
+       (ImgTextShape.TxsShape; Before / After: the characters around it);
+       Upem: the font's units per em. False without the tables *)
+    function FontShapeRun(const F: TTxFont; const Codes: TOtCardArray; Before, After: Cardinal;
+      const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer): Boolean;
+    (* the font's ligatures and contextual alternates over a run of glyphs
+       (Gids, logical order): Gids becomes the glyphs, Src the first input
+       glyph of each; False when nothing changed or the font has no GSUB *)
+    function FontLigatures(const F: TTxFont; const Script: string; Flags: Integer; var Gids, Src: TOtIntArray): Boolean;
+    (* ---- end text15 ---- *)
     (* text4: the file that holds the font (and its index in a
        collection), for the default FontTable; the default asks
        TextFontFileHook (none installed: False) *)
@@ -313,6 +333,9 @@ type
     Gid: Integer;
     MarkG: Byte;
     LigComp: Integer;
+    (* text15: shaped with its run by the font's tables (ImgTextShape):
+       the advance and placement are final *)
+    Shaped: Boolean;
   end;
   TTxGlyphArray = array of TTxGlyph;
 
@@ -400,6 +423,9 @@ var
   TxShapeMarks14: Boolean = True;
   (* rtl14: False = no GSUB substitution of marks clusters (comparisons) *)
   TxShapeGsub: Boolean = True;
+  (* text15: False = no shaping of Arabic, Indic, Thai, Lao, Khmer and
+     Myanmar runs by the font's tables, and no ligatures (comparisons) *)
+  TxShapeComplex15: Boolean = True;
   (* used when a family is not installed *)
   TextFallbackFamily: string = 'Arial';
   (* families a render could not find since the last ClearMissingFonts
@@ -616,6 +642,8 @@ begin
   Result.VScale := 1;
   Result.KernMode := tkMetrics;
   Result.Kern := 0;
+  Result.Ligatures := True; (* text15 *)
+  Result.DLigatures := False;
 end;
 
 function DefaultTxPara: TTxPara;
@@ -658,6 +686,8 @@ begin
   if not FEq(A.VScale, B.VScale) then Include(Result, sfVScale);
   if A.KernMode <> B.KernMode then Include(Result, sfKernMode);
   if A.Kern <> B.Kern then Include(Result, sfKern);
+  (* text15 *)
+  if (A.Ligatures <> B.Ligatures) or (A.DLigatures <> B.DLigatures) then Include(Result, sfLigatures);
 end;
 
 function TxStyleEqual(const A, B: TTxStyle): Boolean;
@@ -709,6 +739,12 @@ begin
   if sfVScale in Fields then Dest.VScale := Src.VScale;
   if sfKernMode in Fields then Dest.KernMode := Src.KernMode;
   if sfKern in Fields then Dest.Kern := Src.Kern;
+  (* text15 *)
+  if sfLigatures in Fields then
+  begin
+    Dest.Ligatures := Src.Ligatures;
+    Dest.DLigatures := Src.DLigatures;
+  end;
 end;
 
 procedure TxParaCopyFields(var Dest: TTxPara; const Src: TTxPara; Fields: TTxParaFields);
@@ -1290,7 +1326,8 @@ begin
         IntToStr(S.Tracking) + ';' + B01(S.AutoLeading) + ';' + FStr(S.Leading) + ';' +
         FStr(S.BaselineShift) + ';' + B01(S.Underline) + ';' + B01(S.Strike) + ';' +
         IntToStr(Ord(S.Caps)) + ';' + FStr(S.HScale) + ';' + FStr(S.VScale) + ';' +
-        IntToStr(Ord(S.KernMode)) + ';' + IntToStr(S.Kern));
+        IntToStr(Ord(S.KernMode)) + ';' + IntToStr(S.Kern) + ';' +
+        B01(S.Ligatures) + ';' + B01(S.DLigatures)); (* text15 *)
     end;
     for I := 0 to High(Paras) do
     begin
@@ -1407,6 +1444,12 @@ begin
         begin
           St.KernMode := TTxKernMode(EnsureRange(StrToIntDef(F[16], 0), 0, Ord(High(TTxKernMode))));
           St.Kern := StrToIntDef(F[17], 0);
+        end;
+        (* text15 *)
+        if F.Count > 19 then
+        begin
+          St.Ligatures := F[18] = '1';
+          St.DLigatures := F[19] = '1';
         end;
         SetLength(Runs, Length(Runs) + 1);
         Runs[High(Runs)].Len := StrToIntDef(F[0], 0);
@@ -1724,7 +1767,12 @@ begin
       FontTable(F, 'head', Hd);
       FontTable(F, 'maxp', Mx);
       E.Outl := TGlyfOutlines.Create;
-      if not E.Outl.Load(Gl, Lo, Hd, Mx) then FreeAndNil(E.Outl);
+      if not E.Outl.Load(Gl, Lo, Hd, Mx) then
+      begin
+        (* text15: CFF outlines *)
+        FontTable(F, 'CFF ', Gl);
+        if not E.Outl.LoadCff(Gl, Hd) then FreeAndNil(E.Outl);
+      end;
     end;
     K := FOtExtra.AddObject(Key, E);
   end;
@@ -1904,6 +1952,61 @@ begin
   if not Result then Result := Ot.HasMarkLookups(Script);
 end;
 (* ---- end rtl14 ---- *)
+
+(* ---- text15 ---- *)
+function TTxRasterizer.FontShapesScript(const F: TTxFont; const Script: string): Boolean;
+var
+  E: TTxFontExtra;
+begin
+  Result := False;
+  if (F.Size <= 0) or (OtFont(F) = nil) then Exit;
+  E := TTxFontExtra(OtExtra(F));
+  Result := (E.Gsub <> nil) and (E.Outl <> nil) and TxsFontShapes(E.Gsub, Script);
+end;
+
+function TTxRasterizer.FontShapeRun(const F: TTxFont; const Codes: TOtCardArray; Before, After: Cardinal;
+  const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer): Boolean;
+var
+  Ot: TOtKern;
+  E: TTxFontExtra;
+begin
+  SetLength(G, 0);
+  Upem := 1000;
+  Result := False;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  E := TTxFontExtra(OtExtra(F));
+  if E.Gsub = nil then Exit;
+  Upem := Ot.UnitsPerEm;
+  Result := TxsShape(E.Gsub, Ot, Codes, Before, After, Script, '', Flags, G) and (Length(G) > 0);
+end;
+
+function TTxRasterizer.FontLigatures(const F: TTxFont; const Script: string; Flags: Integer;
+  var Gids, Src: TOtIntArray): Boolean;
+var
+  E: TTxFontExtra;
+  Run: TOtRun;
+  I: Integer;
+  Feats: string;
+begin
+  Result := False;
+  if (OtFont(F) = nil) or (Length(Gids) = 0) then Exit;
+  E := TTxFontExtra(OtExtra(F));
+  if E.Gsub = nil then Exit;
+  Feats := 'rlig calt rclt';
+  if (Flags and TxsLiga) <> 0 then Feats := Feats + ' liga clig';
+  if (Flags and TxsDLig) <> 0 then Feats := Feats + ' dlig';
+  Run.G := Copy(Gids, 0, Length(Gids));
+  SetLength(Run.Cl, Length(Gids));
+  for I := 0 to High(Run.Cl) do Run.Cl[I] := I;
+  Result := E.Gsub.ApplyStage(Script, '', Feats, [], False, Run);
+  if Result then
+  begin
+    Gids := Run.G;
+    Src := Run.Cl;
+  end;
+end;
+(* ---- end text15 ---- *)
 
 function TTxRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
 begin
@@ -2110,8 +2213,15 @@ var
 begin
   Result := False;
   if G[J].Brk or (G[J].Ch = '') or (G[J].Ch = #9) then Exit;
+  if G[J].Shaped then Exit; (* text15: positioned with its run *)
   (* rtl14: runs without kerning too (their marks are positioned) *)
   if (M.Runs[G[J].Run].Style.KernMode = tkNone) and not TxShapeMarks14 then Exit;
+  (* text15: a ligature's glyph *)
+  if (G[J].Gid > 0) and (G[J].Count > 1) and (G[J].MarkG = 0) then
+  begin
+    Result := True;
+    Exit;
+  end;
   if Length(G[J].Ch) > 2 then Exit;
   if Length(G[J].Ch) = 2 then
   begin
@@ -2559,6 +2669,220 @@ var
     NMk := Q - (I + K);
   end;
 
+  (* ---- text15: a run of an Arabic, Indic, Thai, Lao, Khmer or Myanmar
+     script shaped by the font's tables (ImgTextShape) from text position
+     I: one style, direction and script (and the marks, joiners and
+     dotted circles among it), up to a space or break; the glyphs in
+     logical order, the first of each cluster holding its characters.
+     The units taken, 0 = not shaped here ---- *)
+  function ShapeSegment(I: Integer; const St: TTxStyle): Integer;
+  var
+    C, Cp, Bf, Aft: Cardinal;
+    U, J, K, Q, Sh, Upem, Fl, GStart, GEnd, G0, NG0, Last: Integer;
+    Scr, S2: string;
+    AF: TTxFont;
+    Codes: TOtCardArray;
+    UnitOf: TOtIntArray;
+    Gl: TTxsGlyphArray;
+    Sz, Sc, Trk, SX, SY: Single;
+    Lv: Byte;
+  begin
+    Result := 0;
+    if not TxShapeComplex15 or not TxSeparateMarks or not TxShapeMarks14 then Exit;
+    C := TxCodeAt(M.Text, I, U);
+    Scr := OtScriptOf(C);
+    Sh := TxsShaperOf(Scr);
+    if not (Sh in [TxsArabic, TxsIndic, TxsKhmer, TxsMyanmar, TxsThai]) then Exit;
+    Sz := St.Size * Scale;
+    AF.Family := ResolveFamily(R, St.Family);
+    AF.Bold := St.Bold;
+    AF.Italic := St.Italic;
+    AF.Size := Sz;
+    if not R.FontShapesScript(AF, Scr) then Exit;
+    Lv := CharLevel[I - 1];
+    SetLength(Codes, 0);
+    SetLength(UnitOf, 0);
+    J := I;
+    while J <= N do
+    begin
+      Cp := TxCodeAt(M.Text, J, U);
+      if (M.RunIndexAt(J - 1) <> M.RunIndexAt(I - 1)) or (CharLevel[J - 1] <> Lv) then Break;
+      if (Cp = 13) or (Cp = 9) or (Cp = 32) or (Cp = $2028) or (Cp = $3000) or IsBidiControl(M.Text, J) then Break;
+      S2 := OtScriptOf(Cp);
+      if (S2 <> Scr) and not ((S2 = 'DFLT') and ((TxMarkKind(Cp) <> 0) or (Cp = $200C) or (Cp = $200D) or
+        (Cp = $25CC) or (Cp = $0640) or ((Cp >= $FE00) and (Cp <= $FE0F)))) then Break;
+      SetLength(Codes, Length(Codes) + 1);
+      SetLength(UnitOf, Length(UnitOf) + 1);
+      Codes[High(Codes)] := Cp;
+      UnitOf[High(UnitOf)] := J - I;
+      Inc(J, U);
+    end;
+    if Length(Codes) = 0 then Exit;
+    Bf := 0;
+    if (I > 1) and (M.Text[I - 1] <> #13) then Bf := LastCode(Copy(M.Text, Max(1, I - 2), I - Max(1, I - 2)));
+    Aft := 0;
+    if (J <= N) and (M.Text[J] <> #13) then Aft := TxCodeAt(M.Text, J, U);
+    Fl := 0;
+    if St.Ligatures then Fl := Fl or TxsLiga;
+    if St.DLigatures then Fl := Fl or TxsDLig;
+    if St.KernMode <> tkNone then Fl := Fl or TxsKern;
+    if not R.FontShapeRun(AF, Codes, Bf, Aft, Scr, Fl, Gl, Upem) then Exit;
+    Sc := Sz / Upem;
+    SX := TxScaleOf(St.HScale);
+    SY := TxScaleOf(St.VScale);
+    Trk := (St.Tracking + St.Kern) / 1000 * St.Size * Scale;
+    if NG + Length(Gl) + 1 > Length(Glyphs) then SetLength(Glyphs, NG + Length(Gl) + N + 1);
+    NG0 := NG;
+    G0 := NG;
+    GEnd := 0;
+    for K := 0 to High(Gl) do
+    begin
+      if (K = 0) or (Gl[K].Cluster <> Gl[K - 1].Cluster) then
+      begin
+        (* a new cluster: its characters up to the next one's *)
+        if (Gl[K].Cluster < 0) or (Gl[K].Cluster > High(UnitOf)) then
+        begin
+          NG := NG0;
+          Exit;
+        end;
+        GStart := UnitOf[Gl[K].Cluster];
+        Q := K + 1;
+        while (Q <= High(Gl)) and (Gl[Q].Cluster = Gl[K].Cluster) do Inc(Q);
+        if Q <= High(Gl) then
+        begin
+          if (Gl[Q].Cluster < 0) or (Gl[Q].Cluster > High(UnitOf)) then
+          begin
+            NG := NG0;
+            Exit;
+          end;
+          GEnd := UnitOf[Gl[Q].Cluster];
+        end
+        else GEnd := J - I;
+        if (GEnd <= GStart) or ((K = 0) and (GStart <> 0)) then
+        begin
+          NG := NG0;
+          Exit;
+        end;
+        G0 := NG;
+        Glyphs[NG].Index := I - 1 + GStart;
+        Glyphs[NG].Count := GEnd - GStart;
+        Glyphs[NG].Ch := Copy(M.Text, I + GStart, GEnd - GStart);
+      end
+      else
+      begin
+        Glyphs[NG].Index := Glyphs[G0].Index;
+        Glyphs[NG].Count := 0;
+        Glyphs[NG].Ch := TxCodeStr(Codes[Gl[K].Cluster]);
+        if Gl[K].Gid <= 0 then Glyphs[NG].Ch := '';
+      end;
+      Glyphs[NG].Font := AF;
+      Glyphs[NG].Run := M.RunIndexAt(I - 1);
+      Glyphs[NG].Shift := St.BaselineShift * Scale;
+      Glyphs[NG].Brk := False;
+      Glyphs[NG].Space := False;
+      Glyphs[NG].Level := Lv;
+      Glyphs[NG].SX := SX;
+      Glyphs[NG].SY := SY;
+      Glyphs[NG].X := 0;
+      Glyphs[NG].Adv := Gl[K].XAdv * Sc * SX;
+      Glyphs[NG].OffX := Gl[K].XOff * Sc * SX;
+      Glyphs[NG].OffY := Gl[K].YOff * Sc * SY;
+      Glyphs[NG].Gid := Max(0, Gl[K].Gid);
+      Glyphs[NG].MarkG := Ord(Gl[K].Mark and (Gl[K].XAdv = 0));
+      Glyphs[NG].LigComp := 0;
+      Glyphs[NG].Shaped := True;
+      Inc(NG);
+      (* the cluster's tracking on its last spacing glyph *)
+      if (K = High(Gl)) or (Gl[K + 1].Cluster <> Gl[K].Cluster) then
+      begin
+        Last := G0;
+        for Q := G0 to NG - 1 do
+          if Glyphs[Q].Adv <> 0 then Last := Q;
+        Glyphs[Last].Adv := Glyphs[Last].Adv + Trk;
+      end;
+    end;
+    Result := J - I;
+  end;
+  (* text15: a plain glyph ligatures and contextual alternates may take:
+     one character (or a space, for the contexts), no marks, not
+     substituted, left to right, of a script without a shaper of its own *)
+  function LigaGlyph(J: Integer): Boolean;
+  begin
+    Result := False;
+    if Glyphs[J].Shaped or Glyphs[J].Brk or (Glyphs[J].Ch = '') or (Glyphs[J].Ch = #9) or
+      (Glyphs[J].Gid <> 0) or (Glyphs[J].MarkG <> 0) or not TxSingleCode(Glyphs[J].Ch) or Odd(Glyphs[J].Level) then Exit;
+    if (J + 1 < NG) and (Glyphs[J + 1].MarkG <> 0) then Exit;
+    Result := TxsShaperOf(OtScriptOf(FirstCode(Glyphs[J].Ch))) = TxsDefault;
+  end;
+
+  (* the font's ligatures over the glyphs [J, Q): the glyph run shortened;
+     the index after the run *)
+  function Ligate(J, Q: Integer): Integer;
+  var
+    Gs, Src: TOtIntArray;
+    K, Z, Cover, Cnt, D: Integer;
+    Scr, S2: string;
+    St2: TTxStyle;
+    Fl: Integer;
+    CanOut: Boolean;
+    C2: Cardinal;
+    Tmp: TTxGlyphArray;
+    Trk: Single;
+  begin
+    Result := Q;
+    SetLength(Gs, Q - J);
+    Scr := 'latn';
+    for K := J to Q - 1 do
+    begin
+      Gs[K - J] := R.FontGlyphOf(Glyphs[K].Font, FirstCode(Glyphs[K].Ch));
+      if Gs[K - J] <= 0 then Exit;
+      S2 := OtScriptOf(FirstCode(Glyphs[K].Ch));
+      if (Scr = 'latn') and (S2 <> 'DFLT') then Scr := S2;
+    end;
+    St2 := M.Runs[Glyphs[J].Run].Style;
+    Fl := 0;
+    if St2.Ligatures then Fl := Fl or TxsLiga;
+    if St2.DLigatures then Fl := Fl or TxsDLig;
+    if not R.FontLigatures(Glyphs[J].Font, Scr, Fl, Gs, Src) then Exit;
+    (* each glyph from a run of the inputs, in order *)
+    if (Length(Gs) = 0) or (Length(Gs) > Q - J) or (Length(Src) <> Length(Gs)) or (Src[0] <> 0) then Exit;
+    for K := 1 to High(Src) do
+      if Src[K] <= Src[K - 1] then Exit;
+    CanOut := R.CanDrawGlyphIds(Glyphs[J].Font);
+    Trk := (St2.Tracking + St2.Kern) / 1000 * St2.Size * Scale;
+    SetLength(Tmp, Length(Gs));
+    for K := 0 to High(Gs) do
+    begin
+      if K < High(Gs) then Cover := Src[K + 1] - Src[K] else Cover := Q - J - Src[K];
+      Tmp[K] := Glyphs[J + Src[K]];
+      Cnt := 0;
+      for Z := Src[K] to Src[K] + Cover - 1 do
+      begin
+        Inc(Cnt, Glyphs[J + Z].Count);
+        (* spaces are in the run for the contexts, never in a ligature *)
+        if (Cover > 1) and Glyphs[J + Z].Space then Exit;
+      end;
+      Tmp[K].Count := Cnt;
+      if (Cover > 1) or (Gs[K] <> R.FontGlyphOf(Tmp[K].Font, FirstCode(Tmp[K].Ch))) then
+      begin
+        C2 := R.FontCharOfGlyph(Tmp[K].Font, Gs[K]);
+        if CanOut then Tmp[K].Gid := Gs[K]
+        else if C2 <> 0 then Tmp[K].Ch := TxCodeStr(C2)
+        else Exit;
+        Tmp[K].Adv := R.FontGlyphAdvance(Tmp[K].Font, Gs[K]) * Tmp[K].SX + Cover * Trk;
+      end;
+    end;
+    D := (Q - J) - Length(Gs);
+    for K := 0 to High(Tmp) do Glyphs[J + K] := Tmp[K];
+    if D > 0 then
+    begin
+      for K := Q to NG - 1 do Glyphs[K - D] := Glyphs[K];
+      Dec(NG, D);
+    end;
+    Result := Q - D;
+  end;
+  (* ---- end text15 ---- *)
+
   procedure GetMetrics(const AF: TTxFont; out AA, AD: Single);
   begin
     if (AF.Family = Cache.Family) and (AF.Bold = Cache.Bold) and (AF.Italic = Cache.Italic) and
@@ -2630,6 +2954,14 @@ begin
   while I <= N do
   begin
     St := M.StyleAt(I - 1);
+    (* ---- text15 ---- *)
+    K := ShapeSegment(I, St);
+    if K > 0 then
+    begin
+      Inc(I, K);
+      Continue;
+    end;
+    (* ---- end text15 ---- *)
     Ch := M.Text[I];
     K := 1;
     if (Ord(M.Text[I]) >= $D800) and (Ord(M.Text[I]) <= $DBFF) and (I < N) and
@@ -2745,6 +3077,7 @@ begin
     Glyphs[NG].Gid := BaseGid;
     Glyphs[NG].MarkG := 0;
     Glyphs[NG].LigComp := 0;
+    Glyphs[NG].Shaped := False; (* text15 *)
     if (BaseGid > 0) and not Glyphs[NG].Brk then
       Glyphs[NG].Adv := R.FontGlyphAdvance(F, BaseGid) * Glyphs[NG].SX + (St.Tracking + St.Kern) / 1000 * St.Size * Scale;
     (* ---- end rtl14 ---- *)
@@ -2771,6 +3104,24 @@ begin
     Inc(I, K);
   end;
   SetLength(Glyphs, NG);
+  (* 1a. text15: ligatures and contextual alternates *)
+  if TxShapeComplex15 then
+  begin
+    J := 0;
+    while J < NG do
+    begin
+      if not LigaGlyph(J) then
+      begin
+        Inc(J);
+        Continue;
+      end;
+      Q := J + 1;
+      while (Q < NG) and LigaGlyph(Q) and SameKernFont(Glyphs[J], Glyphs[Q]) and (Glyphs[Q].Run = Glyphs[J].Run) do
+        Inc(Q);
+      if Q - J >= 2 then J := Ligate(J, Q) else J := Q;
+    end;
+    SetLength(Glyphs, NG);
+  end;
   (* 1b. textplus: the font's kerning between neighbours of one font and
      direction. text4: runs of glyphs of one font, scale, direction and
      script are positioned by the font's tables as HarfBuzz positions

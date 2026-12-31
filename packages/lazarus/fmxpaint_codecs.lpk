@@ -533,6 +533,10 @@
           <UnitName Value="ImgGlyphOutline"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgTextShape.pas"/>
+          <UnitName Value="ImgTextShape"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgTxGrapheme.pas"/>
           <UnitName Value="ImgTxGrapheme"/>
         </Item>
