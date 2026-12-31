@@ -236,9 +236,13 @@ begin
   Stop(G, 2, 4096, 255, 255, 255);
   Check(not FxClassicTurn(G, 1), 'black, grey, white: no turn');
   FxGradientTable(G, 'Gcls', 4096, T);
-  U := 0.5;
-  Plain := 0.5 * U + 0.5 * U * U * (3 - 2 * U);
-  Near(T[1024 * 4], Plain * 128 / 255, 1 / 255, 'monotone: the plain bend');
+  (* ---- comp13 ---- with more than two stops each channel follows the
+     Catmull-Rom curve through the neighbouring stops (ImgComp13, after
+     Patchy's MIT gradient_color; colormodes/4x4_16bit_grayscale.psd and
+     4x4_32bit_grayscale.psd match Photoshop exactly with it): halfway
+     from black to the grey stop, 0.5 (0 + 64 + 257 / 4 - 129 / 8) / 255 *)
+  Near(T[1024 * 4], 56.0625 / 255, 1 / 255, 'monotone: the Catmull-Rom curve');
+  (* ---- end comp13 ---- *)
   (* a sharp angle short of a reversal keeps it too *)
   Stop(G, 0, 0, 255, 0, 0);
   Stop(G, 1, 2048, 255, 252, 0);
