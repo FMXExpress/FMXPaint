@@ -45,7 +45,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgGif, ImgZlib, ImgPdfParser,
-  ImgJpegEnc, ImgAnim, ImgPdfFunc;
+  ImgJpegEnc, ImgAnim, ImgPdfFunc, ImgPdfCcitt, ImgPdfJbig2;
 
 type
   TPdfCompression = (pcFlate, pcJpeg);
@@ -1188,6 +1188,96 @@ begin
   if Result = nil then PdfFail('could not decode a ' + What + ' image');
 end;
 
+(* pdf15: CCITTFaxDecode (ImgPdfCcitt) and JBIG2Decode (ImgPdfJbig2)
+   image data as 1-bit samples, rows of (W + 7) div 8 bytes, 0 = black *)
+function PdfDecodeBilevelImage(F: TPdfFile; const Filter: string; const Data: TBytes;
+  Parms: TPdfObj; W, H: Integer): TBytes;
+var
+  P: TCcittParams;
+  Raw, Glob: TBytes;
+  GObj: TPdfObj;
+  RB, SRB, JW, JH, Cols: Integer;
+
+  function Flag(const Key: string; Def: Boolean): Boolean;
+  var
+    O: TPdfObj;
+  begin
+    Result := Def;
+    if Parms = nil then Exit;
+    O := F.DictGet(Parms, Key);
+    if (O <> nil) and (O.Kind = pkBool) then Result := O.Num <> 0;
+  end;
+
+  (* rows of SW bits to rows of W bits *)
+  procedure Repack(SW, SH: Integer; Invert: Boolean);
+  var
+    YY, XX, N: Integer;
+    B: Byte;
+  begin
+    SRB := (SW + 7) div 8;
+    SetLength(Result, RB * H);
+    if RB * H > 0 then FillChar(Result[0], RB * H, $FF);
+    for YY := 0 to Min(SH, H) - 1 do
+      if (SW = W) and (Length(Raw) >= (YY + 1) * SRB) then
+      begin
+        Move(Raw[YY * SRB], Result[YY * RB], RB);
+        if Invert then
+          for XX := 0 to RB - 1 do Result[YY * RB + XX] := not Result[YY * RB + XX];
+      end
+      else
+        for XX := 0 to Min(SW, W) - 1 do
+        begin
+          N := YY * SRB + XX shr 3;
+          if N >= Length(Raw) then Break;
+          B := (Raw[N] shr (7 - XX and 7)) and 1;
+          if Invert then B := B xor 1;
+          if B = 0 then
+            Result[YY * RB + XX shr 3] := Result[YY * RB + XX shr 3] and not ($80 shr (XX and 7));
+        end;
+  end;
+
+begin
+  Result := nil;
+  RB := (W + 7) div 8;
+  if Filter = 'CCITTFaxDecode' then
+  begin
+    P := DefaultCcittParams;
+    if Parms <> nil then
+    begin
+      P.K := F.DictInt(Parms, 'K', 0);
+      P.Columns := F.DictInt(Parms, 'Columns', 1728);
+      P.Rows := F.DictInt(Parms, 'Rows', 0);
+    end;
+    if P.Columns <= 0 then P.Columns := 1728;
+    if P.Rows <= 0 then P.Rows := H;
+    P.EndOfLine := Flag('EndOfLine', False);
+    P.EncodedByteAlign := Flag('EncodedByteAlign', False);
+    P.EndOfBlock := Flag('EndOfBlock', True);
+    P.BlackIs1 := Flag('BlackIs1', False);
+    Raw := PdfCcittDecode(Data, P);
+    Cols := P.Columns;
+    Repack(Cols, Length(Raw) div Max(1, (Cols + 7) div 8), False);
+  end
+  else
+  begin
+    Glob := nil;
+    if Parms <> nil then
+    begin
+      GObj := F.DictGet(Parms, 'JBIG2Globals');
+      if (GObj <> nil) and (GObj.Kind = pkStream) then Glob := F.DecodeStream(GObj).Data;
+    end;
+    JW := W;
+    JH := H;
+    try
+      Raw := Jbig2DecodeEmbedded(Data, Glob, JW, JH);
+    except
+      on E: EJbig2 do PdfFail(E.Message);
+    end;
+    (* JBIG2 codes black as 1 *)
+    Repack(JW, JH, True);
+  end;
+end;
+
 (* Decodes the samples of an image stream as a single-channel 0..255 mask
    (soft mask or stencil): Stencil=True means 1-bit with "1 = masked"
    (inverted by /Decode [1 0]) *)
@@ -1261,6 +1351,13 @@ begin
   end;
   N := CS.N;
   if N > 32 then PdfFail('too many colour components');
+  (* pdf15: CCITT fax and JBIG2 decode to 1-bit samples (0 = black) *)
+  if (Filter = 'CCITTFaxDecode') or (Filter = 'JBIG2Decode') then
+  begin
+    Sd.Data := PdfDecodeBilevelImage(F, Filter, Sd.Data, Sd.ImageParms, W, H);
+    Filter := '';
+    Bpc := 1;
+  end;
   if Filter = 'DCTDecode' then
   begin
     HasDecode := DecodeArray(F, S, N, 8, False, DMin, DMax);
@@ -1275,10 +1372,6 @@ begin
   end
   else if Filter = 'JPXDecode' then
     Result := CopyRasterFromDecoder(PdfJpxDecoder, Sd.Data, 'JPEG 2000')
-  else if Filter = 'CCITTFaxDecode' then
-    PdfFail('CCITT fax compressed images are not supported (skipped)')
-  else if Filter = 'JBIG2Decode' then
-    PdfFail('JBIG2 compressed images are not supported (skipped)')
   else
   begin
     if not (Bpc in [1, 2, 4, 8, 16]) then
@@ -2032,9 +2125,8 @@ begin
         else if (FiltObj.Kind = pkArray) and (FiltObj.Count > 0) then
           Fn := FFile.Resolve(FiltObj.Item(FiltObj.Count - 1)).Str;
       end;
-      if (Fn = 'CCITTFaxDecode') or (Fn = 'CCF') then Rec^.Info.Unsupported := 'CCITT fax'
-      else if Fn = 'JBIG2Decode' then Rec^.Info.Unsupported := 'JBIG2'
-      else if (Fn = 'JPXDecode') and not Assigned(PdfJpxDecoder) then Rec^.Info.Unsupported := 'JPEG 2000';
+      (* pdf15: CCITT fax and JBIG2 are decoded (ImgPdfCcitt, ImgPdfJbig2) *)
+      if (Fn = 'JPXDecode') and not Assigned(PdfJpxDecoder) then Rec^.Info.Unsupported := 'JPEG 2000';
     except
       on E: EImgFormat do ;
     end;
