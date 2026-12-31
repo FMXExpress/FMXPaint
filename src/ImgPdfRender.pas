@@ -37,7 +37,8 @@ unit ImgPdfRender;
   - pdf15 stroke adjustment (on by default, /SA false or
     StrokeAdjust := False turn it off): the side edges and butt /
     projecting cap ends of axis-aligned strokes at least a pixel wide go
-    to whole pixels, at least one pixel apart, as Poppler's;
+    to whole pixels, at least one pixel apart, as Poppler's (paths with
+    curves and glyph outlines are left alone, as there);
   - form XObjects (/Matrix, /BBox clipping, /Resources; transparency
     groups: isolated groups get their own buffer, non-isolated ones are
     drawn over a copy of the backdrop and faded back, which is exact for
@@ -1125,6 +1126,19 @@ end;
 
 (* the stroke of Src (in a space ToUser maps to user space) as device
    polygons *)
+function HasCurve(P: TCurvePath): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to P.NOps - 1 do
+    if P.Ops[I] = 2 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
 function TPdfRenderer.StrokeToDevice(Src: TCurvePath; const ToUser: TAffine): TPolyPath;
 var
   UserPP, Dashed, St: TPolyPath;
@@ -1180,8 +1194,9 @@ begin
     end;
     St := StrokePolyPath(UserPP, S, Tol);
     St.Transform(FGS.CTM);
-    (* pdf15: stroke adjustment *)
-    if FGS.StrokeAdj then
+    (* pdf15: stroke adjustment (paths with curves are left alone, as
+       Poppler leaves them) *)
+    if FGS.StrokeAdj and not HasCurve(Src) then
     begin
       UserPP.Transform(FGS.CTM);
       AdjustStroke(St, UserPP, FGS.LineWidth / 2);
@@ -2594,6 +2609,7 @@ var
   Txt: UnicodeString;
   DoFill, DoStroke, DoClip, IsT3, Vert: Boolean;
   First: Boolean;
+  SavedSA: Boolean;   (* pdf15 *)
 begin
   Font := FGS.Font;
   if Font = nil then
@@ -2684,9 +2700,16 @@ begin
             end;
             if DoStroke then
             begin
-              (* the outline in user space, stroked with the CTM *)
-              Tmp := StrokeToDevice(GPath, AffMul(Font.GlyphMatrix,
-                AffMul(TP, AffMul(IfAff(Vert, Affine(1, 0, 0, 1, -VX, -VY)), FTm))));
+              (* the outline in user space, stroked with the CTM (pdf15:
+                 glyph outlines without stroke adjustment) *)
+              SavedSA := FGS.StrokeAdj;
+              FGS.StrokeAdj := False;
+              try
+                Tmp := StrokeToDevice(GPath, AffMul(Font.GlyphMatrix,
+                  AffMul(TP, AffMul(IfAff(Vert, Affine(1, 0, 0, 1, -VX, -VY)), FTm))));
+              finally
+                FGS.StrokeAdj := SavedSA;
+              end;
               try
                 StrokePP.Append(Tmp);
               finally

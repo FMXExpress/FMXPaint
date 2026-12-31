@@ -616,6 +616,13 @@ begin
   finally
     R.Free; R2.Free;
   end;
+  (* paths with curves are left alone, as Poppler leaves them *)
+  R := RenderOpts(SimplePage('0 0 0 RG 2.3 w 10.3 10 m 10.3 80 l 10.3 85 15 90 20 90 c S', '<< >>'), False, True);
+  try
+    Check(not PxNear(At(R, 9, 50), 0, 0, 0, 10), 'curved path not adjusted ' + PxStr(At(R, 9, 50)));
+  finally
+    R.Free;
+  end;
   (* /SA false in the graphics state turns it off *)
   R := RenderOpts(SimplePage('/N gs 0 0 0 RG 2.3 w 10.3 10 m 10.3 90 l S', '<< /ExtGState << /N << /SA false >> >> >>'),
     False, True);
