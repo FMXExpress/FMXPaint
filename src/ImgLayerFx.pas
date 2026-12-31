@@ -3129,6 +3129,88 @@ begin
 end;
 (* ---- end bevel12 ---- *)
 
+(* ---- stroke15 ---- the chisels' signed distance: the least of the
+   distance to an edge pixel plus that pixel's own offset (0.5 - a seen
+   from outside, a - 0.5 from inside), not the offset of the nearest edge
+   pixel (FxSignedDistance). Fitted on the PhotoCraft Chisel Hard files:
+   emboss 0.29 -> 0.01 %, pillow 0.30 -> 0.02 %, inner 0.34 -> 0.11 %,
+   outer 0.75 -> 0.42 %, stroke 0.66 -> 0.53 % over 8 levels. The seed is
+   carried by raster sweeps each way (8SSEDT-style propagation), twice;
+   against a brute-force minimum over every seed within 14 px it differs
+   by under 0.05 % of pixels over 8 levels *)
+procedure ChiselDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
+const
+  FX: array[0..3] of Integer = (-1, -1, 0, 1);
+  FY: array[0..3] of Integer = (0, -1, -1, -1);
+var
+  Side, I, X, Y, K, Pass, N: Integer;
+  C, Off: TFxSingleArray;
+  Seed: TFxIntArray;
+  Inside: Boolean;
+
+  procedure Relax(I2, NX, NY: Integer);
+  var
+    J, Q: Integer;
+    T: Double;
+  begin
+    if (NX < 0) or (NY < 0) or (NX >= W) or (NY >= H) then Exit;
+    J := NY * W + NX;
+    Q := Seed[J];
+    if (Q < 0) or (Q = Seed[I2]) then Exit;
+    T := Sqrt(Sqr((Q mod W) - (I2 mod W)) + Sqr((Q div W) - (I2 div W))) + Off[Q];
+    if T < C[I2] then
+    begin
+      C[I2] := T;
+      Seed[I2] := Q;
+    end;
+  end;
+
+begin
+  N := W * H;
+  SetLength(D, N);
+  SetLength(C, N);
+  SetLength(Off, N);
+  SetLength(Seed, N);
+  for Side := 0 to 1 do
+  begin
+    Inside := Side = 1;
+    for I := 0 to N - 1 do
+      if (not Inside and (A[I] > 0)) or (Inside and (A[I] < 1)) then
+      begin
+        if Inside then Off[I] := A[I] - 0.5 else Off[I] := 0.5 - A[I];
+        C[I] := Off[I];
+        Seed[I] := I;
+      end
+      else
+      begin
+        Off[I] := 0;
+        C[I] := BigDist;
+        Seed[I] := -1;
+      end;
+    for Pass := 0 to 1 do
+    begin
+      for Y := 0 to H - 1 do
+      begin
+        for X := 0 to W - 1 do
+          for K := 0 to 3 do Relax(Y * W + X, X + FX[K], Y + FY[K]);
+        for X := W - 2 downto 0 do Relax(Y * W + X, X + 1, Y);
+      end;
+      for Y := H - 1 downto 0 do
+      begin
+        for X := W - 1 downto 0 do
+          for K := 0 to 3 do Relax(Y * W + X, X - FX[K], Y - FY[K]);
+        for X := 1 to W - 1 do Relax(Y * W + X, X - 1, Y);
+      end;
+    end;
+    for I := 0 to N - 1 do
+      if Inside and (A[I] >= 1) then D[I] := -C[I]
+      else if not Inside and (A[I] <= 0) then D[I] := C[I];
+  end;
+  for I := 0 to N - 1 do
+    if (A[I] > 0) and (A[I] < 1) then D[I] := 0.5 - A[I];
+end;
+(* ---- end stroke15 ---- *)
+
 procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
   W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double;
   out OutHi, OutSh: TFxSingleArray); (* fxbevel: OutHi, OutSh *)
@@ -3136,6 +3218,7 @@ var
   D, Ht, Tx: TFxSingleArray;
   Ht0: TFxSingleArray; (* bevel11 *)
   TxM: TFxSingleArray; (* bevel12 *)
+  Bin: TFxSingleArray; (* stroke15 *)
   I: Integer;
   Size, K, TK: Double;
 begin
@@ -3153,7 +3236,23 @@ begin
   (* ---- bevel11 ---- the chisels: the same height from the exact
      distance (ImgFxBevel.FxBevelChiselHeight) *)
   begin
-    FxSignedDistance(Shape, W, H, D);
+    (* ---- stroke15 ---- Chisel Soft ("a modified distance measurement"):
+       the same distance from the layer's alpha thresholded at a half, so
+       its slopes carry the pixel staircase as streaks on curves
+       (PhotoCraft chisel-soft files: 1.8 - 2.7 % -> 0.3 - 0.7 % over 8
+       levels; thresholds 0.502, partial pixels kept as 0.5 - a, constant
+       or quantised seed offsets, rounded distances, 3-4 / 5-7-11 / 3x3 /
+       5x5 chamfers, city-block and chessboard were all worse) *)
+    if E.Technique = 2 then
+    begin
+      SetLength(Bin, W * H);
+      for I := 0 to W * H - 1 do
+        if Shape[I] >= 0.5 then Bin[I] := 1 else Bin[I] := 0;
+      ChiselDistance(Bin, W, H, D);
+    end
+    else
+      ChiselDistance(Shape, W, H, D);
+    (* ---- end stroke15 ---- *)
     FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
