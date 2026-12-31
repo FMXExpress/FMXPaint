@@ -256,6 +256,7 @@ uses
   ImgFrame in '..\src\ImgFrame.pas',
   ImgFrameCmd in '..\src\ImgFrameCmd.pas',
   ImgSmartPlace in '..\src\ImgSmartPlace.pas', (* smart13 *)
+  ImgSmartResample in '..\src\ImgSmartResample.pas', (* smart15 *)
   ImgSmartSh in '..\src\ImgSmartSh.pas', (* smart13 *)
   ImgFrameSmart in '..\src\ImgFrameSmart.pas', (* smart13 *)
   ImgPsdGuides in '..\src\ImgPsdGuides.pas',

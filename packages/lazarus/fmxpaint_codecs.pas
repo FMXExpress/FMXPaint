@@ -30,7 +30,8 @@ uses
   ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgNoiseGrad, ImgFxPrep, ImgGradMap, 
   ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, ImgLiquify, 
   ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, ImgOtGsub, 
-  ImgGlyphOutline, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
+  ImgGlyphOutline, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, 
+  ImgSmartResample, ImgSmartSh;
 
 implementation
 

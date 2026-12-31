@@ -565,6 +565,10 @@
           <UnitName Value="ImgSmartPlace"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgSmartResample.pas"/>
+          <UnitName Value="ImgSmartResample"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgSmartSh.pas"/>
           <UnitName Value="ImgSmartSh"/>
         </Item>
