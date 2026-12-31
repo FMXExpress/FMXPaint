@@ -51,14 +51,15 @@ unit ImgFxBevel;
   - the same height as a straight ramp of the exact distance D (> 0
     outside): h = clamp(0.5 - (D - 0.5) / (2 (Se + 1))), half a pixel out
     and a pixel longer than the size (half a pixel for emboss and pillow);
-    Chisel Soft smooths the ramp (not fitted: no reference file); then
-    the contour, the soften, and the smooth bevel's lighting.
+    Chisel Soft: see bevel13 below; then the contour, the soften, and
+    the smooth bevel's lighting.
   - photoshop-bevel-contour.psd inner-chisel-cone (size 16, cone, range
     55 %): mean 0.33 levels; photoshop-bevel-soften.psd outer-hard-s4
     (size 7, soften 4): mean 0.30.
 
-  Soften: the height blurred by a gaussian of sigma 0.45 x soften, cut at
-  the soften (fitted on photoshop-bevel-soften.psd).
+  Soften: see bevel13 below (FxBevelSoften, the height blurred by a
+  gaussian of sigma 0.45 x soften, is kept for callers but no longer
+  used by the renderer).
 
   Lighting (all techniques)
   - the normal N = (-k dH/dx, -k dH/dy, 1) normalised; the light L =
@@ -107,6 +108,47 @@ unit ImgFxBevel;
   ImgBlendOpts): S' = N + (S - N) w, result = Blend(B, S'). Fitted on the
   bevel of layer_comps.psd (mean error 7.4 levels with the plain fade, 0.3
   with this).
+
+  bevel13 (references: Patchy's Photoshop-made fixtures and its
+  calibration notes in docs/layer-effects-render*.md, MIT; the
+  Photoshop 27.10 files of the PhotoCraft corpus, github.com/storytold/
+  photocraft-corpus photoshop/effects, MIT or Apache-2.0; used as
+  references only, nothing shipped or copied)
+  - Contour "Anti-aliased" (AntA): after the contour, the height moves a
+    third of a pixel towards +x, then towards +y: h += (h[x+1] - h) / 3
+    on each axis (the rule Patchy's notes give). inner-bent-r55-aa mean
+    0.81 -> 0.11, contourSub 5.07 -> 2.06, PhotoCraft
+    bevel-inner-contour-double-ring-aa-r70 3.37 -> 1.48. A weight of 1/3
+    fits better than 0.25 - 0.5.
+  - Gloss "Anti-aliased" (antialiasGloss): the raw light value mapped by
+    the curve at 3 x 3 points a third of a pixel apart towards +x and +y
+    (bilinear) and averaged; replaces bevel12's window over the curve's
+    input. photoshop-bevel-gloss.psd 0.23 -> 0.07, PhotoCraft
+    bevel-inner-gloss-double-ring-aa 29.3 -> 0.54.
+  - Soften blurs the finished signed shading (highlight - shadow, after
+    the gloss; a pillow's two sides mixed by the layer's alpha first) by
+    a tent of N = max(2, round(soften)) pixels, weights (N - |k|) / N^2,
+    not the height (Patchy's notes): photoshop-bevel-soften.psd
+    emboss-smooth-s5 1.80 -> 0.25, inner-smooth-s3 0.36 -> 0.05;
+    PhotoCraft bevel-inner-smooth-down-soften4 0.41 -> 0.18; bar6 5.15 ->
+    1.60 (with the chisel change below).
+  - Emboss and pillow emboss reach half the size rounded half up each
+    side (size 7: 4; FxEmbossReach).
+  - The chisels' ramp is a pixel longer than the reach for every style
+    (bevel11 had half a pixel for emboss and pillow): PhotoCraft
+    emboss / pillow chisel hard 1.91 -> 0.32.
+  - Chisel Soft is the hard ramp with the outside counted a pixel
+    further (a step at the edge, a pixel shorter beside the layer), not a
+    smoothstep: PhotoCraft chisel soft inner / outer / emboss / pillow /
+    stroke 4.0 / 4.0 / 4.4 / 4.4 / 19.4 -> 0.84 / 0.71 / 0.94 / 0.88 /
+    0.65. Photoshop's curves show distance streaks this does not copy.
+  - Stroke Emboss: the layer's own bevel surface (the outer / inner
+    bevel's height, the outer bevel's contour window) shaded only across
+    the enabled strokes' band, nothing without a stroke (Adobe's help;
+    Patchy's notes): PhotoCraft bevel-stroke-smooth 13.6 -> 0.27, inside
+    stroke 7.7 -> 0.24, chisel hard 20.1 -> 0.31; psd-zoo stroke_emboss
+    (CC0) 5.26 -> 0. A centred stroke under Chisel Soft keeps 2.97 (the
+    band's outermost pixels).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -348,7 +390,7 @@ procedure FxBevelChiselHeight(const D: TFxSingleArray; N, Style, Technique: Inte
   Up: Boolean; out Ht: TFxSingleArray; out K: Double);
 var
   I: Integer;
-  Se, V: Double;
+  Se, V, DD: Double;
 begin
   if Style in [2, 3] then Se := Size / 2 else Se := Size;
   if Se < 0.5 then Se := 0.5;
@@ -356,13 +398,17 @@ begin
   (* the ramp is a pixel longer (half a pixel for emboss and pillow
      emboss) and starts half a pixel out: Photoshop measures from the
      centres of the pixels beyond the edge *)
-  if Style in [2, 3] then Se := Se + 0.5 else Se := Se + 1;
+  Se := Se + 1; (* bevel13: emboss and pillow too (photocraft-corpus chisel emboss / pillow, bar6) *)
   if not Up then K := -K;
   SetLength(Ht, N);
   for I := 0 to N - 1 do
   begin
-    V := EnsureRange(0.5 - (D[I] - 0.5) / (2 * Se), 0, 1);
-    if Technique = 2 then V := V * V * (3 - 2 * V);
+    DD := D[I];
+    (* bevel13: Chisel Soft = the hard ramp with the outside a pixel
+       further away (a step at the edge, the ramp a pixel shorter beside
+       the layer; photocraft-corpus chisel soft files) *)
+    if (Technique = 2) and (DD > 0) then DD := DD + 1;
+    V := EnsureRange(0.5 - (DD - 0.5) / (2 * Se), 0, 1);
     Ht[I] := V;
   end;
 end;

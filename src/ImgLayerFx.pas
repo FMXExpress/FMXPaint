@@ -3107,6 +3107,12 @@ begin
         DX := FxEdgeWhole(DX);
         DY := FxEdgeWhole(DY);
         (* ---- end fxedge ---- *)
+        if E.AntiAlias and not FxContourIsLinear(E.Contour) then (* bevel13: anti-aliased contour *)
+        begin
+          FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, FxLinearContour, 1, Cov);
+          FxContourPlaneAA(Cov, W, H, E.Contour);
+        end
+        else
         FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov); (* fxedge *)
         if E.Knockout then Knock(Cov, Shape, Paint, Cut);
       end;
@@ -3117,6 +3123,13 @@ begin
       end;
     fxOuterGlow:
       begin
+        if E.AntiAlias and not FxContourIsLinear(E.Contour) then (* bevel13: anti-aliased contour *)
+        begin
+          if E.Technique = 1 then FxPreciseOuter(Shape, W, H, E.Size * S, E.Spread, Gain, FxLinearContour, Cov)
+          else FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, 0, 0, FxLinearContour, Gain, Cov);
+          FxContourPlaneAA(Cov, W, H, E.Contour);
+        end
+        else
         if E.Technique = 1 then FxPreciseOuter(Shape, W, H, E.Size * S, E.Spread, Gain, E.Contour, Cov) (* fxedge *)
         else FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov); (* fxedge *)
         Knock(Cov, Shape, Paint, Cut);
@@ -3345,7 +3358,7 @@ begin
     Cov[I] := FxGlowContour(E.Contour, E.AntiAlias, V);
   end;
   if (E.Kind = fxInnerGlow) and (E.Source = 1) then Raw := nil;
-  FxGlowGradientMap(E.Gradient, Cov, Raw, W, H, E.Jitter, 0, Col);
+  FxGlowGradientMapEx(E.Gradient, Cov, Raw, W, H, E.Jitter, 0, Ord(E.Kind = fxOuterGlow), Col); (* bevel13 *)
   if E.Kind = fxOuterGlow then Knock(Cov, Rd.Shape, Rd.Paint, Cut);
 end;
 (* ---- end fxglow ---- *)
