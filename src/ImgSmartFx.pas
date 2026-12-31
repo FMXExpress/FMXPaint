@@ -46,7 +46,11 @@ unit ImgSmartFx;
 
   Not mapped (listed by SmartFxLeftOut): Shake Reduction, Vanishing Point,
   Adaptive Wide Angle (reasons: ImgSmartFx2.SmartFx2KeptWhy),
-  Shadows/Highlights, Variations.
+  Variations.
+
+  smart13: Shadows/Highlights ('adaptCorrect') is drawn by ImgShadowHigh
+  through ImgSmartSh (keys from a Photoshop-made file; the drawing is not
+  verified against Photoshop's).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -66,6 +70,7 @@ type
     sfOffset, sfLensBlur, sfSurfaceBlur, sfSmartSharpen, sfReduceNoise, sfDust,
     sfMaximum, sfMinimum, sfAverage, sfOilPaint, sfCrystallize,
     sfCameraRaw, sfLensCorr, sfLiquify, (* smartfx2 (ImgSmartFx2) *)
+    sfShadowHigh, (* smart13 (ImgSmartSh) *)
     sfHueSat, sfLevels, sfCurves, sfBrightCon, sfBalance, sfExposure, sfThreshold,
     sfPosterize, sfDesaturate, sfVibrance, sfBlackWhite, sfPhotoFilter, sfMixer,
     sfEqualize);
@@ -134,7 +139,8 @@ implementation
 
 uses
   ImgFilters, ImgTone, ImgAdjust, ImgAdjustMore, ImgHueSat,
-  ImgSmartFx2; (* smartfx2 *)
+  ImgSmartFx2, (* smartfx2 *)
+  ImgShadowHigh, ImgSmartSh; (* smart13 *)
 
 type
   TParamDef = record
@@ -242,6 +248,13 @@ begin
   Par('Vignette amount', -100, 100, 0); Par('Vignette midpoint', 0, 100, 50);
   Par('Edges (0 transparent, 1 extend)', 0, 1, 0);
   Def('Liquify', 'LqFy', sfLiquify, True); (* smartui: added with its editor *)
+  (* ---- smart13: Shadows/Highlights (ImgSmartSh) ---- *)
+  Def('Shadows/Highlights', SmartShClass, sfShadowHigh, True);
+  Par('Shadows amount %', 0, 100, 35); Par('Shadows tone %', 0, 100, 50); Par('Shadows radius', 0, 2500, 30);
+  Par('Highlights amount %', 0, 100, 0); Par('Highlights tone %', 0, 100, 50); Par('Highlights radius', 0, 2500, 30);
+  Par('Color', -100, 100, 20); Par('Midtone', -100, 100, 0); Par('Black clip %', 0, 50, 0.01);
+  Par('White clip %', 0, 50, 0.01);
+  (* ---- end smart13 ---- *)
   (* ---- end smartfx2 ---- *)
   (* adjustments *)
   Def('Hue/Saturation', 'HStr', sfHueSat, True);
@@ -381,7 +394,6 @@ begin
   if (C = 'LqFy') or (C = 'liquify') then Result := 'Liquify' (* smartfx2: drawn when its mesh decodes *)
   else if (C = 'shakeReduction') or (C = 'ShkR') then Result := 'Shake Reduction'
   else if (C = 'VnPt') or (C = 'vanishingPoint') then Result := 'Vanishing Point'
-  else if C = 'adaptCorrect' then Result := 'Shadows/Highlights'
   else if C = 'Vrtn' then Result := 'Variations'
   else if (C = 'adaptiveWideAngle') or (C = 'AdWA') or SameText(C, '22C3EEBF-A978-4ca9-91DF-E4F0CCEE5ACE') then
     Result := 'Adaptive Wide Angle' (* smartui: ag-psd's class id *)
@@ -2084,6 +2096,8 @@ end;
 
 procedure SmartFxFromDesc(I: Integer; Fltr: TPsdDescNode; out V: TSmartFxValues; out Data: TBytes);
 var
+  ShP: TShParams; (* smart13 *)
+  ShV: TSmartShValues;
   Crs: TCrsSettings; (* smartfx2 *)
   LV: TFx2Values;
   Why: string;
@@ -2235,6 +2249,12 @@ begin
       end;
     sfLiquify: LiquifyFromDesc(Fltr, Data, Why);
     (* ---- end smartfx2 ---- *)
+    sfShadowHigh: (* smart13 *)
+      begin
+        SmartShFromDesc(Fltr, ShP);
+        SmartShValues(ShP, ShV);
+        for N := 0 to High(ShV) do SetV(N, ShV[N]);
+      end;
   end;
 end;
 
@@ -2364,6 +2384,7 @@ begin
     sfCameraRaw: CrsToDesc(CrsMerged(V, Data), Fltr); (* smartfx2 *)
     sfLensCorr: LensToDesc(LensValues(V), Fltr);
     sfLiquify: LiquifyToDesc(Data, Fltr); (* smartui: the mesh, unchanged ones as read *)
+    sfShadowHigh: SmartShToDesc(SmartShParams(V), Fltr); (* smart13 *)
   end;
 end;
 
@@ -2415,6 +2436,7 @@ begin
     sfCameraRaw: CrsApply(CrsMerged(V, Data), R); (* smartfx2 *)
     sfLensCorr: LensApply(LensValues(V), R);
     sfLiquify: LiquifyApply(Data, R);
+    sfShadowHigh: SmartShApply(SmartShParams(V), R); (* smart13 *)
   else
     ApplyAdjustParams(R, AdjustOf(K, V, Data));
   end;

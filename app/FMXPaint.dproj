@@ -250,6 +250,9 @@
         <DCCReference Include="..\src\ImgFrameHook.pas"/>
         <DCCReference Include="..\src\ImgFrame.pas"/>
         <DCCReference Include="..\src\ImgFrameCmd.pas"/>
+        <DCCReference Include="..\src\ImgSmartPlace.pas"/>
+        <DCCReference Include="..\src\ImgSmartSh.pas"/>
+        <DCCReference Include="..\src\ImgFrameSmart.pas"/>
         <DCCReference Include="..\src\ImgPsdGuides.pas"/>
         <DCCReference Include="..\src\ImgArtboardPresets.pas"/>
         <DCCReference Include="..\src\ImgArtboardCmd.pas"/>

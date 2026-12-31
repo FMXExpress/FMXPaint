@@ -444,6 +444,14 @@
           <Filename Value="../../src/ImgTextWarp.pas"/>
           <UnitName Value="ImgTextWarp"/>
         </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartPlace.pas"/>
+          <UnitName Value="ImgSmartPlace"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartSh.pas"/>
+          <UnitName Value="ImgSmartSh"/>
+        </Item>
     </Files>
     <RequiredPkgs>
       <Item>

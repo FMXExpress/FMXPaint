@@ -114,6 +114,8 @@ contains
   ImgSmartFx in '..\..\src\ImgSmartFx.pas',
   ImgSmartFx2 in '..\..\src\ImgSmartFx2.pas',
   ImgSmartObj in '..\..\src\ImgSmartObj.pas',
+  ImgSmartPlace in '..\..\src\ImgSmartPlace.pas', (* smart13 *)
+  ImgSmartSh in '..\..\src\ImgSmartSh.pas', (* smart13 *)
   ImgSmartWarp in '..\..\src\ImgSmartWarp.pas',
   ImgSvg in '..\..\src\ImgSvg.pas',
   ImgSvgFilter in '..\..\src\ImgSvgFilter.pas',
