@@ -79,6 +79,7 @@ uses
   ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgComp13 in '..\src\ImgComp13.pas', (* comp13 *)
   ImgPrec14 in '..\src\ImgPrec14.pas', (* prec14 *)
+  ImgComp15 in '..\src\ImgComp15.pas', (* comp15 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',

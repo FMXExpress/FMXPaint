@@ -1,0 +1,554 @@
+unit ImgComp15;
+
+(*
+  FMXPaint - Photoshop's 8-bit mixing rules (round 15, comp15).
+
+  Measured outside the compositor first (replays of the layers against the
+  merged images of the psd-tools test corpus, MIT; transparent documents
+  compared in Photoshop's own form, premultiplied colour + (255 - A)),
+  then in it (an exact harness over the 592 8-bit files).
+
+  - Pixels that are not opaque: Photoshop mixes premultiplied 8-bit
+    values. Alpha OA = SA + round(DA (255 - SA) / 255) (no file off),
+    colour P = round((Cs SA + round(Cd DA / 255) (255 - SA)) / 255),
+    stored straight as round(P 255 / OA), from which round(C OA / 255)
+    gives P back exactly. Blend modes over such a backdrop use
+    Cs' = Cs + round((B(Cd, Cs) - Cs) DA / 255). blend-modes/normal.psd:
+    1553 -> 47 colour misses at the edges (3-way shape edges remain).
+  - Clips over a base that is not opaque (the base taken as opaque, its
+    alpha BA applied later): Normal mixes premultiplied by BA,
+    round((round(Cb BA / 255) (255 - SA) + round(Cs BA / 255) SA) / 255);
+    the other modes mix their kernel's colour straight and rounded
+    (clipping-alpha/adjustment_clip_normal and 25 fill-scaled-blend clip
+    files become exact).
+  - A layer's own pixels (Rnd 2): Photoshop's calibrated 8-bit kernels from
+    Patchy (MIT, Seth A. Robinson; docs/blend-modes.md and
+    src/core/blend_math.cpp): Color Dodge / Burn half-up with the
+    backdrop's corners first, Divide (d 255 + s / 2) / s, Exclusion
+    s + d - 2 round(s d / 255), Vivid Light's half-up / half-down halves,
+    Linear Light d + 2 s - 256, Hard Mix from the floor vivid, Multiply /
+    Screen / Overlay / Hard Light with rounded products (prec14 found the
+    corpus prefers those to Patchy's floor). Two of Patchy's formulas lose
+    on the corpus and are not used: Pin Light 2 (s - 128) (blend-modes/
+    pin-light 84 -> 1473 misses; the textbook max(d, 2 s - 255) is kept)
+    and integer luma for Darker / Lighter Color (the float luma is kept).
+    Per-mode sweeps: going back to the old kernel never helped a file
+    except one Vivid Light file of 11; truncating the mix of any mode never
+    helped (Hard Light: 1 file better, 5 worse) - so every mode rounds.
+  - Special Fill (Vivid Light, Linear Light, Hard Mix): Photoshop fades the
+    kernel's own terms by the fill byte (Patchy's compose_special_fill_rgb);
+    with it the Vivid files of fill-scaled-blend become exact or nearly
+    (knockout ones too). Patchy's Color Burn / Dodge 256-scale fill
+    kernels made 27 files worse and are not used. Linear Light and Hard
+    Mix at a fill below 255 have no file in the corpus: those two follow
+    Patchy unchecked.
+  - Layer effects (Rnd 1) keep prec14's kernels and opaque mixes; only the
+    premultiplied rule over pixels that are not opaque is new for them.
+  - Documents from floor-style writers (TImgDocument.BlendTrunc8) keep the
+    truncating mixes; the flag is kept in .fxp (chunk BTR8) and on PSD
+    re-save (resource 1024 written, see ImgPsd).
+  Over the corpus (exact harness, every file): colour misses on opaque
+  pixels 1242111 -> 1207589, on the others 89076 -> 29033, alpha misses
+  47941 -> 5124; 148 files better, 5 worse (clipping-mask2: one pixel off
+  by 2; clipping-order/smart-complex-four-10 and smart-partial-both; two
+  linearburn-flag0 baseclip files) - see the round's report.
+
+  The 16-bit rules (15-bit mixing) are in ImgLayersHi (comp15 blocks).
+*)
+
+{$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
+{$R-}{$Q-}
+
+interface
+
+uses
+  SysUtils, Classes, ImgCore;
+
+(* Dst := Src mixed onto Dst with the rounding rules of level Rnd
+   (1 layer effects, 2 a layer's own pixels) *)
+procedure Comp15Blend(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  Rnd: Integer);
+(* a clipped layer mixed onto its base's colour Dst (taken as opaque),
+   whose real alpha BA (1..254) premultiplies the mix *)
+procedure Comp15BlendClip(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  BA: Integer; S0: PPixel; FB: Integer);
+(* a special-Fill mode (Vivid / Linear Light, Hard Mix, Color Burn /
+   Dodge): the kernel from the layer's own colour S0 faded by the fill
+   byte FB (Photoshop fades the kernels' own terms), Src the neutralised
+   source (its alpha and, for the other modes, its colour) *)
+function Comp15FillKernel(Mode: TBlendMode): Boolean;
+procedure Comp15BlendFill(var Dst: TPixel; const Src, S0: TPixel; Mode: TBlendMode; Coverage: Byte;
+  FB: Integer);
+(* the calibrated 8-bit blend function of a separable mode (D backdrop,
+   S source) *)
+function PsKernel8(Mode: TBlendMode; D, S: Integer): Integer;
+(* the same on a colour (non-separable modes too) *)
+procedure PsBlendRGB8(Mode: TBlendMode; DR, DG, DB, SR, SG, SB: Integer; out R, G, B: Integer);
+
+(* the .fxp chunk 'BTR8' (TImgDocument.BlendTrunc8): u8 version (1),
+   u8 flags (1 = the 8-bit mixes truncate); written only when set *)
+const
+  FxpChunkBlendTrunc = 'BTR8';
+procedure SaveBlendTruncChunk(Doc: TImgDocument; Data: TStream);
+procedure LoadBlendTruncChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+
+implementation
+
+uses
+  Math, ImgBlend;
+
+type
+  TKLut = array[0..65535] of Byte;
+  PKLut = ^TKLut;
+
+var
+  GPs: array[TBlendMode] of PKLut;
+
+function HalfUp(A, B: Integer): Integer; inline;
+begin
+  Result := (2 * A + B) div (2 * B);
+end;
+
+function HalfDown(A, B: Integer): Integer; inline;
+begin
+  Result := (2 * A + B - 1) div (2 * B);
+end;
+
+function ClampI(V: Integer): Integer; inline;
+begin
+  if V < 0 then Result := 0 else if V > 255 then Result := 255 else Result := V;
+end;
+
+function SoftLightK(D, S: Integer): Integer;
+var
+  Cs, Cb, Bl, T: Single;
+begin
+  Cs := S / 255;
+  Cb := D / 255;
+  if Cs <= 0.5 then
+    Bl := Cb - (1 - 2 * Cs) * Cb * (1 - Cb)
+  else
+  begin
+    if Cb <= 0.25 then T := ((16 * Cb - 12) * Cb + 4) * Cb
+    else T := Sqrt(Cb);
+    Bl := Cb + (2 * Cs - 1) * (T - Cb);
+  end;
+  Result := ClampI(Round(Bl * 255));
+end;
+
+function VividK(D, S: Integer): Integer;
+var
+  Dbl, Num, Dv: Integer;
+begin
+  if S = 0 then Exit(0);
+  if S = 255 then Exit(255);
+  if S < 128 then
+  begin
+    Dbl := HalfUp(S * 255, 128);
+    Num := D + Dbl - 255;
+    if Num <= 0 then Exit(0);
+    Result := Min(255, HalfDown(Num * 255, Dbl));
+    Exit;
+  end;
+  Dv := 255 - HalfUp((S - 128) * 255, 127);
+  if Dv <= 0 then Exit(255);
+  Result := Min(255, HalfUp(D * 255, Dv));
+end;
+
+function HardMixK(D, S: Integer): Integer;
+var
+  V, Dbl: Integer;
+begin
+  if S < 128 then
+  begin
+    Dbl := 2 * S;
+    if Dbl = 0 then
+    begin
+      if D < 255 then V := 0 else V := 255;
+    end
+    else V := Max(0, 255 - Min(255, ((255 - D) * 255) div Dbl));
+  end
+  else
+  begin
+    Dbl := 2 * (S - 128);
+    V := Min(255, (D * 255) div (255 - Dbl));
+  end;
+  if V > 127 then Result := 255 else Result := 0;
+end;
+
+function PsKernelCalc(Mode: TBlendMode; D, S: Integer): Integer;
+begin
+  case Mode of
+    bmMultiply: Result := (D * S + 127) div 255;
+    bmScreen: Result := 255 - ((255 - D) * (255 - S) + 127) div 255;
+    bmOverlay:
+      if D < 128 then Result := (2 * D * S + 127) div 255
+      else Result := 255 - (2 * (255 - D) * (255 - S) + 127) div 255;
+    bmDarken: Result := Min(D, S);
+    bmLighten: Result := Max(D, S);
+    bmColorDodge:
+      if D = 0 then Result := 0
+      else if S = 255 then Result := 255
+      else Result := Min(255, HalfUp(D * 255, 255 - S));
+    bmColorBurn:
+      if D = 255 then Result := 255
+      else if S = 0 then Result := 0
+      else Result := 255 - Min(255, HalfUp((255 - D) * 255, S));
+    bmHardLight:
+      if S < 128 then Result := (2 * S * D + 127) div 255
+      else Result := 255 - (2 * (255 - S) * (255 - D) + 127) div 255;
+    bmSoftLight: Result := SoftLightK(D, S);
+    bmDifference: Result := Abs(D - S);
+    bmLinearBurn: Result := ClampI(S + D - 255);
+    bmPinLight:
+      if S < 128 then Result := Min(D, 2 * S)
+      else Result := Max(D, 2 * S - 255);
+    bmExclusion: Result := S + D - 2 * ((S * D + 127) div 255);
+    bmAdd: Result := Min(255, S + D);
+    bmSubtract: Result := Max(0, D - S);
+    bmDivide:
+      if D = 0 then Result := 0
+      else if S = 0 then Result := 255
+      else Result := Min(255, (D * 255 + S div 2) div S);
+    bmVividLight: Result := VividK(D, S);
+    bmLinearLight: Result := ClampI(D + 2 * S - 256);
+    bmHardMix: Result := HardMixK(D, S);
+  else
+    Result := S;
+  end;
+end;
+
+function PsKernel8(Mode: TBlendMode; D, S: Integer): Integer;
+begin
+  if GPs[Mode] <> nil then Result := GPs[Mode]^[D shl 8 or S]
+  else Result := S;
+end;
+
+procedure PsBlendRGB8(Mode: TBlendMode; DR, DG, DB, SR, SG, SB: Integer; out R, G, B: Integer);
+var
+  L: PKLut;
+begin
+  L := GPs[Mode];
+  if L <> nil then
+  begin
+    R := L^[DR shl 8 or SR];
+    G := L^[DG shl 8 or SG];
+    B := L^[DB shl 8 or SB];
+    Exit;
+  end;
+  BlendRGB8(Mode, DR, DG, DB, SR, SG, SB, R, G, B);
+end;
+
+procedure BuildPs;
+var
+  M: TBlendMode;
+  D, S: Integer;
+  L: PKLut;
+begin
+  for M := Low(TBlendMode) to High(TBlendMode) do
+  begin
+    GPs[M] := nil;
+    if (M <> bmNormal) and (M <> bmDissolve) and (M <> bmPassThrough) and BlendIsSeparable(M) then
+    begin
+      New(L);
+      for D := 0 to 255 do
+        for S := 0 to 255 do
+          L^[D shl 8 or S] := PsKernelCalc(M, D, S);
+      GPs[M] := L;
+    end;
+  end;
+end;
+
+procedure FreePs;
+var
+  M: TBlendMode;
+begin
+  for M := Low(TBlendMode) to High(TBlendMode) do
+    if GPs[M] <> nil then
+    begin
+      Dispose(GPs[M]);
+      GPs[M] := nil;
+    end;
+end;
+
+function RDiv255(V, A: Integer): Integer; inline;
+begin
+  if V >= 0 then Result := (V * A + 127) div 255
+  else Result := -((-V * A + 127) div 255);
+end;
+
+function TruncK(Mode: TBlendMode; D, S: Integer): Integer;
+begin
+  case Mode of
+    bmMultiply: Result := (D * S) div 255;
+    bmScreen: Result := 255 - ((255 - D) * (255 - S)) div 255;
+    bmOverlay:
+      if D < 128 then Result := (2 * D * S) div 255
+      else Result := 255 - (2 * (255 - D) * (255 - S)) div 255;
+    bmHardLight:
+      if S < 128 then Result := (2 * D * S) div 255
+      else Result := 255 - (2 * (255 - D) * (255 - S)) div 255;
+    bmDarken: Result := Min(D, S);
+    bmLighten: Result := Max(D, S);
+    bmDifference: Result := Abs(D - S);
+    bmAdd: Result := Min(255, D + S);
+    bmSubtract: Result := Max(0, D - S);
+    bmColorDodge:
+      if D <= 0 then Result := 0
+      else if S >= 255 then Result := 255 else Result := Min(255, (D * 255) div (255 - S));
+    bmColorBurn:
+      if D >= 255 then Result := 255
+      else if S <= 0 then Result := 0 else Result := Max(0, 255 - ((255 - D) * 255) div S);
+  else
+    Result := S;
+  end;
+end;
+
+(* the blend function's colour for one pixel at level Rnd *)
+procedure Kernel(const Dst, Src: TPixel; Mode: TBlendMode; Rnd: Integer; out SR, SG, SB: Integer);
+begin
+  if Rnd >= 2 then
+    PsBlendRGB8(Mode, Dst.R, Dst.G, Dst.B, Src.R, Src.G, Src.B, SR, SG, SB)
+  else if BlendIsExtended(Mode) then
+    BlendRGB8(Mode, Dst.R, Dst.G, Dst.B, Src.R, Src.G, Src.B, SR, SG, SB)
+  else
+  begin
+    SR := TruncK(Mode, Dst.R, Src.R);
+    SG := TruncK(Mode, Dst.G, Src.G);
+    SB := TruncK(Mode, Dst.B, Src.B);
+  end;
+end;
+
+function MixRounds(Mode: TBlendMode; Rnd: Integer): Boolean;
+begin
+  Result := (Rnd >= 2) or (Mode in [bmNormal, bmDissolve, bmPassThrough, bmDarken, bmLighten]);
+end;
+
+function PremulMix(DC, SC, DA, SA, OA: Integer): Byte; inline;
+var
+  P: Integer;
+begin
+  P := (DC * DA + 127) div 255;
+  P := (SC * SA + P * (255 - SA) + 127) div 255;
+  P := (P * 510 + OA) div (2 * OA);
+  if P > 255 then P := 255;
+  Result := P;
+end;
+
+procedure Comp15Blend(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  Rnd: Integer);
+var
+  SA, DA, OA: Integer;
+  SR, SG, SB: Integer;
+begin
+  SA := (Src.A * Coverage + 127) div 255;
+  if SA = 0 then Exit;
+  DA := Dst.A;
+  if DA = 0 then
+  begin
+    Dst := Src;
+    Dst.A := SA;
+    Exit;
+  end;
+  if (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough) then
+  begin
+    SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else
+  begin
+    Kernel(Dst, Src, Mode, Rnd, SR, SG, SB);
+    if DA < 255 then
+    begin
+      SR := Src.R + RDiv255(SR - Src.R, DA);
+      SG := Src.G + RDiv255(SG - Src.G, DA);
+      SB := Src.B + RDiv255(SB - Src.B, DA);
+    end;
+  end;
+  if DA = 255 then
+  begin
+    if MixRounds(Mode, Rnd) then
+    begin
+      Dst.R := (SR * SA + Dst.R * (255 - SA) + 127) div 255;
+      Dst.G := (SG * SA + Dst.G * (255 - SA) + 127) div 255;
+      Dst.B := (SB * SA + Dst.B * (255 - SA) + 127) div 255;
+    end
+    else
+    begin
+      Dst.R := Dst.R + ((SR - Dst.R) * SA) div 255;
+      Dst.G := Dst.G + ((SG - Dst.G) * SA) div 255;
+      Dst.B := Dst.B + ((SB - Dst.B) * SA) div 255;
+    end;
+    Exit;
+  end;
+  OA := SA + (DA * (255 - SA) + 127) div 255;
+  Dst.R := PremulMix(Dst.R, SR, DA, SA, OA);
+  Dst.G := PremulMix(Dst.G, SG, DA, SA, OA);
+  Dst.B := PremulMix(Dst.B, SB, DA, SA, OA);
+  Dst.A := OA;
+end;
+
+procedure SaveBlendTruncChunk(Doc: TImgDocument; Data: TStream);
+var
+  B: array[0..1] of Byte;
+begin
+  if not Doc.BlendTrunc8 then Exit;
+  B[0] := 1;
+  B[1] := 1;
+  Data.WriteBuffer(B, 2);
+end;
+
+procedure LoadBlendTruncChunk(Doc: TImgDocument; const Data: TBytes; Ofs, Len: Integer);
+begin
+  (* a later version keeps the meaning of bit 0 *)
+  if (Len >= 2) and (Ofs >= 0) and (Ofs + 1 < Length(Data)) and (Data[Ofs] >= 1) then
+    Doc.BlendTrunc8 := (Data[Ofs + 1] and 1) <> 0;
+end;
+
+
+function Comp15FillKernel(Mode: TBlendMode): Boolean;
+begin
+  Result := Mode in [bmVividLight, bmLinearLight, bmHardMix];
+end;
+
+function SignedHalfUp(A, B: Integer): Integer;
+var
+  N: Integer;
+begin
+  N := 2 * A + B;
+  if N >= 0 then Result := N div (2 * B)
+  else Result := -((-N + 2 * B - 1) div (2 * B));
+end;
+
+function FillK(Mode: TBlendMode; S, D, FB: Integer): Integer;
+var
+  Dbl, Dv, Num, Fb2, Anc: Integer;
+  Adj: Double;
+begin
+  case Mode of
+    bmLinearLight:
+      Result := ClampI(D + SignedHalfUp((2 * S - 255) * FB, 255) - 1);
+    bmVividLight:
+      if S >= 128 then
+      begin
+        Dbl := HalfUp((S - 128) * 255, 127);
+        Dv := 255 - HalfUp(Dbl * FB, 255);
+        if Dv <= 0 then Result := 255
+        else Result := Min(255, HalfUp(D * 255, Dv));
+      end
+      else
+      begin
+        Dbl := HalfUp(S * 255, 128);
+        Dbl := 255 - HalfUp((255 - Dbl) * FB, 255);
+        Num := D + Dbl - 255;
+        if (Num <= 0) or (Dbl <= 0) then Result := 0
+        else Result := Min(255, HalfDown(Num * 255, Dbl));
+      end;
+    bmHardMix:
+      begin
+        Fb2 := FB - Ord(FB >= 128);
+        if Fb2 <= 0 then Exit(D);
+        Anc := HalfUp((255 - S) * Fb2, 255);
+        Result := ClampI(SignedHalfUp((D - Anc) * 255, 255 - Fb2));
+      end;
+    bmColorBurn:
+      begin
+        Adj := 255 + (S - 255) * FB / 255;
+        if Adj <= 0 then Num := 256 else Num := Trunc((255 - D) * 256 / Adj);
+        Result := ClampI(255 - Num);
+      end;
+    bmColorDodge:
+      begin
+        Adj := S * FB / 255;
+        if 256 - Adj <= 0 then Result := 255
+        else Result := ClampI(Round(D * 256 / (256 - Adj)));
+      end;
+  else
+    Result := S;
+  end;
+end;
+
+procedure Comp15BlendFill(var Dst: TPixel; const Src, S0: TPixel; Mode: TBlendMode; Coverage: Byte;
+  FB: Integer);
+var
+  P: TPixel;
+  SR, SG, SB, SA, DA: Integer;
+begin
+  if FB <= 0 then Exit;
+  SA := (Src.A * Coverage + 127) div 255;
+  if SA = 0 then Exit;
+  DA := Dst.A;
+  if DA = 0 then
+  begin
+    Dst := Src;
+    Dst.A := SA;
+    Exit;
+  end;
+  SR := FillK(Mode, S0.R, Dst.R, FB);
+  SG := FillK(Mode, S0.G, Dst.G, FB);
+  SB := FillK(Mode, S0.B, Dst.B, FB);
+  if DA < 255 then
+  begin
+    SR := Src.R + RDiv255(SR - Src.R, DA);
+    SG := Src.G + RDiv255(SG - Src.G, DA);
+    SB := Src.B + RDiv255(SB - Src.B, DA);
+    P.R := SR; P.G := SG; P.B := SB; P.A := Src.A;
+    Comp15Blend(Dst, P, bmNormal, Coverage, 2);
+    Exit;
+  end;
+  Dst.R := (SR * SA + Dst.R * (255 - SA) + 127) div 255;
+  Dst.G := (SG * SA + Dst.G * (255 - SA) + 127) div 255;
+  Dst.B := (SB * SA + Dst.B * (255 - SA) + 127) div 255;
+end;
+
+procedure Comp15BlendClip(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
+  BA: Integer; S0: PPixel; FB: Integer);
+var
+  SA, SR, SG, SB: Integer;
+
+  function Ch(DC, SC: Integer): Byte;
+  var
+    P, Q: Integer;
+  begin
+    P := (DC * BA + 127) div 255;
+    Q := (P * (255 - SA) + ((SC * BA + 127) div 255) * SA + 127) div 255;
+    Q := (Q * 510 + BA) div (2 * BA);
+    if Q > 255 then Q := 255;
+    Ch := Q;
+  end;
+
+begin
+  SA := (Src.A * Coverage + 127) div 255;
+  if SA = 0 then Exit;
+  if (Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough) then
+  begin
+    SR := Src.R; SG := Src.G; SB := Src.B;
+  end
+  else if S0 <> nil then
+  begin
+    if FB <= 0 then Exit;
+    SR := FillK(Mode, S0^.R, Dst.R, FB);
+    SG := FillK(Mode, S0^.G, Dst.G, FB);
+    SB := FillK(Mode, S0^.B, Dst.B, FB);
+  end
+  else Kernel(Dst, Src, Mode, 2, SR, SG, SB);
+  if not ((Mode = bmNormal) or (Mode = bmDissolve) or (Mode = bmPassThrough)) then
+  begin
+    (* the other modes mix their blend function's colour straight (the
+       special-Fill clips of fill-scaled-blend become exact) *)
+    Dst.R := (SR * SA + Dst.R * (255 - SA) + 127) div 255;
+    Dst.G := (SG * SA + Dst.G * (255 - SA) + 127) div 255;
+    Dst.B := (SB * SA + Dst.B * (255 - SA) + 127) div 255;
+    Exit;
+  end;
+  Dst.R := Ch(Dst.R, SR);
+  Dst.G := Ch(Dst.G, SG);
+  Dst.B := Ch(Dst.B, SB);
+end;
+
+initialization
+  BuildPs;
+
+finalization
+  FreePs;
+
+end.

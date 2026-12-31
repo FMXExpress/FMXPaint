@@ -2813,6 +2813,7 @@ begin
   if CmykRes then ResLen := ResLen + 12 + 4 + Length(Doc.CmykBlendIcc) + (Length(Doc.CmykBlendIcc) and 1);
   ResLen := ResLen + Length(FxRes); (* fxpsd *)
   ResLen := ResLen + Length(GuideRes); (* frame12 *)
+  if Doc.BlendTrunc8 then ResLen := ResLen + 14; (* comp15: resource 1024 *)
   W32(S, ResLen);
   (* ---- end labmix ---- *)
   WKey(S, '8BIM');
@@ -2838,6 +2839,20 @@ begin
   end;
   WBuf(S, FxRes); (* fxpsd *)
   WBuf(S, GuideRes); (* frame12 *)
+  (* ---- comp15 ---- a document whose mixes truncate (BlendTrunc8) keeps
+     the signature it was recognised by (ImgPrec14.PsdTruncWriter):
+     resolution and layer state (1024: the target layer, 0) and no
+     version info. Photoshop adds 1057 when it saves the file again, and
+     its merged image then rounds. *)
+  if Doc.BlendTrunc8 then
+  begin
+    WKey(S, '8BIM');
+    W16(S, 1024);
+    W16(S, 0);
+    W32(S, 2);
+    W16(S, 0);
+  end;
+  (* ---- end comp15 ---- *)
   (* ---- labmix ---- the CMYK working space's profile *)
   if CmykRes then
   begin

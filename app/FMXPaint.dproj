@@ -133,6 +133,7 @@
         <DCCReference Include="..\src\ImgClipFill.pas"/>
         <DCCReference Include="..\src\ImgComp13.pas"/>
         <DCCReference Include="..\src\ImgPrec14.pas"/>
+        <DCCReference Include="..\src\ImgComp15.pas"/>
         <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgGradMap.pas"/>
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>

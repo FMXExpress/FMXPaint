@@ -565,7 +565,8 @@ const
 implementation
 
 uses
-  ImgBlend; (* blend modes after Color Burn *)
+  ImgBlend, (* blend modes after Color Burn *)
+  ImgComp15; (* comp15 *)
 
 (* ---------- helpers ---------- *)
 
@@ -694,6 +695,15 @@ var
   SA, DA, OA: Integer;
   SR, SG, SB: Integer;
 begin
+  (* ---- comp15 ---- ImgComp15's rules: premultiplied 8-bit mixing over
+     pixels that are not opaque and, for layers (Rnd 2), Photoshop's own
+     8-bit kernels with a rounded mix in every mode *)
+  if Rnd >= 1 then
+  begin
+    Comp15Blend(Dst, Src, Mode, Coverage, Rnd);
+    Exit;
+  end;
+  (* ---- end comp15 ---- *)
   SA := (Src.A * Coverage + 127) div 255;
   if SA = 0 then Exit;
   DA := Dst.A;

@@ -177,6 +177,7 @@ uses
   ImgLayerFx,   (* fxpsd: layer effects *)
   ImgClipFill,  (* comp12 *)
   ImgComp13,  (* comp13 *)
+  ImgComp15,  (* comp15: 8-bit mixing rules, the BTR8 chunk *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
@@ -1069,6 +1070,14 @@ type
        size); where that is below 255 BlendLayer keeps the truncating mix *)
     TruncBuf, TruncA: TRaster;
     (* ---- end prec14 ---- *)
+    (* ---- comp15 ---- a special-Fill source: FillOrig the layer's own
+       pixels (aligned with the neutralised source), FillB its fill byte,
+       FillShapes: "transparency shapes layer" (else the pixels' alpha
+       fades with the fill) *)
+    FillOrig: TRaster;
+    FillB: Integer;
+    FillShapes: Boolean;
+    (* ---- end comp15 ---- *)
     LabFx: TLabFxSet; (* lab14: effects prepared in Lab (ImgLabFx), or nil *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
@@ -1125,6 +1134,7 @@ var
   Special: Integer; (* 0 plain, 1 text gamma, 2 Lab, 3 working space *)
   Ws: TWsBlender; (* labmix *)
   TA: PPixel; (* prec14 *)
+  S0: PPixel; (* comp15 *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -1151,6 +1161,7 @@ begin
     if (Buf = C.TruncBuf) and (C.TruncA <> nil) then TA := C.TruncA.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top)
     else TA := nil;
     (* ---- end prec14 ---- *)
+    if C.FillOrig <> nil then S0 := C.FillOrig.PixelPtr(R.Left - SrcL, Y - SrcT) else S0 := nil; (* comp15 *)
     for X := R.Left to R.Right - 1 do
     begin
       if S^.A <> 0 then
@@ -1165,9 +1176,23 @@ begin
                else Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
             (* ---- prec14 ---- *)
-            if C.Doc.BlendTrunc8 or ((TA <> nil) and (TA^.A < 255)) then
-              BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+            (* ---- comp15 ---- a clip over a base that is not opaque mixes
+               premultiplied by the base's alpha (ImgComp15) *)
+            if C.Doc.BlendTrunc8 then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+            else if (TA <> nil) and (TA^.A < 255) then
+            begin
+              if (TA^.A = 0) or (Mode = bmDissolve) then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+              else if S0 = nil then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, nil, 0)
+              else if C.FillShapes then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, C.FillB)
+              else Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, (C.FillB * S0^.A + 127) div 255);
+            end
+            else if S0 <> nil then
+            begin
+              if C.FillShapes then Comp15BlendFill(D^, S^, S0^, Mode, Cov, C.FillB)
+              else Comp15BlendFill(D^, S^, S0^, Mode, Cov, (C.FillB * S0^.A + 127) div 255);
+            end
             else
+            (* ---- end comp15 ---- *)
             (* ---- end prec14 ---- *)
             BlendPixelLayerAt(D^, S^, Mode, Cov, X, Y); (* prec14: was BlendPixelAt *)
           end;
@@ -1175,6 +1200,7 @@ begin
       Inc(S);
       Inc(D);
       if TA <> nil then Inc(TA); (* prec14 *)
+      if S0 <> nil then Inc(S0); (* comp15 *)
     end;
   end;
 end;
@@ -1273,6 +1299,7 @@ begin
   C.LabBuf := False; (* lab12 *)
   C.TruncBuf := nil; (* prec14 *)
   C.TruncA := nil; (* prec14 *)
+  C.FillOrig := nil; (* comp15 *)
   C.LabFx := nil; (* lab14 *)
 end;
 
@@ -1318,6 +1345,16 @@ begin
   Op := Opacity;
   F := FillSource8(O, Src, Mode, Op);
   try
+    (* ---- comp15 ---- the light modes and Burn / Dodge fade their own terms *)
+    if (F <> nil) and Comp15FillKernel(Mode) and (ObjFx(O) <> nil) then
+    begin
+      FC.FillOrig := Src;
+      FC.FillB := ObjFx(O).FillOpacity;
+      FC.FillShapes := ObjFx(O).TransShapes;
+      BlendLayer(FC, Buf, F, SrcL, SrcT, Mode, Op, M, Gamma);
+    end
+    else
+    (* ---- end comp15 ---- *)
     if F <> nil then BlendLayer(C, Buf, F, SrcL, SrcT, Mode, Op, M, Gamma)
     else BlendLayer(C, Buf, Src, SrcL, SrcT, Mode, Op, M, Gamma);
   finally
@@ -1332,6 +1369,7 @@ procedure DrawKnockout(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, Sr
 var
   X, F: TRaster;
   Op: Byte;
+  FC: TCtx; (* comp15 *)
 begin
   if Mode = bmPassThrough then Mode := bmNormal;
   X := NewBuf(C);
@@ -1341,9 +1379,29 @@ begin
     else KnockBackdrop8(X, C.CR, nil, 0, 0, C.KoDeepObj);
     Op := 255;
     F := FillSource8(O, Src, Mode, Op);
+    (* ---- comp15 ---- the light modes and Burn / Dodge fade their own
+       terms (the knocked-out layer counts as opaque) *)
+    if (F <> nil) and Comp15FillKernel(Mode) and (ObjFx(O) <> nil) then
+    begin
+      OpaqueRaster8(F);
+      FC := C;
+      FC.FillOrig := Src.Clone;
+      try
+        OpaqueRaster8(FC.FillOrig);
+        FC.FillB := ObjFx(O).FillOpacity;
+        FC.FillShapes := True;
+        BlendLayer(FC, X, F, SrcL, SrcT, Mode, Op, nil, Gamma);
+      finally
+        FC.FillOrig.Free;
+      end;
+    end
+    else
+    begin
+    (* ---- end comp15 ---- *)
     if F = nil then F := Src.Clone;
     OpaqueRaster8(F);
     BlendLayer(C, X, F, SrcL, SrcT, Mode, Op, nil, Gamma);
+    end; (* comp15 *)
     MixShape8(Buf, X, C.CR, Src, SrcL, SrcT, O.Opacity, MaskOn(O));
   finally
     X.Free;
@@ -3240,6 +3298,7 @@ initialization
   RegisterFxpChunk('LMDF', SaveMaskFxChunk, LoadMaskFxChunk); (* maskfeather: after LMSK *)
   RegisterFxpLateChunk('AMDF', SaveAdjMaskFxChunk, LoadAdjMaskFxChunk); (* shapemask: adjustment masks *)
   RegisterFxpChunk('LMIX', SaveMixChunk, LoadMixChunk);
+  RegisterFxpChunk(FxpChunkBlendTrunc, SaveBlendTruncChunk, LoadBlendTruncChunk); (* comp15 *)
   GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 
 finalization
