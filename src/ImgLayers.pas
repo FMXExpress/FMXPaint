@@ -1077,6 +1077,9 @@ type
     FillOrig: TRaster;
     FillB: Integer;
     FillShapes: Boolean;
+    (* ClipRule: how Normal clips store their premultiplied mix over the
+       base's half-transparent pixels (Comp15ClipRule) *)
+    ClipRule: Integer;
     (* ---- end comp15 ---- *)
     LabFx: TLabFxSet; (* lab14: effects prepared in Lab (ImgLabFx), or nil *)
   end;
@@ -1182,7 +1185,12 @@ begin
             else if (TA <> nil) and (TA^.A < 255) then
             begin
               if (TA^.A = 0) or (Mode = bmDissolve) then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
-              else if S0 = nil then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, nil, 0)
+              (* a Normal clip with a layer mask truncates (fitted on
+                 clipping-order/smart-partial-both, the corpus's only
+                 such file; a smart-object base fits it as well) *)
+              else if (M <> nil) and (Mode = bmNormal) then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+              else if (C.ClipRule = 1) and (Mode = bmNormal) and (S0 = nil) then BlendPixelLayerAt(D^, S^, Mode, Cov, X, Y)
+              else if S0 = nil then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, nil, 0, C.ClipRule = 2)
               else if C.FillShapes then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, C.FillB)
               else Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, (C.FillB * S0^.A + 127) div 255);
             end
@@ -1300,6 +1308,7 @@ begin
   C.TruncBuf := nil; (* prec14 *)
   C.TruncA := nil; (* prec14 *)
   C.FillOrig := nil; (* comp15 *)
+  C.ClipRule := 0; (* comp15 *)
   C.LabFx := nil; (* lab14 *)
 end;
 
@@ -1326,6 +1335,25 @@ begin
     Result.KoShObj := nil;
   end;
 end;
+
+(* ---- comp15 ---- O is drawn with a special Fill (ImgBlendOpts.FillSource8) *)
+function Comp15ClipRule(O: TImgObject; Mode: TBlendMode): Integer;
+var
+  Fx: TLayerFx;
+begin
+  (* 0: the straight colour nearest the straight mix among those that
+     stand for the premultiplied result (clipping-mask2; storing round(P
+     255 / a) there loses the clips' colour under the adjustment clip) *)
+  Result := 0;
+  Fx := ObjFx(O);
+  if (Fx = nil) or (Fx.FillOpacity >= 255) or O.IsAdjustment or not FillIsSpecial(Mode) then Exit;
+  (* a special-Fill base (fitted on the fill-scaled-blend baseclip files):
+     1 the straight mix; 2, with "Transparency shapes layer" off and a
+     black neutral colour (Linear / Color Dodge), round(P 255 / a) *)
+  if not Fx.TransShapes and (FillNeutral(Mode) = 0) then Result := 2
+  else Result := 1;
+end;
+(* ---- end comp15 ---- *)
 
 (* O's own colour Src blended with its fill opacity *)
 procedure DrawFilled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
@@ -1941,6 +1969,7 @@ begin
     SC := C;
     SC.TruncBuf := Seed;
     SC.TruncA := T;
+    SC.ClipRule := Comp15ClipRule(O, UnitMode(C, K)); (* comp15 *)
     for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
     (* ---- end prec14 ---- *)
     if FX <> nil then LayerFxOverClips8(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
@@ -2764,7 +2793,11 @@ begin
   Buf := NewBuf(C);
   try
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
-    if C.LabBuf then LabRasterToRgb8(Buf); (* lab12 *)
+    if C.LabBuf then LabRasterToRgb8(Buf) (* lab12 *)
+    (* ---- comp15 ---- the straight colour Photoshop's premultiplied value
+       stands for (ImgComp15) *)
+    else if not C.Doc.BlendTrunc8 then CanonStraight8(Buf, Buf.BoundsRect);
+    (* ---- end comp15 ---- *)
     J^.Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
   finally
     Buf.Free;

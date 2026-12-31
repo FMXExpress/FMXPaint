@@ -35,7 +35,7 @@ program TestComp15;
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgLayers, ImgLayerFx, ImgHiBit, ImgLayersHi,
-  ImgHiPar, ImgPsd, ImgPsdLayers, ImgComp15;
+  ImgHiPar, ImgPsd, ImgPsdLayers, ImgUndo, ImgComp15;
 
 var
   Passed, Failed: Integer;
@@ -202,8 +202,76 @@ begin
     SetClipped(D, 2, True);
     P := CompAt(D, 1, 1);
     K := (200 * 100 + 127) div 255;
-    Want := (K * 100 + 200 * 155 + 127) div 255;
+    Want := CanonC((K * 100 + 200 * 155 + 127) div 255, 128);
     Check((P.R = Want) and (P.A = 128), Format('a Multiply clip over a half-transparent base: rounded straight mix (%d, want %d)', [P.R, Want]));
+  finally
+    D.Free;
+  end;
+end;
+
+(* the Normal clip's premultiplied result kept as the straight colour
+   nearest the straight mix; a masked Normal clip truncates; the composite
+   stores the canonical straight colour *)
+procedure TestClipStore;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  P, Dp, Sp: TPixel;
+  I, BA, SA, Q, St, Bad, BadNear, Lo, Hi, Want: Integer;
+begin
+  RandSeed := 1515;
+  Bad := 0;
+  BadNear := 0;
+  for I := 1 to 20000 do
+  begin
+    BA := 1 + Random(254);
+    Dp := MakePixel(Random(256), Random(256), Random(256), 255);
+    Sp := MakePixel(Random(256), Random(256), Random(256), Random(256));
+    SA := (Sp.A * 255 + 127) div 255;
+    P := Dp;
+    Comp15BlendClip(P, Sp, bmNormal, 255, BA, nil, 0);
+    if SA = 0 then Continue;
+    Q := (((Dp.R * BA + 127) div 255) * (255 - SA) + ((Sp.R * BA + 127) div 255) * SA + 127) div 255;
+    if (P.R * BA + 127) div 255 <> Q then Inc(Bad);
+    St := (Dp.R * (255 - SA) + Sp.R * SA + 127) div 255;
+    Lo := P.R;
+    while (Lo > 0) and (((Lo - 1) * BA + 127) div 255 = Q) do Dec(Lo);
+    Hi := P.R;
+    while (Hi < 255) and (((Hi + 1) * BA + 127) div 255 = Q) do Inc(Hi);
+    if Abs(P.R - St) > Min(Abs(Lo - St), Abs(Hi - St)) then Inc(BadNear);
+  end;
+  Check(Bad = 0, Format('a Normal clip stands for the premultiplied mix (%d misses)', [Bad]));
+  Check(BadNear = 0, Format('a Normal clip keeps the straight colour nearest the straight mix (%d misses)', [BadNear]));
+
+  (* a masked Normal clip: the truncating mix *)
+  D := DocOf(4, 4, Grey(0, 0));
+  try
+    O := D.AddObject('Base');
+    O.Raster.Clear(Grey(192, 128));
+    O := D.AddObject('Clip');
+    O.Raster.Clear(Grey(32, 128));
+    O.Opacity := 161;
+    AddLayerMask(D, 2, miRevealAll);
+    D[2].LayerMask.Raster.Clear(Grey(128));
+    SetClipped(D, 2, True);
+    P := CompAt(D, 1, 1);
+    Want := CanonC(167, 128);
+    Check((P.R = Want) and (P.A = 128), Format('a masked Normal clip over a half-transparent base truncates (%d, want %d)', [P.R, Want]));
+  finally
+    D.Free;
+  end;
+
+  (* the composite stores round(P 255 / A) for 0 < A < 255 *)
+  D := DocOf(8, 8, Grey(0, 0));
+  try
+    O := D.AddObject('A');
+    O.Raster.Clear(Grey(77, 90));
+    O := D.AddObject('B');
+    O.Raster.Clear(Grey(201, 133));
+    O.BlendMode := bmScreen;
+    P := CompAt(D, 2, 2);
+    Check((P.A > 0) and (P.A < 255) and (CanonC(P.R, P.A) = P.R),
+      Format('the composite stores the canonical straight colour (%d at %d)', [P.R, P.A]));
   finally
     D.Free;
   end;
@@ -397,6 +465,7 @@ begin
   TestPremul;
   TestKernels;
   TestClips;
+  TestClipStore;
   TestSpecialFill;
   Test16;
   TestBtr8;

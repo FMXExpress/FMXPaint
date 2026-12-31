@@ -17,10 +17,24 @@ unit ImgComp15;
     1553 -> 47 colour misses at the edges (3-way shape edges remain).
   - Clips over a base that is not opaque (the base taken as opaque, its
     alpha BA applied later): Normal mixes premultiplied by BA,
-    round((round(Cb BA / 255) (255 - SA) + round(Cs BA / 255) SA) / 255);
-    the other modes mix their kernel's colour straight and rounded
-    (clipping-alpha/adjustment_clip_normal and 25 fill-scaled-blend clip
-    files become exact).
+    Q = round((round(Cb BA / 255) (255 - SA) + round(Cs BA / 255) SA) /
+    255), kept as the straight colour nearest the straight mix among
+    those with round(C BA / 255) = Q (round(Q 255 / BA) instead loses the
+    clips' colour for clips above them: clipping-mask2); the other modes
+    mix their kernel's colour straight and rounded (clipping-alpha/
+    adjustment_clip_normal and 25 fill-scaled-blend clip files become
+    exact). Fitted on single files or file families (ImgLayers): a
+    special-Fill base takes Normal clips straight, or as round(Q 255 / BA)
+    with "Transparency shapes layer" off and a black neutral colour (11
+    fill-scaled-blend baseclip files better); a masked Normal clip
+    truncates (clipping-order/smart-partial-both).
+  - Luminosity over a backdrop that is not opaque truncates its Cs' term
+    (blend-modes/luminosity 1496 -> 376 misses; for every other mode the
+    rounded term is as good or better).
+  - The 8-bit composite stores, for 0 < A < 255, the straight colour
+    round(P 255 / A) that Photoshop's premultiplied value P stands for -
+    the colour a reader recovers from Photoshop's merged image
+    (ImgLayers.Render8Band; changes no premultiplied value).
   - A layer's own pixels (Rnd 2): Photoshop's calibrated 8-bit kernels from
     Patchy (MIT, Seth A. Robinson; docs/blend-modes.md and
     src/core/blend_math.cpp): Color Dodge / Burn half-up with the
@@ -47,11 +61,12 @@ unit ImgComp15;
   - Documents from floor-style writers (TImgDocument.BlendTrunc8) keep the
     truncating mixes; the flag is kept in .fxp (chunk BTR8) and on PSD
     re-save (resource 1024 written, see ImgPsd).
-  Over the corpus (exact harness, every file): colour misses on opaque
-  pixels 1242111 -> 1207589, on the others 89076 -> 29033, alpha misses
-  47941 -> 5124; 148 files better, 5 worse (clipping-mask2: one pixel off
-  by 2; clipping-order/smart-complex-four-10 and smart-partial-both; two
-  linearburn-flag0 baseclip files) - see the round's report.
+  Over the corpus (exact harness, every file, against round 15's tree):
+  colour misses on opaque pixels 1240647 -> 1205226, on the others 89076
+  -> 27721, alpha misses 47941 -> 5124; 149 files better, 1 worse
+  (clipping-order/smart-complex-four-10: its Hard Light clip now matches
+  Photoshop exactly in smart-complex-no-adjustment and -invert, and the
+  Vibrance layer above it - not this unit - is what is left off).
 
   The 16-bit rules (15-bit mixing) are in ImgLayersHi (comp15 blocks).
 *)
@@ -69,9 +84,11 @@ uses
 procedure Comp15Blend(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
   Rnd: Integer);
 (* a clipped layer mixed onto its base's colour Dst (taken as opaque),
-   whose real alpha BA (1..254) premultiplies the mix *)
+   whose real alpha BA (1..254) premultiplies the mix. Normal: the
+   premultiplied result stored as the straight colour nearest the straight
+   mix (Canon False) or as round(P 255 / BA) (Canon True) *)
 procedure Comp15BlendClip(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
-  BA: Integer; S0: PPixel; FB: Integer);
+  BA: Integer; S0: PPixel; FB: Integer; Canon: Boolean = False);
 (* a special-Fill mode (Vivid / Linear Light, Hard Mix, Color Burn /
    Dodge): the kernel from the layer's own colour S0 faded by the fill
    byte FB (Photoshop fades the kernels' own terms), Src the neutralised
@@ -79,6 +96,12 @@ procedure Comp15BlendClip(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; 
 function Comp15FillKernel(Mode: TBlendMode): Boolean;
 procedure Comp15BlendFill(var Dst: TPixel; const Src, S0: TPixel; Mode: TBlendMode; Coverage: Byte;
   FB: Integer);
+(* the straight colour of each pixel of R whose alpha is 1..254 made the
+   one Photoshop's premultiplied 8-bit value stands for: round(P 255 / A)
+   with P = round(C A / 255) - the colour a reader recovers from the
+   stored merged image (ImgPsd.Unmatte); P itself is unchanged *)
+procedure CanonStraight8(R: TRaster; const Area: TIntRect);
+function CanonC(C, A: Integer): Integer;
 (* the calibrated 8-bit blend function of a separable mode (D backdrop,
    S source) *)
 function PsKernel8(Mode: TBlendMode; D, S: Integer): Integer;
@@ -324,6 +347,21 @@ begin
   Result := (Rnd >= 2) or (Mode in [bmNormal, bmDissolve, bmPassThrough, bmDarken, bmLighten]);
 end;
 
+(* of the straight colours whose premultiplied value at alpha A is P, the
+   one nearest Want *)
+function NearRep(P, A, Want: Integer): Integer;
+var
+  Lo, Hi: Integer;
+begin
+  Lo := (255 * P - 127 + A - 1) div A;
+  if 255 * P - 127 <= 0 then Lo := 0;
+  Hi := (255 * P + 127) div A;
+  if Hi > 255 then Hi := 255;
+  if Want < Lo then Result := Lo
+  else if Want > Hi then Result := Hi
+  else Result := Want;
+end;
+
 function PremulMix(DC, SC, DA, SA, OA: Integer): Byte; inline;
 var
   P: Integer;
@@ -357,7 +395,16 @@ begin
   else
   begin
     Kernel(Dst, Src, Mode, Rnd, SR, SG, SB);
-    if DA < 255 then
+    if (DA < 255) and (Mode = bmLuminosity) then
+    begin
+      (* fitted: Luminosity's colour here truncates toward the source
+         (blend-modes/luminosity: 1496 -> 376 misses; rounding as the
+         other modes is better for every other mode) *)
+      SR := Src.R + ((SR - Src.R) * DA) div 255;
+      SG := Src.G + ((SG - Src.G) * DA) div 255;
+      SB := Src.B + ((SB - Src.B) * DA) div 255;
+    end
+    else if DA < 255 then
     begin
       SR := Src.R + RDiv255(SR - Src.R, DA);
       SG := Src.G + RDiv255(SG - Src.G, DA);
@@ -501,7 +548,7 @@ begin
 end;
 
 procedure Comp15BlendClip(var Dst: TPixel; const Src: TPixel; Mode: TBlendMode; Coverage: Byte;
-  BA: Integer; S0: PPixel; FB: Integer);
+  BA: Integer; S0: PPixel; FB: Integer; Canon: Boolean);
 var
   SA, SR, SG, SB: Integer;
 
@@ -511,6 +558,11 @@ var
   begin
     P := (DC * BA + 127) div 255;
     Q := (P * (255 - SA) + ((SC * BA + 127) div 255) * SA + 127) div 255;
+    if not Canon then
+    begin
+      Ch := NearRep(Q, BA, (DC * (255 - SA) + SC * SA + 127) div 255);
+      Exit;
+    end;
     Q := (Q * 510 + BA) div (2 * BA);
     if Q > 255 then Q := 255;
     Ch := Q;
@@ -543,6 +595,33 @@ begin
   Dst.R := Ch(Dst.R, SR);
   Dst.G := Ch(Dst.G, SG);
   Dst.B := Ch(Dst.B, SB);
+end;
+
+function CanonC(C, A: Integer): Integer;
+begin
+  Result := ((C * A + 127) div 255 * 255 + A div 2) div A;
+  if Result > 255 then Result := 255;
+end;
+
+procedure CanonStraight8(R: TRaster; const Area: TIntRect);
+var
+  X, Y: Integer;
+  P: PPixel;
+begin
+  for Y := Area.Top to Area.Bottom - 1 do
+  begin
+    P := R.PixelPtr(Area.Left, Y);
+    for X := Area.Left to Area.Right - 1 do
+    begin
+      if (P^.A > 0) and (P^.A < 255) then
+      begin
+        P^.R := CanonC(P^.R, P^.A);
+        P^.G := CanonC(P^.G, P^.A);
+        P^.B := CanonC(P^.B, P^.A);
+      end;
+      Inc(P);
+    end;
+  end;
 end;
 
 initialization
