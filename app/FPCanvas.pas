@@ -16,7 +16,8 @@ uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   System.Math.Vectors,
   FMX.Types, FMX.Controls, FMX.Graphics, FMX.StdCtrls,
-  ImgCore, ImgMask, ImgGuides, FPBridge;
+  ImgCore, ImgMask, ImgGuides, FPBridge,
+  ImgArtboard, ImgPsdGuides; (* frame12: artboard guides *)
 
 type
   TOverlayEvent = procedure(Sender: TObject; ACanvas: TCanvas) of object;
@@ -94,6 +95,7 @@ type
     procedure RenderRulers;
     procedure DrawRulers;
     procedure DrawGuides;
+    procedure DrawArtGuides(O: TImgObject; const VR: TRectF); (* frame12 *)
     procedure DrawUnitGrid(const ViewR: TRectF);
     function GuideAtScreen(const P: TPointF): Integer;
     function GuideMouseDown(Button: TMouseButton; Shift: TShiftState; const P: TPointF): Boolean;
@@ -1428,6 +1430,41 @@ begin
     end;
 end;
 
+(* ---- frame12 ---- *)
+procedure TFPView.DrawArtGuides(O: TImgObject; const VR: TRectF);
+var
+  A: TArtboard;
+  R: TIntRect;
+  J: Integer;
+  S, X0, X1, Y0, Y1: Single;
+begin
+  A := ObjArtboard(O);
+  if (A = nil) or (Length(A.Guides) = 0) then Exit;
+  R := ArtRect(O);
+  X0 := OriginX + R.Left * FZoom;
+  if X0 < VR.Left then X0 := VR.Left;
+  X1 := OriginX + R.Right * FZoom;
+  if X1 > VR.Right then X1 := VR.Right;
+  Y0 := OriginY + R.Top * FZoom;
+  if Y0 < VR.Top then Y0 := VR.Top;
+  Y1 := OriginY + R.Bottom * FZoom;
+  if Y1 > VR.Bottom then Y1 := VR.Bottom;
+  if (X1 <= X0) or (Y1 <= Y0) then Exit;
+  Canvas.Stroke.Dash := TStrokeDash.Solid;
+  for J := 0 to High(A.Guides) do
+    if A.Guides[J].Vertical then
+    begin
+      S := Round(OriginX + ArtGuideDocPos(O, A.Guides[J]) * FZoom) + 0.5;
+      if (S >= X0) and (S <= X1) then Canvas.DrawLine(PointF(S, Y0), PointF(S, Y1), 1);
+    end
+    else
+    begin
+      S := Round(OriginY + ArtGuideDocPos(O, A.Guides[J]) * FZoom) + 0.5;
+      if (S >= Y0) and (S <= Y1) then Canvas.DrawLine(PointF(X0, S), PointF(X1, S), 1);
+    end;
+end;
+(* ---- end frame12 ---- *)
+
 procedure TFPView.DrawGuides;
 var
   L: TGuideList;
@@ -1468,6 +1505,12 @@ begin
       Line(G.Orientation, G.Position, (FGDrag = gdMove) and (I = FGIndex) and
         not VR.Contains(FMouse));
     end;
+  (* ---- frame12 ---- an artboard's own guides, across the artboard only *)
+  if GuidePrefs.ShowGuides and (FDoc <> nil) then
+    for I := 0 to FDoc.Count - 1 do
+      if FDoc[I].IsGroup and FDoc[I].Visible and (ObjArtboard(FDoc[I]) <> nil) then
+        DrawArtGuides(FDoc[I], VR);
+  (* ---- end frame12 ---- *)
   if FGDrag = gdNew then
     Line(FGOrient, FGPos, not VR.Contains(FMouse));
   if FGDrag = gdOrigin then

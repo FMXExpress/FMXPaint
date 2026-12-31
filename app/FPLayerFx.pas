@@ -67,7 +67,8 @@ type
     fdKnockOpt, fdBlendClips, fdTransShapes, (* blendopt *)
     fdChan0, fdChan1, fdChan2, fdChan3, (* compose2: the channel checkboxes *)
     (* shapeedit *)
-    fdUseShape, fdUseTexture, fdTexScale, fdTexDepth, fdTexInvert, fdTexLink);
+    fdUseShape, fdUseTexture, fdTexScale, fdTexDepth, fdTexInvert, fdTexLink,
+    fdGlossAA); (* bevel12 *)
 
   TModeArray = array of TBlendMode;
 
@@ -367,6 +368,7 @@ begin
     fdTexInvert: Result := Ord(E.TexInvert);
     fdTexLink: Result := Ord(E.TexLink);
     (* ---- end shapeedit ---- *)
+    fdGlossAA: Result := Ord(E.GlossAA); (* bevel12 *)
   end;
 end;
 
@@ -444,6 +446,7 @@ begin
         fdTexInvert: E.TexInvert := V <> 0;
         fdTexLink: E.TexLink := V <> 0;
         (* ---- end shapeedit ---- *)
+        fdGlossAA: E.GlossAA := V <> 0; (* bevel12 *)
       end;
       (* changing a setting turns the effect on, as in Photoshop *)
       if not E.Enabled then
@@ -756,6 +759,7 @@ begin
           AddSlider('Shadow opacity (%)', fdShOpacity, 0, 100);
           (* ---- shapeedit ---- gloss contour, the bevel's contour, texture *)
           AddContourRow('Gloss contour', True);
+          AddToggle('Anti-aliased gloss', fdGlossAA); (* bevel12 *)
           Header('Contour');
           AddToggle('Use the contour', fdUseShape);
           AddContourRow('Contour', False);

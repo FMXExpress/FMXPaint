@@ -68,6 +68,16 @@ const
   ArtBgColor = 4;
 
 type
+  (* ---- frame12 ---- an artboard's own guide: Pos counts from the
+     artboard's left (vertical) or top (horizontal) edge *)
+  TArtGuide = record
+    Vertical: Boolean;
+    Pos: Double;
+  end;
+  TArtGuideArray = array of TArtGuide;
+  TArtIntArray = array of Integer;
+  (* ---- end frame12 ---- *)
+
   TArtboard = class(TImgObjectExtra)
   public
     Rect: TIntRect;      (* document, while the group is at OrgX, OrgY *)
@@ -87,6 +97,19 @@ type
        .fxp chunk 'ARTC'; a PSD keeps Photoshop's artboard blocks, and
        Photoshop always clips. ---- *)
     Clip: Boolean;
+    (* ---- frame12 ---- the size preset it was made from ('artboardPresetName';
+       '' = none) and its own guides ('guideIndeces': indices into the
+       document's guides, resource 1032; ImgPsdGuides reads and writes
+       them). ReadPreset / ReadGuides: what the blocks said (unchanged:
+       written back byte for byte); GuideIdx: the indices read;
+       WriteIdx: the indices the guide resource being written gives them. *)
+    PresetName: string;
+    ReadPreset: string;
+    Guides: TArtGuideArray;
+    ReadGuides: TArtGuideArray;
+    GuideIdx: TArtIntArray;
+    WriteIdx: TArtIntArray;
+    (* ---- end frame12 ---- *)
     constructor Create;
     destructor Destroy; override;
     function CloneExtra: TImgObjectExtra; override;
@@ -104,6 +127,10 @@ procedure SetArtRect(O: TImgObject; const R: TIntRect);
 procedure SetObjArtboard(O: TImgObject; A: TArtboard);
 function ArtBgName(T: Integer): string;
 function ArtBgFromName(const S: string): Integer;
+(* ---- frame12 ---- the artboard's guides as they were read / are now
+   the same *)
+function ArtGuidesSame(const A, B: TArtGuideArray): Boolean;
+(* ---- end frame12 ---- *)
 
 (* ---- compositing ---- *)
 (* paints the background of artboard O into Buf (Buf pixel (x, y) is
@@ -172,6 +199,13 @@ begin
   A.ReadBg := ReadBg;
   A.ReadColor := ReadColor;
   A.Clip := Clip; (* smartui *)
+  (* ---- frame12 ---- *)
+  A.PresetName := PresetName;
+  A.ReadPreset := ReadPreset;
+  A.Guides := Copy(Guides, 0, Length(Guides));
+  A.ReadGuides := Copy(ReadGuides, 0, Length(ReadGuides));
+  A.GuideIdx := Copy(GuideIdx, 0, Length(GuideIdx));
+  (* ---- end frame12 ---- *)
   Result := A;
 end;
 
@@ -254,6 +288,22 @@ begin
   else if L = 'white' then Result := ArtBgWhite
   else Result := 0;
 end;
+
+(* ---- frame12 ---- *)
+function ArtGuidesSame(const A, B: TArtGuideArray): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if not Result then Exit;
+  for I := 0 to High(A) do
+    if (A[I].Vertical <> B[I].Vertical) or (Abs(A[I].Pos - B[I].Pos) > 1e-6) then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+(* ---- end frame12 ---- *)
 
 { ---- compositing ---- }
 
@@ -408,6 +458,7 @@ end;
 function DescToArtboard(Desc: TPsdDesc; A: TArtboard): Boolean;
 var
   R, C: TPsdDesc;
+  I: Integer; (* frame12 *)
 begin
   Result := False;
   R := Desc.GetObj('artboardRect');
@@ -420,6 +471,18 @@ begin
   if C <> nil then
     A.Color := MakePixel(EnsureRange(Round(C.GetNum('Rd  ', 255)), 0, 255),
       EnsureRange(Round(C.GetNum('Grn ', 255)), 0, 255), EnsureRange(Round(C.GetNum('Bl  ', 255)), 0, 255), 255);
+  (* ---- frame12 ---- the preset's name and the guides' indices *)
+  A.PresetName := Trim(string(Desc.GetText('artboardPresetName', '')));
+  R := Desc.GetList('guideIndeces');
+  A.GuideIdx := nil;
+  if R <> nil then
+    for I := 0 to R.Count - 1 do
+    begin
+      SetLength(A.GuideIdx, Length(A.GuideIdx) + 1);
+      if R[I].Kind in [dkLong, dkLargeInt] then A.GuideIdx[High(A.GuideIdx)] := Integer(R[I].Int)
+      else A.GuideIdx[High(A.GuideIdx)] := Round(R[I].Num);
+    end;
+  (* ---- end frame12 ---- *)
   Result := True;
 end;
 
@@ -453,6 +516,7 @@ begin
     A.ReadRect := A.Rect;
     A.ReadBg := A.BgType;
     A.ReadColor := A.Color;
+    A.ReadPreset := A.PresetName; (* frame12 *)
   end
   else
     A.Rect := IntRect(0, 0, 0, 0);
@@ -489,6 +553,7 @@ end;
 procedure ArtboardToDesc(A: TArtboard; const AR: TIntRect; Desc: TPsdDesc);
 var
   R, C: TPsdDesc;
+  I: Integer; (* frame12 *)
 begin
   R := Desc.GetObj('artboardRect');
   if R = nil then R := Desc.SetObj('artboardRect', 'classFloatRect');
@@ -502,6 +567,17 @@ begin
   C.SetDouble('Grn ', A.Color.G);
   C.SetDouble('Bl  ', A.Color.B);
   Desc.SetLong('artboardBackgroundType', A.BgType);
+  (* ---- frame12 ---- the preset's name and the guides' indices in the
+     guide resource being written (ImgPsdGuides) *)
+  Desc.SetText('artboardPresetName', UnicodeString(A.PresetName));
+  R := Desc.SetList('guideIndeces');
+  for I := 0 to High(A.WriteIdx) do
+  begin
+    C := TPsdDesc.Create(dkLong, 'long');
+    C.Int := A.WriteIdx[I];
+    R.Add(C);
+  end;
+  (* ---- end frame12 ---- *)
 end;
 
 function SameIntRect(const A, B: TIntRect): Boolean;
@@ -528,7 +604,8 @@ begin
   if A = nil then Exit;
   (* unchanged: the blocks as they were read *)
   if (Length(A.Blocks) > 0) and (A.ReadBg >= 0) and SameIntRect(ArtRect(O), A.ReadRect) and
-    (A.BgType = A.ReadBg) and SameColor(A.Color, A.ReadColor) then
+    (A.BgType = A.ReadBg) and SameColor(A.Color, A.ReadColor) and
+    (A.PresetName = A.ReadPreset) and (Length(A.Guides) = 0) and (Length(A.GuideIdx) = 0) then (* frame12 *)
   begin
     Result := Copy(A.Blocks, 0, Length(A.Blocks));
     Exit;

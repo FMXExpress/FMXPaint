@@ -159,6 +159,11 @@ function LayerMaskValues(M: TLayerMask; const R: TIntRect): TBytes;
 procedure LayersComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
 (* the units Doc[First..Last] at Depth, isolated on transparency, inside R *)
 function RenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
+(* ---- lab12 ---- the same as Lab codes (ImgLabStore: R = L * 2.55, G = a +
+   128, B = b + 128), as the compositor keeps them; nil when the document
+   does not composite in Lab (ImgLabStore.LabStoreFor) *)
+function RenderRangeLab(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
+(* ---- end lab12 ---- *)
 
 implementation
 
@@ -170,12 +175,15 @@ uses
   ImgVecMask,   (* vecshape: vector masks *)
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
+  ImgClipFill,  (* comp12 *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
   ImgGradMapFx, (* adjmore: gradient maps drawn by the layer effects' gradient engine *)
   ImgHiPar, ImgFxPrep, (* hifx16: row bands, effects prepared before them *)
-  ImgArtboard; (* shapemask: artboards *)
+  ImgArtboard, (* shapemask: artboards *)
+  ImgFrameHook, (* frame12 *)
+  ImgLabStore; (* lab12: Lab pixel storage *)
 
 type
   TIntArr = array of Integer;
@@ -1052,6 +1060,7 @@ type
        backdrop-less half of a special fill, ImgChanBlend), or -1 *)
     NormalK: Integer;
     (* ---- end compose2 ---- *)
+    LabBuf: Boolean; (* lab12: the buffers hold Lab (ImgLabStore) *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
 
@@ -1241,6 +1250,7 @@ begin
   C.FxPre := nil; (* hifx16 *)
   C.FxCap := -1; (* hifx16 *)
   C.NormalK := -1; (* compose2 *)
+  C.LabBuf := False; (* lab12 *)
 end;
 
 (* the context for the children Doc[S..K - 1] of a group: where their
@@ -1575,6 +1585,7 @@ begin
           Own.Free; (* blendopt *)
         end;
       end;
+      FrameStroke8(O, Buf, C.CR.Left, C.CR.Top); (* frame12: a frame's stroke over the group *)
     end
     else
     (* ---- hifx16 ---- *)
@@ -1643,18 +1654,20 @@ begin
       else if FxCapturing(C, O) then
       begin
         FxStore(C, LayerFxPrepare8(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity,
-          PFxJobs(C.FxPre)^.Limit));
+          PFxJobs(C.FxPre)^.Limit, True)); (* comp12: True, LayerFxOverClips8 *)
         Exit;
       end
       else
       begin
         if FxMiss(C) then GFxLock.EndWrite;
       (* ---- end hifx16 ---- *)
-      FX := LayerFxBegin8(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      FX := LayerFxBegin8(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR, True); (* comp12 *)
       end; (* hifx16 *)
       T.Clear(clTransparentPx);
       if FX.Styled <> nil then
         T.CopyRect(FX.Styled, FX.Styled.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+      (* comp12: the clipped layers masked by the base's shape, not its Fill *)
+      if (Mode = bmNormal) and not O.IsGroup and (FX.FoldFill > 0) then ClipFillPremix8(T, Buf, FX.FoldFill);
     end;
     (* ---- end fxpsd ---- *)
     Seed := T.Clone;
@@ -1698,6 +1711,7 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    if FX <> nil then LayerFxOverClips8(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke8Hook) then VecClipStroke8Hook(O, Seed, T, C.CR.Left, C.CR.Top);
     (* ---- end vecshape ---- *)
@@ -1765,6 +1779,158 @@ begin
 end;
 (* ---- end compose2 ---- *)
 
+(* ---- lab12 ---- a Lab document composited with Lab buffers
+   (ImgLabStore): Buf holds Lab. What is drawn natively here mixes in Lab;
+   anything else is drawn by the RGB code on an RGB copy of Buf, the
+   pixels it changes written back *)
+function LabPlainObj(const C: TCtx; K: Integer; O: TImgObject): Boolean;
+begin
+  Result := (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
+    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
+    ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(UnitMode(C, K)));
+end;
+
+procedure LabDetour8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster);
+var
+  R, B0: TRaster;
+  C2: TCtx;
+begin
+  R := Buf.Clone;
+  B0 := nil;
+  try
+    LabRasterToRgb8(R);
+    B0 := R.Clone;
+    C2 := C;
+    C2.LabBuf := False;
+    DrawUnit(C2, S, K, ClipS, ClipK, NClips, R);
+    LabWriteBack8(Buf, B0, R);
+  finally
+    R.Free;
+    B0.Free;
+  end;
+end;
+
+procedure SetAlpha8(T: TRaster; From: TRaster);
+var
+  I: Integer;
+  P, Q: PPixel;
+begin
+  if T.Width * T.Height = 0 then Exit;
+  P := T.PixelPtr(0, 0);
+  if From <> nil then Q := From.PixelPtr(0, 0) else Q := nil;
+  for I := 0 to T.Width * T.Height - 1 do
+  begin
+    if Q = nil then P^.A := 255
+    else
+    begin
+      P^.A := Q^.A;
+      Inc(Q);
+    end;
+    Inc(P);
+  end;
+end;
+
+procedure LabDrawUnit8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster);
+var
+  O: TImgObject;
+  T, Seed: TRaster;
+  Kn: Pointer;
+  Mode: TBlendMode;
+  I: Integer;
+  NoClips: TIntArr;
+begin
+  O := C.Doc[K];
+  if not O.Visible then Exit;
+  NoClips := nil;
+  if O.IsAdjustment and not O.IsGroup then
+  begin
+    Kn := LabAdjustNew(C.Doc, O);
+    if Kn = nil then
+    begin
+      LabDetour8(C, S, K, ClipS, ClipK, NClips, Buf);
+      Exit;
+    end;
+    try
+      if NClips = 0 then LabAdjust8(Kn, O, Buf, C.CR.Left, C.CR.Top)
+      else if O.Opacity > 0 then
+      begin
+        (* the clips paint onto the adjusted colours (as DrawUnitBody) *)
+        T := Buf.Clone;
+        try
+          LabAdjustRaw8(Kn, T);
+          SetAlpha8(T, nil);
+          for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, T);
+          SetAlpha8(T, Buf);
+          LabAdjustBack8(O, Buf, T, C.CR.Left, C.CR.Top);
+        finally
+          T.Free;
+        end;
+      end;
+    finally
+      LabAdjustFree(Kn);
+    end;
+    Exit;
+  end;
+  Mode := UnitMode(C, K);
+  if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
+    (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
+  begin
+    LabDetour8(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  if NClips = 0 then
+  begin
+    if not O.IsGroup then
+      LabBlendLayer8(Buf, C.CR, O.Raster, O.Left, O.Top, False, Mode, FillTimes(O, O.Opacity), MaskOn(O))
+    else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
+    begin
+      T := Buf.Clone;
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabMixPass8(Buf, T, C.CR, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end
+    else
+    begin
+      T := NewBuf(C);
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabBlendLayer8(Buf, C.CR, T, C.CR.Left, C.CR.Top, True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end;
+    Exit;
+  end;
+  (* a clipping group: the clips painted onto the base's colour taken as
+     opaque, the result blended with the base's alpha *)
+  if Mode = bmPassThrough then Mode := bmNormal;
+  T := NewBuf(C);
+  Seed := nil;
+  try
+    if O.IsGroup then RenderLevel(C, S, K - 1, O.Depth + 1, T)
+    else
+    begin
+      T.CopyRect(O.Raster, O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+      LabRasterFromRgb8(T);
+    end;
+    Seed := T.Clone;
+    SetAlpha8(Seed, nil);
+    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    SetAlpha8(Seed, T);
+    LabBlendLayer8(Buf, C.CR, Seed, C.CR.Left, C.CR.Top, True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+  finally
+    T.Free;
+    Seed.Free;
+  end;
+end;
+(* ---- end lab12 ---- *)
+
 (* ---- compose2 ---- the channels the unit's top object leaves out of the
    blend (Advanced Blending's channel checkboxes, ImgChanBlend): drawn as
    usual, then taken back from the backdrop *)
@@ -1774,6 +1940,13 @@ var
   Off: Cardinal;
   Snap: TRaster;
 begin
+  (* ---- lab12 ---- *)
+  if C.LabBuf and (Buf <> nil) then
+  begin
+    LabDrawUnit8(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  (* ---- end lab12 ---- *)
   Off := ObjChanOff(C.Doc[K]);
   if (Off = 0) or (Buf = nil) or not C.Doc[K].Visible or FxCapturing(C, C.Doc[K]) then
   begin
@@ -1889,9 +2062,11 @@ begin
   if Y1 <= Y0 then Exit;
   C.CR.Top := Y0;
   C.CR.Bottom := Y1;
+  C.LabBuf := LabStoreFor(C.Doc); (* lab12 *)
   Buf := NewBuf(C);
   try
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
+    if C.LabBuf then LabRasterToRgb8(Buf); (* lab12 *)
     J^.Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
   finally
     Buf.Free;
@@ -1992,8 +2167,29 @@ begin
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
+  C.LabBuf := LabStoreFor(Doc); (* lab12 *)
+  if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+  if C.LabBuf then LabRasterToRgb8(Result); (* lab12 *)
+end;
+
+(* ---- lab12 ---- *)
+function RenderRangeLab(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster;
+var
+  C: TCtx;
+begin
+  Result := nil;
+  if not LabStoreFor(Doc) then Exit;
+  C.Doc := Doc;
+  C.CR := R;
+  InitKnock(C);
+  Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc);
+  VecMasksPrepare(Doc);
+  C.LabBuf := True;
+  Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
 end;
+(* ---- end lab12 ---- *)
 
 procedure LayersComposite(Doc: TImgDocument; Dest: TRaster; const R: TIntRect; Checker: Boolean);
 var

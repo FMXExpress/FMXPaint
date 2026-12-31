@@ -75,6 +75,7 @@ uses
   ImgAdjustPs, (* curvesbc *)
   ImgHueSat, (* huesat *)
   ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
+  ImgPhotoFilter, ImgColorBalancePs, ImgClipFill, (* comp12 *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgLinear32, (* compose2: HDR view *)
   ImgVecMask, (* vecshape: vector masks *)
@@ -83,7 +84,9 @@ uses
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp, (* cmykdata: CMYK documents from their inks *)
   ImgFxPrep, (* hifx16: effects prepared before the bands *)
-  ImgArtboard; (* shapemask: artboards *)
+  ImgArtboard, (* shapemask: artboards *)
+  ImgFrameHook, (* frame12 *)
+  ImgLabStore; (* lab12: Lab pixel storage *)
 
 type
   TIntArr = array of Integer;
@@ -113,6 +116,7 @@ type
        backdrop-less half of a special fill, ImgChanBlend), or -1 *)
     NormalK: Integer;
     (* ---- end compose2 ---- *)
+    LabBuf: Boolean; (* lab12: the buffers hold Lab (ImgLabStore) *)
   end;
   PCtx = ^TCtx;
 
@@ -522,37 +526,34 @@ begin
 end;
 
 procedure BalanceLuts(const P: TAdjustParams; var LR, LG, LB: THiLut);
+(* ---- comp12 ---- Photoshop's Color Balance (ImgColorBalancePs), without
+   the 8-bit point rounding *)
 var
   L: array[0..2] of THiLut;
-  I, C, Rg: Integer;
-  X, S: Double;
-  W: array[0..2] of Double;
+  I, C: Integer;
+  Rec: TCbRecord;
+  B: TCbBalance;
 begin
-  for C := 0 to 2 do SetLength(L[C], 65536);
-  for I := 0 to 65535 do
+  for I := 0 to 2 do
+    for C := 0 to 2 do B[I, C] := P.Balance[I][C];
+  for C := 0 to 2 do
   begin
-    X := I / 65535;
-    W[0] := Sqr(1 - X);
-    W[2] := Sqr(X);
-    W[1] := 1 - W[0] - W[2];
-    for C := 0 to 2 do
-    begin
-      S := 0;
-      for Rg := 0 to 2 do S := S + P.Balance[Rg][C] * W[Rg];
-      L[C][I] := ClampD65535(I + 1.28 * S * 257);
-    end;
+    SetLength(L[C], 65536);
+    CbChannelRecord(B, P.BalancePreserveLum, C, Rec);
+    for I := 0 to 65535 do
+      L[C][I] := ClampD65535(CbTransfer(I / 257, Rec, False) * 257);
   end;
   LR := L[0];
   LG := L[1];
   LB := L[2];
 end;
+(* ---- end comp12 ---- *)
 
 procedure KernelBalance(R: TRaster16; const P: TAdjustParams; const L: THiLuts);
 var
   I, N: Integer;
   Q: PPixel16;
   T: TPixel16;
-  L0, L1: Integer;
 begin
   N := R.Width * R.Height;
   if N = 0 then Exit;
@@ -563,14 +564,7 @@ begin
     T.R := L.R[Q^.R];
     T.G := L.G[Q^.G];
     T.B := L.B[Q^.B];
-    if P.BalancePreserveLum then
-    begin
-      L0 := Luminance16(Q^);
-      L1 := Luminance16(T);
-      T.R := EnsureRange(T.R + L0 - L1, 0, 65535);
-      T.G := EnsureRange(T.G + L0 - L1, 0, 65535);
-      T.B := EnsureRange(T.B + L0 - L1, 0, 65535);
-    end;
+    (* comp12: Preserve Luminosity is in the tables (ImgColorBalancePs) *)
     Q^ := T;
     Inc(Q);
   end;
@@ -610,39 +604,30 @@ begin
 end;
 
 procedure KernelPhotoFilter(R: TRaster16; const P: TAdjustParams);
+(* ---- comp12 ---- Photoshop's Photo Filter (ImgPhotoFilter), unrounded *)
 var
-  I, N, L0, L1: Integer;
-  D: Int64;
+  I, N: Integer;
   Q: PPixel16;
-  T, F: TPixel16;
+  F: TPhotoFilterPs;
+  VR, VG, VB: Double;
 begin
-  D := Round(EnsureRange(P.PhotoDensity, 0, 100) * 2.55) * 257;
-  F := Px8To16(P.PhotoColor);
   N := R.Width * R.Height;
   if N = 0 then Exit;
+  PhotoFilterPrepare(F, P.PhotoColor.R, P.PhotoColor.G, P.PhotoColor.B, P.PhotoDensity, P.PhotoPreserveLum);
   Q := R.PixelPtr(0, 0);
   for I := 0 to N - 1 do
   begin
-    T := Q^;
-    T.R := (Int64(Q^.R) * F.R + 32767) div 65535;
-    T.G := (Int64(Q^.G) * F.G + 32767) div 65535;
-    T.B := (Int64(Q^.B) * F.B + 32767) div 65535;
-    T.R := Lerp16(Q^.R, T.R, D);
-    T.G := Lerp16(Q^.G, T.G, D);
-    T.B := Lerp16(Q^.B, T.B, D);
-    if P.PhotoPreserveLum then
-    begin
-      L0 := Luminance16(Q^);
-      L1 := Luminance16(T);
-      T.R := EnsureRange(T.R + L0 - L1, 0, 65535);
-      T.G := EnsureRange(T.G + L0 - L1, 0, 65535);
-      T.B := EnsureRange(T.B + L0 - L1, 0, 65535);
-    end;
-    T.A := Q^.A;
-    Q^ := T;
+    VR := Q^.R / 257;
+    VG := Q^.G / 257;
+    VB := Q^.B / 257;
+    PhotoFilterPixel(F, False, VR, VG, VB);
+    Q^.R := EnsureRange(Round(VR * 257), 0, 65535);
+    Q^.G := EnsureRange(Round(VG * 257), 0, 65535);
+    Q^.B := EnsureRange(Round(VB * 257), 0, 65535);
     Inc(Q);
   end;
 end;
+(* ---- end comp12 ---- *)
 
 (* an ImgFilters effect at 16 bits (8 bits, widened, when it has no 16-bit
    version) *)
@@ -1078,6 +1063,7 @@ begin
   C.FxPre := nil; (* hifx16 *)
   C.FxCap := -1; (* hifx16 *)
   C.NormalK := -1; (* compose2 *)
+  C.LabBuf := False; (* lab12 *)
 end;
 
 function ChildCtx(const C: TCtx; S, K: Integer; Isolated: Boolean; Buf: TRaster16;
@@ -1405,6 +1391,7 @@ begin
           Own.Free; (* blendopt *)
         end;
       end;
+      FrameStroke16(O, Buf, C.CR.Left, C.CR.Top); (* frame12: a frame's stroke over the group *)
     end
     else
     (* ---- hifx16 ---- *)
@@ -1468,7 +1455,7 @@ begin
       else if FxCapturing(C, O) then
       begin
         FxStore(C, LayerFxPrepare16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity,
-          PFxJobs(C.FxPre)^.Limit));
+          PFxJobs(C.FxPre)^.Limit, True)); (* comp12: True, LayerFxOverClips16 *)
         Exit;
       end
       else
@@ -1480,11 +1467,13 @@ begin
           GFxLock.EndWrite;
         end;
       (* ---- end hifx16 ---- *)
-      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
+      FX := LayerFxBegin16(C.Doc, O, T, C.CR.Left, C.CR.Top, MaskOn(O), Mode, O.Opacity, Buf, C.CR, True); (* comp12 *)
       end; (* hifx16 *)
       if Length(T.Data) > 0 then FillChar(T.Data[0], Length(T.Data) * SizeOf(TPixel16), 0);
       if FX.Styled16 <> nil then
         T.CopyRect(FX.Styled16, FX.Styled16.BoundsRect, FX.OutL - C.CR.Left, FX.OutT - C.CR.Top);
+      (* comp12: the clipped layers masked by the base's shape, not its Fill *)
+      if (Mode = bmNormal) and not O.IsGroup and (FX.FoldFill > 0) then ClipFillPremix16(T, Buf, FX.FoldFill);
     end;
     (* ---- end fxpsd ---- *)
     Seed := T.Clone;
@@ -1526,6 +1515,7 @@ begin
       end;
     end;
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    if FX <> nil then LayerFxOverClips16(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
     (* ---- end vecshape ---- *)
@@ -1592,6 +1582,185 @@ begin
 end;
 (* ---- end compose2 ---- *)
 
+(* ---- lab12 ---- a Lab document composited with Lab buffers
+   (ImgLabStore), as in ImgLayers: Buf holds Lab *)
+function LabPlainObj(const C: TCtx; K: Integer; O: TImgObject): Boolean;
+begin
+  Result := (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
+    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
+    ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(UnitMode(C, K)));
+end;
+
+procedure LabDetour16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster16);
+var
+  R, B0: TRaster16;
+  C2: TCtx;
+begin
+  R := Buf.Clone;
+  B0 := nil;
+  try
+    LabRasterToRgb16(R);
+    B0 := R.Clone;
+    C2 := C;
+    C2.LabBuf := False;
+    DrawUnit(C2, S, K, ClipS, ClipK, NClips, R);
+    LabWriteBack16(Buf, B0, R);
+  finally
+    R.Free;
+    B0.Free;
+  end;
+end;
+
+procedure SetAlpha16(T: TRaster16; From: TRaster16);
+var
+  I: Integer;
+  P, Q: PPixel16;
+begin
+  if T.Width * T.Height = 0 then Exit;
+  P := T.PixelPtr(0, 0);
+  if From <> nil then Q := From.PixelPtr(0, 0) else Q := nil;
+  for I := 0 to T.Width * T.Height - 1 do
+  begin
+    if Q = nil then P^.A := 65535
+    else
+    begin
+      P^.A := Q^.A;
+      Inc(Q);
+    end;
+    Inc(P);
+  end;
+end;
+
+(* Src (Lab when SrcLab, else RGB) onto Buf *)
+procedure LabBlend16(const C: TCtx; Buf: TRaster16; const Src: TSrc; SrcLab: Boolean;
+  Mode: TBlendMode; Opacity: Byte; M: TLayerMask);
+var
+  R: TIntRect;
+  X, Y, N, Cov: Integer;
+  S, D: PPixel16;
+  Row: TPx16Arr;
+begin
+  if Opacity = 0 then Exit;
+  R := IntersectIntRect(C.CR, IntRect(Src.L, Src.T, Src.L + Src.W, Src.T + Src.H));
+  if RectIsEmpty(R) then Exit;
+  N := RectWidth(R);
+  Row := nil;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    D := Buf.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top);
+    if Src.P8 = nil then S := Src.Hi.PixelPtr(R.Left - Src.L, Y - Src.T)
+    else
+    begin
+      SrcRow(Src, R.Left - Src.L, Y - Src.T, N, Row);
+      S := @Row[0];
+    end;
+    for X := 0 to N - 1 do
+    begin
+      if S^.A <> 0 then
+      begin
+        if M = nil then Cov := Opacity * 257
+        else Cov := Cov16(Opacity, M.ValueAt(R.Left + X, Y));
+        if Cov > 0 then LabMixPixel16(D^, S^, SrcLab, Mode, Cov, R.Left + X, Y);
+      end;
+      Inc(D);
+      Inc(S);
+    end;
+  end;
+end;
+
+procedure LabDrawUnit16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; Buf: TRaster16);
+var
+  O: TImgObject;
+  T, Seed: TRaster16;
+  Kn: Pointer;
+  Mode: TBlendMode;
+  I: Integer;
+  NoClips: TIntArr;
+begin
+  O := C.Doc[K];
+  if not O.Visible then Exit;
+  NoClips := nil;
+  if O.IsAdjustment and not O.IsGroup then
+  begin
+    Kn := LabAdjustNew(C.Doc, O);
+    if Kn = nil then
+    begin
+      LabDetour16(C, S, K, ClipS, ClipK, NClips, Buf);
+      Exit;
+    end;
+    try
+      if NClips = 0 then LabAdjust16(Kn, O, Buf, C.CR.Left, C.CR.Top)
+      else if O.Opacity > 0 then
+      begin
+        T := Buf.Clone;
+        try
+          LabAdjustRaw16(Kn, T);
+          SetAlpha16(T, nil);
+          for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, T);
+          SetAlpha16(T, Buf);
+          LabAdjustBack16(O, Buf, T, C.CR.Left, C.CR.Top);
+        finally
+          T.Free;
+        end;
+      end;
+    finally
+      LabAdjustFree(Kn);
+    end;
+    Exit;
+  end;
+  Mode := UnitMode(C, K);
+  if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
+    (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
+  begin
+    LabDetour16(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  if NClips = 0 then
+  begin
+    if not O.IsGroup then
+      LabBlend16(C, Buf, ObjSrc(O), False, Mode, FillTimes(O, O.Opacity), MaskOn(O))
+    else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
+    begin
+      T := Buf.Clone;
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabMixPass16(Buf, T, C.CR, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end
+    else
+    begin
+      T := NewBuf(C);
+      try
+        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        LabBlend16(C, Buf, BufSrc(T, C.CR.Left, C.CR.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+      finally
+        T.Free;
+      end;
+    end;
+    Exit;
+  end;
+  if Mode = bmPassThrough then Mode := bmNormal;
+  T := UnitLayer(C, S, K);
+  Seed := nil;
+  try
+    if not O.IsGroup then LabRasterFromRgb16(T);
+    Seed := T.Clone;
+    SetAlpha16(Seed, nil);
+    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    SetAlpha16(Seed, T);
+    LabBlend16(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
+  finally
+    T.Free;
+    Seed.Free;
+  end;
+end;
+(* ---- end lab12 ---- *)
+
 (* ---- compose2 ---- the channels the unit's top object leaves out of the
    blend (Advanced Blending's channel checkboxes, ImgChanBlend): drawn as
    usual, then taken back from the backdrop *)
@@ -1601,6 +1770,13 @@ var
   Off: Cardinal;
   Snap: TRaster16;
 begin
+  (* ---- lab12 ---- *)
+  if C.LabBuf and (Buf <> nil) then
+  begin
+    LabDrawUnit16(C, S, K, ClipS, ClipK, NClips, Buf);
+    Exit;
+  end;
+  (* ---- end lab12 ---- *)
   Off := ObjChanOff(C.Doc[K]);
   if (Off = 0) or (Buf = nil) or not C.Doc[K].Visible or FxCapturing(C, C.Doc[K]) then
   begin
@@ -1706,6 +1882,7 @@ begin
        rectangle (and keeps its layers inside it) *)
     if O.Artboard <> nil then UB := ArtRect(O);
     (* ---- end shapemask ---- *)
+    UB := FrameBounds(O, UB); (* frame12: a frame's stroke *)
   end;
   if (G > 0) and not RectIsEmpty(UB) then (* hifx16 *)
     UB := IntRect(UB.Left - G, UB.Top - G, UB.Right + G, UB.Bottom + G);
@@ -1881,7 +2058,9 @@ begin
   if (J^.Dest16 <> nil) and (J^.Bands = 1) then Buf := J^.Dest16
   else Buf := TRaster16.Create(RectWidth(C.CR), Y1 - Y0);
   try
+    C.LabBuf := LabStoreFor(C.Doc); (* lab12 *)
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
+    if C.LabBuf then LabRasterToRgb16(Buf); (* lab12 *)
     if (J^.Dest8 <> nil) and (J^.Show <> nil) then (* compose2: HDR, clipped *)
       for Y := 0 to Buf.Height - 1 do
       begin
@@ -2024,7 +2203,9 @@ begin
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
+  C.LabBuf := LabStoreFor(Doc); (* lab12 *)
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+  if C.LabBuf then LabRasterToRgb16(Result); (* lab12 *)
 end;
 
 procedure InitHiperf;

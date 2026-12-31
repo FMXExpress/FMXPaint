@@ -111,7 +111,8 @@ var
 implementation
 
 uses
-  ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers, ImgVecMask;
+  ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers, ImgVecMask,
+  ImgCmykFill; (* cmyk12 *)
 
 procedure VecContentPlane(E: TLayerEffect; const Box, WR: TIntRect; AX, AY: Double;
   out P: TVecFillPlane);
@@ -927,11 +928,12 @@ var
   LB, GB: TIntRect;
   SDens: Byte; (* shapemask *)
   SFeat: Double; (* shapemask *)
+  OL, OT: Integer; (* cmyk12 *)
 begin
   Result := False;
   (* colours of other modes would be converted differently from the
      file's pixels *)
-  if not (Mode in [1, 3]) then Exit;
+  if not (Mode in [1, 3, 4, 9]) then Exit; (* cmyk12: 4, drawn in inks (ImgCmykFill); lab12: 9, Lab too *)
   Fill := PsdFillContentEffect(Doc, Keep, GlobalKeep);
   if Fill = nil then Exit;
   Stroke := nil;
@@ -992,9 +994,16 @@ begin
     end;
     (* ---- compose32 ---- a 32-bit file composites in linear light
        (ImgLinear32), soft edges included: no reason any more *)
+    OL := O.Left; (* cmyk12 *)
+    OT := O.Top; (* cmyk12 *)
     RenderVecFill(O, V, O.Left, O.Top, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
       GB, AX, AY, Hi, Linear);
     (* ---- end compose32 ---- *)
+    (* ---- cmyk12 ---- a CMYK file: the content's own inks *)
+    if (Mode = 4) and not CmykFillInks(O, V, OL, OT, Fill, Stroke, Dashes, DashOfs, IntRect(0, 0, DocW, DocH),
+      GB, AX, AY, Hi, Keep, Reasons) then
+      PsdAddReason(Reasons, 'fill layers in CMYK files: inks rebuilt from RGB');
+    (* ---- end cmyk12 ---- *)
     (* the path again, at the object's new place and for its new pixels *)
     if V <> nil then
     begin
@@ -1013,6 +1022,11 @@ begin
     end;
     if (Mode = 1) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
       PsdAddReason(Reasons, 'gradient fill layers in greyscale files: Photoshop mixes the colours between stops differently');
+    (* ---- lab12 ---- a Lab file: Photoshop mixes the stops in Lab, this
+       program in RGB (the stops are RGB colours) *)
+    if (Mode = 9) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
+      PsdAddReason(Reasons, 'gradient fill layers in Lab files: Photoshop mixes the colours between stops in Lab');
+    (* ---- end lab12 ---- *)
     Result := True;
   finally
     Fill.Free;

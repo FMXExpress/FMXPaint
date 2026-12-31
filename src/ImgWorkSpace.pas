@@ -11,6 +11,8 @@ unit ImgWorkSpace;
   mode, and the result is converted back to RGB, as Photoshop composites
   a Lab or CMYK document. Only documents with the flag pay for it, and
   only pixels that really mix: an opaque Normal pixel is copied.
+  lab12: a Lab document's compositor buffers now hold Lab (ImgLabStore);
+  the RGB mixing here remains for what is drawn on an RGB copy.
 
   CMYK (worked out from Photoshop's own merged images in the psd-tools test
   files, e.g. blend-modes/cmyk-blend-modes.psd, to within 1 level of 255):

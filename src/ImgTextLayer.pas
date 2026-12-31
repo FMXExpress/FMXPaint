@@ -229,8 +229,11 @@ type
        (one character, or a surrogate pair, each; one script and
        direction) from its GPOS 'kern' feature (single, pair, contextual
        and chained contextual adjustments, both glyphs' value records) or
-       kern table; Lang: an OpenType language tag ('' = the script's
-       default); False when the font's tables are not available *)
+       kern table; text12: and the other GPOS features (cursive and mark
+       attachment, dist, abvm, blwm; a glyph's own combining marks are
+       drawn with it by the rasterizer); Lang: an OpenType language tag
+       ('' = the script's default); False when the font's tables are not
+       available *)
     function FontPositions(const F: TTxFont; const Chars: TTxStrArray; const Lang: string;
       out Adj: TTxGlyphAdjArray): Boolean;
     (* text4: the file that holds the font (and its index in a
@@ -1491,7 +1494,7 @@ var
   Key: string;
   K: Integer;
   Ot: TOtKern;
-  C, H, G, Kt, D: TBytes;
+  C, H, G, Kt, D, HH, HM: TBytes;
 begin
   if FOtFonts = nil then
   begin
@@ -1509,7 +1512,12 @@ begin
     FontTable(F, 'GPOS', G);
     FontTable(F, 'kern', Kt);
     FontTable(F, 'GDEF', D);
-    if not Ot.LoadTables(C, H, G, Kt, D) then FreeAndNil(Ot);
+    (* ---- text12: the advances, for cursive and mark attachment ---- *)
+    FontTable(F, 'hhea', HH);
+    FontTable(F, 'hmtx', HM);
+    if not Ot.LoadTables(C, H, G, Kt, D, HH, HM) then FreeAndNil(Ot)
+    else Ot.Features := OtAllGposFeatures;
+    (* ---- end text12 ---- *)
     K := FOtFonts.AddObject(Key, Ot);
   end;
   Result := FOtFonts.Objects[K];
@@ -2626,6 +2634,8 @@ var
   I, X, Y, NX, NY, IX, IY, X0, Y0, X1, Y1, KX, KY, IX0, IY0: Integer;
   Pad, MaxX, TX, TY, FX, FY, Sum, V: Single;
   P: PPixel;
+  F2: TTxFont;
+  Up: Single;
 
   function TA(XI, YI: Integer): Single;
   begin
@@ -2635,7 +2645,26 @@ var
 
 begin
   if Length(G) = 0 then Exit;
-  Pad := F.Size * 0.6 + 2;
+  (* ---- text12: where the text is stretched, the glyphs are drawn at the
+     larger size and resampled down (outlines scaled, as Photoshop draws
+     them, not a small bitmap magnified) ---- *)
+  Up := Max(SX, SY);
+  if Up > 1 then
+  begin
+    F2 := F;
+    F2.Size := F.Size * Up;
+    SX := SX / Up;
+    SY := SY / Up;
+    Asc := Asc * Up;
+    Desc := Desc * Up;
+  end
+  else
+  begin
+    F2 := F;
+    Up := 1;
+  end;
+  (* ---- end text12 ---- *)
+  Pad := F2.Size * 0.6 + 2;
   SetLength(TG, Length(G));
   MaxX := 0;
   for I := 0 to High(G) do
@@ -2644,12 +2673,12 @@ begin
     TG[I].X := (G[I].X - AX) / SX + Pad;
     (* text4: the glyph's own baseline (a placement moves it) *)
     TG[I].Y := Pad + Asc + (G[I].Y - ABase) / SY;
-    MaxX := Max(MaxX, TG[I].X + F.Size * 1.2 * Max(1, Length(G[I].Ch)));
+    MaxX := Max(MaxX, TG[I].X + F2.Size * 1.2 * Max(1, Length(G[I].Ch)));
   end;
   T := TRaster.Create(Max(1, Ceil(MaxX + Pad)), Max(1, Ceil(Asc + Desc + 2 * Pad)));
   try
     T.Clear(MakePixel(0, 0, 0, 0));
-    R.DrawGlyphs(F, TG, T);
+    R.DrawGlyphs(F2, TG, T);
     (* the scaled box of T in Cov *)
     X0 := Max(0, Floor(AX - Pad * SX));
     X1 := Min(Cov.Width, Ceil(AX + (T.Width - Pad) * SX) + 1);

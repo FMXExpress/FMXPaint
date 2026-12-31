@@ -41,8 +41,11 @@ uses
   ImgPsdLayers in '..\src\ImgPsdLayers.pas',  (* layers: PSD fidelity *)
   ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
   ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
+  ImgLabStore in '..\src\ImgLabStore.pas',  (* lab12: Lab pixel storage in the compositors *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
+  ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
+  ImgCmykFx in '..\src\ImgCmykFx.pas',  (* cmyk12: layer effects on the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
   ImgChanBlend in '..\src\ImgChanBlend.pas',  (* compose2: per-channel blending, split special fill *)
@@ -61,6 +64,10 @@ uses
   ImgPsdDesc in '..\src\ImgPsdDesc.pas', (* smartadj *)
   ImgAdjustMore in '..\src\ImgAdjustMore.pas', (* smartadj *)
   ImgAdjustPs in '..\src\ImgAdjustPs.pas', (* curvesbc *)
+  ImgVibrance in '..\src\ImgVibrance.pas', (* comp12 *)
+  ImgPhotoFilter in '..\src\ImgPhotoFilter.pas', (* comp12 *)
+  ImgColorBalancePs in '..\src\ImgColorBalancePs.pas', (* comp12 *)
+  ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',
@@ -212,6 +219,15 @@ uses
   FPLiquify in 'FPLiquify.pas',
   FPArtboard in 'FPArtboard.pas',
   (* ---- end smartui ---- *)
+  (* ---- frame12 ---- *)
+  ImgFrameHook in '..\src\ImgFrameHook.pas',
+  ImgFrame in '..\src\ImgFrame.pas',
+  ImgFrameCmd in '..\src\ImgFrameCmd.pas',
+  ImgPsdGuides in '..\src\ImgPsdGuides.pas',
+  ImgArtboardPresets in '..\src\ImgArtboardPresets.pas',
+  ImgArtboardCmd in '..\src\ImgArtboardCmd.pas',
+  FPFrameTool in 'FPFrameTool.pas',
+  (* ---- end frame12 ---- *)
   FPMain in 'FPMain.pas';
 
 (* Wine's Direct2D is incomplete: FMX then draws nothing for bitmaps and

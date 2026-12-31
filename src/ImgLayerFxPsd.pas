@@ -84,7 +84,8 @@ implementation
 
 uses
   ImgPsdLayers, ImgPsd,
-  ImgPsdVector; (* vecstroke *)
+  ImgPsdVector, (* vecstroke *)
+  ImgFxStroke; (* pat12 *)
 
 var
   GAngle: Integer = 120;
@@ -925,6 +926,7 @@ begin
         E.ShColor := ColorOf(D.GetObj('sdwC'), MakePixel(0, 0, 0));
         E.ShOpacity := Pct(D, 'sdwO', 75);
         E.Gloss := ContourOf(D.GetObj('TrnS'));
+        E.GlossAA := D.GetBool('antialiasGloss', False); (* bevel12 *)
         E.UseTexture := D.GetBool('useTexture', False);
         (* ---- shapeedit ---- the bevel's contour and texture *)
         E.UseShape := D.GetBool('useShape', False);
@@ -1207,7 +1209,7 @@ begin
     if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and (E.Method = 'Smoo') then
       PsdAddReason(Reasons, 'layer effects: Smooth gradients are interpolated approximately');
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (Abs(E.PatAngle) > 1e-9) and
-      (Abs(E.Scale - 100) > 1e-9) then
+      (Abs(E.Scale - 100) > 1e-9) and not FxPatternTurnChecked(E.PatAngle, E.Scale / 100) (* pat12 *) then
       PsdAddReason(Reasons, 'layer effects: rotated, scaled patterns are resampled differently');
     (* ---- fxedge ---- raster strokes follow Photoshop's distance now
        (ImgFxEdge); 1 - 2 px strokes along a vector shape's path and
@@ -1382,6 +1384,7 @@ begin
         D.SetUnit('blur', '#Pxl', E.Size);
         if E.Up then D.SetEnum('bvlD', 'BESs', 'In  ') else D.SetEnum('bvlD', 'BESs', 'Out ');
         SetContour(D, 'TrnS', E.Gloss);
+        if E.GlossAA or (D.Find('antialiasGloss') <> nil) then D.SetBool('antialiasGloss', E.GlossAA); (* bevel12 *)
         D.SetUnit('Sftn', '#Pxl', E.Soften);
         D.SetBool('AntA', E.AntiAlias);
         SetContour(D, 'MpgS', E.Contour);

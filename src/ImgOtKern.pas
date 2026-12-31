@@ -33,7 +33,8 @@ unit ImgOtKern;
           uses them).
     - the legacy 'kern' table (the Microsoft version 0 and Apple version
       1 headers, horizontal format 0 subtables), used when the script's
-      GPOS has no 'kern' lookups (as HarfBuzz does), pairs across marks.
+      GPOS language system has no 'kern' feature (as HarfBuzz does),
+      pairs across marks.
     - characters to glyphs through 'cmap' (formats 4 and 12, the Unicode
       subtables; symbol fonts through U+F000 + the code), units per em
       from 'head'.
@@ -78,12 +79,21 @@ type
     FScripts: TStringList;  (* script tag | language -> lookup list (TOtLookups) *)
     FGposKern: Boolean;
     FGlyphClassDef, FMarkAttachDef, FMarkSets: Integer; (* GDEF offsets, 0 = none *)
+    (* text12: glyph advances (hmtx), the GPOS features applied, the run's
+       direction and attachments *)
+    FHmtx: TBytes;
+    FNumHM: Integer;
+    FFeatures: string;
+    FGposOk: Boolean;
+    FRtl: Boolean;
+    FChain, FAttType: TOtIntArray;
     (* the run being positioned *)
     FG: TOtIntArray;
     FMarks: TOtIntArray;    (* 1 = the character is a combining mark *)
     FP: TOtPosArray;
     FN: Integer;
-    function CollectKernLookups(const ScriptTag, LangTag: string; out L: TOtIntArray): Boolean;
+    function CollectKernLookups(const ScriptTag, LangTag, Feats: string; out L, KL: TOtIntArray;
+      out HasKern: Boolean): Boolean;
     function KernTableValue(G1, G2: Integer): Integer;
     procedure ChooseCmap;
     function GlyphClass(I: Integer): Integer;
@@ -99,6 +109,15 @@ type
       BtP, BtCount, BtClass, LaP, LaCount, LaClass: Integer; var Pos: TOtIntArray): Boolean;
     procedure ApplyRecords(Pos: TOtIntArray; Count, RecP, NRec, Depth: Integer);
     function ApplyContext(const Lk: TOtLookup; LType, Sub, I, Depth: Integer; out Next: Integer): Boolean;
+    (* text12: cursive and mark attachment *)
+    procedure GetAnchor(P: Integer; out X, Y: Integer);
+    function ApplyMarkArray(MarkArr, MarkIdx, AnchP, Rows, Row, ClassCount, Base, I: Integer): Boolean;
+    function ApplyCursive(const Lk: TOtLookup; Sub, I: Integer): Boolean;
+    function ApplyMark(const Lk: TOtLookup; LType, Sub, I: Integer): Boolean;
+    procedure ReverseCursive(I, NewParent: Integer);
+    procedure Propagate(I, Nest: Integer);
+    procedure SetFeatures(const Value: string);
+    function WantFeature(const Tag: string): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -107,6 +126,11 @@ type
     function LoadTables(const Cmap, Head, Gpos, Kern: TBytes): Boolean; overload;
     (* text4: with GDEF (glyph classes for the lookup flags) *)
     function LoadTables(const Cmap, Head, Gpos, Kern, Gdef: TBytes): Boolean; overload;
+    (* text12: with the glyph advances (hhea, hmtx), which cursive
+       attachment and the placement of marks need *)
+    function LoadTables(const Cmap, Head, Gpos, Kern, Gdef, Hhea, Hmtx: TBytes): Boolean; overload;
+    (* text12: the advance of a glyph (hmtx), font units; 0 without hmtx *)
+    function GlyphAdvance(G: Integer): Integer;
     (* the same from a .ttf / .otf / .ttc file's bytes *)
     function LoadFont(const Font: TBytes; FontIndex: Integer = 0): Boolean;
     function GlyphOf(C: Cardinal): Integer;
@@ -132,6 +156,10 @@ type
     (* True when the font has a GPOS 'kern' feature (the kern table is
        then not used) *)
     property HasGposKern: Boolean read FGposKern;
+    (* text12: the GPOS features applied by Position, tags separated by
+       spaces; 'kern' by default (as before), OtAllGposFeatures for all of
+       HarfBuzz's horizontal positioning features *)
+    property Features: string read FFeatures write SetFeatures;
   end;
 
 (* the table Tag ('GPOS') of the font (FontIndex for collections) *)
@@ -151,12 +179,17 @@ function OtScriptTags(const Script: string): string;
    ranges *)
 function OtIsMark(C: Cardinal): Boolean;
 
+const
+  (* text12: the GPOS features HarfBuzz applies to horizontal text *)
+  OtAllGposFeatures = 'kern mark mkmk curs dist abvm blwm';
+
 implementation
 
 type
   TOtLookups = class
     L: TOtIntArray;
     Found: Boolean;
+    HasKern: Boolean; (* text12: the language system has a 'kern' feature *)
   end;
 
 function U16(const D: TBytes; P: Integer): Integer;
@@ -590,6 +623,7 @@ begin
   FScripts.OwnsObjects := True;
   FCmapSub := -1;
   FUpem := 1000;
+  FFeatures := 'kern';
 end;
 
 destructor TOtKern.Destroy;
@@ -881,6 +915,215 @@ begin
   if Result then Next := Pos[High(Pos)] + 1;
 end;
 
+(* ---- text12: cursive and mark attachment, as HarfBuzz applies them ---- *)
+
+(* an anchor's x and y (formats 1 to 3: the contour point of format 2 and
+   the device tables of format 3 do not apply at no particular ppem) *)
+procedure TOtKern.GetAnchor(P: Integer; out X, Y: Integer);
+begin
+  X := S16(FGpos, P + 2);
+  Y := S16(FGpos, P + 4);
+end;
+
+(* places mark I on glyph Base: the mark record MarkIdx of the mark array
+   at MarkArr and the anchor Row of the anchor rows at AnchP (a base array
+   / mark2 array, or a ligature attach: a count, then the rows of
+   ClassCount offsets from AnchP); False when there is no anchor for the
+   mark's class (the next subtable may have one) *)
+function TOtKern.ApplyMarkArray(MarkArr, MarkIdx, AnchP, Rows, Row, ClassCount, Base, I: Integer): Boolean;
+var
+  Rec, Klass, MO, Ofs, MX, MY, BX, BY: Integer;
+begin
+  Result := False;
+  if (MarkIdx >= U16(FGpos, MarkArr)) or (Row < 0) or (Row >= Rows) then Exit;
+  Rec := MarkArr + 2 + 4 * MarkIdx;
+  Klass := U16(FGpos, Rec);
+  MO := U16(FGpos, Rec + 2);
+  if (Klass >= ClassCount) or (MO = 0) then Exit;
+  Ofs := U16(FGpos, AnchP + 2 + 2 * (Row * ClassCount + Klass));
+  if Ofs = 0 then Exit;
+  GetAnchor(MarkArr + MO, MX, MY);
+  GetAnchor(AnchP + Ofs, BX, BY);
+  FP[I].XPlace := BX - MX;
+  FP[I].YPlace := BY - MY;
+  FAttType[I] := 1;
+  FChain[I] := Base - I;
+  Result := True;
+end;
+
+(* mark to base (4), mark to ligature (5: the ligature's last component,
+   there being no ligature substitution here), mark to mark (6) *)
+function TOtKern.ApplyMark(const Lk: TOtLookup; LType, Sub, I: Integer): Boolean;
+var
+  MarkCov, Cov2, ClassCount, MarkArr, Arr2, MI, J, BI, LA, Comps: Integer;
+  Lk2: TOtLookup;
+begin
+  Result := False;
+  if U16(FGpos, Sub) <> 1 then Exit;
+  MarkCov := Sub + U16(FGpos, Sub + 2);
+  Cov2 := Sub + U16(FGpos, Sub + 4);
+  ClassCount := U16(FGpos, Sub + 6);
+  MarkArr := Sub + U16(FGpos, Sub + 8);
+  Arr2 := Sub + U16(FGpos, Sub + 10);
+  MI := CoverageIndex(FGpos, MarkCov, FG[I]);
+  if MI < 0 then Exit;
+  if LType = 6 then
+  begin
+    (* the mark before, skipped as the lookup skips marks (not bases) *)
+    Lk2 := Lk;
+    Lk2.Flag := Lk.Flag and not $E;
+    J := PrevIdx(I, Lk2);
+    if (J < 0) or (GlyphClass(J) <> 3) then Exit;
+  end
+  else
+  begin
+    (* the glyph before that is not a mark *)
+    J := I - 1;
+    while (J >= 0) and (GlyphClass(J) = 3) do Dec(J);
+    if J < 0 then Exit;
+  end;
+  BI := CoverageIndex(FGpos, Cov2, FG[J]);
+  if BI < 0 then Exit;
+  if LType = 5 then
+  begin
+    if BI >= U16(FGpos, Arr2) then Exit;
+    LA := Arr2 + U16(FGpos, Arr2 + 2 + 2 * BI);
+    Comps := U16(FGpos, LA);
+    if Comps = 0 then Exit;
+    Result := ApplyMarkArray(MarkArr, MI, LA, Comps, Comps - 1, ClassCount, J, I);
+  end
+  else Result := ApplyMarkArray(MarkArr, MI, Arr2, U16(FGpos, Arr2), BI, ClassCount, J, I);
+end;
+
+(* walks the cursive chain of I and reverses its links, so that the tree
+   attaches to the new parent *)
+procedure TOtKern.ReverseCursive(I, NewParent: Integer);
+var
+  Chain, Typ, J: Integer;
+begin
+  Chain := FChain[I];
+  Typ := FAttType[I];
+  if (Chain = 0) or (Typ <> 2) then Exit;
+  FChain[I] := 0;
+  J := I + Chain;
+  if (J < 0) or (J >= FN) or (J = NewParent) then Exit;
+  ReverseCursive(J, NewParent);
+  FP[J].YPlace := -FP[I].YPlace;
+  FChain[J] := -Chain;
+  FAttType[J] := Typ;
+end;
+
+(* cursive attachment (type 3): glyph I's entry joins the exit of the
+   glyph before it *)
+function TOtKern.ApplyCursive(const Lk: TOtLookup; Sub, I: Integer): Boolean;
+var
+  Cov, N, CJ, CP, EntryO, ExitO, P, EX, EY, NX, NY, D, Child, Parent, YO, T: Integer;
+begin
+  Result := False;
+  if U16(FGpos, Sub) <> 1 then Exit;
+  Cov := Sub + U16(FGpos, Sub + 2);
+  N := U16(FGpos, Sub + 4);
+  CJ := CoverageIndex(FGpos, Cov, FG[I]);
+  if (CJ < 0) or (CJ >= N) then Exit;
+  EntryO := U16(FGpos, Sub + 6 + 4 * CJ);
+  if EntryO = 0 then Exit;
+  P := PrevIdx(I, Lk);
+  if P < 0 then Exit;
+  CP := CoverageIndex(FGpos, Cov, FG[P]);
+  if (CP < 0) or (CP >= N) then Exit;
+  ExitO := U16(FGpos, Sub + 6 + 4 * CP + 2);
+  if ExitO = 0 then Exit;
+  GetAnchor(Sub + ExitO, EX, EY);
+  GetAnchor(Sub + EntryO, NX, NY);
+  (* the main direction *)
+  if not FRtl then
+  begin
+    FP[P].XAdv := EX + FP[P].XPlace;
+    D := NX + FP[I].XPlace;
+    Dec(FP[I].XAdv, D);
+    Dec(FP[I].XPlace, D);
+  end
+  else
+  begin
+    D := EX + FP[P].XPlace;
+    Dec(FP[P].XAdv, D);
+    Dec(FP[P].XPlace, D);
+    FP[I].XAdv := NX + FP[I].XPlace;
+  end;
+  (* the cross direction: the child aligns to its parent; right to left
+     lookups attach the earlier glyph to the later one *)
+  Child := P;
+  Parent := I;
+  YO := NY - EY;
+  if (Lk.Flag and 1) = 0 then
+  begin
+    T := Child;
+    Child := Parent;
+    Parent := T;
+    YO := -YO;
+  end;
+  ReverseCursive(Child, Parent);
+  FAttType[Child] := 2;
+  FChain[Child] := Parent - Child;
+  FP[Child].YPlace := YO;
+  if FChain[Parent] = -FChain[Child] then
+  begin
+    FChain[Parent] := 0;
+    FP[Parent].YPlace := 0;
+  end;
+  Result := True;
+end;
+
+(* adds the offsets of the glyph I is attached to (and, for marks, the
+   advances between them) *)
+procedure TOtKern.Propagate(I, Nest: Integer);
+var
+  Chain, Typ, J, K: Integer;
+begin
+  Chain := FChain[I];
+  if Chain = 0 then Exit;
+  Typ := FAttType[I];
+  FChain[I] := 0;
+  J := I + Chain;
+  if (J < 0) or (J >= FN) or (Nest <= 0) then Exit;
+  Propagate(J, Nest - 1);
+  if Typ = 2 then Inc(FP[I].YPlace, FP[J].YPlace)
+  else
+  begin
+    Inc(FP[I].XPlace, FP[J].XPlace);
+    Inc(FP[I].YPlace, FP[J].YPlace);
+    if not FRtl then
+      for K := J to I - 1 do
+      begin
+        Dec(FP[I].XPlace, FP[K].XAdv);
+        Dec(FP[I].YPlace, FP[K].YAdv);
+      end
+    else
+      for K := J + 1 to I do
+      begin
+        Inc(FP[I].XPlace, FP[K].XAdv);
+        Inc(FP[I].YPlace, FP[K].YAdv);
+      end;
+  end;
+end;
+
+(* HarfBuzz's zeroing of mark advances for a script: 0 none (Indic,
+   Khmer, Hangul), 1 before GPOS (Myanmar), 2 after GPOS (the others,
+   Hebrew included: checked against HarfBuzz) *)
+function ZeroMarksMode(const Script: string): Integer;
+begin
+  if (Script = 'deva') or (Script = 'beng') or (Script = 'guru') or (Script = 'gujr') or (Script = 'orya') or
+    (Script = 'taml') or (Script = 'telu') or (Script = 'knda') or (Script = 'mlym') or (Script = 'khmr') or
+    (Script = 'hang') then Result := 0
+  else if Script = 'mymr' then Result := 1
+  else Result := 2;
+end;
+
+function IsRtlScript(const Script: string): Boolean;
+begin
+  Result := (Script = 'arab') or (Script = 'hebr') or (Script = 'syrc') or (Script = 'thaa') or (Script = 'nko ');
+end;
+
 (* ---- the subtables ---- *)
 
 function TOtKern.ApplySub(const Lk: TOtLookup; LType, Sub, I, Depth: Integer; out Next: Integer): Boolean;
@@ -958,6 +1201,8 @@ begin
         if VF2 <> 0 then Next := J + 1 else Next := J;
         Result := True;
       end;
+    3: Result := ApplyCursive(Lk, Sub, I);
+    4, 5, 6: Result := ApplyMark(Lk, LType, Sub, I);
     7, 8: Result := ApplyContext(Lk, LType, Sub, I, Depth, Next);
   end;
 end;
@@ -996,10 +1241,13 @@ begin
   L[J] := V;
 end;
 
-(* the lookups of the 'kern' features of a language system at LS *)
-procedure LangSysKern(const D: TBytes; LS, FL: Integer; var L: TOtIntArray; var Found: Boolean);
+(* the lookups of the features Feats (' kern mark ', text12) of a
+   language system at LS; KL gets those of 'kern' *)
+procedure LangSysKern(const D: TBytes; LS, FL: Integer; const Feats: string; var L, KL: TOtIntArray;
+  var Found: Boolean; var KernFound: Boolean);
 var
   I, J, N, FI, F, Req: Integer;
+  T: string;
 begin
   Req := U16(D, LS + 2);
   N := U16(D, LS + 4);
@@ -1012,22 +1260,32 @@ begin
     end
     else FI := U16(D, LS + 6 + 2 * I);
     if FI >= U16(D, FL) then Continue;
-    if Tag4(D, FL + 2 + 6 * FI) <> 'kern' then Continue;
+    T := Tag4(D, FL + 2 + 6 * FI);
+    if T = 'kern' then KernFound := True;
+    if Pos(' ' + T + ' ', Feats) < 1 then Continue;
     Found := True;
     F := FL + U16(D, FL + 2 + 6 * FI + 4);
-    for J := 0 to U16(D, F + 2) - 1 do AddUnique(L, U16(D, F + 4 + 2 * J));
+    for J := 0 to U16(D, F + 2) - 1 do
+    begin
+      AddUnique(L, U16(D, F + 4 + 2 * J));
+      if T = 'kern' then AddUnique(KL, U16(D, F + 4 + 2 * J));
+    end;
   end;
 end;
 
-(* the 'kern' lookups of a script tag ('*' = all scripts); False when the
-   font has no such script *)
-function TOtKern.CollectKernLookups(const ScriptTag, LangTag: string; out L: TOtIntArray): Boolean;
+(* the lookups of the features Feats of a script tag ('*' = all
+   scripts); False when the font has no such script; HasKern: the
+   language system chosen has a 'kern' feature *)
+function TOtKern.CollectKernLookups(const ScriptTag, LangTag, Feats: string; out L, KL: TOtIntArray;
+  out HasKern: Boolean): Boolean;
 var
   SL, FL, N, I, J, Sc, LS, NL: Integer;
   Found, Done: Boolean;
 begin
   Result := False;
+  HasKern := False;
   SetLength(L, 0);
+  SetLength(KL, 0);
   Found := False;
   SL := U16(FGpos, 4);
   FL := U16(FGpos, 6);
@@ -1039,9 +1297,9 @@ begin
     NL := U16(FGpos, Sc + 2);
     if ScriptTag = '*' then
     begin
-      if LS <> 0 then LangSysKern(FGpos, Sc + LS, FL, L, Result);
+      if LS <> 0 then LangSysKern(FGpos, Sc + LS, FL, Feats, L, KL, Result, HasKern);
       for J := 0 to NL - 1 do
-        LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, L, Result);
+        LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, Feats, L, KL, Result, HasKern);
       Continue;
     end;
     if Tag4(FGpos, SL + 2 + 6 * I) <> ScriptTag then Continue;
@@ -1052,18 +1310,18 @@ begin
       for J := 0 to NL - 1 do
         if Tag4(FGpos, Sc + 4 + 6 * J) = LangTag then
         begin
-          LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, L, Found);
+          LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, Feats, L, KL, Found, HasKern);
           Done := True;
           Break;
         end;
     if Done then Exit;
-    if LS <> 0 then LangSysKern(FGpos, Sc + LS, FL, L, Found)
+    if LS <> 0 then LangSysKern(FGpos, Sc + LS, FL, Feats, L, KL, Found, HasKern)
     else
       (* no default language system: the one tagged 'dflt' *)
       for J := 0 to NL - 1 do
         if Tag4(FGpos, Sc + 4 + 6 * J) = 'dflt' then
         begin
-          LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, L, Found);
+          LangSysKern(FGpos, Sc + U16(FGpos, Sc + 4 + 6 * J + 4), FL, Feats, L, KL, Found, HasKern);
           Break;
         end;
     Exit;
@@ -1076,12 +1334,13 @@ var
   B: TOtLookups;
   S, Key, Lg: string;
   Tags: TStringList;
+  KL: TOtIntArray;
 begin
   S := Script;
   if S = '' then S := 'DFLT';
   Lg := Lang;
   while (Lg <> '') and (Length(Lg) < 4) do Lg := Lg + ' ';
-  Key := S + '|' + Lg;
+  Key := S + '|' + Lg + '|' + FFeatures;
   K := FScripts.IndexOf(Key);
   if K >= 0 then
   begin
@@ -1089,14 +1348,14 @@ begin
     Exit;
   end;
   B := TOtLookups.Create;
-  if FGposKern then
+  if FGposOk then
   begin
     (* the script's tags, then DFLT, dflt, latn (as HarfBuzz chooses) *)
     Tags := TStringList.Create;
     try
       Tags.Text := OtScriptTags(S);
       for K := 0 to Tags.Count - 1 do
-        if (Length(Tags[K]) = 4) and CollectKernLookups(Tags[K], Lg, B.L) then Break;
+        if (Length(Tags[K]) = 4) and CollectKernLookups(Tags[K], Lg, ' ' + FFeatures + ' ', B.L, KL, B.HasKern) then Break;
     finally
       Tags.Free;
     end;
@@ -1105,33 +1364,76 @@ begin
   Result := B.L;
 end;
 
+function TOtKern.WantFeature(const Tag: string): Boolean;
+begin
+  Result := Pos(' ' + Tag + ' ', ' ' + FFeatures + ' ') > 0;
+end;
+
+procedure TOtKern.SetFeatures(const Value: string);
+begin
+  FFeatures := Value;
+end;
+
+function TOtKern.GlyphAdvance(G: Integer): Integer;
+begin
+  Result := 0;
+  if (FNumHM <= 0) or (G < 0) then Exit;
+  if G >= FNumHM then G := FNumHM - 1;
+  Result := U16(FHmtx, 4 * G);
+end;
+
 (* ---- positioning ---- *)
 
 function TOtKern.Position(const Glyphs, Marks: TOtIntArray; const Script, Lang: string; out Pos: TOtPosArray): Boolean;
 var
-  L: TOtIntArray;
-  I, J, Nx, V: Integer;
+  L, Base: TOtIntArray;
+  I, J, Nx, V, Zero, KI: Integer;
+  HasKern: Boolean;
   Lk, MarkLk: TOtLookup;
+  Attached: Boolean;
+  S, Lg: string;
 begin
   FN := Length(Glyphs);
   FG := Glyphs;
   FMarks := Marks;
+  FRtl := IsRtlScript(Script);
+  Zero := ZeroMarksMode(Script);
   SetLength(FP, FN);
+  SetLength(FChain, FN);
+  SetLength(FAttType, FN);
+  SetLength(Base, FN);
+  (* text12: the font's advances (marks zeroed as HarfBuzz zeroes them;
+     the changes below are against these) *)
   for I := 0 to FN - 1 do
   begin
+    Base[I] := GlyphAdvance(FG[I]);
+    if (Zero > 0) and (GlyphClass(I) = 3) then Base[I] := 0;
     FP[I].XPlace := 0;
     FP[I].YPlace := 0;
-    FP[I].XAdv := 0;
+    FP[I].XAdv := Base[I];
     FP[I].YAdv := 0;
+    FChain[I] := 0;
+    FAttType[I] := 0;
   end;
   Result := False;
   if FN = 0 then
   begin
     Pos := FP;
-    Result := FGposKern or (Length(FKern) >= 4);
+    Result := FGposOk or (Length(FKern) >= 4);
     Exit;
   end;
-  if FGposKern then L := LookupsFor(Script, Lang) else SetLength(L, 0);
+  HasKern := False;
+  if FGposOk then
+  begin
+    L := LookupsFor(Script, Lang);
+    S := Script;
+    if S = '' then S := 'DFLT';
+    Lg := Lang;
+    while (Lg <> '') and (Length(Lg) < 4) do Lg := Lg + ' ';
+    KI := FScripts.IndexOf(S + '|' + Lg + '|' + FFeatures);
+    if KI >= 0 then HasKern := TOtLookups(FScripts.Objects[KI]).HasKern;
+  end
+  else SetLength(L, 0);
   if Length(L) > 0 then
   begin
     Result := True;
@@ -1143,10 +1445,11 @@ begin
         if not Skip(I, Lk) and ApplyLookupAt(Lk, I, 0, Nx) then I := Nx
         else Inc(I);
     end;
-  end
-  else if Length(FKern) >= 4 then
+  end;
+  if not HasKern and WantFeature('kern') and (Length(FKern) >= 4) then
   begin
-    (* the kern table: pairs of glyphs across marks *)
+    (* the kern table, when the script's GPOS language system has no 'kern'
+     feature (as HarfBuzz chooses): pairs of glyphs across marks *)
     Result := True;
     FillChar(MarkLk, SizeOf(MarkLk), 0);
     MarkLk.Flag := 8;
@@ -1168,6 +1471,20 @@ begin
       I := J;
     end;
   end;
+  (* text12: marks zeroed after positioning, then the attachments *)
+  Attached := False;
+  for I := 0 to FN - 1 do
+  begin
+    if (Zero = 2) and (GlyphClass(I) = 3) then
+    begin
+      FP[I].XAdv := 0;
+      FP[I].YAdv := 0;
+    end;
+    if FChain[I] <> 0 then Attached := True;
+  end;
+  if Attached then
+    for I := 0 to FN - 1 do Propagate(I, 64);
+  for I := 0 to FN - 1 do Dec(FP[I].XAdv, Base[I]);
   Pos := FP;
   SetLength(FG, 0);
   SetLength(FMarks, 0);
@@ -1200,6 +1517,7 @@ function TOtKern.GlyphKern(G1, G2: Integer; const Script: string): Integer;
 var
   G, Mk: TOtIntArray;
   P: TOtPosArray;
+  Feats: string;
 begin
   Result := 0;
   if (G1 <= 0) or (G2 <= 0) then Exit;
@@ -1207,7 +1525,14 @@ begin
   G[0] := G1;
   G[1] := G2;
   SetLength(Mk, 0);
-  if Position(G, Mk, Script, '', P) then Result := P[0].XAdv + P[1].XAdv;
+  (* text12: the pair's kerning alone *)
+  Feats := FFeatures;
+  FFeatures := 'kern';
+  try
+    if Position(G, Mk, Script, '', P) then Result := P[0].XAdv + P[1].XAdv;
+  finally
+    FFeatures := Feats;
+  end;
 end;
 
 function TOtKern.CharKern(C1, C2: Cardinal): Integer;
@@ -1222,17 +1547,26 @@ end;
 
 function TOtKern.LoadTables(const Cmap, Head, Gpos, Kern: TBytes): Boolean;
 begin
-  Result := LoadTables(Cmap, Head, Gpos, Kern, nil);
+  Result := LoadTables(Cmap, Head, Gpos, Kern, nil, nil, nil);
 end;
 
 function TOtKern.LoadTables(const Cmap, Head, Gpos, Kern, Gdef: TBytes): Boolean;
+begin
+  Result := LoadTables(Cmap, Head, Gpos, Kern, Gdef, nil, nil);
+end;
+
+function TOtKern.LoadTables(const Cmap, Head, Gpos, Kern, Gdef, Hhea, Hmtx: TBytes): Boolean;
 var
-  L: TOtIntArray;
+  L, KL: TOtIntArray;
+  AnyGpos, HK: Boolean;
 begin
   FCmap := Cmap;
   FGpos := Gpos;
   FKern := Kern;
   FGdef := Gdef;
+  FHmtx := Hmtx;
+  FNumHM := U16(Hhea, 34);
+  if 4 * FNumHM > Length(FHmtx) then FNumHM := Length(FHmtx) div 4;
   FScripts.Clear;
   FUpem := U16(Head, 18);
   if (FUpem < 16) or (FUpem > 16384) then FUpem := 1000;
@@ -1246,20 +1580,25 @@ begin
     FMarkAttachDef := U16(FGdef, 10);
     if (U16(FGdef, 2) >= 2) and (Length(FGdef) >= 14) then FMarkSets := U16(FGdef, 12);
   end;
-  FGposKern := (Length(FGpos) >= 10) and (U16(FGpos, 0) = 1) and CollectKernLookups('*', '', L) and (Length(L) > 0);
-  Result := (FCmapSub >= 0) and (FGposKern or (Length(FKern) >= 4));
+  FGposOk := (Length(FGpos) >= 10) and (U16(FGpos, 0) = 1);
+  FGposKern := FGposOk and CollectKernLookups('*', '', ' kern ', L, KL, HK) and (Length(L) > 0);
+  (* text12: positioning other than kerning (marks, cursive) *)
+  AnyGpos := FGposOk and CollectKernLookups('*', '', ' ' + OtAllGposFeatures + ' ', L, KL, HK) and (Length(L) > 0);
+  Result := (FCmapSub >= 0) and (FGposKern or AnyGpos or (Length(FKern) >= 4));
 end;
 
 function TOtKern.LoadFont(const Font: TBytes; FontIndex: Integer): Boolean;
 var
-  C, H, G, K, D: TBytes;
+  C, H, G, K, D, HH, HM: TBytes;
 begin
   SfntTable(Font, 'cmap', FontIndex, C);
   SfntTable(Font, 'head', FontIndex, H);
   SfntTable(Font, 'GPOS', FontIndex, G);
   SfntTable(Font, 'kern', FontIndex, K);
   SfntTable(Font, 'GDEF', FontIndex, D);
-  Result := LoadTables(C, H, G, K, D);
+  SfntTable(Font, 'hhea', FontIndex, HH);
+  SfntTable(Font, 'hmtx', FontIndex, HM);
+  Result := LoadTables(C, H, G, K, D, HH, HM);
 end;
 
 end.

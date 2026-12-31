@@ -44,7 +44,8 @@ interface
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgMacro, ImgJson, ImgArtboard, ImgLayers, ImgLiquify,
-  ImgSmartObj, ImgSmartFx;
+  ImgSmartObj, ImgSmartFx,
+  ImgArtboardPresets; (* frame12: the user's own presets after the built-in ones *)
 
 const
   ArtboardNewId = 'object.artboard-new';
@@ -91,13 +92,17 @@ const
 
 function ArtboardPresetCount: Integer;
 begin
-  Result := Length(Presets);
+  Result := Length(Presets) + UserPresetCount; (* frame12 *)
 end;
 
 function ArtboardPresetName(I: Integer): string;
+var
+  W, H: Integer; (* frame12 *)
 begin
   if (I >= 0) and (I < Length(Presets)) then
     Result := Format('%s (%d x %d)', [Presets[I].Name, Presets[I].W, Presets[I].H])
+  else if UserPresetSize(I - Length(Presets), W, H) then (* frame12 *)
+    Result := Format('%s (%d x %d)', [UserPresetName(I - Length(Presets)), W, H])
   else
     Result := '';
 end;
@@ -107,7 +112,11 @@ begin
   Result := (I >= 0) and (I < Length(Presets));
   W := 0;
   H := 0;
-  if not Result then Exit;
+  if not Result then
+  begin
+    Result := UserPresetSize(I - Length(Presets), W, H); (* frame12 *)
+    Exit;
+  end;
   W := Presets[I].W;
   H := Presets[I].H;
 end;
@@ -118,6 +127,11 @@ var
 begin
   for I := 0 to High(Presets) do
     if SameText(Trim(Name), Presets[I].Name) or SameText(Trim(Name), ArtboardPresetName(I)) then Exit(I);
+  (* ---- frame12 ---- *)
+  for I := Length(Presets) to ArtboardPresetCount - 1 do
+    if SameText(Trim(Name), UserPresetName(I - Length(Presets))) or SameText(Trim(Name), ArtboardPresetName(I)) then
+      Exit(I);
+  (* ---- end frame12 ---- *)
   Result := -1;
 end;
 
@@ -226,6 +240,13 @@ begin
   SetObjArtboard(G, A);
   SetArtRect(G, R);
   ApplyBackground(A, P);
+  (* ---- frame12 ---- the preset it was made from *)
+  if From = 'preset' then
+  begin
+    Nm := ArtboardPresetName(ArtboardPresetFind(P.Str('preset', '')));
+    if Pos(' (', Nm) > 0 then A.PresetName := Copy(Nm, 1, Pos(' (', Nm) - 1) else A.PresetName := Nm;
+  end;
+  (* ---- end frame12 ---- *)
   Doc.Changed;
 end;
 
@@ -439,7 +460,7 @@ var
   I: Integer;
 begin
   Pre := '';
-  for I := 0 to ArtboardPresetCount - 1 do
+  for I := 0 to High(Presets) do (* frame12: the built-in ones *)
   begin
     if Pre <> '' then Pre := Pre + '|';
     Pre := Pre + Presets[I].Name;
@@ -447,14 +468,15 @@ begin
   C := RegisterMacroCommand(ArtboardNewId, 'New Artboard', 'Object/Artboard',
     [MPOptional(MPStr('name', 'Name', '')),
      MPOptional(MPStr('from', 'From', 'canvas', 'selection|canvas|preset|rect')),
-     MPOptional(MPStr('preset', 'Preset', Presets[0].Name, Pre)),
+     MPOptional(MPStr('preset', 'Preset', Presets[0].Name)), (* frame12: the user's own presets too *)
      MPOptional(MPRect('rect', 'Rectangle (x,y,width,height)')),
      MPOptional(MPStr('background', 'Background', 'white', 'white|black|transparent|color')),
      MPOptional(MPColor('color', 'Background colour', MakePixel(255, 255, 255, 255))),
      MPOptional(MPBool('clip', 'Clip the layers to the artboard', True))],
     ExecArtboardNew);
   C.Help := 'Makes a new empty artboard at the top of the document: from the selection''s bounds ' +
-    '(the default when there is one), the canvas, a size preset (at the top left) or rect.';
+    '(the default when there is one), the canvas, a size preset (at the top left) or rect.' +
+    ' Presets: ' + StringReplace(Pre, '|', ', ', [rfReplaceAll]) + ' and the user''s own (object.artboard-presets).'; (* frame12 *)
   C := RegisterMacroCommand(ArtboardConvertId, 'Convert to Artboard', 'Object/Artboard',
     [MPOptional(MPInt('index', 'Object index (default: the active object)', 0, 0, 100000)),
      MPOptional(MPStr('background', 'Background', 'white', 'white|black|transparent|color')),

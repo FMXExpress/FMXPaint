@@ -95,8 +95,11 @@
         <DCCReference Include="..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceAdj.pas"/>
+        <DCCReference Include="..\src\ImgLabStore.pas"/>
         <DCCReference Include="..\src\ImgCmykPlane.pas"/>
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
+        <DCCReference Include="..\src\ImgCmykFill.pas"/>
+        <DCCReference Include="..\src\ImgCmykFx.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\src\ImgChanBlend.pas"/>
@@ -115,6 +118,10 @@
         <DCCReference Include="..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\src\ImgAdjustMore.pas"/>
         <DCCReference Include="..\src\ImgAdjustPs.pas"/>
+        <DCCReference Include="..\src\ImgVibrance.pas"/>
+        <DCCReference Include="..\src\ImgPhotoFilter.pas"/>
+        <DCCReference Include="..\src\ImgColorBalancePs.pas"/>
+        <DCCReference Include="..\src\ImgClipFill.pas"/>
         <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgGradMap.pas"/>
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>
@@ -240,6 +247,13 @@
         <DCCReference Include="..\src\ImgSmartUiCmd.pas"/>
         <DCCReference Include="FPLiquify.pas"/>
         <DCCReference Include="FPArtboard.pas"/>
+        <DCCReference Include="..\src\ImgFrameHook.pas"/>
+        <DCCReference Include="..\src\ImgFrame.pas"/>
+        <DCCReference Include="..\src\ImgFrameCmd.pas"/>
+        <DCCReference Include="..\src\ImgPsdGuides.pas"/>
+        <DCCReference Include="..\src\ImgArtboardPresets.pas"/>
+        <DCCReference Include="..\src\ImgArtboardCmd.pas"/>
+        <DCCReference Include="FPFrameTool.pas"/>
         <!-- end smartui -->
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
