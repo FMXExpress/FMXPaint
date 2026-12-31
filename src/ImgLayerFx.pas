@@ -2986,6 +2986,7 @@ begin
     FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
+    if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end
   else
   (* ---- end fxbevel ---- *)
@@ -2996,13 +2997,13 @@ begin
     FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
+    if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end; (* fxbevel *)
   (* ---- bevel11 ---- softened (the unsoftened height kept, see below) *)
   Ht0 := nil;
   if E.Soften > 0 then
   begin
     if E.BevelStyle <> 1 then Ht0 := Copy(Ht, 0, W * H);
-    FxBevelSoften(Ht, W, H, E.Soften * S);
   end;
   (* ---- end bevel11 ---- *)
   (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
@@ -3031,6 +3032,22 @@ begin
     OutSh := ShCov;
   end;
   (* ---- end fxbevel ---- *)
+  (* ---- bevel13 ---- Soften blurs the finished signed shading (a
+     pillow's two sides mixed by the layer's alpha first) *)
+  if E.Soften > 0 then
+  begin
+    if E.BevelStyle = 3 then
+    begin
+      for I := 0 to W * H - 1 do
+      begin
+        HiCov[I] := Shape[I] * HiCov[I] + (1 - Shape[I]) * OutHi[I];
+        ShCov[I] := Shape[I] * ShCov[I] + (1 - Shape[I]) * OutSh[I];
+      end;
+    end;
+    FxBevelSoftenShading(HiCov, ShCov, W, H, E.Soften * S);
+    OutHi := HiCov;
+    OutSh := ShCov;
+  end;
   (* ---- bevel11 ---- with a gloss contour, beside the layer the softened
      bevel ends where the unsoftened one does (fitted on two files) *)
   if (Length(Ht0) = W * H) and not FxContourIsLinear(E.Gloss) then
@@ -3249,6 +3266,52 @@ begin
   end;
 end;
 
+(* ---- bevel13 ---- the band a stroke emboss shades: the enabled
+   strokes' bands (union) beside the layer (BOut, a share of what the
+   layer leaves of the pixel) and on it (BIn, a share of the layer's
+   pixel); False when no stroke is on (Photoshop then draws nothing) *)
+function StrokeEmbossBand(Fx: TLayerFx; Rd: TFxRender; S: Double; out BOut, BIn: TFxSingleArray): Boolean;
+var
+  J, I, N: Integer;
+  E: TLayerEffect;
+  Cov, Ins: TFxSingleArray;
+  V: Double;
+begin
+  Result := False;
+  BOut := nil;
+  BIn := nil;
+  N := RectWidth(Rd.WR) * RectHeight(Rd.WR);
+  for J := 0 to Fx.Count - 1 do
+  begin
+    E := Fx[J];
+    if (E.Kind <> fxStroke) or not E.Enabled or (E.Size <= 0) then Continue;
+    if Length(Rd.VecD) > 0 then
+      StrokeBandD(Rd.VecD, Length(Rd.VecD), E.Size * S, E.Position, Cov, Ins)
+    else
+      StrokeBand(Rd.Shape, RectWidth(Rd.WR), RectHeight(Rd.WR), E.Size * S, E.Position, Cov, Ins);
+    if (Length(Cov) <> N) or (Length(Ins) <> N) then Continue;
+    if not Result then
+    begin
+      Result := True;
+      SetLength(BOut, N);
+      SetLength(BIn, N);
+      for I := 0 to N - 1 do
+      begin
+        BOut[I] := 0;
+        BIn[I] := 0;
+      end;
+    end;
+    for I := 0 to N - 1 do
+    begin
+      if Rd.Shape[I] < 1 then V := EnsureRange((Cov[I] - Ins[I]) / (1 - Rd.Shape[I]), 0, 1) else V := 0;
+      BOut[I] := Max(BOut[I], V);
+      if Rd.Shape[I] > 0 then V := EnsureRange(Ins[I] / Rd.Shape[I], 0, 1) else V := 0;
+      BIn[I] := Max(BIn[I], V);
+    end;
+  end;
+end;
+(* ---- end bevel13 ---- *)
+
 (* ---- fxglow ---- a gradient glow's colour and alpha: the strength
    through the range and the contour picks the gradient's position, the
    fade of its outer end comes from the plain coverage, the layer knocks
@@ -3460,6 +3523,24 @@ begin
           begin
             BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
             BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY, OHi, OSh); (* fxbevel *)
+            (* ---- bevel13 ---- a stroke emboss: the layer's own bevel
+               surface, shaded only across the strokes' band *)
+            if E.BevelStyle = 4 then
+            begin
+              if not StrokeEmbossBand(Fx, Rd, S, KD, KCut) then Continue;
+              OHi := Copy(OHi, 0, W * H);
+              OSh := Copy(OSh, 0, W * H);
+              HiC := Copy(HiC, 0, W * H);
+              ShC := Copy(ShC, 0, W * H);
+              for I := 0 to W * H - 1 do
+              begin
+                OHi[I] := OHi[I] * KD[I];
+                OSh[I] := OSh[I] * KD[I];
+                HiC[I] := HiC[I] * KCut[I];
+                ShC[I] := ShC[I] * KCut[I];
+              end;
+            end;
+            (* ---- end bevel13 ---- *)
             (* the outside of the bevel goes on the backdrop *)
             if E.BevelStyle <> 1 then
             begin

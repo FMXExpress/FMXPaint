@@ -122,6 +122,10 @@ uses
 (* two passes of a (2 R + 1) square box over a W x H plane, zero outside *)
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
 
+(* ---- bevel13 ---- the reach of an emboss or pillow emboss of Size
+   pixels each side of the edge: half the size, rounded half up *)
+function FxEmbossReach(Size: Double): Double;
+
 (* the box radius of a smooth bevel of Size pixels in Style (ImgLayerFx's
    BevelStyle numbers) *)
 function FxBevelRadius(Style: Integer; Size: Double): Integer;
@@ -146,6 +150,15 @@ procedure FxBevelChiselHeight(const D: TFxSingleArray; N, Style, Technique: Inte
    RangePct) over the height Ht (N values) of Style *)
 procedure FxBevelShapeContour(var Ht: TFxSingleArray; N, Style: Integer; RangePct: Double;
   const Contour: TFxContour; AntiAlias: Boolean);
+
+(* ---- bevel13 ---- Soften: the signed shading Hi - Sh (W x H) through
+   a tent of N = max(2, round(Soften)) pixels each way, weights
+   (N - |k|) / N^2, zero past the plane; Hi and Sh are its two signs *)
+procedure FxBevelSoftenShading(var Hi, Sh: TFxSingleArray; W, H: Integer; Soften: Double);
+
+(* ---- bevel13 ---- the contour's "Anti-aliased": the contoured height
+   moved a third of a pixel towards +x, then towards +y (W x H) *)
+procedure FxBevelContourAA(var Ht: TFxSingleArray; W, H: Integer);
 
 (* highlight and shadow coverages (0..1) of a height map Ht (0..1, times K
    for the slope), lit from AngleDeg / AltDeg; Tx/TK: a texture's height
@@ -177,7 +190,7 @@ procedure FxBevelLightTexAA(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer;
 function FxBevelGlossAA(const Gloss: TFxContour; V: Double): Double;
 
 const
-  FxGlossAAWidth = 0.27; (* bevel12: fitted on photoshop-bevel-gloss.psd *)
+  FxGlossAAWidth = 0.27; (* bevel12; bevel13: the renderer now anti-aliases the gloss spatially (FxBevelLightTexAA) *)
 
 implementation
 
@@ -217,13 +230,18 @@ begin
   end;
 end;
 
+function FxEmbossReach(Size: Double): Double;
+begin
+  Result := Floor(Size / 2 + 0.5 + 1e-9);
+end;
+
 function FxBevelRadius(Style: Integer; Size: Double): Integer;
 var
   Se: Double;
 begin
   (* ---- bevel11 ---- the first box: trunc(Se / 2), Se = the size (half
      the size for emboss and pillow emboss) *)
-  if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  if Style in [2, 3] then Se := FxEmbossReach(Size) else Se := Size; (* bevel13 *)
   Result := Trunc(Se / 2 + 1e-6);
   if Result < 0 then Result := 0;
 end;
@@ -234,7 +252,7 @@ function FxBevelRadius2(Style: Integer; Size: Double): Integer;
 var
   Se: Double;
 begin
-  if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  if Style in [2, 3] then Se := FxEmbossReach(Size) else Se := Size; (* bevel13 *)
   Result := Ceil(Se / 2 - 1e-6) - 1;
   if Result < 0 then Result := 0;
   if Result > FxBevelRadius(Style, Size) then Result := FxBevelRadius(Style, Size);
@@ -389,7 +407,7 @@ begin
   for I := 0 to N - 1 do
   begin
     case Style of
-      0: Q := 2 * Ht[I] / Rg;           (* outer: 0 far out .. 1 at the edge *)
+      0, 4: Q := 2 * Ht[I] / Rg;           (* outer: 0 far out .. 1 at the edge *)
       1: Q := 1 - (2 - 2 * Ht[I]) / Rg; (* inner: 1 inside .. 0 at the edge *)
     else
       Q := Ht[I];
@@ -397,6 +415,66 @@ begin
     if Q >= 0 then Ht[I] := TabEval(Tab, Q)
     else Ht[I] := C0 + Q * D0; (* below the contour: on along its first slope *)
   end;
+end;
+
+procedure TentLine(var P: TFxSingleArray; Base, Stride, Count, N: Integer; var Tmp: TFxSingleArray);
+var
+  I, K, J: Integer;
+  S: Double;
+begin
+  for I := 0 to Count - 1 do Tmp[I] := P[Base + I * Stride];
+  for I := 0 to Count - 1 do
+  begin
+    S := N * Tmp[I];
+    for K := 1 to N - 1 do
+    begin
+      J := I - K;
+      if J >= 0 then S := S + (N - K) * Tmp[J];
+      J := I + K;
+      if J < Count then S := S + (N - K) * Tmp[J];
+    end;
+    P[Base + I * Stride] := S / (N * N);
+  end;
+end;
+
+procedure FxBevelSoftenShading(var Hi, Sh: TFxSingleArray; W, H: Integer; Soften: Double);
+var
+  N, I, X, Y: Integer;
+  P, Tmp: TFxSingleArray;
+begin
+  if (Soften <= 0) or (W <= 0) or (H <= 0) then Exit;
+  N := Max(2, Round(Soften));
+  SetLength(P, W * H);
+  for I := 0 to W * H - 1 do P[I] := Hi[I] - Sh[I];
+  SetLength(Tmp, Max(W, H));
+  for Y := 0 to H - 1 do TentLine(P, Y * W, 1, W, N, Tmp);
+  for X := 0 to W - 1 do TentLine(P, X, W, H, N, Tmp);
+  for I := 0 to W * H - 1 do
+  begin
+    Hi[I] := Max(P[I], 0);
+    Sh[I] := Max(-P[I], 0);
+  end;
+end;
+
+procedure FxBevelContourAA(var Ht: TFxSingleArray; W, H: Integer);
+var
+  X, Y, I: Integer;
+  AAW: Double;
+begin
+  AAW := 1 / 3;
+  if (W <= 0) or (H <= 0) or (Length(Ht) < W * H) then Exit;
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 2 do
+    begin
+      I := Y * W + X;
+      Ht[I] := Ht[I] + (Ht[I + 1] - Ht[I]) * AAW;
+    end;
+  for Y := 0 to H - 2 do
+    for X := 0 to W - 1 do
+    begin
+      I := Y * W + X;
+      Ht[I] := Ht[I] + (Ht[I + W] - Ht[I]) * AAW;
+    end;
 end;
 
 procedure FxBevelLight(const Ht, Tx: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
@@ -438,14 +516,14 @@ end;
 
 procedure FxBevelLightTexAA(const Ht, Tx, TxMask: TFxSingleArray; W, H: Integer; K, TK, AngleDeg, AltDeg: Double;
   const Gloss: TFxContour; GlossAA, Normals3, Fitted, Flip: Boolean; out HiCov, ShCov: TFxSingleArray);
-const
-  NT = 1024;
 var
   M, SX, SY, F: Double;
-  X, Y, I, J, XL, XR, YT, YB: Integer;
+  X, Y, I, XL, XR, YT, YB: Integer;
   Th, Ph, LX, LY, LZ, GX, GY, Len, Shade: Double;
   Lin: Boolean;
-  GTab: TFxSingleArray;
+  SR: TFxSingleArray; (* bevel13: the raw light value, for the spatial gloss AA *)
+  OX, OY, A0, A1, B0, B1, FX, FY: Double;
+  XI, YI, X1, Y1, P, Q: Integer;
 begin
   SetLength(HiCov, W * H);
   SetLength(ShCov, W * H);
@@ -455,13 +533,12 @@ begin
   LY := -Cos(Ph) * Sin(Th);
   LZ := Sin(Ph);
   Lin := FxContourIsLinear(Gloss);
-  (* ---- bevel12 ---- the anti-aliased gloss, tabulated *)
-  GTab := nil;
-  if GlossAA and not Lin then
-  begin
-    SetLength(GTab, NT + 1);
-    for J := 0 to NT do GTab[J] := FxBevelGlossAA(Gloss, J / NT);
-  end;
+  (* ---- bevel13 ---- the anti-aliased gloss: the raw light value kept,
+     then mapped at 3 x 3 points a third of a pixel apart towards +x and
+     +y (bilinear) and averaged, as the contour's anti-aliasing moves the
+     height (FxBevelContourAA) *)
+  SR := nil;
+  if GlossAA and not Lin then SetLength(SR, W * H);
   for Y := 0 to H - 1 do
   begin
     YT := Max(Y - 1, 0);
@@ -495,13 +572,12 @@ begin
       end;
       Len := Sqrt(GX * GX + GY * GY + 1);
       Shade := (-GX * LX - GY * LY + LZ) / Len;
-      if Length(GTab) > 0 then (* bevel12 *)
+      if Length(SR) > 0 then
       begin
-        F := EnsureRange(Shade, 0, 1) * NT;
-        J := Min(Trunc(F), NT - 1);
-        Shade := GTab[J] + (GTab[J + 1] - GTab[J]) * (F - J);
-      end
-      else if not Lin then Shade := FxContourEval(Gloss, EnsureRange(Shade, 0, 1)); (* bevel11 *)
+        SR[I] := Shade;
+        Continue;
+      end;
+      if not Lin then Shade := FxContourEval(Gloss, EnsureRange(Shade, 0, 1)); (* bevel11 *)
       HiCov[I] := 0;
       ShCov[I] := 0;
       if Shade > LZ then
@@ -516,6 +592,39 @@ begin
       end;
     end;
   end;
+  if Length(SR) > 0 then
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+      begin
+        I := Y * W + X;
+        F := 0;
+        for P := 0 to 2 do
+          for Q := 0 to 2 do
+          begin
+            OX := X + P / 3;
+            OY := Y + Q / 3;
+            XI := Floor(OX); YI := Floor(OY); FX := OX - XI; FY := OY - YI;
+            X1 := EnsureRange(XI + 1, 0, W - 1); Y1 := EnsureRange(YI + 1, 0, H - 1);
+            XI := EnsureRange(XI, 0, W - 1); YI := EnsureRange(YI, 0, H - 1);
+            A0 := SR[YI * W + XI]; A1 := SR[YI * W + X1];
+            B0 := SR[Y1 * W + XI]; B1 := SR[Y1 * W + X1];
+            Shade := (A0 + (A1 - A0) * FX) * (1 - FY) + (B0 + (B1 - B0) * FX) * FY;
+            F := F + FxContourEval(Gloss, EnsureRange(Shade, 0, 1));
+          end;
+        Shade := F / 9;
+        HiCov[I] := 0;
+        ShCov[I] := 0;
+        if Shade > LZ then
+        begin
+          if LZ < 1 then HiCov[I] := EnsureRange((Shade - LZ) / (1 - LZ), 0, 1);
+        end
+        else if Shade < LZ then
+        begin
+          if not Fitted then ShCov[I] := EnsureRange((LZ - Shade) / (LZ + 1), 0, 1)
+          else if LZ > 0 then ShCov[I] := EnsureRange((LZ - Shade) / LZ, 0, 1)
+          else ShCov[I] := 1;
+        end;
+      end;
 end;
 
 function FxNeutralMix(Mode: TBlendMode; var R, G, B, W: Double): Boolean;
