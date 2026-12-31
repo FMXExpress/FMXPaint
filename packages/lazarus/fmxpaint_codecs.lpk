@@ -371,6 +371,10 @@
           <UnitName Value="ImgCmykFill"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgCmykGrad.pas"/>
+          <UnitName Value="ImgCmykGrad"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmykFx.pas"/>
           <UnitName Value="ImgCmykFx"/>
         </Item>

@@ -85,7 +85,8 @@ implementation
 uses
   ImgPsdLayers, ImgPsd,
   ImgPsdVector, (* vecstroke *)
-  ImgFxStroke; (* pat12 *)
+  ImgFxStroke, (* pat12 *)
+  ImgCmykGrad; (* cmyk13: a CMYK pattern's inks *)
 
 var
   GAngle: Integer = 120;
@@ -613,6 +614,16 @@ begin
     end;
   end;
   SetLength(Result, W * H);
+  (* ---- cmyk13 ---- 16 bits: Photoshop's own 0..32768 (TwelveMonkeys
+     fruit-cmyk-MeSa: each of the four channels of its 16-bit pattern
+     reaches exactly 32768), not 0..65535 *)
+  if BPP = 2 then
+  begin
+    for X := 0 to W * H - 1 do
+      Result[X] := Min(255, ((Tmp[X * 2] shl 8 + Tmp[X * 2 + 1]) * 255 + 16384) div 32768);
+    Exit;
+  end;
+  (* ---- end cmyk13 ---- *)
   for X := 0 to W * H - 1 do Result[X] := Tmp[X * BPP];
 end;
 
@@ -703,14 +714,21 @@ begin
           Result.Data[I] := MakePixel(Pal[Idx * 3], Pal[Idx * 3 + 1], Pal[Idx * 3 + 2]);
         end;
       1, 8: Result.Data[I] := MakePixel(Planes[0][I], Planes[0][I], Planes[0][I]);
-      4: Result.Data[I] := MakePixel((255 - Planes[0][I]) * (255 - Planes[3][I]) div 255,
-          (255 - Planes[1][I]) * (255 - Planes[3][I]) div 255, (255 - Planes[2][I]) * (255 - Planes[3][I]) div 255);
+      (* ---- cmyk13 ---- CMYK in the stored values, as image data (255 =
+         no ink; psd-tools' compositor puts them on its canvas as layer
+         data): a plain conversion here, the inks kept (ImgCmykGrad) *)
+      4: Result.Data[I] := MakePixel(Planes[0][I] * Planes[3][I] div 255,
+          Planes[1][I] * Planes[3][I] div 255, Planes[2][I] * Planes[3][I] div 255);
+      (* ---- end cmyk13 ---- *)
     else
       Result.Data[I] := MakePixel(Planes[0][I], Planes[1][I], Planes[2][I]);
     end;
     (* the last slot holds transparency *)
     if Planes[NCh + 1] <> nil then Result.Data[I].A := Planes[NCh + 1][I];
   end;
+  (* ---- cmyk13 ---- *)
+  if Mode = 4 then CmykPatternRegisterPlanes(Result, Planes[0], Planes[1], Planes[2], Planes[3]);
+  (* ---- end cmyk13 ---- *)
 end;
 
 function PsdReadPatterns(const D: TBytes; Ofs, Len: Integer; Ids, Names: TStrings): TList;

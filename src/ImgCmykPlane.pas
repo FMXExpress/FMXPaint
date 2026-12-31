@@ -116,6 +116,16 @@ function CmykPlaneTakeFromKeep(var Keep: TBytes): TCmykPlane;
 const
   CmykPsdKey = 'fxCK';
 
+(* ---- cmyk13 ---- the merged image of a CMYK file with transparency:
+   Photoshop stores it matted over white in the stored values (paper, no
+   ink), before any conversion (oov cmyk8bit_transparent); undone here on
+   the stored values. C: a plane of N samples (8 bits, or 16 bits
+   big-endian), A: the transparency plane in the same form; a 16-bit C
+   with an 8-bit A (Length(A) < 2 N) uses A * 257 *)
+procedure CmykUnmattePlane8(var C: TBytes; const A: TBytes; N: Integer);
+procedure CmykUnmattePlane16(var C: TBytes; const A, A8: TBytes; N: Integer);
+(* ---- end cmyk13 ---- *)
+
 implementation
 
 uses
@@ -547,6 +557,45 @@ begin
       if Pl <> nil then SetObjCmykPlaneKeepSig(Doc[Integer(Idx)], Pl);
     end;
     Inc(P, L);
+  end;
+end;
+
+{ ---------- cmyk13: the merged image's white matte ---------- }
+
+procedure CmykUnmattePlane8(var C: TBytes; const A: TBytes; N: Integer);
+var
+  I, Al, V: Integer;
+begin
+  if (Length(C) < N) or (Length(A) < N) then Exit;
+  for I := 0 to N - 1 do
+  begin
+    Al := A[I];
+    if (Al = 0) or (Al = 255) then Continue;
+    V := ((C[I] - (255 - Al)) * 255 + Al div 2) div Al;
+    if V < 0 then V := 0;
+    if V > 255 then V := 255;
+    C[I] := V;
+  end;
+end;
+
+procedure CmykUnmattePlane16(var C: TBytes; const A, A8: TBytes; N: Integer);
+var
+  I: Integer;
+  Al, V: Int64;
+begin
+  if Length(C) < 2 * N then Exit;
+  for I := 0 to N - 1 do
+  begin
+    if Length(A) >= 2 * N then Al := (A[2 * I] shl 8) or A[2 * I + 1]
+    else if Length(A8) >= N then Al := A8[I] * 257
+    else Exit;
+    if (Al = 0) or (Al = 65535) then Continue;
+    V := (((Int64(C[2 * I]) shl 8) or C[2 * I + 1]) - (65535 - Al)) * 65535;
+    V := (V + Al div 2) div Al;
+    if V < 0 then V := 0;
+    if V > 65535 then V := 65535;
+    C[2 * I] := (V shr 8) and $FF;
+    C[2 * I + 1] := V and $FF;
   end;
 end;
 

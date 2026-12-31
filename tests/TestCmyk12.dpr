@@ -15,7 +15,7 @@ program TestCmyk12;
       glow (Screen) in CMYK colours, worked out here on the stored values
       and converted with the same transform;
     - threaded row bands give the same result as one band;
-    - effects this does not draw (a non-separable mode) leave the
+    - effects this does not draw (Darker / Lighter Color) leave the
       document to the general compositor.
   The match with Photoshop itself: TestPsdFidelity and the reference
   files of the report.
@@ -615,9 +615,11 @@ begin
         (A.Data[I].A <> B.Data[I].A) then Same := False;
     Check(CmykCompositeSupported(D), 'shadow, inner shadow, stroke: composited from the inks' + Tag);
     Check(Same, 'four bands as one' + Tag);
-    ObjFx(D[1])[0].Mode := bmHue;
+    (* ---- cmyk13 ---- Hue is drawn on the inks now; Darker Color is not *)
+    ObjFx(D[1])[0].Mode := bmDarkerColor;
     D.Changed;
-    Check(not CmykCompositeSupported(D), 'an effect in Hue: the general compositor' + Tag);
+    Check(not CmykCompositeSupported(D), 'an effect in Darker Color: the general compositor' + Tag);
+    (* ---- end cmyk13 ---- *)
   finally
     A.Free;
     B.Free;
