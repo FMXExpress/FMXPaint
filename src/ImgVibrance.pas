@@ -22,6 +22,22 @@ unit ImgVibrance;
   w is 0.83 for reds to oranges (see VibRedWeight). Then the Saturation
   slider moves each channel about the grey 0.288 R + 0.712 G (linear).
 
+  (comp16) Two terms refitted for a boost of reds to oranges, whose
+  red-sector depth D (Patchy's hue weight) now also scales with the amount
+  and lowers the pivot: w = 1 - D (0.170 + 0.106 (1 - v)), P -= 0.738 D
+  (1 - s) (high - low). Fitted (least squares, scipy) on Photoshop 2026's
+  own values that Patchy (MIT) publishes in its test
+  vibrance_matches_photoshop_2026_calibration (12 colours, the five
+  settings with a boost) and on the corpus' Photoshop colours (psd-tools'
+  smart-complex-four-10.psd at +25, read after the round 15 compositor
+  made the colours under the Vibrance layer exact; psd-zoo's vibrance.psd
+  at +50 / +20). On Photoshop's 180 boost values: mean 1.01 -> 0.68
+  levels, max 10 -> 9, 107 -> 112 exact; leaving out each of the 12
+  colours in turn and refitting, the left-out colour misses by 0.73 on
+  average (max 9). The four corpus colours: within 1 level (were 2 to 3).
+  A boost now uses this model for every pixel (comp12's HSB fit, made on
+  colours the old compositor got slightly wrong, is no longer used).
+
   Its published tolerance against Photoshop: mean 0.4 to 2 levels, largest
   11 on held-out settings. The corpus checks (comp12): the four colours of
   psd-tools' smart-complex-four-10.psd (+25), the Vibrance -6 /
@@ -72,23 +88,25 @@ begin
   if X <= 0 then Result := 0 else Result := Power(X, E);
 end;
 
-(* a boost is 17 % weaker for red to orange hues *)
-function VibRedWeight(R, G, B, Hi, Lo: Double): Double;
+(* how far a colour is in the red to orange sector (0..1): 1 while red is
+   the largest channel and green sits at most 0.522 of the way from the
+   smallest to the largest, easing to 0 by 0.740 on the yellow side, and
+   linearly across the red-magenta sector on the other (Patchy) *)
+function VibRedDepth(R, G, B, Hi, Lo: Double): Double;
 var
-  Fr, D: Double;
+  Fr: Double;
 begin
-  Result := 1;
+  Result := 0;
   if (R <> Hi) or (Hi <= Lo) then Exit;
   Fr := (G + B - Lo - Lo) / (Hi - Lo);
-  if G >= B then D := Cl((0.740 - Fr) / (0.740 - 0.522))
-  else D := 1 - Fr;
-  Result := 1 - 0.170 * D;
+  if G >= B then Result := Cl((0.740 - Fr) / (0.740 - 0.522))
+  else Result := 1 - Fr;
 end;
 
 procedure VibranceLegacy(Vibrance, Saturation: Integer; var R, G, B: Double);
 var
   L: array[0..2] of Double;
-  Hi, Lo, A, S, Piv, Dark, K, Gr, Sc: Double;
+  Hi, Lo, A, S, Piv, Dark, K, Gr, Sc, D: Double;
   C0, C1, C2, C3, C4, C5: Double;
   I: Integer;
 begin
@@ -114,8 +132,17 @@ begin
     Piv := Hi * (1 - C0 * Pw(1 - Hi, C1) * Pw(S, C2) * Pw(1 - S, C3));
     Dark := Pw(Min(1, Hi / C4), C5);
     if A < 0 then K := 1 + A * (1 - 0.75 * Dark * Pw(S, 1.788))
-    else K := 1 + VibRedWeight(L[0], L[1], L[2], Hi, Lo) * 0.888 * Dark * Pw(A, 1.137) *
-      Pw(1 - S, 1.012) * Pw(S, 0.597) * Power(Hi, -0.423);
+    else
+    begin
+      (* ---- comp16 ---- reds to oranges: the boost's weight 1 - D (0.170
+         + 0.106 (1 - v)) (Patchy: 1 - 0.170 D) and the pivot lowered by
+         0.738 D (1 - s) (high - low) *)
+      D := VibRedDepth(L[0], L[1], L[2], Hi, Lo);
+      Piv := Piv - 0.738 * D * (1 - S) * (Hi - Lo);
+      K := 1 + (1 - D * (0.170 + 0.106 * (1 - A))) * 0.888 * Dark * Pw(A, 1.137) *
+        Pw(1 - S, 1.012) * Pw(S, 0.597) * Power(Hi, -0.423);
+      (* ---- end comp16 ---- *)
+    end;
     for I := 0 to 2 do L[I] := Cl(Piv + K * (L[I] - Piv));
   end;
   if Saturation <> 0 then
