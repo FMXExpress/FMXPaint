@@ -469,6 +469,18 @@
           <UnitName Value="ImgUniCompose"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgOtGsub.pas"/>
+          <UnitName Value="ImgOtGsub"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGlyphOutline.pas"/>
+          <UnitName Value="ImgGlyphOutline"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTxGrapheme.pas"/>
+          <UnitName Value="ImgTxGrapheme"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgTextWarp.pas"/>
           <UnitName Value="ImgTextWarp"/>
         </Item>

@@ -276,6 +276,9 @@
         <DCCReference Include="..\src\ImgTextBidi.pas"/>
         <DCCReference Include="..\src\ImgOtKern.pas"/>
         <DCCReference Include="..\src\ImgUniCompose.pas"/>
+        <DCCReference Include="..\src\ImgOtGsub.pas"/>
+        <DCCReference Include="..\src\ImgGlyphOutline.pas"/>
+        <DCCReference Include="..\src\ImgTxGrapheme.pas"/>
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>
         <DCCReference Include="FPTextWarp.pas"/>

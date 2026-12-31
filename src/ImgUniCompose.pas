@@ -25,6 +25,16 @@ interface
 function UcCombiningClass(C: Cardinal): Integer;
 (* the primary composite of Base + Mark; 0 = none *)
 function UcCompose(Base, Mark: Cardinal): Cardinal;
+(* rtl14: HarfBuzz's modified combining class of C, by which it orders
+   marks: the Hebrew points 10-26 in the order of the SBL Hebrew manual,
+   Arabic shadda before the vowels, the Thai, Lao and Tibetan vowel
+   signs, Telugu length marks, Tai Tham sakot and Tibetan padma, tsa-phru
+   (as HarfBuzz, MIT licensed, documents it) *)
+function TxModCombiningClass(C: Cardinal): Integer;
+(* rtl14: an Arabic modifier combining mark (hamza above / below, small
+   high seen, ...): HarfBuzz moves them first among the marks above /
+   below *)
+function TxArabicMcm(C: Cardinal): Boolean;
 
 implementation
 
@@ -637,6 +647,46 @@ begin
     end;
   end;
 end;
+
+(* ---- rtl14 ---- *)
+const
+  HebMod: array[10..26] of Byte = (22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26);
+  ArabMod: array[27..35] of Byte = (28, 29, 30, 31, 32, 33, 27, 34, 35);
+
+function TxModCombiningClass(C: Cardinal): Integer;
+begin
+  if (C = $1A60) or (C = $0FC6) then
+  begin
+    Result := 254;
+    Exit;
+  end;
+  if C = $0F39 then
+  begin
+    Result := 127;
+    Exit;
+  end;
+  Result := UcCombiningClass(C);
+  case Result of
+    10..26: Result := HebMod[Result];
+    27..35: Result := ArabMod[Result];
+    84: Result := 4;
+    91: Result := 5;
+    103: Result := 3;
+    130: Result := 132;
+    132: Result := 131;
+  end;
+end;
+
+function TxArabicMcm(C: Cardinal): Boolean;
+begin
+  case C of
+    $0654, $0655, $0658, $06DC, $06E3, $06E7, $06E8, $08CA, $08CB, $08CD, $08CE, $08CF, $08D3, $08F3,
+    $10EF4, $10EF6, $10EF9: Result := True;
+  else
+    Result := False;
+  end;
+end;
+(* ---- end rtl14 ---- *)
 
 function UcCompose(Base, Mark: Cardinal): Cardinal;
 var

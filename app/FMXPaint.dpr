@@ -183,6 +183,9 @@ uses
   ImgTextBidi in '..\src\ImgTextBidi.pas',
   ImgOtKern in '..\src\ImgOtKern.pas',
   ImgUniCompose in '..\src\ImgUniCompose.pas',
+  ImgOtGsub in '..\src\ImgOtGsub.pas', (* rtl14 *)
+  ImgGlyphOutline in '..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTxGrapheme in '..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',

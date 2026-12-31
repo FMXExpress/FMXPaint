@@ -62,7 +62,7 @@ unit ImgTextLayer;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgTextWarp;
+  SysUtils, Classes, Math, ImgCore, ImgTextWarp, ImgOtKern, ImgTxGrapheme;
 
 const
   (* text4: a line break inside a paragraph (Shift+Enter; Photoshop's
@@ -182,6 +182,7 @@ type
   TTxDrawGlyph = record
     Ch: UnicodeString;     (* one character (or a surrogate pair) *)
     X, Y: Single;          (* origin on the baseline, in the coverage raster's pixels *)
+    Gid: Integer;          (* rtl14: the font's glyph to draw instead of Ch (0 = Ch) *)
   end;
   TTxDrawGlyphs = array of TTxDrawGlyph;
 
@@ -203,7 +204,9 @@ type
   private
     FOtFonts: TStringList; (* text3: font key -> TOtKern (nil = no tables) *)
     FFontFiles: TStringList; (* text4: font file path -> its bytes (TTxFileBytes) *)
+    FOtExtra: TStringList; (* rtl14: font key -> TTxFontExtra (GSUB, outlines) *)
     function OtFont(const F: TTxFont): TObject;
+    function OtExtra(const F: TTxFont): TObject;
   public
     destructor Destroy; override;
     function HasFont(const Family: string): Boolean; virtual;
@@ -244,6 +247,36 @@ type
        mark attachment for the script (a mark it does not attach then
        stays at its pen position, as in HarfBuzz) *)
     function FontAttachesMarks(const F: TTxFont; const Chars: TTxStrArray): Boolean;
+    (* ---- rtl14 ---- *)
+    (* the font's glyph for C (0 = none or no tables) *)
+    function FontGlyphOf(const F: TTxFont; C: Cardinal): Integer;
+    (* the lowest character the font maps to glyph G (0 = none) *)
+    function FontCharOfGlyph(const F: TTxFont; G: Integer): Cardinal;
+    (* the advance of glyph G, pixels at F.Size (hmtx) *)
+    function FontGlyphAdvance(const F: TTxFont; G: Integer): Single;
+    (* the font's GSUB lookups of the features Feats applied to the glyph
+       run Gids (ImgOtGsub: Src, the source character of each glyph;
+       Marks, 1 for a mark; LigComps out, the component a mark follows
+       in a ligature made here); False when the font has no GSUB *)
+    function FontSubstitute(const F: TTxFont; const Script, Feats: string; var Gids, Src, Marks: TOtIntArray;
+      out LigComps: TOtIntArray): Boolean;
+    (* True when DrawGlyphIds can draw the font's glyphs (TrueType
+       outlines available) *)
+    function CanDrawGlyphIds(const F: TTxFont): Boolean;
+    (* draws the glyphs G by their glyph index (G[i].Gid) into Cov (raises
+       the alpha); the default draws the font's TrueType outlines *)
+    procedure DrawGlyphIds(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster); virtual;
+    (* draws glyphs by character (DrawGlyphs) and by glyph index
+       (DrawGlyphIds) *)
+    procedure DrawGlyphRun(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster);
+    (* FontPositions with glyph indices (Gids[i] > 0 instead of the
+       character's glyph), marks, the ligature components marks follow
+       and the GPOS features ('' = all of them) *)
+    function FontPositionsG(const F: TTxFont; const Chars: TTxStrArray; const Gids, Marks, LigComps: TOtIntArray;
+      const Feats, Lang: string; out Adj: TTxGlyphAdjArray): Boolean;
+    (* FontAttachesMarks for a glyph run (a base, then marks) *)
+    function FontAttachesMarksG(const F: TTxFont; const Script: string; const Gids, LigComps: TOtIntArray): Boolean;
+    (* ---- end rtl14 ---- *)
     (* text4: the file that holds the font (and its index in a
        collection), for the default FontTable; the default asks
        TextFontFileHook (none installed: False) *)
@@ -275,6 +308,11 @@ type
     Level: Byte;           (* textplus: bidi level (odd = right to left) *)
     SX, SY: Single;        (* text3: the run's horizontal / vertical scale *)
     OffX, OffY: Single;    (* text4: the font's placement (GPOS), pixels, OffY up *)
+    (* rtl14: the font's glyph drawn (GSUB; 0 = Ch's), a mark drawn as a
+       glyph of its own (1), the ligature component it follows *)
+    Gid: Integer;
+    MarkG: Byte;
+    LigComp: Integer;
   end;
   TTxGlyphArray = array of TTxGlyph;
 
@@ -294,6 +332,9 @@ type
     Lines: TTxLineArray;
     TextLen: Integer;
     Scale: Single;
+    (* rtl14: GrBound[i] = a grapheme cluster boundary before unit i
+       (0 .. TextLen); the caret stops there *)
+    GrBound: TTxBoolArray;
     function LineOfIndex(Index: Integer): Integer;
     (* caret before character Index (0..TextLen): x and the line's top and
        bottom; returns the line *)
@@ -312,6 +353,14 @@ type
     function VisualMove(Index, Dir: Integer): Integer;
     (* textplus: the glyph that holds character Index, -1 = none *)
     function GlyphOfIndex(Index: Integer): Integer;
+    (* ---- rtl14 ---- *)
+    (* True when the caret may stand before unit Index (a grapheme
+       cluster boundary) *)
+    function CaretStop(Index: Integer): Boolean;
+    (* the next / previous caret stop (beyond TextLen: TextLen + 1) *)
+    function NextStop(Index: Integer): Integer;
+    function PrevStop(Index: Integer): Integer;
+    (* ---- end rtl14 ---- *)
   end;
 
   { the layer }
@@ -344,6 +393,13 @@ var
   (* text13: False = combining marks drawn with their base by the
      rasterizer (as before round 13), for comparisons *)
   TxSeparateMarks: Boolean = True;
+  (* rtl14: False = marks of right-to-left and complex scripts, marks
+     outside the BMP and runs without kerning drawn with their base as
+     before round 14 (text13's left-to-right marks only), and no GSUB, for
+     comparisons *)
+  TxShapeMarks14: Boolean = True;
+  (* rtl14: False = no GSUB substitution of marks clusters (comparisons) *)
+  TxShapeGsub: Boolean = True;
   (* used when a family is not installed *)
   TextFallbackFamily: string = 'Arial';
   (* families a render could not find since the last ClearMissingFonts
@@ -426,7 +482,7 @@ function TxKernFromName(const S: string; Def: TTxKernMode): TTxKernMode;
 implementation
 
 uses
-  ImgFile, ImgTextBidi, ImgOtKern, ImgUniCompose;
+  ImgFile, ImgTextBidi, ImgUniCompose, ImgOtGsub, ImgGlyphOutline;
 
 function TxStr(const U: UnicodeString): string;
 begin
@@ -1426,6 +1482,7 @@ type
 
 destructor TTxRasterizer.Destroy;
 begin
+  FOtExtra.Free; (* rtl14 *)
   FOtFonts.Free;
   FFontFiles.Free;
   inherited;
@@ -1622,6 +1679,232 @@ begin
 end;
 (* ---- end text13 ---- *)
 
+(* ---- rtl14: GSUB, glyphs by index, positioning of glyph runs ---- *)
+
+type
+  TTxFontExtra = class
+    Gsub: TOtGsub;
+    Outl: TGlyfOutlines;
+    destructor Destroy; override;
+  end;
+
+destructor TTxFontExtra.Destroy;
+begin
+  Gsub.Free;
+  Outl.Free;
+  inherited;
+end;
+
+function TTxRasterizer.OtExtra(const F: TTxFont): TObject;
+var
+  Key: string;
+  K: Integer;
+  E: TTxFontExtra;
+  Gs, Gd, Gl, Lo, Hd, Mx: TBytes;
+begin
+  if FOtExtra = nil then
+  begin
+    FOtExtra := TStringList.Create;
+    FOtExtra.Sorted := True;
+    FOtExtra.OwnsObjects := True;
+  end;
+  Key := LowerCase(F.Family) + '|' + IntToStr(Ord(F.Bold)) + IntToStr(Ord(F.Italic));
+  K := FOtExtra.IndexOf(Key);
+  if K < 0 then
+  begin
+    E := TTxFontExtra.Create;
+    if OtFont(F) <> nil then
+    begin
+      FontTable(F, 'GSUB', Gs);
+      FontTable(F, 'GDEF', Gd);
+      E.Gsub := TOtGsub.Create;
+      if not E.Gsub.Load(Gs, Gd) then FreeAndNil(E.Gsub);
+      FontTable(F, 'glyf', Gl);
+      FontTable(F, 'loca', Lo);
+      FontTable(F, 'head', Hd);
+      FontTable(F, 'maxp', Mx);
+      E.Outl := TGlyfOutlines.Create;
+      if not E.Outl.Load(Gl, Lo, Hd, Mx) then FreeAndNil(E.Outl);
+    end;
+    K := FOtExtra.AddObject(Key, E);
+  end;
+  Result := FOtExtra.Objects[K];
+end;
+
+function TTxRasterizer.FontGlyphOf(const F: TTxFont; C: Cardinal): Integer;
+var
+  Ot: TOtKern;
+begin
+  Result := 0;
+  Ot := TOtKern(OtFont(F));
+  if Ot <> nil then Result := Ot.GlyphOf(C);
+end;
+
+function TTxRasterizer.FontCharOfGlyph(const F: TTxFont; G: Integer): Cardinal;
+var
+  Ot: TOtKern;
+begin
+  Result := 0;
+  Ot := TOtKern(OtFont(F));
+  if Ot <> nil then Result := Ot.CharOfGlyph(G);
+end;
+
+function TTxRasterizer.FontGlyphAdvance(const F: TTxFont; G: Integer): Single;
+var
+  Ot: TOtKern;
+begin
+  Result := 0;
+  Ot := TOtKern(OtFont(F));
+  if Ot <> nil then Result := Ot.GlyphAdvance(G) * F.Size / Ot.UnitsPerEm;
+end;
+
+function TTxRasterizer.FontSubstitute(const F: TTxFont; const Script, Feats: string; var Gids, Src, Marks: TOtIntArray;
+  out LigComps: TOtIntArray): Boolean;
+var
+  E: TTxFontExtra;
+  I: Integer;
+begin
+  SetLength(LigComps, Length(Gids));
+  for I := 0 to High(LigComps) do LigComps[I] := 0;
+  Result := False;
+  E := TTxFontExtra(OtExtra(F));
+  if E.Gsub = nil then Exit;
+  Result := True;
+  E.Gsub.Apply(Script, '', Feats, Gids, Src, Marks, LigComps);
+end;
+
+function TTxRasterizer.CanDrawGlyphIds(const F: TTxFont): Boolean;
+begin
+  Result := TTxFontExtra(OtExtra(F)).Outl <> nil;
+end;
+
+procedure TTxRasterizer.DrawGlyphIds(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster);
+var
+  E: TTxFontExtra;
+  P: TGlyphPath;
+  I: Integer;
+begin
+  E := TTxFontExtra(OtExtra(F));
+  if (E.Outl = nil) or (Length(G) = 0) or (F.Size <= 0) then Exit;
+  P := TGlyphPath.Create;
+  try
+    for I := 0 to High(G) do
+      if G[I].Gid > 0 then E.Outl.AddGlyph(G[I].Gid, G[I].X, G[I].Y, F.Size / E.Outl.UnitsPerEm, P);
+    P.Fill(Cov);
+  finally
+    P.Free;
+  end;
+end;
+
+procedure TTxRasterizer.DrawGlyphRun(const F: TTxFont; const G: TTxDrawGlyphs; Cov: TRaster);
+var
+  ByCh, ById: TTxDrawGlyphs;
+  I, NC, NI: Integer;
+begin
+  NI := 0;
+  for I := 0 to High(G) do
+    if G[I].Gid > 0 then Inc(NI);
+  if NI = 0 then
+  begin
+    DrawGlyphs(F, G, Cov);
+    Exit;
+  end;
+  SetLength(ByCh, Length(G) - NI);
+  SetLength(ById, NI);
+  NC := 0;
+  NI := 0;
+  for I := 0 to High(G) do
+    if G[I].Gid > 0 then
+    begin
+      ById[NI] := G[I];
+      Inc(NI);
+    end
+    else
+    begin
+      ByCh[NC] := G[I];
+      Inc(NC);
+    end;
+  if NC > 0 then DrawGlyphs(F, ByCh, Cov);
+  DrawGlyphIds(F, ById, Cov);
+end;
+
+function TTxRasterizer.FontPositionsG(const F: TTxFont; const Chars: TTxStrArray; const Gids, Marks,
+  LigComps: TOtIntArray; const Feats, Lang: string; out Adj: TTxGlyphAdjArray): Boolean;
+var
+  Ot: TOtKern;
+  G, Mk: TOtIntArray;
+  P: TOtPosArray;
+  I: Integer;
+  Sc: Single;
+  Scr, S, OldF: string;
+  C: Cardinal;
+begin
+  SetLength(Adj, Length(Chars));
+  for I := 0 to High(Adj) do
+  begin
+    Adj[I].DAdv := 0;
+    Adj[I].DX := 0;
+    Adj[I].DY := 0;
+  end;
+  Result := False;
+  if F.Size <= 0 then Exit;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  Result := True;
+  if Length(Chars) < 1 then Exit;
+  SetLength(G, Length(Chars));
+  SetLength(Mk, Length(Chars));
+  Scr := 'DFLT';
+  for I := 0 to High(Chars) do
+  begin
+    C := FirstCode(Chars[I]);
+    if (I <= High(Gids)) and (Gids[I] > 0) then G[I] := Gids[I] else G[I] := Ot.GlyphOf(C);
+    if (I <= High(Marks)) and (Marks[I] <> 0) then Mk[I] := 1 else Mk[I] := Ord(OtIsMark(C));
+    if Scr = 'DFLT' then
+    begin
+      S := OtScriptOf(C);
+      if S <> 'DFLT' then Scr := S;
+    end;
+  end;
+  OldF := Ot.Features;
+  if Feats <> '' then Ot.Features := Feats;
+  try
+    if not Ot.PositionLig(G, Mk, LigComps, Scr, Lang, P) then Exit;
+  finally
+    Ot.Features := OldF;
+  end;
+  Sc := F.Size / Ot.UnitsPerEm;
+  for I := 0 to High(Adj) do
+    if I <= High(P) then
+    begin
+      Adj[I].DAdv := P[I].XAdv * Sc;
+      Adj[I].DX := P[I].XPlace * Sc;
+      Adj[I].DY := P[I].YPlace * Sc;
+    end;
+end;
+
+function TTxRasterizer.FontAttachesMarksG(const F: TTxFont; const Script: string; const Gids, LigComps: TOtIntArray): Boolean;
+var
+  Ot: TOtKern;
+  Mk: TOtIntArray;
+  P: TOtPosArray;
+  I: Integer;
+begin
+  Result := False;
+  if Length(Gids) < 2 then Exit;
+  Ot := TOtKern(OtFont(F));
+  if Ot = nil then Exit;
+  SetLength(Mk, Length(Gids));
+  Mk[0] := 0;
+  for I := 1 to High(Mk) do Mk[I] := 1;
+  if not Ot.PositionLig(Gids, Mk, LigComps, Script, '', P) then Exit;
+  Result := True;
+  for I := 1 to High(Gids) do
+    if not Ot.Attached(I) then Result := False;
+  if not Result then Result := Ot.HasMarkLookups(Script);
+end;
+(* ---- end rtl14 ---- *)
+
 function TTxRasterizer.Kerning(const F: TTxFont; const Left, Right: UnicodeString): Single;
 begin
   (* the pair comes in visual order; right-to-left letters are kerned in
@@ -1799,6 +2082,26 @@ begin
     ((C >= $2066) and (C <= $2069));
 end;
 
+(* ---- rtl14 ---- *)
+(* one code point (a surrogate pair too) *)
+function TxSingleCode(const S: UnicodeString): Boolean;
+begin
+  Result := (Length(S) = 1) or ((Length(S) = 2) and (Ord(S[1]) >= $D800) and (Ord(S[1]) <= $DBFF) and
+    (Ord(S[2]) >= $DC00) and (Ord(S[2]) <= $DFFF));
+end;
+
+(* the Indic and South-East Asian scripts HarfBuzz reorders (their marks
+   stay with the base for the platform) *)
+function TxReorderingScript(C: Cardinal): Boolean;
+var
+  S: string;
+begin
+  S := OtScriptOf(C);
+  Result := (S = 'deva') or (S = 'beng') or (S = 'guru') or (S = 'gujr') or (S = 'orya') or (S = 'taml') or
+    (S = 'telu') or (S = 'knda') or (S = 'mlym') or (S = 'sinh') or (S = 'mymr') or (S = 'khmr') or (S = 'tibt');
+end;
+(* ---- end rtl14 ---- *)
+
 (* text4: a glyph the font's kerning may move: one character (or a
    surrogate pair) of a run with kerning, not a break, tab or bidi control *)
 function KernableGlyph(M: TTxModel; const G: TTxGlyphArray; J: Integer): Boolean;
@@ -1807,7 +2110,8 @@ var
 begin
   Result := False;
   if G[J].Brk or (G[J].Ch = '') or (G[J].Ch = #9) then Exit;
-  if M.Runs[G[J].Run].Style.KernMode = tkNone then Exit;
+  (* rtl14: runs without kerning too (their marks are positioned) *)
+  if (M.Runs[G[J].Run].Style.KernMode = tkNone) and not TxShapeMarks14 then Exit;
   if Length(G[J].Ch) > 2 then Exit;
   if Length(G[J].Ch) = 2 then
   begin
@@ -1857,68 +2161,240 @@ var
   (* text13 *)
   NMk, NLeft: Integer;
   MkLeft: TTxStrArray;
+  (* rtl14 *)
+  MkGid, MkComp: TOtIntArray;
+  BaseGid: Integer;
+  SegGids, SegMarks, SegComps: TOtIntArray;
+  SegFeats: string;
+  SegNone, SegHasMark: Boolean;
 
   (* text13: the combining marks after the base Disp (text position I, K
-     units): NMk of them taken into the cluster; Disp becomes the
+     units): NMk units taken into the cluster; Disp becomes the
      composite where the font has it, and the NLeft marks left over
      (Left, in canonical order) are drawn separately when the font's GPOS
-     attaches every one of them (else NMk = 0: drawn as before) *)
-  procedure MarkCluster(I, K: Integer; const St: TTxStyle; Sz: Single; var Disp: UnicodeString;
-    out NMk, NLeft: Integer; var Left: TTxStrArray);
+     attaches every one of them (else NMk = 0: drawn as before).
+     rtl14: marks of every plane and of right-to-left and complex
+     scripts, in HarfBuzz's order (its modified combining classes and the
+     Hebrew and Arabic mark reorderings), Arabic letters composed in
+     their joining form, the font's GSUB ('ccmp', 'locl', 'rlig': BGid /
+     LGid the glyphs to draw where no character has them, LComp the
+     ligature component a mark follows), lam + marks + alef as the
+     lam-alef ligature (the alef and its marks taken too) *)
+  procedure MarkCluster(I, K: Integer; const St: TTxStyle; Sz: Single; Rtl: Boolean; var Disp: UnicodeString;
+    out NMk, NLeft: Integer; var Left: TTxStrArray; var LGid, LComp: TOtIntArray; out BGid: Integer);
   var
     AF: TTxFont;
-    Mk: array of Cardinal;
-    Cc: array of Integer;
-    Q, Z, T, LastCc: Integer;
-    Cur, Comp: Cardinal;
+    Mk, Mk2: TOtCardArray;
+    Cc: TOtIntArray;
+    Q, Z, LastCc, U, AlefQ, NG2, J2: Integer;
+    Cur, Comp, Nom, C2, Form: Cardinal;
     Run: TTxStrArray;
+    New, LamAlef, ArabBase, ByOutline, CanOut: Boolean;
+    Gs, Src, Mf, LC: TOtIntArray;
+    Codes: TOtCardArray;
+    Scr: string;
+
+    function TakeMark(C: Cardinal): Boolean;
+    begin
+      if New then
+        Result := (TxMarkKind(C) = 1) and (C <> $034F) and not ((C >= $FE00) and (C <= $FE0F)) and
+          not ((C >= $180B) and (C <= $180F)) and not ((C >= $E0100) and (C <= $E01EF))
+      else
+        Result := (C < $D800) and IsCombiningMark(C) and (UcCombiningClass(C) > 0);
+    end;
+
+    (* the marks from Q on (same run) *)
+    procedure Collect(var L: TOtCardArray);
+    var
+      C: Cardinal;
+    begin
+      SetLength(L, 0);
+      while Q <= N do
+      begin
+        C := TxCodeAt(M.Text, Q, U);
+        if not TakeMark(C) or (M.RunIndexAt(Q - 1) <> M.RunIndexAt(I - 1)) then Break;
+        SetLength(L, Length(L) + 1);
+        L[High(L)] := C;
+        Inc(Q, U);
+      end;
+    end;
+
+    (* a mark the cluster would go on with (one this does not take) *)
+    function MoreMarks: Boolean;
+    var
+      C: Cardinal;
+    begin
+      Result := False;
+      if Q > N then Exit;
+      C := TxCodeAt(M.Text, Q, U);
+      Result := IsCombiningMark(Ord(M.Text[Q])) or (New and (TxMarkKind(C) <> 0));
+    end;
+
+    (* canonical order (stable, by class, within runs of non-starters),
+       then HarfBuzz's Hebrew and Arabic reorderings *)
+    procedure Order(var L: TOtCardArray; var K2: TOtIntArray);
+    var
+      Z, T, A0, Lo, J, CC: Integer;
+      Tm: Cardinal;
+      Tmp: TOtCardArray;
+    begin
+      SetLength(K2, Length(L));
+      for Z := 0 to High(L) do
+        if New then K2[Z] := TxModCombiningClass(L[Z]) else K2[Z] := UcCombiningClass(L[Z]);
+      for Z := 1 to High(L) do
+      begin
+        T := Z;
+        while (T > 0) and (K2[T] > 0) and (K2[T - 1] > K2[T]) do
+        begin
+          Tm := L[T]; L[T] := L[T - 1]; L[T - 1] := Tm;
+          A0 := K2[T]; K2[T] := K2[T - 1]; K2[T - 1] := A0;
+          Dec(T);
+        end;
+      end;
+      if not New then Exit;
+      (* Hebrew: patah / qamats, sheva / hiriq, meteg / below *)
+      for Z := 2 to High(L) do
+        if (K2[Z - 2] in [20, 21]) and (K2[Z - 1] in [22, 23]) and ((K2[Z] = 25) or (K2[Z] = 220)) then
+        begin
+          Tm := L[Z]; L[Z] := L[Z - 1]; L[Z - 1] := Tm;
+          A0 := K2[Z]; K2[Z] := K2[Z - 1]; K2[Z - 1] := A0;
+          Break;
+        end;
+      (* Arabic: the modifier combining marks first among the 220s / 230s *)
+      Lo := 0;
+      CC := 220;
+      while CC <= 230 do
+      begin
+        while (Lo <= High(L)) and (K2[Lo] < CC) do Inc(Lo);
+        if Lo > High(L) then Break;
+        if K2[Lo] = CC then
+        begin
+          J := Lo;
+          while (J <= High(L)) and (K2[J] = CC) and TxArabicMcm(L[J]) do Inc(J);
+          if J > Lo then
+          begin
+            Tmp := Copy(L, Lo, J - Lo);
+            for T := Lo - 1 downto 0 do
+            begin
+              L[T + J - Lo] := L[T];
+              K2[T + J - Lo] := K2[T];
+            end;
+            for T := 0 to High(Tmp) do
+            begin
+              L[T] := Tmp[T];
+              if CC = 220 then K2[T] := 22 else K2[T] := 26;
+            end;
+            Lo := J;
+          end;
+        end;
+        Inc(CC, 10);
+      end;
+    end;
+
+    procedure Fail;
+    begin
+      NMk := 0;
+      NLeft := 0;
+      BGid := 0;
+    end;
+
+    (* rtl14: the cluster's GSUB features (Arabic: 'rlig' after 'ccmp') *)
+    procedure Subst;
+    begin
+      if Scr = 'arab' then
+      begin
+        R.FontSubstitute(AF, Scr, 'ccmp locl', Gs, Src, Mf, LC);
+        R.FontSubstitute(AF, Scr, 'rlig', Gs, Src, Mf, LC);
+      end
+      else R.FontSubstitute(AF, Scr, 'ccmp locl rlig', Gs, Src, Mf, LC);
+    end;
+
+    function BaseThenMarks: Boolean;
+    var
+      Z: Integer;
+    begin
+      Result := (Length(Gs) >= 1) and (Mf[0] = 0);
+      for Z := 1 to High(Gs) do
+        if Mf[Z] = 0 then Result := False;
+    end;
+
+    (* the lam-alef presentation form of lam (initial / medial) + Alef *)
+    function LamAlefForm(Alef: Cardinal; Medial: Boolean): Cardinal;
+    begin
+      case Alef of
+        $0622: Result := $FEF5;
+        $0623: Result := $FEF7;
+        $0625: Result := $FEF9;
+        $0627: Result := $FEFB;
+      else
+        Result := 0;
+      end;
+      if Medial and (Result <> 0) then Inc(Result);
+    end;
+
   begin
     NMk := 0;
     NLeft := 0;
-    SetLength(Mk, 0);
+    BGid := 0;
+    New := TxShapeMarks14;
     Q := I + K;
-    while (Q <= N) and (Ord(M.Text[Q]) < $D800) and IsCombiningMark(Ord(M.Text[Q])) and
-      (UcCombiningClass(Ord(M.Text[Q])) > 0) and (M.RunIndexAt(Q - 1) = M.RunIndexAt(I - 1)) do
-    begin
-      SetLength(Mk, Length(Mk) + 1);
-      Mk[High(Mk)] := Ord(M.Text[Q]);
-      Inc(Q);
-    end;
+    Collect(Mk);
     if Length(Mk) = 0 then Exit;
-    (* a mark the font does not know, or a mark the cluster would go on
-       with (one this does not take), is left to the platform *)
-    if (Q <= N) and IsCombiningMark(Ord(M.Text[Q])) then Exit;
+    if MoreMarks then Exit;
+    (* rtl14: lam, its marks, then alef: the lam-alef ligature *)
+    LamAlef := False;
+    AlefQ := 0;
+    SetLength(Mk2, 0);
+    if New and (K = 1) and (Ord(M.Text[I]) = $0644) and (Q <= N) and
+      ((Ord(M.Text[Q]) = $0622) or (Ord(M.Text[Q]) = $0623) or (Ord(M.Text[Q]) = $0625) or (Ord(M.Text[Q]) = $0627)) and
+      (M.RunIndexAt(Q - 1) = M.RunIndexAt(I - 1)) and ((Ord(Disp[1]) = $FEDF) or (Ord(Disp[1]) = $FEE0)) then
+    begin
+      LamAlef := True;
+      AlefQ := Q;
+      Inc(Q);
+      Collect(Mk2);
+      if MoreMarks then Exit;
+    end;
     AF.Family := ResolveFamily(R, St.Family);
     AF.Bold := St.Bold;
     AF.Italic := St.Italic;
     AF.Size := Sz;
     Cur := FirstCode(Disp);
     if R.FontHasChar(AF, Cur) <> 1 then Exit;
-    (* canonical order: stable, by combining class *)
-    SetLength(Cc, Length(Mk));
-    for Z := 0 to High(Mk) do Cc[Z] := UcCombiningClass(Mk[Z]);
-    for Z := 1 to High(Mk) do
-    begin
-      T := Z;
-      while (T > 0) and (Cc[T - 1] > Cc[T]) do
-      begin
-        Comp := Mk[T]; Mk[T] := Mk[T - 1]; Mk[T - 1] := Comp;
-        LastCc := Cc[T]; Cc[T] := Cc[T - 1]; Cc[T - 1] := LastCc;
-        Dec(T);
-      end;
-    end;
-    (* composed while not blocked by a mark of the same class left over *)
-    SetLength(Left, Length(Mk));
+    Nom := FirstCode(Copy(M.Text, I, K));
+    ArabBase := New and (K = 1) and (Nom <> Cur) and IsArabicLetter(Nom);
+    Order(Mk, Cc);
+    (* composed while not blocked by a mark of the same class left over (a
+       starter left over blocks all) *)
+    SetLength(Left, Length(Mk) + Length(Mk2));
+    SetLength(Codes, Length(Mk) + Length(Mk2) + 2);
     LastCc := -1;
     for Z := 0 to High(Mk) do
     begin
-      if Cc[Z] <> LastCc then
+      if (Cc[Z] <> LastCc) and (LastCc < 256) then
       begin
-        Comp := UcCompose(Cur, Mk[Z]);
-        if (Comp <> 0) and (R.FontHasChar(AF, Comp) = 1) then
+        if ArabBase then
         begin
-          Cur := Comp;
-          Continue;
+          (* rtl14: the letter composed, in the base's joining form *)
+          Comp := UcCompose(Nom, Mk[Z]);
+          Form := 0;
+          if (Comp <> 0) and IsArabicLetter(Comp) then
+            Form := Cardinal(Ord(ArabicShape(WideChar(Comp))[1])) + (Cur - Cardinal(Ord(ArabicShape(WideChar(Nom))[1])));
+          if (Form <> 0) and (R.FontHasChar(AF, Form) = 1) then
+          begin
+            Nom := Comp;
+            Cur := Form;
+            Continue;
+          end;
+        end
+        else
+        begin
+          Comp := UcCompose(Cur, Mk[Z]);
+          if (Comp <> 0) and (R.FontHasChar(AF, Comp) = 1) then
+          begin
+            Cur := Comp;
+            Continue;
+          end;
         end;
       end;
       if R.FontHasChar(AF, Mk[Z]) <> 1 then
@@ -1926,23 +2402,161 @@ var
         NLeft := 0;
         Exit;
       end;
-      Left[NLeft] := WideChar(Mk[Z]);
+      Left[NLeft] := TxCodeStr(Mk[Z]);
+      Codes[NLeft + 1] := Mk[Z];
       Inc(NLeft);
-      LastCc := Cc[Z];
+      if Cc[Z] = 0 then LastCc := 256 else LastCc := Cc[Z];
     end;
-    if NLeft > 0 then
+    if not New then
     begin
-      SetLength(Run, NLeft + 1);
-      Run[0] := TxCodeStr(Cur);
-      for Z := 0 to NLeft - 1 do Run[Z + 1] := Left[Z];
-      if not R.FontAttachesMarks(AF, Run) then
+      if NLeft > 0 then
       begin
-        NLeft := 0;
+        SetLength(Run, NLeft + 1);
+        Run[0] := TxCodeStr(Cur);
+        for Z := 0 to NLeft - 1 do Run[Z + 1] := Left[Z];
+        if not R.FontAttachesMarks(AF, Run) then
+        begin
+          NLeft := 0;
+          Exit;
+        end;
+      end;
+      Disp := TxCodeStr(Cur);
+      NMk := Length(Mk);
+      Exit;
+    end;
+    (* ---- rtl14: the glyph run, substituted ---- *)
+    if (NLeft = 0) and not LamAlef then
+    begin
+      Disp := TxCodeStr(Cur);
+      NMk := Q - (I + K);
+      Exit;
+    end;
+    Codes[0] := Cur;
+    NG2 := 1 + NLeft;
+    if LamAlef then
+    begin
+      Order(Mk2, Cc);
+      Codes[NG2] := Ord(Shaped[AlefQ]);
+      Inc(NG2);
+      for Z := 0 to High(Mk2) do
+      begin
+        if R.FontHasChar(AF, Mk2[Z]) <> 1 then
+        begin
+          Fail;
+          Exit;
+        end;
+        Codes[NG2] := Mk2[Z];
+        Inc(NG2);
+      end;
+    end;
+    SetLength(Gs, NG2);
+    SetLength(Src, NG2);
+    SetLength(Mf, NG2);
+    for Z := 0 to NG2 - 1 do
+    begin
+      Gs[Z] := R.FontGlyphOf(AF, Codes[Z]);
+      if Gs[Z] <= 0 then
+      begin
+        Fail;
+        Exit;
+      end;
+      Src[Z] := Z;
+      Mf[Z] := Ord((Z > 0) and not (LamAlef and (Z = 1 + NLeft)));
+    end;
+    Scr := OtScriptOf(Cur);
+    SetLength(LC, NG2);
+    for Z := 0 to NG2 - 1 do LC[Z] := 0;
+    if TxShapeGsub then Subst;
+    (* the font's 'rlig' left lam and alef apart (it ligates other glyphs
+       than the presentation forms): the lam-alef presentation form, the
+       marks on the component they follow *)
+    if LamAlef and not BaseThenMarks then
+    begin
+      Form := LamAlefForm(Ord(M.Text[AlefQ]), Ord(Disp[1]) = $FEE0);
+      if (Form = 0) or (R.FontHasChar(AF, Form) <> 1) then
+      begin
+        Fail;
+        Exit;
+      end;
+      Codes[1 + NLeft] := Form;
+      SetLength(Gs, NG2 - 1);
+      SetLength(Src, NG2 - 1);
+      SetLength(Mf, NG2 - 1);
+      SetLength(LC, NG2 - 1);
+      Gs[0] := R.FontGlyphOf(AF, Form);
+      Src[0] := 1 + NLeft;
+      Mf[0] := 0;
+      J2 := 1;
+      for Z := 1 to NG2 - 1 do
+        if Z <> 1 + NLeft then
+        begin
+          Gs[J2] := R.FontGlyphOf(AF, Codes[Z]);
+          Src[J2] := Z;
+          Mf[J2] := 1;
+          Inc(J2);
+        end;
+      for Z := 0 to High(LC) do LC[Z] := 0;
+      if TxShapeGsub then Subst;
+      for Z := 1 to High(Gs) do
+        if (Src[Z] >= 0) and (Src[Z] <= NLeft) then LC[Z] := 1 else LC[Z] := 2;
+      Cur := Form;
+    end;
+    (* a base, then marks only *)
+    if not BaseThenMarks then
+    begin
+      Fail;
+      Exit;
+    end;
+    CanOut := R.CanDrawGlyphIds(AF);
+    if Gs[0] = R.FontGlyphOf(AF, Cur) then Disp := TxCodeStr(Cur)
+    else
+    begin
+      C2 := R.FontCharOfGlyph(AF, Gs[0]);
+      if C2 <> 0 then Disp := TxCodeStr(C2)
+      else if CanOut then
+      begin
+        BGid := Gs[0];
+        Disp := TxCodeStr(Cur);
+      end
+      else
+      begin
+        Fail;
         Exit;
       end;
     end;
-    Disp := TxCodeStr(Cur);
-    NMk := Length(Mk);
+    (* the marks of right-to-left and complex scripts are drawn from the
+       outlines (a platform drawing a mark alone may add a dotted circle) *)
+    ByOutline := CanOut and (Rtl or IsComplexScript(Cur) or (Scr = 'thai') or (Scr = 'lao '));
+    NLeft := High(Gs);
+    SetLength(Left, NLeft);
+    SetLength(LGid, NLeft);
+    SetLength(LComp, NLeft);
+    for Z := 1 to High(Gs) do
+    begin
+      J2 := Src[Z];
+      if (J2 < 0) or (J2 >= NG2) then J2 := 0;
+      Left[Z - 1] := TxCodeStr(Codes[J2]);
+      LGid[Z - 1] := 0;
+      LComp[Z - 1] := LC[Z];
+      if ByOutline then LGid[Z - 1] := Gs[Z]
+      else if Gs[Z] <> R.FontGlyphOf(AF, Codes[J2]) then
+      begin
+        C2 := R.FontCharOfGlyph(AF, Gs[Z]);
+        if C2 <> 0 then Left[Z - 1] := TxCodeStr(C2)
+        else if CanOut then LGid[Z - 1] := Gs[Z]
+        else
+        begin
+          Fail;
+          Exit;
+        end;
+      end;
+    end;
+    if (NLeft > 0) and not R.FontAttachesMarksG(AF, Scr, Gs, LC) then
+    begin
+      Fail;
+      Exit;
+    end;
+    NMk := Q - (I + K);
   end;
 
   procedure GetMetrics(const AF: TTxFont; out AA, AD: Single);
@@ -1981,6 +2595,7 @@ begin
   M.Normalize;
   N := Length(M.Text);
   Flow.TextLen := N;
+  TxGraphemeBounds(M.Text, Flow.GrBound); (* rtl14 *)
   Cache.Family := #0;
   (* 0. textplus: bidi levels and Arabic shaping, per paragraph *)
   SetLength(CharLevel, N);
@@ -2058,9 +2673,21 @@ begin
        attaches them (positioned with the run, FontPositions) *)
     NMk := 0;
     NLeft := 0;
-    if TxSeparateMarks and (Ch <> #13) and (Ch <> TxLineBreak) and (Length(Disp) = K) and
-      not Odd(CharLevel[I - 1]) and not IsComplexScript(FirstCode(Disp)) and (St.KernMode <> tkNone) then
-      MarkCluster(I, K, St, Sz, Disp, NMk, NLeft, MkLeft);
+    BaseGid := 0;
+    if TxSeparateMarks and (Ch <> #13) and (Ch <> TxLineBreak) then
+    begin
+      if not TxShapeMarks14 then
+      begin
+        if (Length(Disp) = K) and not Odd(CharLevel[I - 1]) and not IsComplexScript(FirstCode(Disp)) and
+          (St.KernMode <> tkNone) then
+          MarkCluster(I, K, St, Sz, False, Disp, NMk, NLeft, MkLeft, MkGid, MkComp, BaseGid);
+      end
+      (* ---- rtl14: any direction, script (but those a platform shapes as
+         clusters, and the Indic ones HarfBuzz reorders), kerning ---- *)
+      else if TxSingleCode(Disp) and not (Clusters and IsComplexScript(FirstCode(Disp))) and
+        not TxReorderingScript(FirstCode(Disp)) then
+        MarkCluster(I, K, St, Sz, Odd(CharLevel[I - 1]), Disp, NMk, NLeft, MkLeft, MkGid, MkComp, BaseGid);
+    end;
     if NMk > 0 then
     begin
       Ch := Copy(M.Text, I, K + NMk);
@@ -2068,11 +2695,23 @@ begin
     end;
     (* ---- end text13 ---- *)
     if (Ch <> #13) and (Ch <> TxLineBreak) then
-      while (I + K <= N) and IsCombiningMark(Ord(M.Text[I + K])) do
+      while I + K <= N do
       begin
-        Ch := Ch + M.Text[I + K];
-        Disp := Disp + M.Text[I + K];
-        Inc(K);
+        if IsCombiningMark(Ord(M.Text[I + K])) then
+        begin
+          Ch := Ch + M.Text[I + K];
+          Disp := Disp + M.Text[I + K];
+          Inc(K);
+        end
+        (* rtl14: a mark outside the BMP (a surrogate pair) too *)
+        else if TxShapeMarks14 and (Ord(M.Text[I + K]) >= $D800) and (Ord(M.Text[I + K]) <= $DBFF) and
+          (TxMarkKind(TxCodeAt(M.Text, I + K, QK)) = 1) and (QK = 2) then
+        begin
+          Ch := Ch + Copy(M.Text, I + K, 2);
+          Disp := Disp + Copy(M.Text, I + K, 2);
+          Inc(K, 2);
+        end
+        else Break;
       end;
     F.Family := ResolveFamily(R, St.Family);
     F.Bold := St.Bold;
@@ -2102,6 +2741,13 @@ begin
     Glyphs[NG].X := 0;
     Glyphs[NG].OffX := 0;
     Glyphs[NG].OffY := 0;
+    (* ---- rtl14: a substituted base: its own advance ---- *)
+    Glyphs[NG].Gid := BaseGid;
+    Glyphs[NG].MarkG := 0;
+    Glyphs[NG].LigComp := 0;
+    if (BaseGid > 0) and not Glyphs[NG].Brk then
+      Glyphs[NG].Adv := R.FontGlyphAdvance(F, BaseGid) * Glyphs[NG].SX + (St.Tracking + St.Kern) / 1000 * St.Size * Scale;
+    (* ---- end rtl14 ---- *)
     Inc(NG);
     (* ---- text13: the marks as glyphs of their own (no advance, no
        text of their own: the base glyph holds the cluster) ---- *)
@@ -2113,6 +2759,12 @@ begin
       Glyphs[NG].Adv := 0;
       Glyphs[NG].Space := False;
       Glyphs[NG].Brk := False;
+      (* rtl14 *)
+      Glyphs[NG].MarkG := 1;
+      Glyphs[NG].Gid := 0;
+      Glyphs[NG].LigComp := 0;
+      if QK <= High(MkGid) then Glyphs[NG].Gid := MkGid[QK];
+      if QK <= High(MkComp) then Glyphs[NG].LigComp := MkComp[QK];
       Inc(NG);
     end;
     (* ---- end text13 ---- *)
@@ -2135,8 +2787,10 @@ begin
     end;
     (* the segment J .. Q - 1 *)
     SegScript := OtScriptOf(FirstCode(Glyphs[J].Ch));
+    SegNone := M.Runs[Glyphs[J].Run].Style.KernMode = tkNone; (* rtl14 *)
     Q := J + 1;
-    while (Q < NG) and KernableGlyph(M, Glyphs, Q) and SameKernFont(Glyphs[J], Glyphs[Q]) do
+    while (Q < NG) and KernableGlyph(M, Glyphs, Q) and SameKernFont(Glyphs[J], Glyphs[Q]) and
+      ((M.Runs[Glyphs[Q].Run].Style.KernMode = tkNone) = SegNone) do
     begin
       Sc2 := OtScriptOf(FirstCode(Glyphs[Q].Ch));
       if (Sc2 <> 'DFLT') and (SegScript <> 'DFLT') and (Sc2 <> SegScript) then Break;
@@ -2145,7 +2799,24 @@ begin
     end;
     SetLength(SegChars, Q - J);
     for QK := J to Q - 1 do SegChars[QK - J] := Glyphs[QK].Ch;
-    if R.FontPositions(Glyphs[J].Font, SegChars, '', SegAdj) then
+    (* ---- rtl14: the glyphs substituted, the marks, the ligature
+       components; without kerning only the marks are positioned ---- *)
+    SetLength(SegGids, Q - J);
+    SetLength(SegMarks, Q - J);
+    SetLength(SegComps, Q - J);
+    SegHasMark := False;
+    for QK := J to Q - 1 do
+    begin
+      SegGids[QK - J] := Glyphs[QK].Gid;
+      SegMarks[QK - J] := Ord((Glyphs[QK].MarkG <> 0) or ((FirstCode(Glyphs[QK].Ch) > $FFFF) and
+        (TxMarkKind(FirstCode(Glyphs[QK].Ch)) = 1)));
+      SegComps[QK - J] := Glyphs[QK].LigComp;
+      if Glyphs[QK].MarkG <> 0 then SegHasMark := True;
+    end;
+    if SegNone then SegFeats := 'mark mkmk' else SegFeats := '';
+    if SegNone and not SegHasMark then
+    (* ---- end rtl14 ---- *)
+    else if R.FontPositionsG(Glyphs[J].Font, SegChars, SegGids, SegMarks, SegComps, SegFeats, '', SegAdj) then
     begin
       for QK := J to Q - 1 do
       begin
@@ -2154,7 +2825,7 @@ begin
         Glyphs[QK].OffY := SegAdj[QK - J].DY * Glyphs[QK].SY;
       end;
     end
-    else if Q - J > 1 then
+    else if (Q - J > 1) and not SegNone then
       for QK := J to Q - 2 do
         if Odd(Glyphs[QK].Level) then
         begin
@@ -2407,6 +3078,37 @@ begin
   if Result < 0 then Result := 0;
 end;
 
+(* ---- rtl14 ---- *)
+function TTxFlow.CaretStop(Index: Integer): Boolean;
+begin
+  Result := (Index <= 0) or (Index >= TextLen) or (Length(GrBound) <> TextLen + 1) or GrBound[Index];
+end;
+
+function TTxFlow.NextStop(Index: Integer): Integer;
+begin
+  if Index >= TextLen then
+  begin
+    Result := Index + 1;
+    Exit;
+  end;
+  if Index < 0 then Index := -1;
+  Result := Index + 1;
+  while not CaretStop(Result) do Inc(Result);
+end;
+
+function TTxFlow.PrevStop(Index: Integer): Integer;
+begin
+  if Index > TextLen then Index := TextLen + 1;
+  Result := Index - 1;
+  if Result <= 0 then
+  begin
+    Result := 0;
+    Exit;
+  end;
+  while not CaretStop(Result) do Dec(Result);
+end;
+(* ---- end rtl14 ---- *)
+
 function TTxFlow.GlyphOfIndex(Index: Integer): Integer;
 var
   J: Integer;
@@ -2426,6 +3128,8 @@ end;
 function TTxFlow.CaretPos(Index: Integer; out X, Top, Bottom: Single): Integer;
 var
   L, J, JPrev: Integer;
+  K, NIn, NBefore: Integer; (* rtl14 *)
+  Fr: Single;
 begin
   X := 0;
   Top := 0;
@@ -2438,6 +3142,25 @@ begin
   if Odd(Lines[L].ParaLevel) then X := Lines[L].X0 + Lines[L].Width;
   Top := Lines[L].Baseline - Lines[L].Ascent;
   Bottom := Lines[L].Baseline + Lines[L].Descent;
+  (* ---- rtl14: inside a glyph of several clusters (a ligature, a shaped
+     cluster): the share of its clusters before the caret ---- *)
+  for J := Lines[L].FirstGlyph to Lines[L].FirstGlyph + Lines[L].GlyphCount - 1 do
+    if (Glyphs[J].Index < Index) and (Index < Glyphs[J].Index + Glyphs[J].Count) and not Glyphs[J].Brk then
+    begin
+      NIn := 0;
+      NBefore := 0;
+      for K := Glyphs[J].Index + 1 to Glyphs[J].Index + Glyphs[J].Count - 1 do
+        if CaretStop(K) then
+        begin
+          Inc(NIn);
+          if K <= Index then Inc(NBefore);
+        end;
+      Fr := NBefore / (NIn + 1);
+      if Odd(Glyphs[J].Level) then X := Glyphs[J].X + Glyphs[J].Adv * (1 - Fr)
+      else X := Glyphs[J].X + Glyphs[J].Adv * Fr;
+      Exit;
+    end;
+  (* ---- end rtl14 ---- *)
   JPrev := -1;
   for J := Lines[L].FirstGlyph to Lines[L].FirstGlyph + Lines[L].GlyphCount - 1 do
   begin
@@ -2517,8 +3240,10 @@ begin
       Best := D;
       Result := Idx;
     end;
-    J := GlyphOfIndex(Idx);
-    if (J >= 0) and (Glyphs[J].Count > 1) then Inc(Idx, Glyphs[J].Count) else Inc(Idx);
+    (* rtl14: the next caret stop (grapheme clusters) *)
+    J := Idx;
+    Idx := NextStop(Idx);
+    if (J < LEnd) and (Idx > LEnd) then Idx := LEnd;
   end;
 end;
 
@@ -2537,12 +3262,8 @@ begin
     if Odd(Glyphs[J].Level) then Found := True;
   if not Found then
   begin
-    if Dir > 0 then J := GlyphOfIndex(Index) else J := GlyphOfIndex(Index - 1);
-    if (J >= 0) and (Glyphs[J].Count > 1) then
-    begin
-      if Dir > 0 then Result := Glyphs[J].Index + Glyphs[J].Count else Result := Glyphs[J].Index;
-    end
-    else Result := Index + Dir;
+    (* rtl14: by grapheme clusters *)
+    if Dir > 0 then Result := NextStop(Index) else Result := PrevStop(Index);
     if Result < 0 then Result := 0;
     if Result > TextLen then Result := TextLen;
     Exit;
@@ -2564,8 +3285,10 @@ begin
           BestX := CX;
         end;
     end;
-    J := GlyphOfIndex(Idx);
-    if (J >= 0) and (Glyphs[J].Count > 1) then Inc(Idx, Glyphs[J].Count) else Inc(Idx);
+    (* rtl14: the next caret stop *)
+    J := Idx;
+    Idx := NextStop(Idx);
+    if (J < LEnd) and (Idx > LEnd) then Idx := LEnd;
   end;
   if Best >= 0 then
   begin
@@ -2839,6 +3562,7 @@ begin
   for I := 0 to High(G) do
   begin
     TG[I].Ch := G[I].Ch;
+    TG[I].Gid := G[I].Gid; (* rtl14 *)
     TG[I].X := (G[I].X - AX) / SX + Pad;
     (* text4: the glyph's own baseline (a placement moves it) *)
     TG[I].Y := Pad + Asc + (G[I].Y - ABase) / SY;
@@ -2847,7 +3571,7 @@ begin
   T := TRaster.Create(Max(1, Ceil(MaxX + Pad)), Max(1, Ceil(Asc + Desc + 2 * Pad)));
   try
     T.Clear(MakePixel(0, 0, 0, 0));
-    R.DrawGlyphs(F2, TG, T);
+    R.DrawGlyphRun(F2, TG, T); (* rtl14: glyphs by index too *)
     (* the scaled box of T in Cov *)
     X0 := Max(0, Floor(AX - Pad * SX));
     X1 := Min(Cov.Width, Ceil(AX + (T.Width - Pad) * SX) + 1);
@@ -2956,12 +3680,13 @@ begin
           if Flow.Glyphs[K].Brk then Continue;
           SetLength(G, Length(G) + 1);
           G[High(G)].Ch := Flow.Glyphs[K].Ch;
+          G[High(G)].Gid := Flow.Glyphs[K].Gid; (* rtl14 *)
           G[High(G)].X := Flow.Glyphs[K].X + Flow.Glyphs[K].OffX + OX - BX0;
           G[High(G)].Y := Base - Flow.Glyphs[K].OffY + OY - BY0;
         end;
         if Length(G) > 0 then
         begin
-          if (Abs(SX - 1) < 1e-4) and (Abs(SY - 1) < 1e-4) then R.DrawGlyphs(F, G, Cov)
+          if (Abs(SX - 1) < 1e-4) and (Abs(SY - 1) < 1e-4) then R.DrawGlyphRun(F, G, Cov)
           else DrawScaledGlyphs(R, F, G, Cov, X0 + OX - BX0, Base + OY - BY0, SX, SY, Asc, Desc);
         end;
         Th := Max(1, F.Size * 0.06 * SY);

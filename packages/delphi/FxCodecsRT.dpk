@@ -127,6 +127,9 @@ contains
   ImgTextBidi in '..\..\src\ImgTextBidi.pas',
   ImgOtKern in '..\..\src\ImgOtKern.pas',
   ImgUniCompose in '..\..\src\ImgUniCompose.pas',
+  ImgOtGsub in '..\..\src\ImgOtGsub.pas', (* rtl14 *)
+  ImgGlyphOutline in '..\..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTxGrapheme in '..\..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextLayer in '..\..\src\ImgTextLayer.pas',
   ImgTextWarp in '..\..\src\ImgTextWarp.pas',
   ImgTiff in '..\..\src\ImgTiff.pas',
