@@ -64,15 +64,10 @@ begin
   for I := 0 to Result.Width * Result.Height - 1 do
   begin
     P := Result.Data[I];
-    (* ---- comp15 ---- the white matte Photoshop stores: the premultiplied
-       8-bit colour round(C * A / 255) plus 255 - A (exact for the values
-       the reader recovers with Unmatte and the compositor writes); prec14
-       measured with a truncating BlendPixelTrunc matte *)
-    W.R := (P.R * P.A + 127) div 255 + 255 - P.A;
-    W.G := (P.G * P.A + 127) div 255 + 255 - P.A;
-    W.B := (P.B * P.A + 127) div 255 + 255 - P.A;
-    W.A := 255;
-    (* ---- end comp15 ---- *)
+    W := MakePixel(255, 255, 255, 255);
+    (* prec14: the matte the corpus figures were measured with (BlendPixel
+       now rounds over opaque pixels) *)
+    BlendPixelTrunc(W, P, bmNormal, 255);
     Result.Data[I] := W;
   end;
 end;
