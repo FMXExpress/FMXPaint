@@ -139,6 +139,8 @@ contains
   ImgWorkSpace in '..\..\src\ImgWorkSpace.pas',
   ImgWorkSpaceAdj in '..\..\src\ImgWorkSpaceAdj.pas',
   ImgLabStore in '..\..\src\ImgLabStore.pas',
+  ImgLabPlane in '..\..\src\ImgLabPlane.pas',
+  ImgLabFill in '..\..\src\ImgLabFill.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';

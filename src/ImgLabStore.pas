@@ -17,7 +17,10 @@ unit ImgLabStore;
   as Photoshop keeps an 8-bit Lab document.
 
   The layers themselves stay RGB (painting, filters and files work on
-  them); a layer's pixels become Lab where they are blended. The
+  them); a layer's pixels become Lab where they are blended. lab13: a layer
+  read from a Lab file keeps the file's own L, a, b next to its pixels
+  (ImgLabPlane); the compositors blend those where the pixels are
+  unchanged, so a colour outside sRGB is not clipped on open. The
   compositors (ImgLayers, ImgLayersHi) composite natively in Lab:
     - plain layers in every mode (the modes Photoshop does not offer in Lab
       blend in RGB per pixel, as before), with mask, opacity and fill;

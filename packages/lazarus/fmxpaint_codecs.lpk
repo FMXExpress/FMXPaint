@@ -343,6 +343,14 @@
           <UnitName Value="ImgLabStore"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabPlane.pas"/>
+          <UnitName Value="ImgLabPlane"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabFill.pas"/>
+          <UnitName Value="ImgLabFill"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>

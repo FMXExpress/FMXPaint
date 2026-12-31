@@ -112,7 +112,8 @@ implementation
 
 uses
   ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers, ImgVecMask,
-  ImgCmykFill; (* cmyk12 *)
+  ImgCmykFill, (* cmyk12 *)
+  ImgLabFill; (* lab13 *)
 
 procedure VecContentPlane(E: TLayerEffect; const Box, WR: TIntRect; AX, AY: Double;
   out P: TVecFillPlane);
@@ -929,6 +930,7 @@ var
   SDens: Byte; (* shapemask *)
   SFeat: Double; (* shapemask *)
   OL, OT: Integer; (* cmyk12 *)
+  LabDrawn: Boolean; (* lab13 *)
 begin
   Result := False;
   (* colours of other modes would be converted differently from the
@@ -1004,6 +1006,10 @@ begin
       GB, AX, AY, Hi, Keep, Reasons) then
       PsdAddReason(Reasons, 'fill layers in CMYK files: inks rebuilt from RGB');
     (* ---- end cmyk12 ---- *)
+    (* ---- lab13 ---- a Lab file: the content's own Lab values (ImgLabFill) *)
+    LabDrawn := (Mode = 9) and LabFillPlane(O, V, OL, OT, Fill, Stroke, Dashes, DashOfs,
+      IntRect(0, 0, DocW, DocH), GB, AX, AY, Hi, Keep);
+    (* ---- end lab13 ---- *)
     (* the path again, at the object's new place and for its new pixels *)
     if V <> nil then
     begin
@@ -1023,8 +1029,9 @@ begin
     if (Mode = 1) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
       PsdAddReason(Reasons, 'gradient fill layers in greyscale files: Photoshop mixes the colours between stops differently');
     (* ---- lab12 ---- a Lab file: Photoshop mixes the stops in Lab, this
-       program in RGB (the stops are RGB colours) *)
-    if (Mode = 9) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
+       program in RGB (the stops are RGB colours); lab13: the stops' own Lab
+       colours mixed in Lab where it can (ImgLabFill) *)
+    if (Mode = 9) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) and not LabDrawn then
       PsdAddReason(Reasons, 'gradient fill layers in Lab files: Photoshop mixes the colours between stops in Lab');
     (* ---- end lab12 ---- *)
     Result := True;

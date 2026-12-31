@@ -21,12 +21,12 @@ uses
   ImgSmartObj, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, 
   ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, ImgVibrance, 
   ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, 
-  ImgWorkSpaceAdj, ImgLabStore, ImgLinear32, ImgChanBlend, ImgZlib, 
-  ImgCmykComp, ImgCmykFill, ImgCmykFx, ImgCmykPlane, ImgHueSat, ImgMaskFx, 
-  ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgFxPrep, 
-  ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, 
-  ImgTextWarp, ImgSmartPlace, ImgSmartSh;
+  ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, ImgLabFill, ImgLinear32, 
+  ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykFill, ImgCmykFx, ImgCmykPlane, 
+  ImgHueSat, ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, 
+  ImgFxGlow, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, 
+  ImgSmartFx2, ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, 
+  ImgUniCompose, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
 
 implementation
 
