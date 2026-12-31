@@ -614,6 +614,16 @@ begin
     end;
   end;
   SetLength(Result, W * H);
+  (* ---- cmyk13 ---- 16 bits: Photoshop's own 0..32768 (TwelveMonkeys
+     fruit-cmyk-MeSa: each of the four channels of its 16-bit pattern
+     reaches exactly 32768), not 0..65535 *)
+  if BPP = 2 then
+  begin
+    for X := 0 to W * H - 1 do
+      Result[X] := Min(255, ((Tmp[X * 2] shl 8 + Tmp[X * 2 + 1]) * 255 + 16384) div 32768);
+    Exit;
+  end;
+  (* ---- end cmyk13 ---- *)
   for X := 0 to W * H - 1 do Result[X] := Tmp[X * BPP];
 end;
 
