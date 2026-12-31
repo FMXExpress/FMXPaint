@@ -517,8 +517,18 @@ begin
     VecContentPlane(Stroke, SB, WR, PatAX, PatAY, SP);
   end;
   O.Raster.SetSize(W, H);
+  (* ---- cmyk13 ---- the layer drawn in a new place: its mask stays where
+     it is (a layer without pixels, its mask in document coordinates:
+     TwelveMonkeys fruit-cmyk-MeSa) *)
+  if O.LayerMask <> nil then O.LayerMask.SyncToOwner(O);
   O.Left := WR.Left;
   O.Top := WR.Top;
+  if O.LayerMask <> nil then
+  begin
+    O.LayerMask.OwnerLeft := O.Left;
+    O.LayerMask.OwnerTop := O.Top;
+  end;
+  (* ---- end cmyk13 ---- *)
   H16 := nil;
   if Hi then H16 := TRaster16.Create(W, H);
   try

@@ -22,18 +22,26 @@ unit ImgCmykFx;
   The effect colours: the descriptor's own CMYK ('CMYC' colours in the
   effect's PSD descriptor: 'Clr ', bevel 'hglC' / 'sdwC', gradient stops)
   while the effect still has the colour read from it, else the colour's
-  inks rebuilt from RGB through the document's working space; patterns'
-  pixels rebuilt from RGB. A Classic gradient ('Gcls', or Stripes 'GIMs')
-  then mixes the inks channel by channel, as Photoshop's CMYK gradients do
-  (ImgCmykFill). The ink of a colour is rounded as Photoshop rounds it
-  (to even: 30 % -> 76 of 255).
+  inks rebuilt from RGB through the document's working space. A Classic
+  gradient ('Gcls', or Stripes 'GIMs') mixes the inks channel by channel,
+  as Photoshop's CMYK gradients do (ImgCmykFill). The ink of a colour is
+  rounded as Photoshop rounds it (to even: 30 % -> 76 of 255).
+
+  cmyk13: gradients mixed as light (Perceptual, Linear, Smooth) and noise
+  gradients are mixed in RGB and separated through the document's
+  profile, corrected so that every stop keeps its own inks, and drawn as
+  a dense Classic gradient (ImgCmykGrad; Photoshop's noise gradients in a
+  CMYK file hold colours that round-trip through the profile: psd-tools
+  gradients/noise-gradient-cmyk); a pattern stored in CMYK keeps its inks
+  (ImgLayerFxPsd registers them, ImgCmykGrad), any other is separated.
+  Hue, Saturation, Color and Luminosity are drawn (see SeparableMode).
+  Groups and clipping bases get their effects on their composite
+  (ImgCmykComp).
 
   Not drawn this way (CmykFxSupported False: the document goes to the
-  general compositor, as before): effects or objects in non-separable
-  modes (Hue, Saturation, Color, Luminosity, Darker / Lighter Color) or
-  Dissolve, gradients mixed in other ways (Perceptual, Linear, Smooth) and
-  noise gradients, groups with effects, and a shape's own stroke under
-  colour / gradient / pattern overlays (ImgVecFill paints it in RGB).
+  general compositor, as before): effects or objects in Darker / Lighter
+  Color or Dissolve, and a shape's own stroke under colour / gradient /
+  pattern overlays (ImgVecFill paints it in RGB).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -58,18 +66,31 @@ function CmykFxProxyPixel(const S: TWsVec; Channel: Integer): TPixel;
 implementation
 
 uses
-  ImgPsdDesc, ImgPsdVector;
+  ImgPsdDesc, ImgPsdVector,
+  ImgCmykGrad; (* cmyk13 *)
 
+(* ---- cmyk13 ---- the modes the stand-ins draw: every separable mode,
+   and Hue, Saturation, Color, Luminosity, which Photoshop computes in CMYK
+   with the RGB formulas on the stored C, M, Y and K from the backdrop
+   (Luminosity: from the source; TCmykBlender.BlendVec, ImgWorkSpace). On
+   the stand-ins pass 0 is exactly that RGB formula on C M Y, and pass 1
+   (R = G = B = K, greys) leaves K the backdrop's for Hue, Saturation and
+   Color and the source's for Luminosity. Not Darker / Lighter Color
+   (they choose a whole colour by (30 C + 59 M + 11 Y) K, which the two
+   passes cannot share) nor Dissolve. *)
 function SeparableMode(M: TBlendMode): Boolean;
 begin
-  Result := not (M in [bmDarkerColor, bmLighterColor, bmHue, bmSaturation, bmColor, bmLuminosity,
-    bmDissolve]);
+  Result := not (M in [bmDarkerColor, bmLighterColor, bmDissolve]);
 end;
 
+(* every interpolation: Classic and Stripes on the inks themselves,
+   the others and noise gradients as a dense Classic gradient of the
+   separated colours (ImgCmykGrad) *)
 function GradOk(const E: TLayerEffect): Boolean;
 begin
-  Result := not E.Gradient.Noise and ((E.Method = 'Gcls') or (E.Method = 'GIMs') or (E.Method = ''));
+  Result := True;
 end;
+(* ---- end cmyk13 ---- *)
 
 (* the effect uses its gradient / its pattern *)
 function UsesGradient(E: TLayerEffect): Boolean;
@@ -107,7 +128,7 @@ var
   V: TVecShape;
 begin
   Result := False;
-  if (O = nil) or O.IsGroup or O.IsAdjustment then Exit;
+  if (O = nil) or O.IsAdjustment then Exit; (* cmyk13: groups too *)
   if not SeparableMode(O.BlendMode) then Exit;
   Fx := ObjFx(O);
   if Fx = nil then Exit;
@@ -180,12 +201,15 @@ begin
   Result := CmykFxProxyPixel(S, Channel);
 end;
 
-procedure ProxyGradient(D: TPsdDesc; var G: TFxGradient; Ws: TWsBlender; Channel: Integer);
+procedure ProxyGradient(D: TPsdDesc; var G: TFxGradient; var Method: string; Ws: TWsBlender; Channel: Integer);
 var
   Gd, L, C: TPsdDesc;
   Items: array of TPsdDesc;
-  I, N: Integer;
+  I, N, K: Integer;
   S: TWsVec;
+  Inks, DInks: TCmykInkArr; (* cmyk13 *)
+  DG: TFxGradient;
+  Mixed: Boolean;
 begin
   Items := nil;
   N := 0;
@@ -203,37 +227,53 @@ begin
           Inc(N);
         end;
   end;
+  (* ---- cmyk13 ---- *)
+  Mixed := CmykGradMixedInRgb(G, Method);
+  SetLength(Inks, Length(G.Stops));
+  (* ---- end cmyk13 ---- *)
   for I := 0 to High(G.Stops) do
   begin
     C := nil;
     if (N = Length(G.Stops)) and (Items[I].GetEnum('Type', 'UsrS') = 'UsrS') then C := Items[I].GetObj('Clr ');
     if not DescStored(C, G.Stops[I].Color, S) then
       Ws.ToSpace8(G.Stops[I].Color.R, G.Stops[I].Color.G, G.Stops[I].Color.B, S);
-    G.Stops[I].Color := CmykFxProxyPixel(S, Channel);
+    for K := 0 to 3 do Inks[I][K] := 1 - S[K]; (* cmyk13 *)
+    if not Mixed then G.Stops[I].Color := CmykFxProxyPixel(S, Channel);
   end;
+  (* ---- cmyk13 ---- mixed as light / noise: a dense Classic gradient of
+     the separated colours, moved onto the stops' own inks *)
+  if Mixed then
+  begin
+    CmykDenseGradient(G, Method, Ws, Inks, DG, DInks);
+    for I := 0 to High(DG.Stops) do
+    begin
+      for K := 0 to 3 do S[K] := 1 - DInks[I][K];
+      DG.Stops[I].Color := CmykFxProxyPixel(S, Channel);
+    end;
+    G := DG;
+    Method := 'Gcls';
+  end;
+  (* ---- end cmyk13 ---- *)
 end;
 
+(* cmyk13: the pattern's own inks when the file stored it in CMYK, else
+   its pixels separated (ImgCmykGrad) *)
 function ProxyPattern(P: TRaster; Ws: TWsBlender; Channel: Integer): TRaster;
 var
-  X, Y: Integer;
-  S, D: PPixel;
+  I: Integer;
+  St: TFxSingleArray;
   V: TWsVec;
-  A: Byte;
 begin
   Result := TRaster.Create(P.Width, P.Height);
-  for Y := 0 to P.Height - 1 do
+  St := CmykPatternStored(P, Ws);
+  for I := 0 to P.Width * P.Height - 1 do
   begin
-    S := P.PixelPtr(0, Y);
-    D := Result.PixelPtr(0, Y);
-    for X := 0 to P.Width - 1 do
-    begin
-      A := S^.A;
-      Ws.ToSpace8(S^.R, S^.G, S^.B, V);
-      D^ := CmykFxProxyPixel(V, Channel);
-      D^.A := A;
-      Inc(S);
-      Inc(D);
-    end;
+    V[0] := St[I * 4];
+    V[1] := St[I * 4 + 1];
+    V[2] := St[I * 4 + 2];
+    V[3] := St[I * 4 + 3];
+    Result.Data[I] := CmykFxProxyPixel(V, Channel);
+    Result.Data[I].A := P.Data[I].A;
   end;
 end;
 
@@ -269,7 +309,7 @@ begin
         E.HiColor := ProxyColor(D, 'hglC', E.HiColor, Ws, Channel);
         E.ShColor := ProxyColor(D, 'sdwC', E.ShColor, Ws, Channel);
       end;
-      if UsesGradient(E) then ProxyGradient(D, E.Gradient, Ws, Channel);
+      if UsesGradient(E) then ProxyGradient(D, E.Gradient, E.Method, Ws, Channel);
       if UsesPattern(E) and (E.Pattern <> nil) then
       begin
         T := ProxyPattern(E.Pattern, Ws, Channel);

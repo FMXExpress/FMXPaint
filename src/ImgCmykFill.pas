@@ -26,11 +26,24 @@ unit ImgCmykFill;
     the mode change, so gradient fills drawn here are named with a
     reason;
   - a shape's own stroke of a solid colour: its inks, mixed with the
-    fill's by the share of the stroke in each pixel (ImgVecFill drawn
-    again with a white fill and a black stroke).
-  Other content (patterns, the other gradient interpolations, colours
-  given in RGB / Lab / HSB, transparent gradients under a stroke) keeps
-  inks rebuilt from RGB, as before.
+    fill's by the share of the stroke in each pixel (cmyk13: the fill and
+    the stroke each drawn alone, the stroke over the fill by their alpha).
+  cmyk13 (ImgCmykGrad):
+  - Stripes ('GIMs'): each stop's inks held from its location on;
+  - Perceptual, Linear, Smooth and noise gradients: mixed in RGB and
+    separated through the file's profile (once it is known:
+    CmykFillRecolour), corrected so that each stop keeps its own inks
+    (Photoshop's noise gradient in a CMYK file round-trips through the
+    profile: psd-tools gradients/noise-gradient-cmyk; no Photoshop file
+    checks the other three, so they are named with a reason);
+  - a pattern stored in CMYK (ImgLayerFxPsd registers its inks): drawn
+    twice with stand-ins (R G B = stored C M Y, then K);
+  - a stroke of any of these over a fill of any of these (Perceptual,
+    Linear, Smooth and noise excepted): the stroke over the fill with each
+    one's own alpha (each drawn alone), so a fill that is not opaque
+    under the stroke is right too.
+  Other content (colours given in RGB / Lab / HSB, a pattern stored in
+  another mode) keeps inks rebuilt from RGB, as before.
 
   The RGB pixels are then the inks converted through the file's ICC
   transform (CmykFillRecolour, once the document's working space is
@@ -45,13 +58,24 @@ unit ImgCmykFill;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgHiBit, ImgLayerFx, ImgPsdVector, ImgCmykPlane;
+  SysUtils, Classes, Math, ImgCore, ImgHiBit, ImgLayerFx, ImgPsdVector, ImgCmykPlane,
+  ImgCmykGrad; (* cmyk13 *)
 
 type
   (* a plane drawn here: its RGB pixels still to be converted from it *)
   TCmykFillPlane = class(TCmykPlane)
   public
     NeedRgb: Boolean;
+    (* ---- cmyk13 ---- a gradient mixed as light (ImgCmykGrad): its inks
+       need the document's profile, so they are worked out with the RGB
+       pixels (CmykFillRecolour) from the place along the gradient of each
+       pixel (Z, -1 = none) *)
+    Mixed: Boolean;
+    MixG: TFxGradient;
+    MixMethod: string;
+    MixStopInks: TCmykInkArr;
+    MixZ: TFxSingleArray;
+    (* ---- end cmyk13 ---- *)
   end;
 
 (* ImgVecFill (a CMYK file): O was just drawn by RenderVecFill(O, V, OX,
@@ -63,11 +87,15 @@ function CmykFillInks(O: TImgObject; V: TVecShape; OX, OY: Integer; Fill, Stroke
 
 (* ImgPsd, after the document's CMYK working space is set: the RGB pixels
    of the objects drawn here, from their inks through the file's profile *)
+(* ---- cmyk13 ---- a 'vstk' block's (a frame's stroke) colour inks;
+   False when its content is not a CMYK colour *)
+function CmykStrokeColourInk(const Vstk: TBytes; out Ink: TCmykInk): Boolean;
+(* ---- end cmyk13 ---- *)
 procedure CmykFillRecolour(Doc: TImgDocument);
 
 type
-  TCmykInk = array[0..3] of Double; (* C, M, Y, K ink 0..1 (1 = full ink) *)
-  TCmykInkArr = array of TCmykInk;
+  TCmykInk = ImgCmykGrad.TCmykInk; (* C, M, Y, K ink 0..1 (1 = full ink); cmyk13: ImgCmykGrad's *)
+  TCmykInkArr = ImgCmykGrad.TCmykInkArr;
 
 (* tests: the inks of a Classic gradient with stop inks Inks at Z (0..1) *)
 procedure CmykGradientInkAt(const G: TFxGradient; const Inks: TCmykInkArr; Z: Double; out Ink: TCmykInk);
@@ -75,10 +103,13 @@ procedure CmykGradientInkAt(const G: TFxGradient; const Inks: TCmykInkArr; Z: Do
 implementation
 
 uses
-  ImgPsdDesc, ImgPsdLayers, ImgVecFill, ImgCmyk, ImgFxStroke;
+  ImgPsdDesc, ImgPsdLayers, ImgVecFill, ImgCmyk, ImgFxStroke,
+  ImgWorkSpace; (* cmyk13 *)
 
 const
   GradReason = 'gradient fill layers in CMYK files: a file converted from RGB keeps the colours Photoshop mixed in RGB';
+  (* cmyk13 *)
+  MixReason = 'Perceptual, Linear and Smooth gradient fills in CMYK files: mixed as in RGB and separated (no Photoshop reference)';
 
 { ---------- the content's inks ---------- }
 
@@ -246,6 +277,7 @@ type
   TProbe = record
     L, T, W, H: Integer;
     V, A: TFxSingleArray;
+    VG, VB: TFxSingleArray; (* cmyk13: green and blue *)
   end;
 
 function Probe(V: TVecShape; OX, OY: Integer; Fill, Stroke: TLayerEffect; const Dashes: TFxSingleArray;
@@ -268,6 +300,8 @@ begin
     P.H := H.Height;
     SetLength(P.V, P.W * P.H);
     SetLength(P.A, P.W * P.H);
+    SetLength(P.VG, P.W * P.H);
+    SetLength(P.VB, P.W * P.H);
     for Y := 0 to P.H - 1 do
     begin
       Q := H.PixelPtr(0, Y);
@@ -275,6 +309,8 @@ begin
       begin
         I := Y * P.W + X;
         P.V[I] := Q^.R / 65535;
+        P.VG[I] := Q^.G / 65535;
+        P.VB[I] := Q^.B / 65535;
         P.A[I] := Q^.A / 65535;
         Inc(Q);
       end;
@@ -295,118 +331,307 @@ begin
   if Result then V := P.V[Y * P.W + X] else V := 0;
 end;
 
+(* ---- cmyk13 ---- the inks of a fill's or a stroke's content at every
+   pixel: a colour, a gradient (Classic, Stripes; mixed as light: worked
+   out later, CmykFillRecolour) or a pattern with its own CMYK inks *)
+type
+  TContentInks = record
+    Kind: Integer;           (* 0 colour, 1 Classic, 2 Stripes, 3 mixed as light, 4 pattern *)
+    Ink: TCmykInk;
+    G: TFxGradient;
+    Method: string;
+    Inks: TCmykInkArr;
+    Pos: TProbe;             (* the place along the gradient (R) *)
+    PA, PB: TProbe;          (* a pattern drawn with its stored C M Y as R G B, and K *)
+  end;
+
+const
+  CkColour = 0;
+  CkClassic = 1;
+  CkStripes = 2;
+  CkMixed = 3;
+  CkPattern = 4;
+
+(* E drawn alone (as the fill, or as the stroke when IsStroke) *)
+function ProbeContent(V: TVecShape; OX, OY: Integer; E: TLayerEffect; IsStroke: Boolean;
+  const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect; PatAX, PatAY: Double;
+  out P: TProbe): Boolean;
+begin
+  if IsStroke then
+    Result := Probe(V, OX, OY, nil, E, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, P)
+  else
+    Result := Probe(V, OX, OY, E, nil, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, P);
+end;
+
+(* a pattern of stand-in colours: R G B = the stored C M Y (Channel 0) or
+   K (Channel 1), from the pattern's registered inks *)
+function PatternProxy(P: TRaster; Channel: Integer): TRaster;
+var
+  I: Integer;
+  St: TFxSingleArray;
+  function B(V: Double): Byte;
+  begin
+    B := EnsureRange(Round(V * 255), 0, 255);
+  end;
+begin
+  St := CmykPatternStored(P, nil);
+  Result := TRaster.Create(P.Width, P.Height);
+  for I := 0 to P.Width * P.Height - 1 do
+  begin
+    if Channel = 0 then Result.Data[I] := MakePixel(B(St[I * 4]), B(St[I * 4 + 1]), B(St[I * 4 + 2]))
+    else Result.Data[I] := MakePixel(B(St[I * 4 + 3]), B(St[I * 4 + 3]), B(St[I * 4 + 3]));
+    Result.Data[I].A := P.Data[I].A;
+  end;
+end;
+
+function PrepContent(E: TLayerEffect; D: TPsdDesc; IsStroke: Boolean; V: TVecShape; OX, OY: Integer;
+  const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect; PatAX, PatAY: Double;
+  out CI: TContentInks): Boolean;
+var
+  PE: TLayerEffect;
+  Ch: Integer;
+begin
+  Result := False;
+  CI.Inks := nil;
+  case E.Kind of
+    fxColorOverlay:
+      begin
+        if not DescInk(D.GetObj('Clr '), CI.Ink) then Exit;
+        CI.Kind := CkColour;
+      end;
+    fxGradientOverlay:
+      begin
+        if not E.Gradient.Noise and not GradientInks(D, CI.Inks) then Exit;
+        if not E.Gradient.Noise and (Length(CI.Inks) <> Length(E.Gradient.Stops)) then Exit;
+        CI.G := E.Gradient;
+        CI.Method := E.Method;
+        if CmykGradMixedInRgb(E.Gradient, E.Method) then CI.Kind := CkMixed
+        else if E.Method = 'GIMs' then CI.Kind := CkStripes
+        else if (E.Method = 'Gcls') or (E.Method = '') then CI.Kind := CkClassic
+        else Exit;
+        (* the place along the gradient: a black-to-white ramp drawn the
+           same way *)
+        PE := E.Clone;
+        try
+          PE.Gradient := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255));
+          PE.Gradient.Smooth := 0;
+          SetLength(PE.Gradient.Alphas, 0);
+          PE.Method := 'Gcls';
+          if not ProbeContent(V, OX, OY, PE, IsStroke, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY,
+            CI.Pos) then Exit;
+        finally
+          PE.Free;
+        end;
+      end;
+    fxPatternOverlay:
+      begin
+        (* only a pattern Photoshop stored in CMYK: one of another mode is
+           converted by Photoshop, as the RGB pixels are here *)
+        if (E.Pattern = nil) or not CmykPatternHasInks(E.Pattern) then Exit;
+        CI.Kind := CkPattern;
+        for Ch := 0 to 1 do
+        begin
+          PE := E.Clone;
+          try
+            PE.Pattern.Free;
+            PE.Pattern := PatternProxy(E.Pattern, Ch);
+            if Ch = 0 then
+            begin
+              if not ProbeContent(V, OX, OY, PE, IsStroke, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY,
+                CI.PA) then Exit;
+            end
+            else if not ProbeContent(V, OX, OY, PE, IsStroke, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY,
+              CI.PB) then Exit;
+          finally
+            PE.Free;
+          end;
+        end;
+      end;
+  else
+    Exit;
+  end;
+  Result := True;
+end;
+
+(* the content's ink at document pixel (DX, DY); False: none (mixed) *)
+function ContentInkAt(const CI: TContentInks; DX, DY: Integer; out Ink: TCmykInk): Boolean;
+var
+  Z, C, M, Y, K: Double;
+  I: Integer;
+begin
+  Result := True;
+  case CI.Kind of
+    CkColour: Ink := CI.Ink;
+    CkClassic:
+      begin
+        ProbeAt(CI.Pos, DX, DY, Z);
+        CmykGradientInkAt(CI.G, CI.Inks, Round(Z * 4096) / 4096, Ink);
+      end;
+    CkStripes:
+      begin
+        ProbeAt(CI.Pos, DX, DY, Z);
+        CmykStripesInkAt(CI.G, CI.Inks, Round(Z * 4096) / 4096, Ink);
+      end;
+    CkPattern:
+      begin
+        ProbeAt(CI.PB, DX, DY, K);
+        if not ProbeAt(CI.PA, DX, DY, C) then
+        begin
+          for I := 0 to 3 do Ink[I] := 0;
+          Exit;
+        end;
+        I := (DY - CI.PA.T) * CI.PA.W + (DX - CI.PA.L);
+        M := CI.PA.VG[I];
+        Y := CI.PA.VB[I];
+        Ink[0] := 1 - C;
+        Ink[1] := 1 - M;
+        Ink[2] := 1 - Y;
+        Ink[3] := 1 - K;
+      end;
+  else
+    Result := False;
+  end;
+end;
+
 function CmykFillInks(O: TImgObject; V: TVecShape; OX, OY: Integer; Fill, Stroke: TLayerEffect;
   const Dashes: TFxSingleArray; DashOffset: Double; const Canvas, GradBox: TIntRect;
   PatAX, PatAY: Double; Hi: Boolean; const Keep: TBytes; var Reasons: string): Boolean;
 var
   FD, SD: TPsdDesc;
   FInk, SInk, Ink: TCmykInk;
-  Inks: TCmykInkArr;
-  IsGrad: Boolean;
-  PF, PS, PSt: TLayerEffect;
-  Pos, Share: TProbe;
+  FC, SC: TContentInks;
+  FAP, SAP: TProbe;
   Pl: TCmykFillPlane;
   W, H, X, Y, C, I, MaxV: Integer;
-  Z, S: Double;
+  Fa, Sa, Wt, Z: Double;
+  Grad, Mixed: Boolean;
 begin
   Result := False;
   if (Fill = nil) and (Stroke = nil) then Exit;
   FD := nil;
   SD := nil;
-  PF := nil;
-  PS := nil;
-  PSt := nil;
-  IsGrad := False;
   try
     if Fill <> nil then
     begin
       FD := ContentDesc(Keep, False);
-      if FD = nil then Exit;
-      case Fill.Kind of
-        fxColorOverlay:
-          if not DescInk(FD.GetObj('Clr '), FInk) then Exit;
-        fxGradientOverlay:
-          begin
-            if (Fill.Method <> 'Gcls') or Fill.Gradient.Noise then Exit;
-            if not GradientInks(FD, Inks) or (Length(Inks) <> Length(Fill.Gradient.Stops)) then Exit;
-            IsGrad := True;
-          end;
-      else
-        Exit;
-      end;
+      if (FD = nil) or not PrepContent(Fill, FD, False, V, OX, OY, Dashes, DashOffset, Canvas, GradBox,
+        PatAX, PatAY, FC) then Exit;
     end;
     if Stroke <> nil then
     begin
-      if Stroke.Kind <> fxColorOverlay then Exit;
       SD := ContentDesc(Keep, True);
-      if (SD = nil) or not DescInk(SD.GetObj('Clr '), SInk) then Exit;
-      if IsGrad then
-        for I := 0 to High(Fill.Gradient.Alphas) do
-          if Fill.Gradient.Alphas[I].Opacity < 100 then Exit;
+      if (SD = nil) or not PrepContent(Stroke, SD, True, V, OX, OY, Dashes, DashOffset, Canvas, GradBox,
+        PatAX, PatAY, SC) then Exit;
+      if SC.Kind = CkMixed then Exit;
     end;
-    (* the place along the gradient: a black-to-white ramp drawn the same way *)
-    if IsGrad then
+    Mixed := (Fill <> nil) and (FC.Kind = CkMixed);
+    if Mixed and (Stroke <> nil) then Exit;
+    (* both: each one's own alpha, the stroke over the fill *)
+    if (Fill <> nil) and (Stroke <> nil) then
     begin
-      PF := Fill.Clone;
-      PF.Gradient := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255));
-      PF.Gradient.Smooth := 0;
-      SetLength(PF.Gradient.Alphas, 0);
-      PF.Method := 'Gcls';
-      if not Probe(V, OX, OY, PF, nil, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, Pos) then Exit;
+      if not ProbeContent(V, OX, OY, Fill, False, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, FAP) then Exit;
+      if not ProbeContent(V, OX, OY, Stroke, True, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, SAP) then Exit;
     end;
-    (* the stroke's share: a white fill under a black stroke *)
-    if (Stroke <> nil) and (Fill <> nil) then
-    begin
-      PS := TLayerEffect.Create(fxColorOverlay);
-      PS.Color := MakePixel(255, 255, 255);
-      PSt := Stroke.Clone;
-      PSt.Color := MakePixel(0, 0, 0);
-      if not Probe(V, OX, OY, PS, PSt, Dashes, DashOffset, Canvas, GradBox, PatAX, PatAY, Share) then Exit;
-    end;
+    Grad := (Stroke = nil) and (FC.Kind in [CkClassic, CkStripes, CkMixed, CkPattern]);
     W := O.Raster.Width;
     H := O.Raster.Height;
     if Hi then Pl := TCmykFillPlane.CreatePlane(W, H, 16) else Pl := TCmykFillPlane.CreatePlane(W, H, 8);
     MaxV := Pl.MaxValue;
+    if Mixed then
+    begin
+      Pl.Mixed := True;
+      Pl.MixG := FC.G;
+      Pl.MixMethod := FC.Method;
+      Pl.MixStopInks := FC.Inks;
+      SetLength(Pl.MixZ, W * H);
+    end;
     for Y := 0 to H - 1 do
       for X := 0 to W - 1 do
       begin
-        if Fill <> nil then
-        begin
-          if IsGrad then
-          begin
-            ProbeAt(Pos, O.Left + X, O.Top + Y, Z);
-            CmykGradientInkAt(Fill.Gradient, Inks, Round(Z * 4096) / 4096, FInk);
-          end;
-          Ink := FInk;
-          if Stroke <> nil then
-          begin
-            ProbeAt(Share, O.Left + X, O.Top + Y, S);
-            for C := 0 to 3 do Ink[C] := S * FInk[C] + (1 - S) * SInk[C];
-          end;
-        end
-        else
-          Ink := SInk;
         I := (Y * W + X) * 4;
+        if Mixed then
+        begin
+          if ProbeAt(FC.Pos, O.Left + X, O.Top + Y, Z) then Pl.MixZ[I div 4] := Round(Z * 4096) / 4096
+          else Pl.MixZ[I div 4] := -1;
+          for C := 0 to 3 do Pl.Data[I + C] := MaxV;
+          Continue;
+        end;
+        if Fill <> nil then ContentInkAt(FC, O.Left + X, O.Top + Y, FInk);
+        if Stroke <> nil then ContentInkAt(SC, O.Left + X, O.Top + Y, SInk);
+        if (Fill <> nil) and (Stroke <> nil) then
+        begin
+          Fa := 0;
+          if (O.Left + X - FAP.L >= 0) and (O.Top + Y - FAP.T >= 0) and (O.Left + X - FAP.L < FAP.W) and
+            (O.Top + Y - FAP.T < FAP.H) then Fa := FAP.A[(O.Top + Y - FAP.T) * FAP.W + (O.Left + X - FAP.L)];
+          Sa := 0;
+          if (O.Left + X - SAP.L >= 0) and (O.Top + Y - SAP.T >= 0) and (O.Left + X - SAP.L < SAP.W) and
+            (O.Top + Y - SAP.T < SAP.H) then Sa := SAP.A[(O.Top + Y - SAP.T) * SAP.W + (O.Left + X - SAP.L)];
+          (* the stroke over the fill, straight alpha *)
+          Wt := Sa + Fa * (1 - Sa);
+          if Wt > 0 then
+            for C := 0 to 3 do Ink[C] := (SInk[C] * Sa + FInk[C] * Fa * (1 - Sa)) / Wt
+          else
+            Ink := FInk;
+        end
+        else if Fill <> nil then Ink := FInk
+        else Ink := SInk;
         for C := 0 to 3 do
           (* Photoshop rounds a colour's ink (to even: solidcolorfill_cmyk
              M 30 % = 179, Y 10 % = 229), a gradient's stored value
              (smart-gradient exact) *)
-          if IsGrad and (Stroke = nil) then Pl.Data[I + C] := EnsureRange(Round((1 - Ink[C]) * MaxV), 0, MaxV)
+          if Grad then Pl.Data[I + C] := EnsureRange(Round((1 - Ink[C]) * MaxV), 0, MaxV)
           else Pl.Data[I + C] := MaxV - EnsureRange(Round(Ink[C] * MaxV), 0, MaxV);
       end;
     Pl.Fresh := True;
     Pl.NeedRgb := True;
-    if IsGrad then PsdAddReason(Reasons, GradReason);
+    if (Fill <> nil) and (FC.Kind in [CkClassic, CkStripes]) then PsdAddReason(Reasons, GradReason);
+    if Mixed and not FC.G.Noise then PsdAddReason(Reasons, MixReason);
+    if Mixed and FC.G.Noise then
+      PsdAddReason(Reasons, 'noise gradient fill layers in CMYK files: the noise is not Photoshop''s');
     SetObjCmykPlaneKeepSig(O, Pl);
     Result := True;
   finally
     FD.Free;
     SD.Free;
-    PF.Free;
-    PS.Free;
-    PSt.Free;
   end;
 end;
+(* ---- end cmyk13 ---- *)
+
+(* ---- cmyk13 ---- *)
+function CmykStrokeColourInk(const Vstk: TBytes; out Ink: TCmykInk): Boolean;
+var
+  D: TPsdDesc;
+begin
+  D := ContentDesc(Vstk, True);
+  try
+    Result := (D <> nil) and DescInk(D.GetObj('Clr '), Ink);
+  finally
+    D.Free;
+  end;
+end;
+
+procedure MixedInks(Doc: TImgDocument; P: TCmykFillPlane);
+var
+  Ws: TWsBlender;
+  DG: TFxGradient;
+  DInks: TCmykInkArr;
+  I, C, MaxV: Integer;
+  Ink: TCmykInk;
+begin
+  P.Mixed := False;
+  Ws := WsBlenderOf(wsCmyk, Doc.CmykBlendIcc);
+  if Ws = nil then Exit;
+  CmykDenseGradient(P.MixG, P.MixMethod, Ws, P.MixStopInks, DG, DInks);
+  MaxV := P.MaxValue;
+  for I := 0 to Min(High(P.MixZ), P.Width * P.Height - 1) do
+  begin
+    if P.MixZ[I] < 0 then Continue;
+    CmykGradientInkAt(DG, DInks, P.MixZ[I], Ink);
+    for C := 0 to 3 do P.Data[I * 4 + C] := EnsureRange(Round((1 - Ink[C]) * MaxV), 0, MaxV);
+  end;
+  P.MixZ := nil;
+end;
+(* ---- end cmyk13 ---- *)
 
 procedure CmykFillRecolour(Doc: TImgDocument);
 var
@@ -427,6 +652,9 @@ begin
     if not (P is TCmykFillPlane) or not TCmykFillPlane(P).NeedRgb then Continue;
     TCmykFillPlane(P).NeedRgb := False;
     if (P.Width <> O.Raster.Width) or (P.Height <> O.Raster.Height) then Continue;
+    (* ---- cmyk13 ---- a gradient mixed as light: its inks now *)
+    if TCmykFillPlane(P).Mixed then MixedInks(Doc, TCmykFillPlane(P));
+    (* ---- end cmyk13 ---- *)
     N := P.Width * P.Height;
     if N = 0 then Continue;
     SetLength(Ink, N * 4);

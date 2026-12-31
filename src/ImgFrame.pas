@@ -25,8 +25,9 @@ unit ImgFrame;
   FramePrepare, through ImgFrameHook), and blended over the group's result
   by the 8- and 16-bit compositors at the group's opacity (in the stroke's
   blend mode), outside the mask too. An empty frame draws nothing but its
-  stroke. The CMYK compositor does not draw frame strokes (the reason is
-  named when such a file is read).
+  stroke. The CMYK compositor draws a colour stroke in the colour's own
+  inks, a gradient or pattern stroke separated from its RGB pixels (the
+  reason is named then; cmyk13).
 
   PSD: 'frgb' and the frame's 'vstk' are taken out of the group's kept
   blocks when read (PsdFrameSetup) and written by PsdFrameBlocks: byte for
@@ -124,7 +125,8 @@ function PsdFrameBlocks(Doc: TImgDocument; O: TImgObject): TBytes;
 implementation
 
 uses
-  ImgFile, ImgVecMask, ImgVecFill, ImgLayerFxPsd, ImgPsdLayers, ImgPsdDesc, ImgFrameHook;
+  ImgFile, ImgVecMask, ImgVecFill, ImgLayerFxPsd, ImgPsdLayers, ImgPsdDesc, ImgFrameHook,
+  ImgCmykFill; (* cmyk13 *)
 
 var
   GLock: TMultiReadExclusiveWriteSynchronizer;
@@ -624,6 +626,7 @@ var
   D, R: TPsdDesc;
   K: TBytes;
   V: TVecShape;
+  Ink: TCmykInk; (* cmyk13 *)
 begin
   F := TFrame.Create;
   F.Frgb := Copy(FrgbBlocks, 0, Length(FrgbBlocks));
@@ -676,8 +679,13 @@ begin
   SetObjFrame(O, F);
   F.ReadSig := FrameSig(O);
   V := FramePath(O);
-  if (Mode = 4) and (V <> nil) and VecHasStroke(V) then
-    PsdAddReason(Reasons, 'frame strokes in CMYK files');
+  (* ---- cmyk13 ---- a colour stroke is drawn in its own inks by the CMYK
+     compositor (ImgCmykComp); a gradient or pattern stroke is separated
+     from its RGB pixels *)
+  if (Mode = 4) and (V <> nil) and VecHasStroke(V) and
+    not ((F.Content <> nil) and (F.Content.Kind = fxColorOverlay) and CmykStrokeColourInk(F.Vstk, Ink)) then
+    PsdAddReason(Reasons, 'gradient and pattern frame strokes in CMYK files: inks rebuilt from RGB');
+  (* ---- end cmyk13 ---- *)
 end;
 
 function Be32(V: Cardinal): TBytes;

@@ -51,6 +51,8 @@ program TestFxThreads;
   (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
+  (cmyk13) The same with effects on a group and a clipping base, a deep
+  knockout with effects, overlays in Hue and Luminosity and a frame.
   Exit code 1 when a check fails.
 *)
 
@@ -63,7 +65,7 @@ uses
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgMask, ImgArtboard, (* shapemask *)
-  ImgFrame; (* frame12 *)
+  ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
 
 var
@@ -1517,6 +1519,82 @@ begin
     if Rnd(6) = 0 then SetChans(Result[I], 1 + Rnd(6));
   Finish(Result);
 end;
+(* ---- cmyk13 ---- a CMYK document's inks: effects on a group and on a
+   clipping base, a deep knockout with effects, overlays in Hue and
+   Luminosity, a frame's stroke *)
+procedure TestCmyk13Docs;
+var
+  D: TImgDocument;
+  A, B, C, K, T, G, F: TImgObject;
+  E: TLayerEffect;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(170, 130);
+      try
+        D[0].Name := 'Background';
+        A := Blob(D, 'A', 90, 60, 10, 10, MakePixel(200, 60, 40));
+        E := AddFx(A, fxColorOverlay);
+        E.Color := MakePixel(30, 160, 200);
+        E.Opacity := 70;
+        E := AddFx(A, fxDropShadow);
+        E.Distance := 6;
+        E.Size := 4;
+        B := Blob(D, 'B', 70, 70, 40, 20, MakePixel(40, 160, 90));
+        B.BlendMode := bmMultiply;
+        B.Clipped := True;
+        C := Blob(D, 'C', 60, 50, 80, 40, MakePixel(90, 90, 220));
+        E := AddFx(C, fxColorOverlay);
+        E.Mode := bmHue;
+        E.Color := MakePixel(250, 200, 10);
+        E := AddFx(C, fxStroke);
+        E.Size := 2;
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'G');
+        G := D[D.Count - 1];
+        G.BlendMode := bmNormal;
+        E := AddFx(G, fxStroke);
+        E.Size := 3;
+        E.Color := MakePixel(10, 10, 200);
+        E := AddFx(G, fxInnerShadow);
+        E.Distance := 3;
+        E.Size := 4;
+        K := Blob(D, 'K', 50, 40, 60, 60, MakePixel(240, 220, 30));
+        SetOpts(K, 60, KnockDeep);
+        E := AddFx(K, fxStroke);
+        E.Size := 2;
+        E := AddFx(K, fxColorOverlay);
+        E.Mode := bmLuminosity;
+        E.Color := MakePixel(20, 20, 20);
+        T := Blob(D, 'Photo', 60, 50, 100, 70, MakePixel(120, 30, 150));
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'Frame');
+        F := D[D.Count - 1];
+        MakeFrame(F, FrameRect_, IntRect(100, 70, 160, 120), 3, 2, MakePixel(0, 120, 0));
+        Finish(D);
+        InkPlane(D, A, 4);
+        InkPlane(D, B, 5);
+        InkPlane(D, C, 6);
+        InkPlane(D, K, 7);
+        InkPlane(D, T, 8);
+        D.Changed;
+        Check(CmykCompositeSupported(D), 'cmyk13 groups, clipping bases, knockout: composited on the inks' + Tag);
+        CheckDoc(D, 'cmyk13 groups, clipping bases, knockout');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk13 ---- *)
+
 
 procedure TestRandom;
 var
@@ -1574,6 +1652,7 @@ begin
       TestTurnedPatternDocs; (* pat11 *)
       TestPat12Docs; (* pat12 *)
       TestCmykInkFx; (* cmyk12 *)
+      TestCmyk13Docs; (* cmyk13 *)
       TestComp12Docs; (* comp12 *)
     end;
     TestRandom;

@@ -1703,6 +1703,17 @@ var
       end;
     end;
     (* ---- end compose32 ---- *)
+    (* ---- cmyk13 ---- CMYK: matted over white in the stored inks *)
+    if (Mode = 4) and (NAlpha >= 0) and not LinUnmatted then
+    begin
+      for II := 0 to NColor - 1 do
+      begin
+        CmykUnmattePlane16(Planes16[II], Planes16[NAlpha], Planes[NAlpha], W * H);
+        CmykUnmattePlane8(Planes[II], Planes[NAlpha], W * H);
+      end;
+      LinUnmatted := True;
+    end;
+    (* ---- end cmyk13 ---- *)
     NOut := 1;
     if Mode <> 2 then
     begin
