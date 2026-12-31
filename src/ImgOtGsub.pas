@@ -55,6 +55,17 @@ type
     Ofs, LType, Flag, MarkSet, NSub: Integer;
   end;
 
+  (* ---- text15: a glyph run with HarfBuzz's per-glyph data, for
+     shaping in stages (ImgTextShape): the glyph, its source cluster, the
+     mark flag, the feature mask, the syllable, the shaper's own data
+     (Aux: kept through substitutions; a ligature takes its first
+     glyph's), whether a ligature formed it (Lig: 1) or a substitution
+     changed it (Subst: 1), the ligature component a mark follows ---- *)
+  TOtRun = record
+    G, Cl, Mk, Mask, Syl, Aux, Lig, Subst, Comp: TOtIntArray;
+  end;
+  (* ---- end text15 ---- *)
+
   TOtGsub = class
   private
     FGsub, FGdef: TBytes;
@@ -65,6 +76,13 @@ type
     FG, FCl, FMk, FLigF, FComp: TOtIntArray;
     FN: Integer;
     FChanged: Boolean;
+    (* ---- text15 ---- *)
+    FMask, FSyl, FAux, FSubF: TOtIntArray;
+    FCurMask: Integer;   (* the lookup's mask (input glyphs must have it) *)
+    FPerSyl: Boolean;    (* lookups do not reach out of a syllable *)
+    procedure StartRun(N: Integer);
+    procedure RunLookups(const L, LM: TOtIntArray);
+    (* ---- end text15 ---- *)
     function GlyphClass(I: Integer): Integer;
     function Skip(I: Integer; const Lk: TOtSubLookup): Boolean;
     function NextIdx(I: Integer; const Lk: TOtSubLookup): Integer;
@@ -104,6 +122,25 @@ type
     (* True when glyph G is a mark by the GDEF glyph classes (-1 = the
        font has no glyph classes) *)
     function GdefIsMark(G: Integer): Integer;
+    (* ---- text15 ---- *)
+    (* applies the features Feats (tags separated by spaces) as one stage
+       (their lookups merged in lookup-list order): Masks[k] is the mask
+       bit of the k-th feature (a lookup applies at a glyph whose
+       Run.Mask has a bit of it, and to input glyphs that have one; -1 =
+       every glyph); PerSyl: no lookup reaches out of a syllable
+       (Run.Syl). Run.Mask, Syl, Aux may be empty (all -1 / 0). True when
+       any glyph changed *)
+    function ApplyStage(const Script, Lang, Feats: string; const Masks: array of Integer; PerSyl: Boolean;
+      var Run: TOtRun): Boolean;
+    (* True when the feature Feat substitutes the glyph sequence Glyphs
+       on its own (HarfBuzz's would_substitute) *)
+    function WouldSubstitute(const Script, Lang, Feat: string; const Glyphs: array of Integer): Boolean;
+    (* True when the script's language system has lookups for Feat *)
+    function HasFeature(const Script, Lang, Feat: string): Boolean;
+    (* the script tag the lookups of Script come from ('dev2', 'deva',
+       'DFLT', ...; '' = none) *)
+    function ScriptTagUsed(const Script, Lang: string): string;
+    (* ---- end text15 ---- *)
     property Loaded: Boolean read FOk;
   end;
 
@@ -202,12 +239,16 @@ begin
   Result := I + 1;
   while (Result < FN) and Skip(Result, Lk) do Inc(Result);
   if Result >= FN then Result := -1;
+  (* text15: not out of the syllable *)
+  if FPerSyl and (Result >= 0) and (I >= 0) and (I < FN) and (FSyl[Result] <> FSyl[I]) then Result := -1;
 end;
 
 function TOtGsub.PrevIdx(I: Integer; const Lk: TOtSubLookup): Integer;
 begin
   Result := I - 1;
   while (Result >= 0) and Skip(Result, Lk) do Dec(Result);
+  (* text15 *)
+  if FPerSyl and (Result >= 0) and (I >= 0) and (I < FN) and (FSyl[Result] <> FSyl[I]) then Result := -1;
 end;
 
 function TOtGsub.GetLookup(Index: Integer; out Lk: TOtSubLookup): Boolean;
@@ -232,6 +273,7 @@ procedure TOtGsub.SetGlyph(I, G: Integer);
 begin
   if FG[I] <> G then FChanged := True;
   FG[I] := G;
+  FSubF[I] := 1; (* text15 *)
 end;
 
 (* glyph I becomes the glyphs Gs (none: it is deleted) *)
@@ -254,6 +296,11 @@ begin
     SetLength(FMk, FN + D);
     SetLength(FLigF, FN + D);
     SetLength(FComp, FN + D);
+    (* text15 *)
+    SetLength(FMask, FN + D);
+    SetLength(FSyl, FN + D);
+    SetLength(FAux, FN + D);
+    SetLength(FSubF, FN + D);
     for K := FN - 1 downto I + 1 do
     begin
       FG[K + D] := FG[K];
@@ -261,6 +308,11 @@ begin
       FMk[K + D] := FMk[K];
       FLigF[K + D] := FLigF[K];
       FComp[K + D] := FComp[K];
+      (* text15 *)
+      FMask[K + D] := FMask[K];
+      FSyl[K + D] := FSyl[K];
+      FAux[K + D] := FAux[K];
+      FSubF[K + D] := FSubF[K];
     end;
     for K := I + 1 to I + D do
     begin
@@ -268,10 +320,18 @@ begin
       FMk[K] := FMk[I];
       FLigF[K] := 0;
       FComp[K] := FComp[I];
+      (* text15 *)
+      FMask[K] := FMask[I];
+      FSyl[K] := FSyl[I];
+      FAux[K] := FAux[I];
     end;
     Inc(FN, D);
   end;
-  for K := 0 to N - 1 do FG[I + K] := Gs[K];
+  for K := 0 to N - 1 do
+  begin
+    FG[I + K] := Gs[K];
+    FSubF[I + K] := 1; (* text15 *)
+  end;
 end;
 
 procedure TOtGsub.Delete1(I: Integer);
@@ -286,6 +346,11 @@ begin
     FMk[K] := FMk[K + 1];
     FLigF[K] := FLigF[K + 1];
     FComp[K] := FComp[K + 1];
+    (* text15 *)
+    FMask[K] := FMask[K + 1];
+    FSyl[K] := FSyl[K + 1];
+    FAux[K] := FAux[K + 1];
+    FSubF[K] := FSubF[K + 1];
   end;
   Dec(FN);
   SetLength(FG, FN);
@@ -293,6 +358,11 @@ begin
   SetLength(FMk, FN);
   SetLength(FLigF, FN);
   SetLength(FComp, FN);
+  (* text15 *)
+  SetLength(FMask, FN);
+  SetLength(FSyl, FN);
+  SetLength(FAux, FN);
+  SetLength(FSubF, FN);
 end;
 
 (* ---- contextual matching ---- *)
@@ -321,6 +391,7 @@ begin
   begin
     J := NextIdx(Pos[K - 1], Lk);
     if J < 0 then Exit;
+    if (FMask[J] and FCurMask) = 0 then Exit; (* text15 *)
     if not MatchItem(Mode, Sub, InP, K - InSkip, InClass, FG[J]) then Exit;
     Pos[K] := J;
   end;
@@ -523,6 +594,7 @@ begin
     for K := 1 to NC - 1 do
     begin
       J := NextIdx(J, Lk);
+      if (J >= 0) and ((FMask[J] and FCurMask) = 0) then J := -1; (* text15 *)
       if (J < 0) or (FG[J] <> U16(FGsub, LP + 4 + 2 * (K - 1))) then
       begin
         J := -1;
@@ -551,6 +623,7 @@ begin
     if GdefIsMark(LigG) >= 0 then AllMk := GdefIsMark(LigG) = 1;
     for K := NC - 1 downto 1 do Delete1(Pos[K]);
     SetGlyph(I, LigG);
+    FSubF[I] := 3; (* text15: substituted and ligated *)
     FLigF[I] := Ord(not AllMk);
     FMk[I] := Ord(AllMk);
     FChanged := True;
@@ -783,28 +856,75 @@ end;
 function TOtGsub.Apply(const Script, Lang, Feats: string; var Glyphs, Clusters, Marks: TOtIntArray;
   out LigComps: TOtIntArray): Boolean;
 var
-  L: TOtIntArray;
-  I, J, S, Nx, Sub, T: Integer;
-  Lk: TOtSubLookup;
+  L, LM: TOtIntArray;
+  I: Integer;
 begin
-  FN := Length(Glyphs);
-  FG := Copy(Glyphs, 0, FN);
+  StartRun(Length(Glyphs));
+  for I := 0 to FN - 1 do
+  begin
+    FG[I] := Glyphs[I];
+    if I <= High(Clusters) then FCl[I] := Clusters[I] else FCl[I] := I;
+    if I <= High(Marks) then FMk[I] := Marks[I] else FMk[I] := 0;
+  end;
+  FPerSyl := False;
+  L := LookupsFor(Script, Lang, Feats);
+  SetLength(LM, Length(L));
+  for I := 0 to High(LM) do LM[I] := -1;
+  RunLookups(L, LM);
+  Result := FChanged;
+  Glyphs := FG;
+  Clusters := FCl;
+  Marks := FMk;
+  LigComps := FComp;
+  FG := nil;
+  FCl := nil;
+  FMk := nil;
+  FLigF := nil;
+  FComp := nil;
+end;
+
+(* ---- text15: stages, masks, syllables ---- *)
+
+procedure TOtGsub.StartRun(N: Integer);
+var
+  I: Integer;
+begin
+  FN := N;
+  SetLength(FG, FN);
   SetLength(FCl, FN);
   SetLength(FMk, FN);
   SetLength(FLigF, FN);
   SetLength(FComp, FN);
+  SetLength(FMask, FN);
+  SetLength(FSyl, FN);
+  SetLength(FAux, FN);
+  SetLength(FSubF, FN);
   for I := 0 to FN - 1 do
   begin
-    if I <= High(Clusters) then FCl[I] := Clusters[I] else FCl[I] := I;
-    if I <= High(Marks) then FMk[I] := Marks[I] else FMk[I] := 0;
+    FG[I] := 0;
+    FCl[I] := I;
+    FMk[I] := 0;
     FLigF[I] := 0;
     FComp[I] := 0;
+    FMask[I] := -1;
+    FSyl[I] := 0;
+    FAux[I] := 0;
+    FSubF[I] := 0;
   end;
   FChanged := False;
-  L := LookupsFor(Script, Lang, Feats);
+  FCurMask := -1;
+end;
+
+(* the lookups L (lookup-list order) with their masks LM over the run *)
+procedure TOtGsub.RunLookups(const L, LM: TOtIntArray);
+var
+  I, J, S, Nx, Sub, T: Integer;
+  Lk: TOtSubLookup;
+begin
   for J := 0 to High(L) do
   begin
     if not GetLookup(L[J], Lk) then Continue;
+    FCurMask := LM[J];
     (* the type of an extension lookup is its subtables' *)
     T := Lk.LType;
     if (T = 7) and (Lk.NSub > 0) then
@@ -817,7 +937,7 @@ begin
       I := FN - 1;
       while I >= 0 do
       begin
-        if not Skip(I, Lk) then
+        if ((FMask[I] and FCurMask) <> 0) and not Skip(I, Lk) then
           for S := 0 to Lk.NSub - 1 do
             if ApplySub(Lk, Lk.LType, Lk.Ofs + U16(FGsub, Lk.Ofs + 6 + 2 * S), I, 0, Nx) then Break;
         Dec(I);
@@ -827,20 +947,156 @@ begin
     begin
       I := 0;
       while I < FN do
-        if not Skip(I, Lk) and ApplyLookupAt(Lk, I, 0, Nx) then I := Nx
+        if ((FMask[I] and FCurMask) <> 0) and not Skip(I, Lk) and ApplyLookupAt(Lk, I, 0, Nx) then I := Nx
         else Inc(I);
     end;
   end;
+  FCurMask := -1;
+end;
+
+function TOtGsub.ApplyStage(const Script, Lang, Feats: string; const Masks: array of Integer; PerSyl: Boolean;
+  var Run: TOtRun): Boolean;
+var
+  L, LM, FL: TOtIntArray;
+  Tags: TStringList;
+  I, K, J, M, P: Integer;
+begin
+  Result := False;
+  if not FOk then Exit;
+  (* the lookups of each feature, merged in lookup-list order with the
+     features' masks *)
+  SetLength(L, 0);
+  SetLength(LM, 0);
+  Tags := TStringList.Create;
+  try
+    Tags.Delimiter := ' ';
+    Tags.StrictDelimiter := True;
+    Tags.DelimitedText := Feats;
+    for K := 0 to Tags.Count - 1 do
+    begin
+      if Tags[K] = '' then Continue;
+      if K <= High(Masks) then M := Masks[K] else M := -1;
+      FL := LookupsFor(Script, Lang, Tags[K]);
+      for I := 0 to High(FL) do
+      begin
+        P := -1;
+        for J := 0 to High(L) do
+          if L[J] = FL[I] then
+          begin
+            P := J;
+            Break;
+          end;
+        if P >= 0 then LM[P] := LM[P] or M
+        else
+        begin
+          SetLength(L, Length(L) + 1);
+          SetLength(LM, Length(LM) + 1);
+          J := High(L);
+          while (J > 0) and (L[J - 1] > FL[I]) do
+          begin
+            L[J] := L[J - 1];
+            LM[J] := LM[J - 1];
+            Dec(J);
+          end;
+          L[J] := FL[I];
+          LM[J] := M;
+        end;
+      end;
+    end;
+  finally
+    Tags.Free;
+  end;
+  if Length(L) = 0 then Exit;
+  StartRun(Length(Run.G));
+  for I := 0 to FN - 1 do
+  begin
+    FG[I] := Run.G[I];
+    if I <= High(Run.Cl) then FCl[I] := Run.Cl[I];
+    if I <= High(Run.Mk) then FMk[I] := Run.Mk[I];
+    if I <= High(Run.Mask) then FMask[I] := Run.Mask[I];
+    if I <= High(Run.Syl) then FSyl[I] := Run.Syl[I];
+    if I <= High(Run.Aux) then FAux[I] := Run.Aux[I];
+    if I <= High(Run.Lig) then FLigF[I] := Run.Lig[I];
+    if I <= High(Run.Subst) then FSubF[I] := Run.Subst[I];
+    if I <= High(Run.Comp) then FComp[I] := Run.Comp[I];
+  end;
+  FPerSyl := PerSyl;
+  RunLookups(L, LM);
+  FPerSyl := False;
   Result := FChanged;
-  Glyphs := FG;
-  Clusters := FCl;
-  Marks := FMk;
-  LigComps := FComp;
+  Run.G := FG;
+  Run.Cl := FCl;
+  Run.Mk := FMk;
+  Run.Mask := FMask;
+  Run.Syl := FSyl;
+  Run.Aux := FAux;
+  Run.Lig := FLigF;
+  Run.Subst := FSubF;
+  Run.Comp := FComp;
   FG := nil;
   FCl := nil;
   FMk := nil;
   FLigF := nil;
   FComp := nil;
+  FMask := nil;
+  FSyl := nil;
+  FAux := nil;
+  FSubF := nil;
 end;
+
+function TOtGsub.WouldSubstitute(const Script, Lang, Feat: string; const Glyphs: array of Integer): Boolean;
+var
+  Run: TOtRun;
+  I: Integer;
+begin
+  Result := False;
+  if not FOk or (Length(Glyphs) = 0) then Exit;
+  SetLength(Run.G, Length(Glyphs));
+  for I := 0 to High(Glyphs) do Run.G[I] := Glyphs[I];
+  SetLength(Run.Mk, Length(Glyphs));
+  for I := 0 to High(Glyphs) do Run.Mk[I] := 0;
+  Result := ApplyStage(Script, Lang, Feat, [-1], False, Run);
+  (* a sequence: a ligature of it, or a change past its first glyph *)
+  if Result and (Length(Glyphs) > 1) and (Length(Run.G) >= Length(Glyphs)) then
+  begin
+    Result := False;
+    for I := 1 to High(Glyphs) do
+      if Run.G[I] <> Glyphs[I] then Result := True;
+  end;
+end;
+
+function TOtGsub.HasFeature(const Script, Lang, Feat: string): Boolean;
+begin
+  Result := Length(LookupsFor(Script, Lang, Feat)) > 0;
+end;
+
+function TOtGsub.ScriptTagUsed(const Script, Lang: string): string;
+var
+  K, SL, N, I: Integer;
+  Tags: TStringList;
+  S: string;
+begin
+  Result := '';
+  if not FOk then Exit;
+  S := Script;
+  if S = '' then S := 'DFLT';
+  SL := U16(FGsub, 4);
+  N := U16(FGsub, SL);
+  Tags := TStringList.Create;
+  try
+    Tags.Text := OtScriptTags(S);
+    for K := 0 to Tags.Count - 1 do
+      if Length(Tags[K]) = 4 then
+        for I := 0 to N - 1 do
+          if OtTag(FGsub, SL + 2 + 6 * I) = Tags[K] then
+          begin
+            Result := Tags[K];
+            Exit;
+          end;
+  finally
+    Tags.Free;
+  end;
+end;
+(* ---- end text15 ---- *)
 
 end.

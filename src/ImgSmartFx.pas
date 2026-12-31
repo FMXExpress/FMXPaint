@@ -19,11 +19,13 @@ unit ImgSmartFx;
                   Coordinates, Offset - inverse mapping with bilinear
                   sampling of premultiplied colour (edges: transparent,
                   repeated or wrapped as the filter says)
-    blur / noise  Lens Blur (a disc kernel with specular highlights; the
-                  depth map, iris blades and noise distribution are not
-                  modelled), Surface Blur, Smart Sharpen, Reduce Noise,
+    blur / noise  Lens Blur (an iris polygon of 3..8 sides with blade
+                  curvature and rotation, specular highlights, uniform or
+                  Gaussian, mono or colour noise - smart15; the depth map
+                  is not modelled), Surface Blur, Smart Sharpen, Reduce Noise,
                   Dust & Scratches, Maximum, Minimum, Average
-    artistic      Oil Paint (FMXPaint's Oil Paint plus relief lighting),
+    artistic      Oil Paint (smoothing, strokes along the edges, a lit
+                  relief with bristles - smart15, see PsOilPaint),
                   Crystallize (FMXPaint's)
     adjustments   Hue/Saturation, Levels, Curves, Brightness/Contrast,
                   Color Balance, Exposure, Threshold, Posterize,
@@ -126,6 +128,12 @@ procedure PsPolar(R: TRaster; PolarToRect: Boolean);
 (* Undefined: 0 transparent, 1 repeat edge pixels, 2 wrap around *)
 procedure PsOffset(R: TRaster; DX, DY: Integer; Undefined: Integer);
 procedure PsLensBlur(R: TRaster; Radius, Brightness, Threshold, Noise: Single);
+(* smart15: the iris as Photoshop's dialog describes it: Sides (3..8,
+   triangle .. octagon), BladeCurv 0..100 (0 the polygon, 100 a disc),
+   Rotation (degrees); noise Uniform or Gaussian, Monochromatic or per
+   channel. PsLensBlur = a disc with monochromatic uniform noise. *)
+procedure PsLensBlurEx(R: TRaster; Radius, Brightness, Threshold, Noise: Single;
+  Sides: Integer; BladeCurv, Rotation: Single; Gaussian, Mono: Boolean);
 procedure PsSurfaceBlur(R: TRaster; Radius, Threshold: Single);
 procedure PsSmartSharpen(R: TRaster; Amount, Radius, NoiseReduction: Single);
 procedure PsReduceNoise(R: TRaster; Strength, Preserve, ColorNoise, Sharpen: Single);
@@ -214,6 +222,10 @@ begin
   Def('Lens Blur', 'Bokh', sfLensBlur, True);
   Par('Radius', 0, 100, 15); Par('Specular brightness', 0, 100, 0); Par('Specular threshold', 0, 255, 255);
   Par('Noise', 0, 100, 0);
+  (* smart15: the iris and the noise's kind *)
+  Par('Iris sides (3 triangle .. 8 octagon)', 3, 8, 6); Par('Blade curvature', 0, 100, 0);
+  Par('Iris rotation', 0, 360, 0); Par('Noise Gaussian (0 / 1)', 0, 1, 0);
+  Par('Noise monochromatic (0 / 1)', 0, 1, 0);
   Def('Surface Blur', 'surfaceBlur', sfSurfaceBlur, True);
   Par('Radius', 1, 100, 5); Par('Threshold', 2, 255, 15);
   Def('Smart Sharpen', 'smartSharpen', sfSmartSharpen, True);
@@ -918,15 +930,65 @@ begin
 end;
 
 procedure PsLensBlur(R: TRaster; Radius, Brightness, Threshold, Noise: Single);
+begin
+  PsLensBlurEx(R, Radius, Brightness, Threshold, Noise, 6, 100, 0, False, True);
+end;
+
+(* ---- smart15: the iris polygon's row spans (convex: one span a row) ---- *)
+procedure IrisSpans(RR, Sides: Integer; Curv, RotDeg: Single; var SL, SR: array of Integer; out Area: Single);
+var
+  DY, DX, N: Integer;
+  Ap, Th, Seg, Rp, Rad, Ro, C: Double;
+begin
+  N := EnsureRange(Sides, 3, 8);
+  C := EnsureRange(Curv, 0, 100) / 100;
+  Seg := 2 * Pi / N;
+  Ap := Cos(Pi / N);
+  Ro := RR + 0.5;
+  Area := 0;
+  for DY := -RR to RR do
+  begin
+    SL[DY + RR] := 1;
+    SR[DY + RR] := 0;
+    for DX := -RR to RR do
+    begin
+      Th := ArcTan2(DY, DX) - RotDeg * Pi / 180 - Pi / 2;
+      Th := Th - Seg * Floor(Th / Seg);
+      Rp := Ro * Ap / Cos(Th - Seg / 2);
+      Rad := (1 - C) * Rp + C * Ro;
+      if Sqrt(DX * DX + DY * DY) <= Rad then
+      begin
+        if SL[DY + RR] > SR[DY + RR] then SL[DY + RR] := DX;
+        SR[DY + RR] := DX;
+      end;
+    end;
+    if SR[DY + RR] >= SL[DY + RR] then Area := Area + SR[DY + RR] - SL[DY + RR] + 1;
+  end;
+end;
+
+function GaussRand(var S: Cardinal): Single;
+var
+  U1, U2: Single;
+begin
+  U1 := Max(1E-7, NextRand(S));
+  U2 := NextRand(S);
+  Result := Sqrt(-2 * Ln(U1)) * Cos(2 * Pi * U2);
+end;
+(* ---- end smart15 ---- *)
+
+procedure PsLensBlurEx(R: TRaster; Radius, Brightness, Threshold, Noise: Single;
+  Sides: Integer; BladeCurv, Rotation: Single; Gaussian, Mono: Boolean);
 var
   Pl, Out: TPlane;
   Pre: TFArr;
-  W, H, X, Y, DY, HW, RR, I, C, X0, X1, Row, N: Integer;
+  W, H, X, Y, DY, RR, I, C, X0, X1, Row, N: Integer;
   Boost, Area, Lum, V: Single;
   Acc: TC4;
   S: Cardinal;
   P: PPixel;
   Spans: array of Integer;
+  SLs, SRs: array of Integer; (* smart15 *)
+  VC: array[0..2] of Single;
 begin
   W := R.Width;
   H := R.Height;
@@ -950,12 +1012,20 @@ begin
   begin
     (* disc kernel: per row, prefix sums; the half width of each row *)
     SetLength(Spans, 2 * RR + 1);
+    SetLength(SLs, 2 * RR + 1);
+    SetLength(SRs, 2 * RR + 1);
     Area := 0;
-    for DY := -RR to RR do
-    begin
-      Spans[DY + RR] := Trunc(Sqrt(Max(0, RR * RR + 0.5 * RR - DY * DY)));
-      Area := Area + 2 * Spans[DY + RR] + 1;
-    end;
+    if BladeCurv >= 100 then
+      for DY := -RR to RR do
+      begin
+        Spans[DY + RR] := Trunc(Sqrt(Max(0, RR * RR + 0.5 * RR - DY * DY)));
+        SLs[DY + RR] := -Spans[DY + RR];
+        SRs[DY + RR] := Spans[DY + RR];
+        Area := Area + 2 * Spans[DY + RR] + 1;
+      end
+    else
+      IrisSpans(RR, Sides, BladeCurv, Rotation, SLs, SRs, Area); (* smart15 *)
+    if Area < 1 then Area := 1;
     SetLength(Pre, 4 * (W + 1) * H);
     for Y := 0 to H - 1 do
     begin
@@ -975,9 +1045,9 @@ begin
         for DY := -RR to RR do
         begin
           if (Y + DY < 0) or (Y + DY >= H) then Continue;
-          HW := Spans[DY + RR];
-          X0 := Max(0, X - HW);
-          X1 := Min(W - 1, X + HW);
+          if SRs[DY + RR] < SLs[DY + RR] then Continue;
+          X0 := Max(0, X + SLs[DY + RR]);
+          X1 := Min(W - 1, X + SRs[DY + RR]);
           if X1 < X0 then Continue;
           Row := 4 * (W + 1) * (Y + DY);
           for C := 0 to 3 do
@@ -1003,10 +1073,19 @@ begin
       begin
         if P^.A > 0 then
         begin
-          V := (NextRand(S) - 0.5) * N;
+          (* smart15: uniform (width N) or Gaussian (the same spread),
+             one value for the three channels or one each *)
+          for C := 0 to 2 do
+            if (C = 0) or not Mono then
+            begin
+              if Gaussian then VC[C] := GaussRand(S) * N / Sqrt(12)
+              else VC[C] := (NextRand(S) - 0.5) * N;
+            end
+            else VC[C] := VC[0];
+          V := VC[0];
           P^.R := ClampF255(P^.R + V);
-          P^.G := ClampF255(P^.G + V);
-          P^.B := ClampF255(P^.B + V);
+          P^.G := ClampF255(P^.G + VC[1]);
+          P^.B := ClampF255(P^.B + VC[2]);
         end;
         Inc(P);
       end;
@@ -1378,19 +1457,53 @@ begin
   end;
 end;
 
+(* ---- smart15: Oil Paint after Adobe's description of its sliders
+   (helpx "Oil Paint filter"): Stylization the smoothness of the strokes,
+   Cleanliness their length, Scale the thickness of the paint (the
+   relief), Bristle Detail how much the brush hairs show; Angle turns the
+   light over that relief (not the strokes) and Shine its strength.
+   Photoshop's algorithm is not published; this follows those roles:
+   FMXPaint's Oil Paint (radius from Stylization) smooths the colour, a
+   line-integral smear along the local edge direction (the structure
+   tensor's minor axis) draws strokes as long as Cleanliness asks, and
+   the relief is the smeared luminance plus bristle streaks (noise smeared
+   along the same strokes), lit from Angle. Not checked against
+   Photoshop: no Photoshop-made file with Oil Paint was found. ---- *)
 procedure PsOilPaint(R: TRaster; Stylization, Cleanliness, Scale, Bristle: Single;
   Lighting: Boolean; AngleDeg, Shine: Single);
 var
-  Fi, W, H, X, Y: Integer;
-  Hgt: TRaster;
-  LX, LY, GX, GY, Dot, K, V: Single;
-  P: PPixel;
+  Fi, W, H, X, Y, K, L, Sgn, XI, YI: Integer;
+  Src: TRaster;
+  Lum, TX, TY, Hgt, Nz: array of Single;
+  Jxx, Jxy, Jyy: array of Single;
+  GX, GY, A, B, C, Ang, PX, PY, SR, SG, SB, SA, Wt, WS, LX, LY, Dot, Kk, V, DX, DY, Hh: Single;
+  P, Q: PPixel;
+  S: Cardinal;
 
-  function HL(XX, YY: Integer): Single;
+  procedure Blur3(var F: array of Single; Sigma: Single);
+  var
+    Tmp: TRaster;
+    I: Integer;
+    M: Single;
   begin
-    XX := EnsureRange(XX, 0, W - 1);
-    YY := EnsureRange(YY, 0, H - 1);
-    HL := PixLum(Hgt[XX, YY]);
+    (* through a grey raster: GaussianBlurRaster works on TRaster *)
+    M := 0;
+    for I := 0 to W * H - 1 do M := Max(M, Abs(F[I]));
+    if M < 1E-9 then Exit;
+    Tmp := TRaster.Create(W, H);
+    try
+      for I := 0 to W * H - 1 do
+        Tmp.PixelPtr(I mod W, I div W)^ := MakePixel(Round(127.5 + 127.5 * F[I] / M), 0, 0, 255);
+      GaussianBlurRaster(Tmp, Sigma);
+      for I := 0 to W * H - 1 do F[I] := (Tmp.PixelPtr(I mod W, I div W)^.R - 127.5) / 127.5 * M;
+    finally
+      Tmp.Free;
+    end;
+  end;
+
+  function LumAt(XX, YY: Integer): Single;
+  begin
+    LumAt := Lum[EnsureRange(YY, 0, H - 1) * W + EnsureRange(XX, 0, W - 1)];
   end;
 
 begin
@@ -1399,36 +1512,100 @@ begin
   if (W = 0) or (H = 0) then Exit;
   Fi := FindFilter('Oil Paint');
   if Fi >= 0 then
-    ApplyFilter(Fi, R, nil, 0, 0, [EnsureRange(Round(EnsureRange(Stylization, 0.1, 10) *
-      EnsureRange(Scale, 0.1, 10) / 2), 1, 10), EnsureRange(64 - Round(Cleanliness * 5.5), 4, 64)],
-      clBlackPx);
-  if not Lighting or (Shine <= 0) then Exit;
-  Hgt := R.Clone;
-  try
-    GaussianBlurRaster(Hgt, Max(0.5, Scale * (1 + Bristle / 10)));
-    LX := Cos(AngleDeg * Pi / 180);
-    LY := -Sin(AngleDeg * Pi / 180);
-    K := EnsureRange(Shine, 0, 10) * 0.6;
-    for Y := 0 to H - 1 do
+    ApplyFilter(Fi, R, nil, 0, 0, [EnsureRange(Round(EnsureRange(Stylization, 0.1, 10)), 1, 10), 24], clBlackPx);
+  (* the stroke direction: the structure tensor of the luminance *)
+  SetLength(Lum, W * H);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do Lum[Y * W + X] := PixLum(R[X, Y]);
+  SetLength(Jxx, W * H); SetLength(Jxy, W * H); SetLength(Jyy, W * H);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
     begin
-      P := R.PixelPtr(0, Y);
+      GX := (LumAt(X + 1, Y) - LumAt(X - 1, Y)) / 2;
+      GY := (LumAt(X, Y + 1) - LumAt(X, Y - 1)) / 2;
+      Jxx[Y * W + X] := GX * GX; Jxy[Y * W + X] := GX * GY; Jyy[Y * W + X] := GY * GY;
+    end;
+  Blur3(Jxx, 2); Blur3(Jxy, 2); Blur3(Jyy, 2);
+  SetLength(TX, W * H); SetLength(TY, W * H);
+  for K := 0 to W * H - 1 do
+  begin
+    A := Jxx[K]; B := Jxy[K]; C := Jyy[K];
+    Ang := 0.5 * ArcTan2(2 * B, A - C) + Pi / 2; (* along the edges *)
+    TX[K] := Cos(Ang); TY[K] := Sin(Ang);
+  end;
+  (* strokes: colour (and the bristle noise) smeared along the direction *)
+  L := Round(EnsureRange(Cleanliness, 0, 10) * 1.5);
+  S := 9173;
+  SetLength(Nz, W * H);
+  for K := 0 to W * H - 1 do Nz[K] := NextRand(S) - 0.5;
+  SetLength(Hgt, W * H);
+  Src := R.Clone;
+  try
+    for Y := 0 to H - 1 do
       for X := 0 to W - 1 do
       begin
-        if P^.A > 0 then
+        Q := Src.PixelPtr(X, Y);
+        SR := Q^.R * Q^.A; SG := Q^.G * Q^.A; SB := Q^.B * Q^.A; SA := Q^.A; WS := 1;
+        Hh := Nz[Y * W + X];
+        for Sgn := -1 to 1 do
         begin
-          GX := HL(X + 1, Y) - HL(X - 1, Y);
-          GY := HL(X, Y + 1) - HL(X, Y - 1);
-          Dot := (GX * LX + GY * LY) * K;
-          V := Dot;
-          P^.R := ClampF255(P^.R + V);
-          P^.G := ClampF255(P^.G + V);
-          P^.B := ClampF255(P^.B + V);
+          if Sgn = 0 then Continue;
+          PX := X; PY := Y;
+          DX := TX[Y * W + X] * Sgn; DY := TY[Y * W + X] * Sgn;
+          for K := 1 to L do
+          begin
+            PX := PX + DX; PY := PY + DY;
+            XI := Round(PX); YI := Round(PY);
+            if (XI < 0) or (YI < 0) or (XI >= W) or (YI >= H) then Break;
+            (* follow the field, keeping the sense of travel *)
+            if TX[YI * W + XI] * DX + TY[YI * W + XI] * DY >= 0 then
+            begin DX := TX[YI * W + XI]; DY := TY[YI * W + XI]; end
+            else begin DX := -TX[YI * W + XI]; DY := -TY[YI * W + XI]; end;
+            Wt := 1 - K / (L + 1);
+            Q := Src.PixelPtr(XI, YI);
+            SR := SR + Wt * Q^.R * Q^.A; SG := SG + Wt * Q^.G * Q^.A; SB := SB + Wt * Q^.B * Q^.A;
+            SA := SA + Wt * Q^.A; WS := WS + Wt;
+            Hh := Hh + Wt * Nz[YI * W + XI];
+          end;
         end;
-        Inc(P);
+        P := R.PixelPtr(X, Y);
+        if SA > 0 then
+        begin
+          P^.R := ClampF255(SR / SA); P^.G := ClampF255(SG / SA); P^.B := ClampF255(SB / SA);
+          P^.A := ClampF255(SA / WS);
+        end;
+        Hgt[Y * W + X] := Hh / WS;
       end;
-    end;
   finally
-    Hgt.Free;
+    Src.Free;
+  end;
+  if not Lighting or (Shine <= 0) then Exit;
+  (* the relief: paint thickness (Scale) on the luminance, bristles on top *)
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+      Hgt[Y * W + X] := PixLum(R[X, Y]) / 255 * EnsureRange(Scale, 0.1, 10) +
+        Hgt[Y * W + X] * EnsureRange(Bristle, 0, 10) * 0.6;
+  for K := 0 to W * H - 1 do Lum[K] := Hgt[K];
+  LX := Cos(AngleDeg * Pi / 180);
+  LY := -Sin(AngleDeg * Pi / 180);
+  Kk := EnsureRange(Shine, 0, 10) * 18;
+  for Y := 0 to H - 1 do
+  begin
+    P := R.PixelPtr(0, Y);
+    for X := 0 to W - 1 do
+    begin
+      if P^.A > 0 then
+      begin
+        GX := LumAt(X + 1, Y) - LumAt(X - 1, Y);
+        GY := LumAt(X, Y + 1) - LumAt(X, Y - 1);
+        Dot := -(GX * LX + GY * LY);
+        V := Dot * Kk;
+        P^.R := ClampF255(P^.R + V);
+        P^.G := ClampF255(P^.G + V);
+        P^.B := ClampF255(P^.B + V);
+      end;
+      Inc(P);
+    end;
   end;
 end;
 
@@ -2194,6 +2371,19 @@ begin
         SetV(1, NumOf(Fltr, 'BkSb', 0));
         SetV(2, NumOf(Fltr, 'BkSt', 255));
         SetV(3, NumOf(Fltr, 'BkNa', 0));
+        (* ---- smart15: iris shape / curvature / rotation, noise kind.
+           The enumeration values of 'BkIs' and 'BkNt' are not published:
+           these names are guesses (an integer is read as the sides) ---- *)
+        if Fltr.Find('BkIs') <> nil then
+        begin
+          if (Fltr.Find('BkIs').Typ = 'long') then SetV(4, Fltr.GetInt('BkIs', 6))
+          else SetV(4, 3 + EnumIndex(Fltr, 'BkIs', ['Trng', 'Sqr ', 'Pntg', 'Hxgn', 'Hptg', 'Octg'], 3));
+        end;
+        SetV(5, NumOf(Fltr, 'BkIc', 0));
+        SetV(6, NumOf(Fltr, 'BkIr', 0));
+        SetV(7, EnumIndex(Fltr, 'BkNt', ['Unfr', 'Gsn '], 0));
+        SetV(8, Ord(Fltr.GetBool('BkNm', False)));
+        (* ---- end smart15 ---- *)
       end;
     sfSurfaceBlur:
       begin
@@ -2334,6 +2524,11 @@ begin
         Fltr.SetInt('BkSb', Round(G(1)));
         Fltr.SetInt('BkSt', Round(G(2)));
         Fltr.SetInt('BkNa', Round(G(3)));
+        (* ---- smart15 (the enumerations only where the file had them) ---- *)
+        Fltr.SetInt('BkIc', Round(G(5)));
+        Fltr.SetInt('BkIr', Round(G(6)));
+        Fltr.SetBool('BkNm', G(8) >= 0.5);
+        (* ---- end smart15 ---- *)
       end;
     sfSurfaceBlur:
       begin
@@ -2414,7 +2609,7 @@ begin
     sfZigZag: PsZigZag(R, G(0), G(1), Round(G(2)));
     sfPolar: PsPolar(R, G(0) >= 0.5);
     sfOffset: PsOffset(R, Round(G(0)), Round(G(1)), Round(G(2)));
-    sfLensBlur: PsLensBlur(R, G(0), G(1), G(2), G(3));
+    sfLensBlur: PsLensBlurEx(R, G(0), G(1), G(2), G(3), Round(G(4)), G(5), G(6), G(7) >= 0.5, G(8) >= 0.5); (* smart15 *)
     sfSurfaceBlur: PsSurfaceBlur(R, G(0), G(1));
     sfSmartSharpen: PsSmartSharpen(R, G(0), G(1), G(2));
     sfReduceNoise: PsReduceNoise(R, G(0), G(1), G(2), G(3));

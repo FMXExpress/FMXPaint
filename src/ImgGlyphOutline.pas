@@ -19,7 +19,11 @@ unit ImgGlyphOutline;
       cell, then summed along each row: the non-zero rule for outlines
       whose contours do not overlap with opposite windings), no hinting.
 
-  Fonts with CFF outlines ('CFF ', 'CFF2') are not drawn (Loaded False).
+  text15: fonts with CFF outlines ('CFF ' tables of OpenType fonts, bare
+  or CID-keyed) are drawn too, through the PDF renderer's Type 2
+  charstring interpreter (ImgCff): cubic curves flattened to 1/4 pixel,
+  the outline mapped by the font's FontMatrix to the em of 'head'
+  (LoadCff). 'CFF2' (variable fonts) is not read.
 
   The formats follow the OpenType specification (Microsoft, "glyf - Glyph
   Data", "loca - Index to Location").
@@ -33,7 +37,8 @@ unit ImgGlyphOutline;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgOtKern;
+  SysUtils, Classes, Math, ImgCore, ImgOtKern,
+  ImgSvgRaster, ImgCff; (* text15 *)
 
 type
   TGoEdge = record
@@ -54,6 +59,8 @@ type
     procedure Clear;
     procedure AddLine(X0, Y0, X1, Y1: Double);
     procedure AddQuad(X0, Y0, CX, CY, X1, Y1: Double);
+    (* text15 *)
+    procedure AddCubic(X0, Y0, X1, Y1, X2, Y2, X3, Y3: Double);
     function Bounds(out L, T, R, B: Double): Boolean;
     (* raises Cov[x, y].A to the path's coverage (0..255) *)
     procedure Fill(Cov: TRaster);
@@ -65,10 +72,22 @@ type
     FLong: Boolean;
     FNum, FUpem: Integer;
     FOk: Boolean;
+    (* ---- text15: CFF outlines ---- *)
+    FCff: TCffFont;
+    FCffPath: TCurvePath;
+    FCffM: TAffine;
+    procedure AddCffGlyph(G: Integer; X, Y, Scale: Double; Path: TGlyphPath);
+    (* ---- end text15 ---- *)
     procedure AddGlyphT(G: Integer; A, B, C, D, DX, DY: Double; X, Y, Scale: Double; Path: TGlyphPath; Depth: Integer);
   public
     (* the tables; False when the font has no TrueType outlines *)
     function Load(const Glyf, Loca, Head, Maxp: TBytes): Boolean;
+    (* text15: the font's 'CFF ' table (and 'head' for the em); False when
+       it is not a CFF font program *)
+    function LoadCff(const Cff, Head: TBytes): Boolean;
+    (* text15: True when the outlines are CFF's *)
+    function IsCff: Boolean;
+    destructor Destroy; override;
     (* adds glyph G with its origin at (X, Y) (pixels, y down), Scale
        pixels per font unit *)
     procedure AddGlyph(G: Integer; X, Y, Scale: Double; Path: TGlyphPath);
@@ -113,6 +132,29 @@ begin
     T := K / N;
     QX := (1 - T) * (1 - T) * X0 + 2 * (1 - T) * T * CX + T * T * X1;
     QY := (1 - T) * (1 - T) * Y0 + 2 * (1 - T) * T * CY + T * T * Y1;
+    AddLine(PX, PY, QX, QY);
+    PX := QX;
+    PY := QY;
+  end;
+end;
+
+(* text15: a cubic Bezier as lines of 1/4 pixel deviation at most *)
+procedure TGlyphPath.AddCubic(X0, Y0, X1, Y1, X2, Y2, X3, Y3: Double);
+var
+  N, K: Integer;
+  Dev, T, U, PX, PY, QX, QY: Double;
+begin
+  (* the second differences bound the deviation from the chord *)
+  Dev := Max(Hypot(X0 - 2 * X1 + X2, Y0 - 2 * Y1 + Y2), Hypot(X1 - 2 * X2 + X3, Y1 - 2 * Y2 + Y3)) * 0.75;
+  N := Max(1, Min(96, Ceil(Sqrt(Dev / 0.25))));
+  PX := X0;
+  PY := Y0;
+  for K := 1 to N do
+  begin
+    T := K / N;
+    U := 1 - T;
+    QX := U * U * U * X0 + 3 * U * U * T * X1 + 3 * U * T * T * X2 + T * T * T * X3;
+    QY := U * U * U * Y0 + 3 * U * U * T * Y1 + 3 * U * T * T * Y2 + T * T * T * Y3;
     AddLine(PX, PY, QX, QY);
     PX := QX;
     PY := QY;
@@ -259,9 +301,118 @@ begin
   Result := FOk;
 end;
 
+(* ---- text15: CFF ---- *)
+destructor TGlyfOutlines.Destroy;
+begin
+  FCff.Free;
+  FCffPath.Free;
+  inherited;
+end;
+
+function TGlyfOutlines.IsCff: Boolean;
+begin
+  Result := FOk and (FCff <> nil);
+end;
+
+function TGlyfOutlines.LoadCff(const Cff, Head: TBytes): Boolean;
+begin
+  FreeAndNil(FCff);
+  FOk := False;
+  Result := False;
+  if (Length(Cff) < 4) or (Length(Head) < 54) then Exit;
+  FUpem := OtU16(Head, 18);
+  if (FUpem < 16) or (FUpem > 16384) then FUpem := 1000;
+  FCff := TCffFont.Create;
+  if not FCff.Load(Cff) or (FCff.NumGlyphs <= 0) then
+  begin
+    FreeAndNil(FCff);
+    Exit;
+  end;
+  FCff.FontMatrix(FCffM);
+  if (FCffM.A = 0) and (FCffM.D = 0) then FCffM := Affine(0.001, 0, 0, 0.001, 0, 0);
+  if FCffPath = nil then FCffPath := TCurvePath.Create;
+  FNum := FCff.NumGlyphs;
+  FOk := True;
+  Result := True;
+end;
+
+(* the charstring's path: font units (y up) -> the em (FontMatrix) ->
+   pixels (y down) *)
+procedure TGlyfOutlines.AddCffGlyph(G: Integer; X, Y, Scale: Double; Path: TGlyphPath);
+var
+  W, S, PX, PY, SX, SY: Double;
+  I, C: Integer;
+  Started: Boolean;
+
+  procedure Map(U, V: Double; out MX, MY: Double);
+  begin
+    MX := X + (FCffM.A * U + FCffM.C * V + FCffM.E) * S;
+    MY := Y - (FCffM.B * U + FCffM.D * V + FCffM.F) * S;
+  end;
+
+var
+  X1, Y1, X2, Y2, X3, Y3: Double;
+begin
+  if (G < 0) or (G >= FNum) then Exit;
+  FCffPath.Clear;
+  if not FCff.GlyphPath(G, FCffPath, W) then Exit;
+  S := Scale * FUpem;
+  C := 0;
+  PX := 0;
+  PY := 0;
+  SX := 0;
+  SY := 0;
+  Started := False;
+  for I := 0 to FCffPath.NOps - 1 do
+    case FCffPath.Ops[I] of
+      0:
+        begin
+          if Started and ((PX <> SX) or (PY <> SY)) then Path.AddLine(PX, PY, SX, SY);
+          Map(FCffPath.Coords[C], FCffPath.Coords[C + 1], PX, PY);
+          Inc(C, 2);
+          SX := PX;
+          SY := PY;
+          Started := True;
+        end;
+      1:
+        begin
+          Map(FCffPath.Coords[C], FCffPath.Coords[C + 1], X1, Y1);
+          Inc(C, 2);
+          Path.AddLine(PX, PY, X1, Y1);
+          PX := X1;
+          PY := Y1;
+        end;
+      2:
+        begin
+          Map(FCffPath.Coords[C], FCffPath.Coords[C + 1], X1, Y1);
+          Map(FCffPath.Coords[C + 2], FCffPath.Coords[C + 3], X2, Y2);
+          Map(FCffPath.Coords[C + 4], FCffPath.Coords[C + 5], X3, Y3);
+          Inc(C, 6);
+          Path.AddCubic(PX, PY, X1, Y1, X2, Y2, X3, Y3);
+          PX := X3;
+          PY := Y3;
+        end;
+      3:
+        begin
+          if Started and ((PX <> SX) or (PY <> SY)) then Path.AddLine(PX, PY, SX, SY);
+          PX := SX;
+          PY := SY;
+          Started := False;
+        end;
+    end;
+  if Started and ((PX <> SX) or (PY <> SY)) then Path.AddLine(PX, PY, SX, SY);
+end;
+(* ---- end text15 ---- *)
+
 procedure TGlyfOutlines.AddGlyph(G: Integer; X, Y, Scale: Double; Path: TGlyphPath);
 begin
   if not FOk then Exit;
+  (* text15 *)
+  if FCff <> nil then
+  begin
+    AddCffGlyph(G, X, Y, Scale, Path);
+    Exit;
+  end;
   AddGlyphT(G, 1, 0, 0, 1, 0, 0, X, Y, Scale, Path, 0);
 end;
 

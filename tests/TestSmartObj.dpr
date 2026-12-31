@@ -28,7 +28,8 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgPng, ImgPsd, ImgPsdLayers, ImgLayers,
   ImgAdjust, ImgHiBit, ImgFilters, ImgWarp, ImgTransform, ImgUndo, ImgMacro,
-  ImgPsdDesc, ImgSmartObj, ImgSmartFx;
+  ImgPsdDesc, ImgSmartObj, ImgSmartFx,
+  ImgSmartResample; (* smart15 *)
 
 var
   Passed, Failed: Integer;
@@ -257,9 +258,18 @@ begin
       S.Corners := Q;
       S.RenderLeft := S.Left;
       S.RenderTop := S.Top;
+      (* ---- smart15: with the filtered resampler off, PerspectiveWarp
+         exactly; on, the same place, the inside within a few levels ---- *)
+      SmartXformEnabled := False;
       S.Render;
+      SmartXformEnabled := True;
       Want := PerspectiveWarp(Src, 0, 0, Q, rqBilinear, L, T);
-      Check(SameRaster(Want, S.Raster) and (S.Left = L) and (S.Top = T), 'free-transform corners = PerspectiveWarp');
+      Check(SameRaster(Want, S.Raster) and (S.Left = L) and (S.Top = T), 'free-transform corners = PerspectiveWarp (resampler off)');
+      S.Render;
+      Check((Abs(S.Left - L) <= 1) and (Abs(S.Top - T) <= 1) and (Abs(S.Raster.Width - Want.Width) <= 2) and
+        (Abs(S.Raster.Height - Want.Height) <= 2) and (S.Raster[25 - S.Left, 20 - S.Top].A = 255),
+        'free-transform corners: the filtered resampler draws the same quad');
+      (* ---- end smart15 ---- *)
       Want.Free;
       (* clones share the source, own the rest *)
       AddF(S, NewFilter('Gaussian Blur', 1.5));

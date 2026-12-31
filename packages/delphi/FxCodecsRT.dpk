@@ -111,6 +111,11 @@ contains
   ImgPdfText in '..\..\src\ImgPdfText.pas',
   ImgFontFiles in '..\..\src\ImgFontFiles.pas',
   (* ---- end pdf14 ---- *)
+  (* ---- pdf15 ---- *)
+  ImgPdfCcitt in '..\..\src\ImgPdfCcitt.pas',
+  ImgPdfJbig2 in '..\..\src\ImgPdfJbig2.pas',
+  ImgPdfCMaps in '..\..\src\ImgPdfCMaps.pas',
+  (* ---- end pdf15 ---- *)
   ImgPdfCrypt in '..\..\src\ImgPdfCrypt.pas',
   ImgPdfParser in '..\..\src\ImgPdfParser.pas',
   ImgPhotoFilter in '..\..\src\ImgPhotoFilter.pas',
@@ -132,6 +137,7 @@ contains
   ImgSmartFx2 in '..\..\src\ImgSmartFx2.pas',
   ImgSmartObj in '..\..\src\ImgSmartObj.pas',
   ImgSmartPlace in '..\..\src\ImgSmartPlace.pas', (* smart13 *)
+  ImgSmartResample in '..\..\src\ImgSmartResample.pas', (* smart15 *)
   ImgSmartSh in '..\..\src\ImgSmartSh.pas', (* smart13 *)
   ImgSmartWarp in '..\..\src\ImgSmartWarp.pas',
   ImgSvg in '..\..\src\ImgSvg.pas',
@@ -142,6 +148,7 @@ contains
   ImgUniCompose in '..\..\src\ImgUniCompose.pas',
   ImgOtGsub in '..\..\src\ImgOtGsub.pas', (* rtl14 *)
   ImgGlyphOutline in '..\..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTextShape in '..\..\src\ImgTextShape.pas', (* text15 *)
   ImgTxGrapheme in '..\..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextLayer in '..\..\src\ImgTextLayer.pas',
   ImgTextWarp in '..\..\src\ImgTextWarp.pas',
@@ -165,6 +172,8 @@ contains
   ImgLabFx in '..\..\src\ImgLabFx.pas',
   ImgLabFillX in '..\..\src\ImgLabFillX.pas',
   ImgLabAdj in '..\..\src\ImgLabAdj.pas',
+  ImgLabAdjX in '..\..\src\ImgLabAdjX.pas',
+  ImgAdjVecMask in '..\..\src\ImgAdjVecMask.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';

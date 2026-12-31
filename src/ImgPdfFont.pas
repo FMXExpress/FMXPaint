@@ -10,9 +10,12 @@ unit ImgPdfFont;
     Symbol / ZapfDingbats);
   - composite fonts (Type0): the CMap (Identity-H / -V, embedded CMap
     streams with codespace ranges, cidrange / cidchar and usecmap,
+    the predefined CJK CMaps (pdf15: bundled, ImgPdfCMaps; other
     predefined CMap files from PdfCMapDirs when present), the descendant
     CIDFontType0 / CIDFontType2 with /W, /DW, /W2, /DW2 (vertical
-    writing) and /CIDToGIDMap;
+    writing) and /CIDToGIDMap; pdf15: installed substitutes for vertical
+    text use their GSUB 'vrt2' / 'vert' forms, and CIDs of the four CJK
+    collections find their characters through the bundled CMaps;
   - font programs: /FontFile (Type 1, ImgType1Font), /FontFile2
     (TrueType: 'glyf' outlines through ImgGlyphOutline, the cmap
     subtables (3,1) (3,0) (1,0) in formats 0 / 4 / 6 / 12, 'post' glyph
@@ -48,7 +51,8 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgGif, ImgPdfParser, ImgSvgRaster, ImgPdfGlyphs,
-  ImgCff, ImgType1Font, ImgGlyphOutline, ImgOtKern, ImgFontFiles;
+  ImgCff, ImgType1Font, ImgGlyphOutline, ImgOtKern, ImgFontFiles,
+  ImgOtGsub, ImgPdfCMaps;   (* pdf15 *)
 
 type
   TPdfFontKind = (pfType1, pfTrueType, pfType3, pfType0);
@@ -93,9 +97,17 @@ type
     FIdentity: Boolean;
     FVertical: Boolean;
     FName: string;
+    (* pdf15: the ranges sorted by (bytes, low code), with the running
+       maximum of (bytes, high code), for large CMaps *)
+    FSortIdx: TPdfIntArray;
+    FSortKey, FSortMax: array of Int64;
+    FSortedN: Integer;
     procedure AddRange(Lo, Hi: Cardinal; NBytes, CID: Integer);
     procedure ParseData(const D: TBytes; Depth: Integer);
+    function LoadBundled(const AName: string; Depth: Integer): Boolean;   (* pdf15 *)
+    procedure SortRanges;
   public
+    FOrdering: string;   (* pdf15: a bundled CMap's character collection *)
     function LoadPredefined(const AName: string; Depth: Integer = 0): Boolean;
     procedure LoadStream(F: TPdfFile; S: TPdfObj; Depth: Integer = 0);
     (* parses CMap text *)
@@ -118,6 +130,7 @@ type
     FUpem, FNumHM, FNumGlyphs: Integer;
     FPostNames: TStringList;
     FPostDone: Boolean;
+    FIndex: Integer;   (* pdf15 *)
     function FindSub(Pid, Eid: Integer): Integer;
     function SubLookup(Sub: Integer; Code: Cardinal): Integer;
     procedure LoadPost;
@@ -135,6 +148,8 @@ type
     property NumGlyphs: Integer read FNumGlyphs;
     function IsCff: Boolean;
     property Cff: TCffFont read FCff;
+    (* pdf15: a table of the font ('' when absent) *)
+    function Table(const Tag: string): TBytes;
   end;
 
   TPdfGlyphSource = (gsNone, gsType1, gsCff, gsSfnt, gsType3);
@@ -163,6 +178,13 @@ type
     FNCidW: Integer;
     FDW: Double;
     FDW2Y, FDW2V: Double;      (* vertical: position vector y and w1y *)
+    (* pdf15: /W2: CID pairs and (w1y, vx, vy) triples *)
+    FCidW2: TPdfIntArray;
+    FCidW2Val: TPdfDblArray;
+    FNCidW2: Integer;
+    FVertGids: TPdfIntArray;   (* substituted fonts: GSUB vert / vrt2, -1 = not looked up *)
+    FGsubTried: Boolean;
+    FGsub: TOtGsub;
     FCidToGid: TPdfIntArray;
     FCidToGidIdentity: Boolean;
     FCidKind: Integer;         (* 0 = CIDFontType0, 2 = CIDFontType2 *)
@@ -200,6 +222,8 @@ type
     function CidUni: TPdfToUnicode;
     procedure LoadFallbacks;
     function FallbackPath(Code: Cardinal; N: Integer; PixelsPerEm: Double; Path: TCurvePath): Boolean;
+    procedure AddW2(First, Last: Integer; W1Y, VX, VY: Double);   (* pdf15 *)
+    function VerticalGlyph(G: Integer): Integer;                  (* pdf15 *)
   public
     constructor Create(F: TPdfFile; Dict: TPdfObj);
     destructor Destroy; override;
@@ -744,6 +768,38 @@ begin
   end;
 end;
 
+(* pdf15: a CMap of ImgPdfCMaps (its usecmap first, then its own ranges) *)
+function TPdfCMap.LoadBundled(const AName: string; Depth: Integer): Boolean;
+var
+  Use, Ord: string;
+  WM, I, K: Integer;
+  Sp: TPdfBCSpaceArray;
+  Rg: TPdfBCRangeArray;
+  Found: Boolean;
+begin
+  Result := PdfBundledCMap(AName, Use, Ord, WM, Sp, Rg);
+  if not Result then Exit;
+  if (Use <> '') and (Depth < 4) then LoadPredefined(Use, Depth + 1);
+  if (Depth = 0) and (WM = 1) then FVertical := True;
+  if FOrdering = '' then FOrdering := Ord;
+  for I := 0 to High(Sp) do
+  begin
+    Found := False;
+    for K := 0 to High(FSpaces) do
+      if (FSpaces[K].NBytes = Sp[I].NBytes) and (FSpaces[K].Lo = Sp[I].Lo) and (FSpaces[K].Hi = Sp[I].Hi) then
+        Found := True;
+    if not Found then
+    begin
+      K := Length(FSpaces);
+      SetLength(FSpaces, K + 1);
+      FSpaces[K].NBytes := Sp[I].NBytes;
+      FSpaces[K].Lo := Sp[I].Lo;
+      FSpaces[K].Hi := Sp[I].Hi;
+    end;
+  end;
+  for I := 0 to High(Rg) do AddRange(Rg[I].Lo, Rg[I].Hi, Rg[I].NBytes, Rg[I].CID);
+end;
+
 function TPdfCMap.LoadPredefined(const AName: string; Depth: Integer): Boolean;
 var
   I: Integer;
@@ -768,6 +824,12 @@ begin
     Exit;
   end;
   if (Length(AName) > 2) and (Copy(AName, Length(AName) - 1, 2) = '-V') then FVertical := True;
+  (* pdf15: the bundled predefined CJK CMaps *)
+  if LoadBundled(AName, Depth) then
+  begin
+    Result := True;
+    Exit;
+  end;
   if PdfCMapDirs = nil then Exit;
   for I := 0 to PdfCMapDirs.Count - 1 do
   begin
@@ -862,11 +924,85 @@ begin
   Inc(P, K);
 end;
 
+procedure TPdfCMap.SortRanges;
+var
+  I, J, Gap, T: Integer;
+  M: Int64;
+
+  function KeyOf(K: Integer): Int64;
+  begin
+    Result := (Int64(FRanges[K].NBytes) shl 32) or FRanges[K].Lo;
+  end;
+
+begin
+  SetLength(FSortIdx, FNRanges);
+  SetLength(FSortKey, FNRanges);
+  SetLength(FSortMax, FNRanges);
+  for I := 0 to FNRanges - 1 do FSortIdx[I] := I;
+  Gap := FNRanges div 2;
+  while Gap > 0 do
+  begin
+    for I := Gap to FNRanges - 1 do
+    begin
+      T := FSortIdx[I];
+      J := I;
+      while (J >= Gap) and (KeyOf(FSortIdx[J - Gap]) > KeyOf(T)) do
+      begin
+        FSortIdx[J] := FSortIdx[J - Gap];
+        Dec(J, Gap);
+      end;
+      FSortIdx[J] := T;
+    end;
+    Gap := Gap div 2;
+  end;
+  M := -1;
+  for I := 0 to FNRanges - 1 do
+  begin
+    FSortKey[I] := KeyOf(FSortIdx[I]);
+    if (Int64(FRanges[FSortIdx[I]].NBytes) shl 32) or FRanges[FSortIdx[I]].Hi > M then
+      M := (Int64(FRanges[FSortIdx[I]].NBytes) shl 32) or FRanges[FSortIdx[I]].Hi;
+    FSortMax[I] := M;
+  end;
+  FSortedN := FNRanges;
+end;
+
 function TPdfCMap.CodeToCID(Code: Cardinal; N: Integer): Integer;
 var
-  I: Integer;
+  I, Lo, Hi, Mid, Best: Integer;
+  K: Int64;
 begin
   Result := 0;
+  (* pdf15: large CMaps by binary search; the latest range that holds the
+     code wins, as below *)
+  if FNRanges > 64 then
+  begin
+    if FSortedN <> FNRanges then SortRanges;
+    K := (Int64(N) shl 32) or Code;
+    Lo := 0;
+    Hi := FNRanges - 1;
+    I := -1;
+    while Lo <= Hi do
+    begin
+      Mid := (Lo + Hi) div 2;
+      if FSortKey[Mid] <= K then
+      begin
+        I := Mid;
+        Lo := Mid + 1;
+      end
+      else
+        Hi := Mid - 1;
+    end;
+    Best := -1;
+    while (I >= 0) and (FSortMax[I] >= K) do
+    begin
+      if (FRanges[FSortIdx[I]].NBytes = N) and (Code <= FRanges[FSortIdx[I]].Hi) and
+        (Code >= FRanges[FSortIdx[I]].Lo) and (FSortIdx[I] > Best) then Best := FSortIdx[I];
+      Dec(I);
+    end;
+    if Best >= 0 then Result := FRanges[Best].CID + Integer(Code - FRanges[Best].Lo)
+    else if FIdentity then Result := Integer(Code);
+    Exit;
+  end;
   (* later ranges override earlier ones (usecmap first, then own) *)
   for I := FNRanges - 1 downto 0 do
     if (FRanges[I].NBytes = N) and (Code >= FRanges[I].Lo) and (Code <= FRanges[I].Hi) then
@@ -895,6 +1031,7 @@ var
 begin
   Result := False;
   FData := Data;
+  FIndex := Index;   (* pdf15 *)
   if SfntFontCount(Data) = 0 then Exit;
   SfntTable(Data, 'cmap', Index, FCmap);
   SfntTable(Data, 'hmtx', Index, FHmtx);
@@ -918,6 +1055,11 @@ begin
     else if FNumGlyphs = 0 then FNumGlyphs := FCff.NumGlyphs;
   end;
   Result := (FGlyf <> nil) or (FCff <> nil);
+end;
+
+function TPdfSfnt.Table(const Tag: string): TBytes;
+begin
+  if not SfntTable(FData, Tag, FIndex, Result) then Result := nil;
 end;
 
 function TPdfSfnt.FindSub(Pid, Eid: Integer): Integer;
@@ -1197,6 +1339,29 @@ begin
   end;
 end;
 
+(* pdf15: CID -> text from the bundled UniXX-UTF16-H CMaps *)
+function BundledCidUnicode(const Ordering: string): TPdfToUnicode;
+var
+  A: TPdfBCCardArray;
+  I: Integer;
+  U: Cardinal;
+begin
+  Result := nil;
+  A := PdfBundledCidToUnicode(Ordering);
+  if Length(A) = 0 then Exit;
+  Result := TPdfToUnicode.Create;
+  for I := 0 to High(A) do
+  begin
+    U := A[I];
+    if U = 0 then Continue;
+    if U >= $10000 then
+      Result.Add(Cardinal(I), WideChar($D800 + ((U - $10000) shr 10)) + WideChar($DC00 + ((U - $10000) and $3FF)))
+    else
+      Result.Add(Cardinal(I), WideChar(U));
+  end;
+  Result.Finish;
+end;
+
 (* CID fonts without ToUnicode and without a Unicode CMap: the text of a
    CID from its character collection (Adobe-Japan1-UCS2 ...), loaded when
    first needed *)
@@ -1207,6 +1372,12 @@ begin
     FCidUniTried := True;
     if (FKind = pfType0) and (FOrdering <> '') then
       FCidUni := LoadCidUnicode('Adobe-' + FOrdering + '-UCS2');
+    (* pdf15: else from the bundled CMaps *)
+    if (FCidUni = nil) and (FKind = pfType0) then
+    begin
+      if FOrdering <> '' then FCidUni := BundledCidUnicode(FOrdering)
+      else if FCMap <> nil then FCidUni := BundledCidUnicode(FCMap.FOrdering);
+    end;
   end;
   Result := FCidUni;
 end;
@@ -1261,6 +1432,7 @@ begin
   FCMap.Free;
   FToUni.Free;
   FCidUni.Free;
+  FGsub.Free;   (* pdf15 *)
   FFallbacks.Free;
   inherited;
 end;
@@ -1450,6 +1622,8 @@ begin
     O2 := FFile.DictGet(O, 'Ordering');
     if (O2 <> nil) and (O2.Kind = pkString) then FOrdering := PdfBytesToStr(O2.Bytes);
   end;
+  (* pdf15: else the collection of a bundled CMap *)
+  if ((FOrdering = '') or (FOrdering = 'Identity')) and (FCMap.FOrdering <> '') then FOrdering := FCMap.FOrdering;
   if FBaseFont = '' then FBaseFont := FFile.DictName(CidDict, 'BaseFont');
   FDW := FFile.DictNum(CidDict, 'DW', 1000);
   O := FFile.DictGet(CidDict, 'DW2');
@@ -1498,6 +1672,38 @@ begin
         FCidWVal[FNCidW] := V;
         Inc(FNCidW);
         Inc(I, 3);
+      end;
+    end;
+  end;
+  (* pdf15: /W2, the vertical metrics per CID: c [w1y vx vy ...] or
+     cfirst clast w1y vx vy *)
+  W := FFile.DictGet(CidDict, 'W2');
+  if (W <> nil) and (W.Kind = pkArray) then
+  begin
+    I := 0;
+    while I + 1 < W.Count do
+    begin
+      O := FFile.Resolve(W.Item(I));
+      O2 := FFile.Resolve(W.Item(I + 1));
+      if (O = nil) or (O2 = nil) then Break;
+      First := O.AsInt;
+      if O2.Kind = pkArray then
+      begin
+        J := 0;
+        while J + 2 < O2.Count do
+        begin
+          AddW2(First + J div 3, First + J div 3, FFile.Resolve(O2.Item(J)).AsNum,
+            FFile.Resolve(O2.Item(J + 1)).AsNum, FFile.Resolve(O2.Item(J + 2)).AsNum);
+          Inc(J, 3);
+        end;
+        Inc(I, 2);
+      end
+      else
+      begin
+        if I + 4 >= W.Count then Break;
+        AddW2(First, O2.AsInt, FFile.Resolve(W.Item(I + 2)).AsNum, FFile.Resolve(W.Item(I + 3)).AsNum,
+          FFile.Resolve(W.Item(I + 4)).AsNum);
+        Inc(I, 5);
       end;
     end;
   end;
@@ -2015,8 +2221,84 @@ begin
     Result := W / 1000;
 end;
 
-procedure TPdfFont.CodeVertical(Code: Cardinal; N: Integer; out W1Y, VX, VY: Double);
+function TPdfFont.VerticalGlyph(G: Integer): Integer;
+const
+  Scripts: array[0..4] of string = ('hani', 'kana', 'hang', '', 'latn');
+  Feats: array[0..1] of string = ('vrt2', 'vert');
+var
+  Gs, Cl, Mk, Lc: TOtIntArray;
+  I, F, S: Integer;
 begin
+  Result := G;
+  if FSfnt = nil then Exit;
+  if not FGsubTried then
+  begin
+    FGsubTried := True;
+    FGsub := TOtGsub.Create;
+    if not FGsub.Load(FSfnt.Table('GSUB'), FSfnt.Table('GDEF')) then FreeAndNil(FGsub);
+    if FGsub <> nil then
+    begin
+      SetLength(FVertGids, Max(1, FSfnt.NumGlyphs));
+      for I := 0 to High(FVertGids) do FVertGids[I] := -1;
+    end;
+  end;
+  if (FGsub = nil) or (G < 0) or (G > High(FVertGids)) then Exit;
+  if FVertGids[G] >= 0 then
+  begin
+    Result := FVertGids[G];
+    Exit;
+  end;
+  FVertGids[G] := G;
+  SetLength(Gs, 1);
+  SetLength(Cl, 1);
+  SetLength(Mk, 1);
+  for F := 0 to 1 do
+    for S := 0 to High(Scripts) do
+      if Length(FGsub.LookupsFor(Scripts[S], '', Feats[F])) > 0 then
+      begin
+        Gs[0] := G;
+        Cl[0] := 0;
+        Mk[0] := 0;
+        if FGsub.Apply(Scripts[S], '', Feats[F], Gs, Cl, Mk, Lc) and (Length(Gs) = 1) and (Gs[0] > 0) then
+          FVertGids[G] := Gs[0];
+        Result := FVertGids[G];
+        Exit;
+      end;
+end;
+
+procedure TPdfFont.AddW2(First, Last: Integer; W1Y, VX, VY: Double);
+begin
+  if FNCidW2 >= Length(FCidW2) div 2 then
+  begin
+    SetLength(FCidW2, FNCidW2 * 4 + 64);
+    SetLength(FCidW2Val, FNCidW2 * 6 + 96);
+  end;
+  FCidW2[2 * FNCidW2] := First;
+  FCidW2[2 * FNCidW2 + 1] := Last;
+  FCidW2Val[3 * FNCidW2] := W1Y;
+  FCidW2Val[3 * FNCidW2 + 1] := VX;
+  FCidW2Val[3 * FNCidW2 + 2] := VY;
+  Inc(FNCidW2);
+end;
+
+(* 9.7.4.3: the vertical displacement w1y and the position vector (vx,
+   vy) of a CID, from /W2 (pdf15) or /DW2 with vx half the width *)
+procedure TPdfFont.CodeVertical(Code: Cardinal; N: Integer; out W1Y, VX, VY: Double);
+var
+  I, CID: Integer;
+begin
+  if (FKind = pfType0) and (FNCidW2 > 0) then
+  begin
+    CID := FCMap.CodeToCID(Code, N);
+    for I := FNCidW2 - 1 downto 0 do
+      if (CID >= FCidW2[2 * I]) and (CID <= FCidW2[2 * I + 1]) then
+      begin
+        W1Y := FCidW2Val[3 * I] / 1000;
+        VX := FCidW2Val[3 * I + 1] / 1000;
+        VY := FCidW2Val[3 * I + 2] / 1000;
+        Exit;
+      end;
+  end;
   W1Y := FDW2V / 1000;
   VX := CodeWidth(Code, N) / 2;
   VY := FDW2Y / 1000;
@@ -2057,6 +2339,9 @@ begin
               U := ((U - $D800) shl 10) + (Cardinal(Ord(S[2])) - $DC00) + $10000;
             Result := FSfnt.UnicodeGlyph(U);
           end;
+          (* pdf15: vertical writing with an installed font: its vertical
+             forms (GSUB vrt2 / vert, as Poppler) *)
+          if FCMap.Vertical and (Result > 0) then Result := VerticalGlyph(Result);
         end
         else if FSfnt.IsCff then
         begin

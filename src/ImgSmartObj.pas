@@ -221,7 +221,8 @@ uses
   ImgFile, ImgPsdLayers, ImgPsdDesc,
   ImgZlib, (* smartplus: zip-compressed filter masks *)
   ImgPng, ImgJpegDec, (* sources: PNG and JPEG decoders (PSD comes through ImgFile) *)
-  ImgSmartPlace; (* smart13: reductions filtered *)
+  ImgSmartPlace, (* smart13: reductions filtered *)
+  ImgSmartResample; (* smart15: any placement filtered *)
 
 type
   TMap = record
@@ -388,7 +389,7 @@ begin
     S.Filters[I].More := Copy(Filters[I].More);
     S.Filters[I].Data := Copy(Filters[I].Data);
   end;
-  S.Warp := Warp;
+  S.Warp := SmartWarpCopy(Warp); (* smart15: no shared arrays *)
   S.FiltersEnabled := FiltersEnabled;
   if FilterMask <> nil then S.FilterMask := TLayerMask(FilterMask.Clone);
   S.FilterMaskEnabled := FilterMaskEnabled;
@@ -790,6 +791,7 @@ begin
   else
   begin
     T := SmartPlaceReduce(FSource.Picture, Q, ALeft, ATop); (* smart13: a reduction, filtered *)
+    if T = nil then T := SmartPlaceXform(FSource.Picture, Q, ALeft, ATop); (* smart15: turned / perspective *)
     if T = nil then
     T := PerspectiveWarp(FSource.Picture, 0, 0, Q, rqBilinear, ALeft, ATop);
   end;
@@ -1492,6 +1494,7 @@ var
   SzW, SzH: Double;
   K: Integer;
   SzN: TPsdDescNode;
+  QT, QN: TWarpQuad; (* smart15 *)
 begin
   for I := 0 to Doc.Count - 1 do
   begin
@@ -1524,6 +1527,8 @@ begin
       S := TSmartObject.CreateFrom(O, Src);
       if QuadFrom(D.Find('nonAffineTransform'), Q) or QuadFrom(D.Find('Trnf'), Q) then S.Corners := Q;
       (* ---- smartplus: the warp is drawn (ImgSmartWarp) ---- *)
+      Wp := D.Find('quiltWarp'); (* smart15: a split grid wins over the plain 'warp' *)
+      if Wp = nil then
       Wp := D.Find('warp');
       if Wp <> nil then
       begin
@@ -1540,15 +1545,15 @@ begin
           SzH := DescNum(SzN, 'Hght', Src.Picture.Height);
           if (SzW > 0) and (SzH > 0) and ((Abs(SzW - Src.Picture.Width) > 1E-6) or
             (Abs(SzH - Src.Picture.Height) > 1E-6)) then
+            SmartWarpScale(S.Warp, Src.Picture.Width / SzW, Src.Picture.Height / SzH); (* smart15: split grids too *)
+          (* ---- smart15: Trnf places the control points' box ---- *)
+          if QuadFrom(D.Find('Trnf'), QT) then
           begin
-            S.Warp.BoundsL := S.Warp.BoundsL * Src.Picture.Width / SzW;
-            S.Warp.BoundsR := S.Warp.BoundsR * Src.Picture.Width / SzW;
-            S.Warp.BoundsT := S.Warp.BoundsT * Src.Picture.Height / SzH;
-            S.Warp.BoundsB := S.Warp.BoundsB * Src.Picture.Height / SzH;
-            for K := 0 to 15 do
-              S.Warp.Mesh[K] := FPoint(S.Warp.Mesh[K].X * Src.Picture.Width / SzW,
-                S.Warp.Mesh[K].Y * Src.Picture.Height / SzH);
+            if not QuadFrom(D.Find('nonAffineTransform'), QN) then QN := QT;
+            if SmartWarpCornersFromPsd(S.Warp, Src.Picture.Width, Src.Picture.Height, QT, QN, Q) then
+              S.Corners := Q;
           end;
+          (* ---- end smart15 ---- *)
         end;
       end;
       (* ---- end smartplus ---- *)
@@ -2046,6 +2051,7 @@ var
   Q: TWarpQuad;
   Body: TBytes;
   Wp: TSmartWarp;
+  QW: TWarpQuad; (* smart15 *)
 begin
   Result := nil;
   if (S.Source = nil) or (Length(S.Source.Data) = 0) then Exit;
@@ -2077,20 +2083,36 @@ begin
     D.SetInt('totalPages', 1);
     D.SetInt('Annt', 16);
     D.SetInt('Type', 2);
+    (* ---- smart15: a warp whose control points leave the picture: Trnf
+       places their box ---- *)
+    if SmartWarpCornersToPsd(S.Warp, PW, PH, Q, QW) then Q := QW;
+    (* ---- end smart15 ---- *)
     D.Add(QuadList('Trnf', Q));
     D.Add(QuadList('nonAffineTransform', Q));
-    W := D.AddObj('warp', 'warp');
     (* ---- smartplus: the warp ---- *)
     Wp := S.Warp;
     if (Wp.BoundsR <= Wp.BoundsL) or (Wp.BoundsB <= Wp.BoundsT) then
     begin
+      Wp := SmartWarpNone; (* smart15 *)
       Wp.BoundsL := 0;
       Wp.BoundsT := 0;
       Wp.BoundsR := PW;
       Wp.BoundsB := PH;
       Wp.Mesh := SmartWarpFlatMesh(0, 0, PW, PH);
     end;
-    SmartWarpToDesc(Wp, W);
+    (* ---- smart15: a split grid: 'quiltWarp', then a plain 'warp' (as
+       Photoshop writes them) ---- *)
+    if SmartWarpIsQuilt(Wp) then
+    begin
+      SmartWarpToDesc(Wp, D.AddObj('quiltWarp', 'quiltWarp'));
+      SmartWarpQuiltPlainToDesc(Wp, D.AddObj('warp', 'warp'));
+    end
+    else
+    (* ---- end smart15 ---- *)
+    begin
+      W := D.AddObj('warp', 'warp');
+      SmartWarpToDesc(Wp, W);
+    end;
     (* ---- end smartplus ---- *)
     Sz := D.AddObj('Sz  ', 'Pnt ');
     Sz.SetDbl('Wdth', PW);

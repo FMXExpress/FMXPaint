@@ -7,7 +7,9 @@ program TestPdf;
   Run:
     TestPdf [workdir] [fixture-script]
   workdir defaults to ./pdftest; the fixture script defaults to
-  TestPdf_fixtures.py next to the executable or in ../tests.
+  TestPdf_fixtures.py next to the executable, in ../tests, ./tests below
+  the executable or the current folder, or in $FMX_TESTS_DIR; without
+  python3 (with Pillow, pikepdf and img2pdf) the fixtures are skipped.
 
   1. Baseline JPEG encoder: decoded by FPC's independent IJG-based reader
      (fcl-image), PSNR checked for qualities, 4:2:0 / 4:4:4 and grey.
@@ -748,8 +750,17 @@ begin
   WriteLn('-- import fixtures');
   if not FileExists(WorkDir + 'fx' + PathDelim + 'manifest.txt') then
   begin
-    if HavePython and FileExists(ScriptPath) then
-      Sh('python3 "' + ScriptPath + '" "' + WorkDir + 'fx" > /dev/null');
+    (* pdf15: skipped cleanly without python3, the script or its modules *)
+    if not FileExists(ScriptPath) then
+    begin
+      WriteLn('   (no fixtures: TestPdf_fixtures.py not found; pass it as the second argument)');
+      Exit;
+    end;
+    if HavePython then
+      if Sh('python3 -c "import PIL, pikepdf, img2pdf" > /dev/null 2>&1') = 0 then
+        Sh('python3 "' + ScriptPath + '" "' + WorkDir + 'fx" > /dev/null')
+      else
+        WriteLn('   (python3 has no Pillow / pikepdf / img2pdf)');
   end;
   if not FileExists(WorkDir + 'fx' + PathDelim + 'manifest.txt') then
   begin
@@ -845,8 +856,9 @@ begin
               end;
             end;
             if Name = 'pil_multi' then Check(Rd.PageCount = 3, 'pil_multi 3 pages');
+            (* pdf15: CCITT fax is decoded now; damaged data fails gracefully *)
             if Name = 'pk_ccitt' then
-              Check(Rd.PageInfo(0).Unsupported = 'CCITT fax', 'ccitt reported');
+              Check(Rd.PageInfo(0).Unsupported = '', 'ccitt no longer reported unsupported');
           end;
           if Rd.PdfFile.Warnings.Count > 0 then
             WriteLn('   ', Name, ' warnings: ', Rd.PdfFile.Warnings[0]);
@@ -1033,6 +1045,14 @@ begin
     ScriptPath := ExtractFilePath(ParamStr(0)) + 'TestPdf_fixtures.py';
     if not FileExists(ScriptPath) then
       ScriptPath := ExtractFilePath(ParamStr(0)) + '..' + PathDelim + 'tests' + PathDelim + 'TestPdf_fixtures.py';
+    (* pdf15: also the tests folder below the executable, $FMX_TESTS_DIR
+       and ./tests, so a run without arguments finds the script *)
+    if not FileExists(ScriptPath) then
+      ScriptPath := ExtractFilePath(ParamStr(0)) + 'tests' + PathDelim + 'TestPdf_fixtures.py';
+    if not FileExists(ScriptPath) and (GetEnvironmentVariable('FMX_TESTS_DIR') <> '') then
+      ScriptPath := IncludeTrailingPathDelimiter(GetEnvironmentVariable('FMX_TESTS_DIR')) + 'TestPdf_fixtures.py';
+    if not FileExists(ScriptPath) then
+      ScriptPath := IncludeTrailingPathDelimiter(GetCurrentDir) + 'tests' + PathDelim + 'TestPdf_fixtures.py';
   end;
   PdfJpegDecoder := FpcDecodeJpeg;
   HaveQpdf := ToolExists('qpdf');

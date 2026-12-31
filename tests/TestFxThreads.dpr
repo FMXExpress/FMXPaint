@@ -56,6 +56,9 @@ program TestFxThreads;
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
   (cmyk14) Effects in Darker / Lighter Color and Dissolve on the inks.
+  (cmyk15) Clipped knockouts to the base in a Pass Through group, a
+  'clips over' base that knocks out, adjustments with clipped layers, in
+  Dissolve and through RGB, on the inks.
   (cmyk13) The same with effects on a group and a clipping base, a deep
   knockout with effects, overlays in Hue and Luminosity and a frame.
   (comp13) A Pass Through group with only outer effects (not isolated:
@@ -79,6 +82,7 @@ uses
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgLabPlane, (* lab13 *)
   ImgLabStore, ImgVecFill, ImgLabFillX, ImgNoiseGrad, (* lab14 *)
+  ImgGradMap, (* lab15 *)
   ImgMask, ImgArtboard, (* shapemask *)
   ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
@@ -1841,6 +1845,66 @@ begin
     D.Free;
   end;
 end;
+
+(* ---- lab15 ---- drawn in Lab now: effects in Color / Luminosity, a
+   knockout with effects, a knockout base with a clipped layer, Hue/Sat,
+   Photo Filter and Perceptual Gradient Map adjustments (ImgLabAdjX,
+   ImgLabAdj) *)
+procedure TestLab15Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(170, 120);
+  try
+    O := Blob(D, 'Under', 160, 50, 5, 60, MakePixel(40, 160, 220));
+    O := Blob(D, 'Col', 60, 50, -20, 10, MakePixel(220, 80, 40));
+    E := AddFx(O, fxColorOverlay);
+    E.Mode := bmColor;
+    E.Opacity := 70;
+    E.Color := MakePixel(20, 200, 90);
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmLuminosity;
+    E.Distance := 7;
+    E.Size := 5;
+    E.Color := MakePixel(250, 250, 250);
+    O := Blob(D, 'KoFx', 50, 50, 60, 30, MakePixel(60, 60, 200));
+    SetOpts(O, 60, 2);
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 9;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    E.Color := MakePixel(250, 0, 120);
+    O := Blob(D, 'KoBase', 60, 40, 100, 75, MakePixel(100, 250, 100));
+    SetOpts(O, 100, 1);
+    O := Blob(D, 'Clip', 50, 60, 120, 70, MakePixel(150, 0, 0));
+    SetClipped(D, D.Count - 1, True);
+    P := AdjustDefaults(akHueSat);
+    P.Hue := 40;
+    P.Saturation := 30;
+    AddAdjustmentLayer(D, P, 'Hue');
+    P := AdjustDefaults(akPhotoFilter);
+    P.PhotoColor := MakePixel(236, 138, 0);
+    P.PhotoDensity := 40;
+    AddAdjustmentLayer(D, P, 'Photo');
+    P := AdjustDefaults(akGradientMap);
+    P.GradX := GmTwoStops(MakePixel(20, 0, 90), MakePixel(250, 230, 120));
+    P.GradX.Method := GmMethodPerceptual;
+    P.GradStart := GmFirstColor(P.GradX);
+    P.GradEnd := GmLastColor(P.GradX);
+    AddAdjustmentLayer(D, P, 'Map');
+    D[D.Count - 1].Opacity := 90;
+    Finish(D);
+    Check(LabStoreFor(D), 'lab15: composites in Lab' + Tag);
+    CheckDoc(D, 'lab15 Lab effects, knockouts, adjustments');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
 (* ---- end lab14 ---- *)
 
 function RandomDoc: TImgDocument;
@@ -2107,6 +2171,88 @@ begin
   end;
 end;
 (* ---- end cmyk14 ---- *)
+(* ---- cmyk15 ---- a CMYK document's inks: layers clipped to a base that
+   knock out to it, in a Pass Through group; a 'clips over' base that
+   knocks out; a stroke in Dissolve; an adjustment with a layer clipped
+   to it, one in Dissolve, one through RGB *)
+procedure TestCmyk15Docs;
+var
+  D: TImgDocument;
+  A, B, H, P, Q, G, M: TImgObject;
+  Bo: TBlendOptions;
+  E: TLayerEffect;
+  Pr: TAdjustParams;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(160, 120);
+      try
+        D[0].Name := 'Background';
+        M := Blob(D, 'M', 90, 70, 5, 5, MakePixel(220, 120, 60));
+        M.BlendMode := bmMultiply;
+        A := Blob(D, 'A', 70, 50, 20, 20, MakePixel(60, 200, 120));
+        E := AddFx(A, fxOuterGlow);
+        E.Size := 6;
+        B := Blob(D, 'B', 60, 60, 30, 10, MakePixel(200, 200, 40));
+        B.Clipped := True;
+        H := Blob(D, 'H', 30, 80, 40, 15, MakePixel(20, 20, 200));
+        H.Clipped := True;
+        SetOpts(H, 100, KnockShallow);
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'PT');
+        G := D[D.Count - 1];
+        G.BlendMode := bmPassThrough;
+        P := Blob(D, 'P', 60, 50, 90, 50, MakePixel(90, 90, 220));
+        E := AddFx(P, fxInnerShadow);
+        E.Distance := 5;
+        E.Size := 4;
+        E := AddFx(P, fxStroke);
+        E.Size := 4;
+        E.Mode := bmDissolve;
+        E.Opacity := 60;
+        Bo := GetBlendOptions(P);
+        Bo.BlendClips := False;
+        Bo.BlendInterior := True;
+        SetBlendOptions(P, Bo);
+        SetOpts(P, 0, KnockDeep);
+        Q := Blob(D, 'Q', 30, 70, 100, 40, MakePixel(200, 60, 40));
+        Q.Clipped := True;
+        D.ActiveIndex := D.Count - 1;
+        D.AddObject(TAdjustmentObject.CreateAdjust('Inv', 160, 120, AdjustDefaults(akInvert))).Opacity := 180;
+        Blob(D, 'R', 40, 40, 60, 60, MakePixel(250, 230, 40)).Clipped := True;
+        D.ActiveIndex := D.Count - 1;
+        D.AddObject(TAdjustmentObject.CreateAdjust('Dis', 160, 120, AdjustDefaults(akInvert))).Opacity := 120;
+        D[D.Count - 1].BlendMode := bmDissolve;
+        Pr := AdjustDefaults(akHueSat);
+        Pr.Hue := 40;
+        Pr.Saturation := -25;
+        D.ActiveIndex := D.Count - 1;
+        D.AddObject(TAdjustmentObject.CreateAdjust('HueSat', 160, 120, Pr)).Opacity := 200;
+        Finish(D);
+        InkPlane(D, M, 9);
+        InkPlane(D, A, 10);
+        InkPlane(D, B, 11);
+        InkPlane(D, H, 12);
+        InkPlane(D, P, 13);
+        InkPlane(D, Q, 14);
+        D.Changed;
+        Check(LayerFxClipsOver(P), 'cmyk15: clips over' + Tag);
+        Check(CmykCompositeSupported(D), 'cmyk15 clipped knockouts, adjustments: composited on the inks' + Tag);
+        CheckDoc(D, 'cmyk15 clipped knockouts, adjustments');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk15 ---- *)
 
 
 procedure TestRandom;
@@ -2169,9 +2315,11 @@ begin
       TestCmykInkFx; (* cmyk12 *)
       TestCmyk13Docs; (* cmyk13 *)
       TestCmyk14Docs; (* cmyk14 *)
+      TestCmyk15Docs; (* cmyk15 *)
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
       TestLab14Docs; (* lab14 *)
+      TestLab15Docs; (* lab15 *)
       TestComp13Docs; (* comp13 *)
       TestPrec14Docs; (* prec14 *)
     end;

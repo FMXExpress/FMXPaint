@@ -2104,7 +2104,7 @@ begin
   O := C.Doc[K];
   Mode := UnitMode(C, K);
   Result := O.Visible and not O.IsAdjustment and LayerFxActive(O) and LabFxSupported(O) and
-    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    ((ObjKnockout(O) = KnockNone) or (NClips = 0)) (* lab15 *) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
     (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode)) and not OuterAdditive(O, Mode);
   if not Result then Exit;
@@ -2294,7 +2294,46 @@ begin
 end;
 
 (* Doc[K]'s prepared Lab effects drawn onto Buf (Lab) *)
-function LabFxDrawn8(const C: TCtx; K: Integer; Buf: TRaster): Boolean;
+procedure LabKnockBackdrop8(const C: TCtx; X: TRaster; Ko: TRaster; KL, KT: Integer; Obj: TImgObject); forward; (* lab15 *)
+(* ---- lab15 ---- a layer or group with effects that knocks out (as
+   ImgCmykComp.FxKnockout, fitted there on a Photoshop-made CMYK file; NO
+   PHOTOSHOP REFERENCE in Lab): once what goes below it is painted, its
+   shape takes the knockout backdrop back by its opacity and mask, its
+   styled pixels then go over that *)
+procedure LabFxKnock8(const C: TCtx; S, K: Integer; Buf: TRaster);
+var
+  O: TImgObject;
+  X, T: TRaster;
+  SL, ST: Integer;
+begin
+  O := C.Doc[K];
+  if ObjKnockout(O) = KnockNone then Exit;
+  if O.IsGroup then
+  begin
+    T := NewBuf(C);
+    LabGroupIso8(C, S, K, T);
+    SL := C.CR.Left;
+    ST := C.CR.Top;
+  end
+  else
+  begin
+    T := LabObjCodes8(C, O);
+    SL := O.Left;
+    ST := O.Top;
+  end;
+  X := NewBuf(C);
+  try
+    if ObjKnockout(O) = KnockShallow then LabKnockBackdrop8(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else LabKnockBackdrop8(C, X, nil, 0, 0, C.KoDeepObj);
+    MixShape8(Buf, X, C.CR, T, SL, ST, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    T.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
+
+function LabFxDrawn8(const C: TCtx; S, K: Integer; Buf: TRaster): Boolean; (* lab15: S *)
 var
   O: TImgObject;
   E: TLabFxEntry;
@@ -2312,6 +2351,7 @@ begin
   begin
     FA := LayerFxApply8(E.P0, Buf, C.CR);
     try
+      LabFxKnock8(C, S, K, Buf); (* lab15 *)
       if FA.Styled <> nil then
         LabBlendLayer8(Buf, C.CR, FA.Styled, FA.OutL, FA.OutT, True, Mode, O.Opacity, MaskOn(O));
       LayerFxEnd8(FA, Buf, C.CR);
@@ -2328,6 +2368,7 @@ begin
     FA := LayerFxApply8(E.P0, A, C.CR);
     FB := LayerFxApply8(E.P1, B, C.CR);
     LabFxMerge8(Buf, A, B);
+    LabFxKnock8(C, S, K, Buf); (* lab15 *)
     if (FA.Styled <> nil) and (FB.Styled <> nil) then
     begin
       St := LabFxStyled8(FA.Styled, FB.Styled);
@@ -2398,20 +2439,56 @@ begin
 end;
 
 (* a layer or a group that knocks out, drawn in Lab; False: not one *)
-function LabKnockDrawn8(const C: TCtx; S, K, NClips: Integer; Buf: TRaster): Boolean;
+function LabKnockDrawn8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr; (* lab15: clips *)
+  NClips: Integer; Buf: TRaster): Boolean;
 var
   O: TImgObject;
   Mode: TBlendMode;
   T, Own: TRaster;
   GC: TCtx;
+  Seed: TRaster; (* lab15 *)
+  I: Integer; (* lab15 *)
+  NoClips: TIntArr; (* lab15 *)
 begin
+  NoClips := nil; (* lab15 *)
   O := C.Doc[K];
   Mode := UnitMode(C, K);
-  Result := (NClips = 0) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
+  (* lab15: with clipped layers blended as a group too *)
+  Result := ((NClips = 0) or not (ObjClipsSeparate(O) or (O.VecShape <> nil) or
+    (O.IsGroup and (Mode = bmPassThrough)))) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
     (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
     (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode));
   if not Result then Exit;
+  (* ---- lab15 ---- clipped layers: the clipping group's composite
+     (the base's alpha) knocks out, as DrawUnitBody's Seed in RGB *)
+  if NClips > 0 then
+  begin
+    T := NewBuf(C);
+    Seed := nil;
+    try
+      if O.IsGroup then LabGroupIso8(C, S, K, T)
+      else
+      begin
+        Own := LabObjCodes8(C, O);
+        try
+          T.CopyRect(Own, Own.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+        finally
+          Own.Free;
+        end;
+      end;
+      Seed := T.Clone;
+      SetAlpha8(Seed, nil);
+      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SetAlpha8(Seed, T);
+      LabKnockout8(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode);
+    finally
+      T.Free;
+      Seed.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.IsGroup then
   begin
     T := NewBuf(C);
@@ -2482,8 +2559,8 @@ begin
   end;
   Mode := UnitMode(C, K);
   (* ---- lab14 ---- effects and knockouts in Lab *)
-  if LabFxDrawn8(C, K, Buf) then Exit;
-  if LabKnockDrawn8(C, S, K, NClips, Buf) then Exit;
+  if LabFxDrawn8(C, S, K, Buf) then Exit; (* lab15: S *)
+  if LabKnockDrawn8(C, S, K, ClipS, ClipK, NClips, Buf) then Exit; (* lab15: clips *)
   (* ---- end lab14 ---- *)
   if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
     (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then

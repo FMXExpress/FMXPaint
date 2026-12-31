@@ -375,6 +375,13 @@ begin
     else Result.KernMode := tkNone;
   end;
   Result.Kern := SSD.IntOf('Kerning', Result.Kern);
+  (* ---- text15: Ligatures, DLigatures (discretionary; AlternateLigatures
+     in later engine data) ---- *)
+  Result.Ligatures := SSD.BoolOf('Ligatures', Result.Ligatures);
+  Result.DLigatures := SSD.BoolOf('DLigatures', Result.DLigatures);
+  if SSD.Get('AlternateLigatures') <> nil then
+    Result.DLigatures := Result.DLigatures or SSD.BoolOf('AlternateLigatures', False);
+  (* ---- end text15 ---- *)
 end;
 
 function ParaFromProps(Pr: TEdNode; const Base: TTxPara): TTxPara;
@@ -700,6 +707,9 @@ begin
   SSD.SetNum('VerticalScale', S.VScale);
   SSD.SetBool('AutoKerning', S.KernMode <> tkNone); (* textplus *)
   SSD.SetInt('Kerning', S.Kern);
+  (* text15 *)
+  SSD.SetBool('Ligatures', S.Ligatures);
+  SSD.SetBool('DLigatures', S.DLigatures);
   if (Orig = nil) or not SameColorNode(Orig.Get('FillColor'), S.Color) then
     SetColorNode(SSD, 'FillColor', S.Color);
 end;

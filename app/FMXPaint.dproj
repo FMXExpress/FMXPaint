@@ -103,6 +103,8 @@
         <DCCReference Include="..\src\ImgLabFx.pas"/>
         <DCCReference Include="..\src\ImgLabFillX.pas"/>
         <DCCReference Include="..\src\ImgLabAdj.pas"/>
+        <DCCReference Include="..\src\ImgLabAdjX.pas"/>
+        <DCCReference Include="..\src\ImgAdjVecMask.pas"/>
         <DCCReference Include="..\src\ImgCmykPlane.pas"/>
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgCmykFill.pas"/>
@@ -191,6 +193,11 @@
         <DCCReference Include="..\src\ImgPdfRender.pas"/>
         <DCCReference Include="..\src\ImgPdfText.pas"/>
         <!-- end pdf14 -->
+        <!-- pdf15 -->
+        <DCCReference Include="..\src\ImgPdfCcitt.pas"/>
+        <DCCReference Include="..\src\ImgPdfJbig2.pas"/>
+        <DCCReference Include="..\src\ImgPdfCMaps.pas"/>
+        <!-- end pdf15 -->
         <DCCReference Include="..\src\ImgSvgRaster.pas"/>
         <!-- svgplus -->
         <DCCReference Include="..\src\ImgSvgFilter.pas"/>
@@ -273,6 +280,7 @@
         <DCCReference Include="..\src\ImgFrame.pas"/>
         <DCCReference Include="..\src\ImgFrameCmd.pas"/>
         <DCCReference Include="..\src\ImgSmartPlace.pas"/>
+        <DCCReference Include="..\src\ImgSmartResample.pas"/>
         <DCCReference Include="..\src\ImgSmartSh.pas"/>
         <DCCReference Include="..\src\ImgFrameSmart.pas"/>
         <DCCReference Include="..\src\ImgPsdGuides.pas"/>
@@ -294,6 +302,7 @@
         <DCCReference Include="..\src\ImgUniCompose.pas"/>
         <DCCReference Include="..\src\ImgOtGsub.pas"/>
         <DCCReference Include="..\src\ImgGlyphOutline.pas"/>
+        <DCCReference Include="..\src\ImgTextShape.pas"/>
         <DCCReference Include="..\src\ImgTxGrapheme.pas"/>
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>

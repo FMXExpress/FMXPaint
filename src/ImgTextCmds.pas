@@ -240,6 +240,20 @@ begin
     S.Kern := P.Int('kern');
     Include(F, sfKern);
   end;
+  (* text15: ligatures; one given keeps the other from the text *)
+  if P.Has('ligatures') or P.Has('dligatures') then
+  begin
+    S.Ligatures := M.TypingStyleAt(St).Ligatures;
+    S.DLigatures := M.TypingStyleAt(St).DLigatures;
+    if St < M.Len then
+    begin
+      S.Ligatures := M.StyleAt(St).Ligatures;
+      S.DLigatures := M.StyleAt(St).DLigatures;
+    end;
+    if P.Has('ligatures') then S.Ligatures := P.Bool('ligatures');
+    if P.Has('dligatures') then S.DLigatures := P.Bool('dligatures');
+    Include(F, sfLigatures);
+  end;
   if F <> [] then
   begin
     if M.Len = 0 then M.SetStyle(0, 0, S, F)
@@ -457,6 +471,12 @@ begin
   if sfVScale in F then P.SetFloat('vscale', S.VScale);
   if sfKernMode in F then P.SetStr('kerning', TxKernNames[S.KernMode]);
   if sfKern in F then P.SetInt('kern', S.Kern);
+  (* text15 *)
+  if sfLigatures in F then
+  begin
+    P.SetBool('ligatures', S.Ligatures);
+    P.SetBool('dligatures', S.DLigatures);
+  end;
 end;
 
 procedure ParaParams(const A: TTxPara; F: TTxParaFields; P: TMacroParams);
@@ -701,6 +721,8 @@ begin
      MPOptional(MPFloat('vscale', 'Vertical scale', 1, 0.01, 100)),
      MPOptional(MPStr('kerning', 'Kerning', 'metrics', 'metrics|optical|none')),
      MPOptional(MPInt('kern', 'Manual kerning (1/1000 em)', 0, -1000, 10000)),
+     MPOptional(MPBool('ligatures', 'Ligatures', True)), (* text15 *)
+     MPOptional(MPBool('dligatures', 'Discretionary ligatures', False)),
      MPOptional(MPStr('align', 'Alignment', 'left', AlignChoices)),
      MPOptional(MPFloat('first-indent', 'First-line indent', 0, -Big, Big)),
      MPOptional(MPFloat('start-indent', 'Start indent', 0, -Big, Big)),
