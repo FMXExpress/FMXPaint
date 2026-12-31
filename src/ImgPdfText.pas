@@ -144,7 +144,7 @@ begin
     else if E = 'builtin' then O.Engine := peBuiltin
     else O.Engine := peAuto;
     O.TextLayers := P.Bool('text-layers', False);
-    O.KeepPageText := P.Bool('keep-text', True);
+    O.KeepPageText := P.Bool('keep-text', False);
     O.Annotations := P.Bool('annotations', True);
     Page := PdfPageToDocument(R, P.Int('page', 1) - 1, O);
   finally
@@ -176,7 +176,7 @@ initialization
      MPInt('x', 'X', 0, -1000000, 1000000), MPInt('y', 'Y', 0, -1000000, 1000000),
      MPStr('engine', 'Renderer', 'auto', 'auto|system|builtin'),
      MPBool('text-layers', 'Text as text layers', False),
-     MPBool('keep-text', 'Keep the text in the page pixels', True),
+     MPBool('keep-text', 'Keep the text in the page pixels', False),
      MPBool('annotations', 'Annotations', True)],
     ExecPlacePage);
 end.

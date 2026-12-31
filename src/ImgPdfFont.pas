@@ -482,7 +482,7 @@ var
     if (L >= 2) and (Ord(Result[L - 1]) >= $D800) and (Ord(Result[L - 1]) <= $DBFF) then
     begin
       (* a surrogate pair: count up the code point *)
-      V := ((Ord(Result[L - 1]) - $D800) shl 10) + (Ord(Result[L]) - $DC00) + $10000 + K;
+      V := (Cardinal(Ord(Result[L - 1]) - $D800) shl 10) + Cardinal(Ord(Result[L]) - $DC00) + Cardinal($10000) + K;
       Result[L - 1] := WideChar($D800 + ((V - $10000) shr 10));
       Result[L] := WideChar($DC00 + ((V - $10000) and $3FF));
     end

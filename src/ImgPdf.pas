@@ -193,8 +193,13 @@ var
   PdfPageRenderer: TPdfPageRenderer = nil;
   (* ---- pdf14: CMYK bytes (0 = no ink) -> opaque pixels for vector
      colours and uncompressed CMYK images; nil = the plain 1 - (c + k)
-     formula. ImgPdfRender installs a fit to US Web Coated (SWOP). ---- *)
+     formula. ImgPdfRender installs a fit to US Web Coated (SWOP); it is
+     used while PdfCmykInRender is set (by ImgPdfRender while it draws a
+     page), so extracting images keeps the plain formula. ---- *)
   PdfCmykConvert: procedure(Src: PByte; Dst: PPixel; Count: Integer) = nil;
+
+threadvar
+  PdfCmykInRender: Boolean;
   (* ---- end pdf14 ---- *)
 
 function DefaultPdfExportOptions: TPdfExportOptions;
@@ -1018,7 +1023,7 @@ function CmykToPixel(C, M, Y, K: Double): TPixel;
 var
   B: array[0..3] of Byte;
 begin
-  if Assigned(PdfCmykConvert) then
+  if Assigned(PdfCmykConvert) and PdfCmykInRender then
   begin
     B[0] := ClampF255(C * 255);
     B[1] := ClampF255(M * 255);
@@ -1360,7 +1365,7 @@ begin
         (* ---- end pdf14 ---- *)
         begin
         (* ---- pdf14: 8-bit CMYK through the colour-managed conversion ---- *)
-        if (Bpc = 8) and not HasDecode and (CS.Kind = ckCMYK) and Assigned(PdfCmykConvert) then
+        if (Bpc = 8) and not HasDecode and (CS.Kind = ckCMYK) and Assigned(PdfCmykConvert) and PdfCmykInRender then
         begin
           for Y := 0 to H - 1 do
           begin
@@ -2341,7 +2346,7 @@ begin
   (* ---- pdf14 ---- *)
   Result.Engine := peAuto;
   Result.TextLayers := False;
-  Result.KeepPageText := True;
+  Result.KeepPageText := False;
   Result.Annotations := True;
   (* ---- end pdf14 ---- *)
 end;

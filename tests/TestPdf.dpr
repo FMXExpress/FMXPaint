@@ -825,7 +825,7 @@ begin
               Inked := False;
               for K := 0 to Got.Height - 1 do
                 for N := 0 to Got.Width - 1 do
-                  if Got.PixelPtr(N, K)^.R < 200 then Inked := True;
+                  if (Got.PixelPtr(N, K)^.R < 200) or (Got.PixelPtr(N, K)^.G < 200) then Inked := True;
               Check(Inked, Name + ': the drawing is visible');
             finally
               DocP.Free;

@@ -2856,16 +2856,20 @@ function PdfRenderPage(R: TPdfReader; Index: Integer; const Opts: TPdfRenderOpti
   out Text: TPdfTextRunArray): TRaster;
 var
   Rn: TPdfRenderer;
+  WasCmyk: Boolean;
 begin
   Text := nil;
   if (Index < 0) or (Index >= R.PageCount) then
     raise EImgFormat.Create('PDF: no such page');
+  WasCmyk := PdfCmykInRender;
+  PdfCmykInRender := True;
   Rn := TPdfRenderer.Create(R);
   try
     Result := Rn.RenderPage(Index, Opts);
     if Opts.CollectText then Text := Copy(Rn.Runs, 0, Rn.NRuns);
   finally
     Rn.Free;
+    PdfCmykInRender := WasCmyk;
   end;
 end;
 
