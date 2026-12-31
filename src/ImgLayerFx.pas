@@ -4191,6 +4191,13 @@ begin
       else A := Content16.PixelPtr(X - CL, Y - CT)^.A / 65535;
       if A > 0 then
         Result[(Y - WR.Top) * W + (X - WR.Left)] := A * MaskAt(Mask, X, Y);
+      (* ---- stroke15 ---- an 8-bit layer's alpha through its mask is an
+         8-bit value too: products under half a level are no edge at all
+         (TwelveMonkeys fruit-cmyk-MeSa, the stroke round its masked
+         fruit: 66 -> 14 pixels over 8 levels, max 39 -> 26) *)
+      if (A > 0) and (Mask <> nil) and (Content <> nil) then
+        Result[(Y - WR.Top) * W + (X - WR.Left)] := Round(Result[(Y - WR.Top) * W + (X - WR.Left)] * 255) / 255;
+      (* ---- end stroke15 ---- *)
     end;
 end;
 
