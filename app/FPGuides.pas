@@ -519,6 +519,7 @@ var
     Result.Max := 100000;
     Result.Increment := 1;
     Result.OnChange := B.ValueChange;
+    FixSpinBox(Result); (* text16: the Linux style's margins *)
     X := X + 92 + 4;
   end;
 

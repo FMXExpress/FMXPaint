@@ -187,7 +187,6 @@ type
     procedure KernChange(Sender: TObject);
     procedure LigaClick(Sender: TObject); (* text15 *)
     procedure DLigClick(Sender: TObject); (* text16 *)
-    procedure SpinPainting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF); (* text16 *)
     procedure LeadChange(Sender: TObject);
     procedure ScaleChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
@@ -1502,44 +1501,6 @@ begin
   Refocus;
 end;
 
-(* text16: the style object of Obj (or below it) named Name *)
-function FindStyleObj(Obj: TFmxObject; const Name: string): TFmxObject;
-var
-  I: Integer;
-begin
-  Result := nil;
-  if Obj = nil then Exit;
-  if SameText(Obj.StyleName, Name) then Exit(Obj);
-  for I := 0 to Obj.ChildrenCount - 1 do
-  begin
-    Result := FindStyleObj(Obj.Children[I], Name);
-    if Result <> nil then Exit;
-  end;
-end;
-
-(* text16: the Linux (Ubuntu) style lays its spin box buttons out beside
-   the text area and keeps a 21-pixel margin for them as well, so a box
-   narrower than about 100 pixels shows no value. The margins taken back
-   where a button is laid out beside the text *)
-procedure TTextOptionsBar.SpinPainting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
-{$IFDEF LINUX}
-var
-  C, Mi, Pl: TFmxObject;
-{$ENDIF}
-begin
-{$IFDEF LINUX}
-  if not (Sender is TFmxObject) then Exit;
-  C := FindStyleObj(TFmxObject(Sender), 'content');
-  Mi := FindStyleObj(TFmxObject(Sender), 'minusbutton');
-  Pl := FindStyleObj(TFmxObject(Sender), 'plusbutton');
-  if not (C is TControl) then Exit;
-  if (Mi is TControl) and (TControl(Mi).Align = TAlignLayout.Left) and (TControl(C).Margins.Left > 2) then
-    TControl(C).Margins.Left := 2;
-  if (Pl is TControl) and (TControl(Pl).Align = TAlignLayout.Right) and (TControl(C).Margins.Right > 2) then
-    TControl(C).Margins.Right := 2;
-{$ENDIF}
-end;
-
 procedure TTextOptionsBar.LeadChange(Sender: TObject);
 var
   S: TTxStyle;
@@ -1624,7 +1585,7 @@ var
     Result.Max := Max;
     Result.Increment := Inc;
     Result.OnChange := Ev;
-    Result.OnPainting := B.SpinPainting; (* text16 *)
+    FixSpinBox(Result); (* text16: FPDialogs *)
     CX := CX + W + 6;
   end;
 
