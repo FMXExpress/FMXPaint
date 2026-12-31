@@ -57,6 +57,10 @@ procedure HiLayersCompositeTo8(Doc: TImgDocument; Dest: TRaster; const CR: TIntR
 procedure HiLayersCompositeHi(Doc: TImgDocument; Dest: TRasterHi);
 (* the units Doc[First..Last] at Depth, isolated on transparency, inside R *)
 function HiRenderRange(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster16;
+(* ---- lab13 ---- the same as Lab codes (ImgLabStore's 16-bit encoding),
+   nil when the document does not composite in Lab *)
+function HiRenderRangeLab(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster16;
+(* ---- end lab13 ---- *)
 
 (* ---- hiperf ---- *)
 var
@@ -86,7 +90,8 @@ uses
   ImgFxPrep, (* hifx16: effects prepared before the bands *)
   ImgArtboard, (* shapemask: artboards *)
   ImgFrameHook, (* frame12 *)
-  ImgLabStore; (* lab12: Lab pixel storage *)
+  ImgLabStore, (* lab12: Lab pixel storage *)
+  ImgLabPlane; (* lab13: the layers' own Lab values *)
 
 type
   TIntArr = array of Integer;
@@ -1720,6 +1725,11 @@ begin
   end;
   if NClips = 0 then
   begin
+    (* ---- lab13 ---- the layer's own Lab values (ImgLabPlane) *)
+    if not O.IsGroup and (LabPlaneSrc16(C.Doc, O) <> nil) then
+      LabBlend16(C, Buf, BufSrc(LabPlaneSrc16(C.Doc, O), O.Left, O.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O))
+    else
+    (* ---- end lab13 ---- *)
     if not O.IsGroup then
       LabBlend16(C, Buf, ObjSrc(O), False, Mode, FillTimes(O, O.Opacity), MaskOn(O))
     else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
@@ -1745,10 +1755,18 @@ begin
     Exit;
   end;
   if Mode = bmPassThrough then Mode := bmNormal;
+  (* ---- lab13 ---- *)
+  if not O.IsGroup and (LabPlaneSrc16(C.Doc, O) <> nil) then
+  begin
+    T := NewBuf(C);
+    T.CopyRect(LabPlaneSrc16(C.Doc, O), LabPlaneSrc16(C.Doc, O).BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+  end
+  else
+  (* ---- end lab13 ---- *)
   T := UnitLayer(C, S, K);
   Seed := nil;
   try
-    if not O.IsGroup then LabRasterFromRgb16(T);
+    if not O.IsGroup and (LabPlaneSrc16(C.Doc, O) = nil) then LabRasterFromRgb16(T); (* lab13: plane *)
     Seed := T.Clone;
     SetAlpha16(Seed, nil);
     for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
@@ -2117,6 +2135,7 @@ begin
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc); (* vecshape *)
   PrepareLuts(Doc);
+  LabPlanesPrepare(Doc, True); (* lab13 *)
   (* a filter adjustment (blur, ...) needs its whole input: one band *)
   if J.C.Bounded then J.Bands := HiBandCount(RectHeight(CR), Int64(RectWidth(CR)) * RectHeight(CR))
   else J.Bands := 1;
@@ -2204,9 +2223,32 @@ begin
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   C.LabBuf := LabStoreFor(Doc); (* lab12 *)
+  if C.LabBuf then LabPlanesPrepare(Doc, True); (* lab13 *)
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
   if C.LabBuf then LabRasterToRgb16(Result); (* lab12 *)
 end;
+
+(* ---- lab13 ---- *)
+function HiRenderRangeLab(Doc: TImgDocument; First, Last, Depth: Integer; const R: TIntRect): TRaster16;
+var
+  C: TCtx;
+begin
+  Result := nil;
+  if not LabStoreFor(Doc) then Exit;
+  C.Doc := Doc;
+  C.CR := R;
+  InitKnock(C);
+  C.Bounded := not NeedsWholeImage(Doc);
+  Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc);
+  VecMasksPrepare(Doc);
+  PrepareLuts(Doc);
+  C.LabBuf := True;
+  LabPlanesPrepare(Doc, True);
+  Result := NewBuf(C);
+  if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+end;
+(* ---- end lab13 ---- *)
 
 procedure InitHiperf;
 var

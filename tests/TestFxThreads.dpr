@@ -62,8 +62,9 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
+  ImgLabPlane, (* lab13 *)
   ImgMask, ImgArtboard, (* shapemask *)
-  ImgFrame; (* frame12 *)
+  ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
 
 var
@@ -1428,6 +1429,71 @@ begin
 end;
 (* ---- end cmyk12 ---- *)
 
+(* ---- lab13 ---- layers composited from their own Lab values
+   (ImgLabPlane): plain, partly painted, clipping bases, in a group, with
+   effects (drawn in RGB) and in modes Lab mixes natively and in RGB *)
+procedure LabPlaneFor(O: TImgObject; Seed: Integer);
+var
+  P: TLabPlane;
+  X, Y, I, Mx: Integer;
+begin
+  if Bits = 16 then P := TLabPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 16)
+  else P := TLabPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 8);
+  if P.Bits = 16 then Mx := 65535 else Mx := 255;
+  for Y := 0 to P.Height - 1 do
+    for X := 0 to P.Width - 1 do
+    begin
+      I := (Y * P.Width + X) * 3;
+      P.Codes[I] := (Mx * (20 + (X * 7 + Seed * 13) mod 70)) div 100;
+      P.Codes[I + 1] := (Mx * ((Y * 5 + Seed * 31) mod 101)) div 100;
+      P.Codes[I + 2] := (Mx * ((X * 3 + Y * 2 + Seed * 17) mod 101)) div 100;
+    end;
+  SetObjLabPlane(O, P);
+end;
+
+procedure TestLab13Docs;
+var
+  D: TImgDocument;
+  A, B, C, E2: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+  H: TRaster16;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(150, 110);
+  try
+    A := Blob(D, 'A', 70, 50, 10, 12, MakePixel(200, 60, 40));
+    B := Blob(D, 'B', 60, 60, 40, 30, MakePixel(40, 160, 90));
+    B.BlendMode := bmMultiply;
+    B.Opacity := 200;
+    C := Blob(D, 'C', 40, 30, 30, 20, MakePixel(90, 90, 220));
+    SetClipped(D, D.Count - 1, True);
+    E2 := Blob(D, 'E', 50, 40, 90, 60, MakePixel(250, 200, 10));
+    E2.BlendMode := bmDifference;
+    E := AddFx(E2, fxDropShadow);
+    E.Distance := 5;
+    E.Size := 4;
+    GroupRange(D, D.Count - 1, D.Count - 1, 'G');
+    Finish(D);
+    LabPlaneFor(A, 1);
+    LabPlaneFor(B, 2);
+    LabPlaneFor(C, 3);
+    LabPlaneFor(E2, 4);
+    (* a stroke painted over part of B: those pixels fall back to RGB *)
+    for Y := 5 to 25 do
+      for X := 5 to 40 do
+        B.Raster.PixelPtr(X, Y)^ := MakePixel(10, 220, 240, B.Raster.PixelPtr(X, Y)^.A);
+    H := ObjHi(B);
+    if H <> nil then H.SyncFrom(B.Raster);
+    D.Changed;
+    Check(LabPlaneCount(D) = 4, 'Lab planes: every layer composited from its plane' + Tag);
+    CheckDoc(D, 'Lab planes');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab13 ---- *)
+
 function RandomDoc: TImgDocument;
 const
   Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
@@ -1575,6 +1641,7 @@ begin
       TestPat12Docs; (* pat12 *)
       TestCmykInkFx; (* cmyk12 *)
       TestComp12Docs; (* comp12 *)
+      TestLab13Docs; (* lab13 *)
     end;
     TestRandom;
   except

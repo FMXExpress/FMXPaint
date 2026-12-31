@@ -168,6 +168,8 @@
         <DCCReference Include="..\..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\..\src\ImgWorkSpaceAdj.pas"/>
         <DCCReference Include="..\..\src\ImgLabStore.pas"/>
+        <DCCReference Include="..\..\src\ImgLabPlane.pas"/>
+        <DCCReference Include="..\..\src\ImgLabFill.pas"/>
         <DCCReference Include="..\..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\..\src\ImgChanBlend.pas"/>
         <DCCReference Include="..\..\src\ImgZlib.pas"/>

@@ -183,7 +183,8 @@ uses
   ImgHiPar, ImgFxPrep, (* hifx16: row bands, effects prepared before them *)
   ImgArtboard, (* shapemask: artboards *)
   ImgFrameHook, (* frame12 *)
-  ImgLabStore; (* lab12: Lab pixel storage *)
+  ImgLabStore, (* lab12: Lab pixel storage *)
+  ImgLabPlane; (* lab13: the layers' own Lab values *)
 
 type
   TIntArr = array of Integer;
@@ -1883,6 +1884,11 @@ begin
   end;
   if NClips = 0 then
   begin
+    (* ---- lab13 ---- the layer's own Lab values (ImgLabPlane) *)
+    if not O.IsGroup and (LabPlaneSrc8(C.Doc, O) <> nil) then
+      LabBlendLayer8(Buf, C.CR, LabPlaneSrc8(C.Doc, O), O.Left, O.Top, True, Mode, FillTimes(O, O.Opacity), MaskOn(O))
+    else
+    (* ---- end lab13 ---- *)
     if not O.IsGroup then
       LabBlendLayer8(Buf, C.CR, O.Raster, O.Left, O.Top, False, Mode, FillTimes(O, O.Opacity), MaskOn(O))
     else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
@@ -1914,6 +1920,8 @@ begin
   Seed := nil;
   try
     if O.IsGroup then RenderLevel(C, S, K - 1, O.Depth + 1, T)
+    else if LabPlaneSrc8(C.Doc, O) <> nil then (* lab13 *)
+      T.CopyRect(LabPlaneSrc8(C.Doc, O), O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top)
     else
     begin
       T.CopyRect(O.Raster, O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
@@ -2118,6 +2126,7 @@ begin
       else J.Bands := 1;
     end;
     if J.Bands > 1 then WarmAdjustments(C.Doc);
+    LabPlanesPrepare(C.Doc, False); (* lab13 *)
     HiRunBands(Render8Band, @J, J.Bands);
   finally
     FxJobsFree(FP);
@@ -2168,6 +2177,7 @@ begin
   VecMasksPrepare(Doc); (* vecshape *)
   Result := NewBuf(C);
   C.LabBuf := LabStoreFor(Doc); (* lab12 *)
+  if C.LabBuf then LabPlanesPrepare(Doc, False); (* lab13 *)
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
   if C.LabBuf then LabRasterToRgb8(Result); (* lab12 *)
 end;
@@ -2186,6 +2196,7 @@ begin
   MaskFxPrepare(Doc);
   VecMasksPrepare(Doc);
   C.LabBuf := True;
+  LabPlanesPrepare(Doc, False); (* lab13 *)
   Result := NewBuf(C);
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
 end;

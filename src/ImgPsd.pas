@@ -117,6 +117,7 @@ uses
   ImgMaskFx, (* maskfeather: mask density and feather *)
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
+  ImgLabPlane, (* lab13: the file's own Lab channels *)
   ImgCmykFill, (* cmyk12 *)
   ImgLinear32, (* compose32 *)
   ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
@@ -1043,6 +1044,28 @@ begin
 end;
 (* ---- end cmykdata ---- *)
 
+(* ---- lab13 ---- a Lab layer's own L, a, b channels (before they are
+   converted to RGB), nil when it has not all three *)
+function PsdLabCapture(const L: TPsdLayer; Depth: Integer): TLabPlane;
+var
+  P8, P16: TLabPlaneBytes;
+  C, Idx: Integer;
+begin
+  Result := nil;
+  SetLength(P8, 3);
+  SetLength(P16, 3);
+  for C := 0 to 2 do
+  begin
+    Idx := FindPlane(L, C);
+    if Idx < 0 then Exit;
+    P8[C] := L.Planes[Idx];
+    if Depth = 16 then P16[C] := L.Planes16[Idx] else P16[C] := nil;
+  end;
+  if Depth <> 16 then P16 := nil;
+  Result := LabPlaneFromPsd(P8, P16, L.Right - L.Left, L.Bottom - L.Top);
+end;
+(* ---- end lab13 ---- *)
+
 (* the colour channels of a layer -> RGB (ids 0, 1, 2) or grey (id 0) *)
 function ConvertLayerColour(var L: TPsdLayer; Mode, Depth, NColor: Integer; const Icc: TBytes): Integer;
 var
@@ -1660,6 +1683,7 @@ var
   Pal8: TBytes; (* fxpsd *)
   AdjP: TAdjustParams; (* curvesbc *)
   CmykCap, CmykKept: TCmykPlane; (* cmykdata *)
+  LabCap: TLabPlane; (* lab13 *)
   InkRedrawn: Boolean; (* maskfeather + cmykdata *)
   ShapeFxRedraw: Boolean; (* shapemask *)
   Icc, GlobalKeep: TBytes;
@@ -1669,6 +1693,8 @@ var
   procedure BuildMerged(out M: TImgObject);
   var
     II: Integer;
+    MergedLab: TLabPlane; (* lab13 *)
+    LabP8, LabP16: TLabPlaneBytes; (* lab13 *)
     LinUnmatted: Boolean; (* compose32 *)
   begin
     if Mode in [1, 3] then GF32NColour := NColor else GF32NColour := 0; (* compose2 *)
@@ -1703,6 +1729,24 @@ var
       end;
     end;
     (* ---- end compose32 ---- *)
+    (* ---- lab13 ---- a Lab file's merged image in Lab (ImgLabPlane) *)
+    MergedLab := nil;
+    if (Mode = 9) and (NColor >= 3) and (Depth in [8, 16]) then
+    begin
+      SetLength(LabP8, 3);
+      SetLength(LabP16, 3);
+      for II := 0 to 2 do
+      begin
+        LabP8[II] := Planes[II];
+        if Depth = 16 then LabP16[II] := Planes16[II] else LabP16[II] := nil;
+      end;
+      if Depth <> 16 then LabP16 := nil;
+      MergedLab := LabPlaneFromPsd(LabP8, LabP16, W, H);
+      if (MergedLab <> nil) and (NAlpha >= 0) then
+        if Depth = 16 then LabPlaneUnmatte(MergedLab, Planes[NAlpha], Planes16[NAlpha])
+        else LabPlaneUnmatte(MergedLab, Planes[NAlpha], nil);
+    end;
+    (* ---- end lab13 ---- *)
     NOut := 1;
     if Mode <> 2 then
     begin
@@ -1721,6 +1765,7 @@ var
       end;
     end;
     M := MergedToObject(Planes, Planes16, W, H, NOut, NAlpha, Mode, Pal, LinUnmatted);
+    if (MergedLab <> nil) and (NOut = 3) then SetObjLabPlane(M, MergedLab) else MergedLab.Free; (* lab13 *)
   end;
 
 begin
@@ -2026,8 +2071,14 @@ begin
         else
         begin
           if Mode = 4 then CmykCap := PsdCmykCapture(Layers[I], Depth); (* cmykdata *)
+          if Mode = 9 then LabCap := PsdLabCapture(Layers[I], Depth) else LabCap := nil; (* lab13 *)
           NOut := ConvertLayerColour(Layers[I], Mode, Depth, NColor, Icc);
           Obj := LayerToObject(Layers[I], NOut = 3, I);
+          (* ---- lab13 ---- the Lab values, for the pixels they were read as *)
+          if (LabCap <> nil) and (NOut = 3) and not Layers[I].NoPixFill then SetObjLabPlane(Obj, LabCap)
+          else LabCap.Free;
+          LabCap := nil;
+          (* ---- end lab13 ---- *)
           if Obj.PsdKind = 0 then Obj.PsdKind := Layers[I].Kind;
         end;
         (* ---- labmix ---- CMYK and Lab files composite in their own space
@@ -2136,6 +2187,14 @@ begin
         if CmykCap <> nil then SetObjCmykPlaneKeepSig(Obj, CmykCap);
         CmykCap := nil;
         (* ---- end cmykdata ---- *)
+        (* ---- lab13 ---- the Lab values FMXPaint keeps in a Lab document's
+           private block (ImgLabPlane), for the pixels they were saved with *)
+        LabCap := LabPlaneTakeFromKeep(Layers[I].Keep, Obj);
+        if (LabCap <> nil) and (ObjLabPlane(Obj) = nil) and not Obj.IsGroup and not Obj.IsAdjustment then
+          SetObjLabPlane(Obj, LabCap)
+        else LabCap.Free;
+        LabCap := nil;
+        (* ---- end lab13 ---- *)
         (* ---- fxpsd ---- layer effects *)
         if (Length(Layers[I].FxBlocks) > 0) or (Layers[I].FxFill < 255) then
           if not PsdFxAttach(Doc, Obj, Layers[I].FxBlocks, Layers[I].FxFill, GlobalKeep,
@@ -2689,6 +2748,7 @@ var
   Flat16: TRaster16;
   Q: TPixel16;
   MaskPlane, AdjData: TBytes;
+  LabRec: TBytes; (* lab13 *)
   MaskRect: TIntRect;
   MaskDef, MaskFlags, Flags: Byte;
   AdjKey: string;
@@ -3055,6 +3115,14 @@ begin
       if not Recs[I].Divider and (ObjCmykPlane(O) <> nil) then
         WriteBlock(Extra, CmykPsdKey, CmykPlaneEncode(ObjCmykPlane(O), True), Big);
       (* ---- end cmykdata ---- *)
+      (* ---- lab13 ---- a Lab document's own Lab values (private block,
+         ImgLabPlane) *)
+      if not Recs[I].Divider and Doc.LabBlend and (ObjLabPlane(O) <> nil) then
+      begin
+        LabRec := LabPlaneEncode(O, True);
+        if Length(LabRec) > 0 then WriteBlock(Extra, LabPsdKey, LabRec, Big);
+      end;
+      (* ---- end lab13 ---- *)
       W32(LI, Extra.Size);
       LI.CopyFrom(Extra, 0);
     end;

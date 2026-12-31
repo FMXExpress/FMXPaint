@@ -42,6 +42,8 @@ uses
   ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
   ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
   ImgLabStore in '..\src\ImgLabStore.pas',  (* lab12: Lab pixel storage in the compositors *)
+  ImgLabPlane in '..\src\ImgLabPlane.pas',  (* lab13: the layers' own Lab values *)
+  ImgLabFill in '..\src\ImgLabFill.pas',  (* lab13: Lab fill layers *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
