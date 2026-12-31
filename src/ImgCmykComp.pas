@@ -66,7 +66,9 @@ unit ImgCmykComp;
   knockout backdrop K - the Background layer for deep, the group's start
   for shallow, transparent in an isolated group - and mixed back by its
   shape; with effects, the object's own pixels knock out under its
-  effects: TwelveMonkeys fruit-cmyk-MeSa, max 238 -> 39); clipped layers
+  effects: TwelveMonkeys fruit-cmyk-MeSa, max 238 -> 39; cmyk14: the
+  outer effects that share its soft edge give way to its shape, whatever
+  its fill: mean 0.53 -> 0.11, 2.22 % -> 0.09 % over 8); clipped layers
   blended separately ("Blend clipped layers as group" off); a frame's
   stroke (ImgFrame) in its colour's inks. (cmyk14) Effects in Dissolve,
   Darker / Lighter Color (ImgCmykFxMix); a group with effects that
@@ -1200,6 +1202,9 @@ var
   Hi: Boolean;
   Mode: TBlendMode; (* cmyk13 *)
   Mix: Boolean; (* cmyk14 *)
+  Band: TFxSingleArray; (* cmyk14 *)
+  BandW, BandL, BandT, I: Integer; (* cmyk14 *)
+  Sh: TCBuf; (* cmyk14 *)
 begin
   O := J.Doc[K];
   (* ---- cmyk13 ---- a group's or a clipping group's: Pass Through as
@@ -1211,6 +1216,26 @@ begin
   A0 := nil; B0 := nil; A := nil; B := nil;
   A016 := nil; B016 := nil; A16 := nil; B16 := nil;
   PA := nil; PB := nil;
+  (* ---- cmyk14 ---- a layer that knocks out: the outer effects that
+     share its edge give way to its shape, which takes the backdrop back
+     whatever its fill (TwelveMonkeys fruit-cmyk-MeSa: the stroke's inner
+     edge) *)
+  Band := nil;
+  BandW := 0; BandL := 0; BandT := 0;
+  if (ObjKnockout(O) <> KnockNone) and not O.IsGroup then
+  begin
+    Sh := ObjInks(J, K);
+    try
+      BandW := Sh.W;
+      BandL := Sh.L;
+      BandT := Sh.T;
+      SetLength(Band, Sh.W * Sh.H);
+      for I := 0 to High(Band) do Band[I] := Sh.Px[I].A;
+    finally
+      Sh.Free;
+    end;
+  end;
+  (* ---- end cmyk14 ---- *)
   try
     if Hi then
     begin
@@ -1219,9 +1244,10 @@ begin
       A16 := TRaster16(A016.CloneHi);
       B16 := TRaster16(B016.CloneHi);
       (* ---- cmyk14 ---- *)
-      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K])) or (Length(Band) > 0);
       if Mix then
-        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB)
+        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB,
+          Band, BandW, BandL, BandT)
       else
       begin
         PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
@@ -1265,9 +1291,10 @@ begin
       B := TRaster.Create(1, 1);
       B.Assign(B0);
       (* ---- cmyk14 ---- *)
-      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+      Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K])) or (Length(Band) > 0);
       if Mix then
-        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB)
+        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB,
+          Band, BandW, BandL, BandT)
       else
       begin
         PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
@@ -1787,7 +1814,8 @@ begin
       A16 := TRaster16(A016.CloneHi);
       B16 := TRaster16(B016.CloneHi);
       if Mix then
-        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB)
+        CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB,
+          nil, 0, 0, 0)
       else
       begin
         PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
@@ -1805,7 +1833,8 @@ begin
       B := TRaster.Create(1, 1);
       B.Assign(B0);
       if Mix then
-        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB)
+        CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB,
+          nil, 0, 0, 0)
       else
       begin
         PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);

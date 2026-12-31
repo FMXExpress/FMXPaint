@@ -58,6 +58,7 @@ type
     Opacity: Byte;
     Clip: Byte;                     (* 1: clipped to the layer below *)
     Extra: TBytes;                  (* tagged blocks *)
+    EdgeA: Integer;                 (* cmyk14: the first column's alpha (0..255), -1: opaque *)
   end;
   TLayerSpecs = array of TLayerSpec;
 
@@ -185,7 +186,9 @@ begin
       begin
         N := W * H;
         W16(LI, 0);
-        for J := 0 to N - 1 do WSample(LI, Mx, Depth);
+        for J := 0 to N - 1 do
+          if (EdgeA >= 0) and (J mod W = 0) then WSample(LI, Round(EdgeA / 255 * Mx), Depth)
+          else WSample(LI, Mx, Depth);
         for C := 0 to 3 do
         begin
           W16(LI, 0);
@@ -242,6 +245,7 @@ begin
   Result.Ink[2] := Mx - Round(Y / 100 * Mx);
   Result.Ink[3] := Mx - Round(K / 100 * Mx);
   Result.Extra := nil;
+  Result.EdgeA := -1;
 end;
 
 function Cmyc(D: TPsdDesc; const Key: string; C, M, Y, K: Double): TPsdDesc;
@@ -1083,6 +1087,50 @@ begin
   end;
 end;
 
+(* a layer that knocks out, fill 0, with an outside stroke: the stroke
+   that shares its soft edge gives way to its shape (TwelveMonkeys
+   fruit-cmyk-MeSa: the stroke's inner edge mean 0.53 -> 0.11) *)
+procedure TestKnockEdge(Depth: Integer);
+var
+  Sp: TLayerSpecs;
+  D: TImgDocument;
+  A: TRaster;
+  Tag: string;
+  F: TFxSpecs;
+  P: TPixel;
+  Bk, St, Md: TWsVec;
+  I: Integer;
+begin
+  Tag := Format(' (%d bits)', [Depth]);
+  WriteLn('a knockout''s soft edge under its outside stroke' + Tag);
+  SetLength(Sp, 3);
+  Sp[0] := Layer('Background', 'norm', 0, 0, 30, 20, 0, 0, 0, 0, Depth);
+  Sp[1] := Layer('Mid', 'norm', 0, 0, 30, 20, 0, 90, 90, 0, Depth);
+  Sp[2] := Layer('K', 'norm', 10, 4, 10, 12, 70, 20, 0, 10, Depth);
+  Sp[2].EdgeA := 128;
+  SetLength(F, 1);
+  F[0] := FxS('FrFX', 'Nrml', 100, 100, 0, 100, 0, 2, 0, 'OutF');
+  Sp[2].Extra := Cat(FxBlock(F, False), Cat(Knock(KnockDeep), FillOp(0)));
+  D := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  A := nil;
+  try
+    Check(CmykCompositeSupported(D), 'composited from the inks' + Tag);
+    A := CompBy(D, True);
+    (* the half-covered column: half the Background, half the stroke,
+       none of the layer between *)
+    Bk := Vec4(0, 0, 0, 0);
+    St := Vec4(100, 0, 100, 0);
+    for I := 0 to 3 do Md[I] := (Bk[I] + St[I]) / 2;
+    P := A[10, 10];
+    Check(Diff(P, VRgb(Md)) <= 6, Format('half the Background, half the stroke%s (%d)', [Tag, Diff(P, VRgb(Md))]));
+    Check(Diff(A[14, 10], VRgb(Bk)) <= 1, 'inside: the Background' + Tag);
+    Check(Diff(A[9, 10], VRgb(St)) <= 3, Format('outside: the stroke%s (%d)', [Tag, Diff(A[9, 10], VRgb(St))]));
+  finally
+    A.Free;
+    D.Free;
+  end;
+end;
+
 procedure TestClipsOver(Depth: Integer);
 var
   Sp: TLayerSpecs;
@@ -1222,6 +1270,8 @@ begin
     TestMixedStroke(16);
     TestKnockouts(8);
     TestKnockouts(16);
+    TestKnockEdge(8);
+    TestKnockEdge(16);
     TestClipsOver(8);
     TestClipsOver(16);
     TestBands(8);

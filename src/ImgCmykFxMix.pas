@@ -65,10 +65,14 @@ procedure CmykMixStyled16(PA, PB: TLayerFxPass; OA: TImgObject; CA, CB: TRaster1
 
 (* LayerFxApply8 / 16 of both: the outer effects onto the stand-ins A, B
    of the backdrop (covering CR) together; the passes to blend and end *)
+(* Band (nil: none): the coverage (0..1, BandW wide from document pixel
+   BandL, BandT) the outer effects that share the edge with the object
+   (TFxLayer.Band) give way to, in place of the styled pixels' alpha: a
+   knockout's shape (ImgCmykComp) *)
 procedure CmykMixApply8(PrepA, PrepB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender;
-  out PA, PB: TLayerFxPass);
+  out PA, PB: TLayerFxPass; const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 procedure CmykMixApply16(PrepA, PrepB: TLayerFxPass; A, B: TRaster16; const CR: TIntRect; Ws: TWsBlender;
-  out PA, PB: TLayerFxPass);
+  out PA, PB: TLayerFxPass; const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 (* LayerFxEnd8 / 16 of both, together *)
 procedure CmykMixEnd8(PA, PB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender);
 procedure CmykMixEnd16(PA, PB: TLayerFxPass; A, B: TRaster16; const CR: TIntRect; Ws: TWsBlender);
@@ -177,6 +181,16 @@ end;
 function MaskAt(M: TLayerMask; X, Y: Integer): Double;
 begin
   if M = nil then Result := 1 else Result := M.ValueAt(X, Y) / 255;
+end;
+
+function BandAt(const Band: TFxSingleArray; W, L, T, X, Y: Integer): Double;
+var
+  I: Integer;
+begin
+  Result := 0;
+  if (W <= 0) or (X < L) or (Y < T) or (X >= L + W) then Exit;
+  I := (Y - T) * W + (X - L);
+  if I <= High(Band) then Result := Band[I];
 end;
 
 function AbsAt(const VA: TViews; HasAbs: Boolean; I: Integer): Boolean;
@@ -533,7 +547,8 @@ begin
   if Opacity > 0 then BlendPixel(D, S, Mode, Opacity);
 end;
 
-procedure PaintOuter2x8(P: TLayerFxPass; PB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender);
+procedure PaintOuter2x8(P: TLayerFxPass; PB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender;
+  const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 var
   VA, VB: TViews;
   WR, R: TIntRect;
@@ -566,7 +581,8 @@ begin
         if (C > 0) and VA[K].Band then
         begin
           Cv := 0;
-          if (P.Styled <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+          if Band <> nil then Cv := BandAt(Band, BandW, BandL, BandT, X, Y) * MaskAt(P.Mask, X, Y) * P.Opacity / 255
+          else if (P.Styled <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
             Cv := P.Styled.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 255 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
@@ -657,7 +673,8 @@ begin
   if Opacity > 0 then BlendPixel16(D, S, Mode, Round(Opacity / 255 * 65535));
 end;
 
-procedure PaintOuter2x16(P: TLayerFxPass; PB: TLayerFxPass; A, B: TRaster16; const CR: TIntRect; Ws: TWsBlender);
+procedure PaintOuter2x16(P: TLayerFxPass; PB: TLayerFxPass; A, B: TRaster16; const CR: TIntRect; Ws: TWsBlender;
+  const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 var
   VA, VB: TViews;
   WR, R: TIntRect;
@@ -690,7 +707,8 @@ begin
         if (C > 0) and VA[K].Band then
         begin
           Cv := 0;
-          if (P.Styled16 <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
+          if Band <> nil then Cv := BandAt(Band, BandW, BandL, BandT, X, Y) * MaskAt(P.Mask, X, Y) * P.Opacity / 255
+          else if (P.Styled16 <> nil) and (X >= P.SR.Left) and (X < P.SR.Right) and (Y >= P.SR.Top) and (Y < P.SR.Bottom) then
             Cv := P.Styled16.PixelPtr(X - P.SR.Left, Y - P.SR.Top)^.A / 65535 * MaskAt(P.Mask, X, Y) * P.Opacity / 255;
           if Cv >= 1 then C := 0 else C := Min(C / (1 - Cv), 1);
         end;
@@ -744,13 +762,13 @@ const
   NoRect: TIntRect = (Left: 0; Top: 0; Right: 0; Bottom: 0);
 
 procedure CmykMixApply8(PrepA, PrepB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender;
-  out PA, PB: TLayerFxPass);
+  out PA, PB: TLayerFxPass; const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 begin
   (* the passes, painting nothing (an empty rectangle) *)
   PA := LayerFxApply8(PrepA, A, NoRect);
   PB := LayerFxApply8(PrepB, B, NoRect);
   if RectIsEmpty(PA.TB) then Exit;
-  PaintOuter2x8(PA, PB, A, B, CR, Ws);
+  PaintOuter2x8(PA, PB, A, B, CR, Ws, Band, BandW, BandL, BandT);
   if PA.Separate then
   begin
     PA.BR := IntersectIntRect(PA.SR, CR);
@@ -768,12 +786,12 @@ begin
 end;
 
 procedure CmykMixApply16(PrepA, PrepB: TLayerFxPass; A, B: TRaster16; const CR: TIntRect; Ws: TWsBlender;
-  out PA, PB: TLayerFxPass);
+  out PA, PB: TLayerFxPass; const Band: TFxSingleArray; BandW, BandL, BandT: Integer);
 begin
   PA := LayerFxApply16(PrepA, A, NoRect);
   PB := LayerFxApply16(PrepB, B, NoRect);
   if RectIsEmpty(PA.TB) then Exit;
-  PaintOuter2x16(PA, PB, A, B, CR, Ws);
+  PaintOuter2x16(PA, PB, A, B, CR, Ws, Band, BandW, BandL, BandT);
   if PA.Separate then
   begin
     PA.BR := IntersectIntRect(PA.SR, CR);
