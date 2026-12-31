@@ -16,6 +16,12 @@ unit ImgPdfFont;
     writing) and /CIDToGIDMap; pdf15: installed substitutes for vertical
     text use their GSUB 'vrt2' / 'vert' forms, and CIDs of the four CJK
     collections find their characters through the bundled CMaps;
+    pdf16: embedded fonts with Identity-V keep their CIDs' glyphs (no
+    'vert' substitution, as Poppler, PDFium and Ghostscript); substitutes
+    for Identity CIDFontType2 fonts take /ToUnicode /Identity-H codes as
+    text, and CIDs of Arial / Times New Roman / Courier New as glyph ids
+    in the Macintosh standard order (as pdf.js); TrueType Differences
+    names g<n> are glyph ids;
   - font programs: /FontFile (Type 1, ImgType1Font), /FontFile2
     (TrueType: 'glyf' outlines through ImgGlyphOutline, the cmap
     subtables (3,1) (3,0) (1,0) in formats 0 / 4 / 6 / 12, 'post' glyph
@@ -190,6 +196,7 @@ type
     FCidKind: Integer;         (* 0 = CIDFontType0, 2 = CIDFontType2 *)
     FOrdering: string;         (* CIDSystemInfo: Japan1, GB1, CNS1, Korea1, ... *)
     FCidUni: TPdfToUnicode;    (* CID -> text from the ordering's UCS2 CMap *)
+    FUniCodes: Boolean;        (* pdf16: /ToUnicode /Identity-H: the codes are UCS-2 *)
     FCidUniTried: Boolean;
     (* programs *)
     FSource: TPdfGlyphSource;
@@ -220,6 +227,7 @@ type
     function UnicodeOfCode(Code: Cardinal; N: Integer): UnicodeString;
     function GetVertical: Boolean;
     function CidUni: TPdfToUnicode;
+    function StdOrderFont: Boolean;   (* pdf16 *)
     procedure LoadFallbacks;
     function FallbackPath(Code: Cardinal; N: Integer; PixelsPerEm: Double; Path: TCurvePath): Boolean;
     procedure AddW2(First, Last: Integer; W1Y, VX, VY: Double);   (* pdf15 *)
@@ -1169,11 +1177,7 @@ begin
   if (Result = 0) and (U <= $FFFF) then Result := SubLookup(FindSub(3, 10), U);
 end;
 
-procedure TPdfSfnt.LoadPost;
-var
-  N, I, Idx, P, L, K, MaxIdx: Integer;
-  Extra: TStringList;
-  S: string;
+(* the 258 glyphs of the Macintosh standard order (post table format 1 / 2) *)
 const
   MacStd: string = '.notdef .null nonmarkingreturn space exclam quotedbl numbersign dollar percent ' +
     'ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two ' +
@@ -1195,6 +1199,12 @@ const
     'Lslash lslash Scaron scaron Zcaron zcaron brokenbar Eth eth Yacute yacute Thorn thorn minus ' +
     'multiply onesuperior twosuperior threesuperior onehalf onequarter threequarters franc Gbreve ' +
     'gbreve Idotaccent Scedilla scedilla Cacute cacute Ccaron ccaron dcroat';
+
+procedure TPdfSfnt.LoadPost;
+var
+  N, I, Idx, P, L, K, MaxIdx: Integer;
+  Extra: TStringList;
+  S: string;
 var
   Std: TStringList;
 begin
@@ -1417,7 +1427,9 @@ begin
       begin
         FToUni := TPdfToUnicode.Create;
         FToUni.Parse(F.DecodeStream(F.DictGet(Dict, 'ToUnicode')).Data);
-      end;
+      end
+      else if F.DictGet(Dict, 'ToUnicode').Kind = pkName then   (* pdf16 *)
+        FUniCodes := Pos('Identity', F.DictName(Dict, 'ToUnicode')) = 1;
   except
     on E: EImgFormat do FreeAndNil(FToUni);
   end;
@@ -2304,6 +2316,39 @@ begin
   VY := FDW2Y / 1000;
 end;
 
+(* pdf16: glyph I of the Macintosh standard order *)
+function MacStdName(I: Integer): string;
+var
+  P, K: Integer;
+begin
+  Result := '';
+  P := 1;
+  for K := 1 to I do
+  begin
+    while (P <= Length(MacStd)) and (MacStd[P] <> ' ') do Inc(P);
+    Inc(P);
+  end;
+  while (P <= Length(MacStd)) and (MacStd[P] <> ' ') do
+  begin
+    Result := Result + MacStd[P];
+    Inc(P);
+  end;
+end;
+
+(* pdf16: a CIDFontType2 with Identity CIDs naming one of the TrueType
+   core fonts, whose glyph order starts with the Macintosh standard one *)
+function TPdfFont.StdOrderFont: Boolean;
+var
+  N: string;
+begin
+  N := LowerCase(FBaseFont);
+  if (Length(N) > 7) and (N[7] = '+') then Delete(N, 1, 7);
+  Result := (FOrdering = 'Identity') or (FOrdering = '');
+  Result := Result and ((Pos('arial', N) = 1) or (Pos('timesnewroman', N) = 1) or
+    (Pos('times new roman', N) = 1) or (Pos('couriernew', N) = 1) or (Pos('courier new', N) = 1)) and
+    (Pos('black', N) = 0) and (Pos('unicode', N) = 0);
+end;
+
 function TPdfFont.GlyphOfCode(Code: Cardinal; N: Integer): Integer;
 var
   Nm: string;
@@ -2338,6 +2383,17 @@ begin
             if (Length(S) >= 2) and (U >= $D800) and (U <= $DBFF) then
               U := ((U - $D800) shl 10) + (Cardinal(Ord(S[2])) - $DC00) + $10000;
             Result := FSfnt.UnicodeGlyph(U);
+          end
+          else if FUniCodes then
+            (* pdf16: /ToUnicode /Identity-H: the codes are the text *)
+            Result := FSfnt.UnicodeGlyph(Code)
+          else if (CID > 0) and (CID < 258) and StdOrderFont then
+          begin
+            (* pdf16: Identity CIDs of a well-known TrueType font that is
+               not embedded are its glyph ids, which follow the Macintosh
+               standard order (as pdf.js) *)
+            Nm := MacStdName(CID);
+            if Nm <> '' then Result := FSfnt.UnicodeGlyph(GlyphNameToUnicode(Nm));
           end;
           (* pdf15: vertical writing with an installed font: its vertical
              forms (GSUB vrt2 / vert, as Poppler) *)
@@ -2424,8 +2480,14 @@ begin
         end
         else
         begin
+          (* pdf16: Differences names g<n> (no such post name) are
+             glyph ids, as Poppler and PDFium *)
+          if (Length(Nm) >= 2) and (Nm[1] = 'g') and (StrToIntDef(Copy(Nm, 2, 6), -1) > 0) and
+            (Copy(Nm, 2, 1) <> '0') and (FSfnt.GlyphOfPostName(Nm) = 0) and
+            (StrToIntDef(Copy(Nm, 2, 6), -1) < FSfnt.NumGlyphs) then
+            G := StrToIntDef(Copy(Nm, 2, 6), 0);
           (* 9.6.6.4 *)
-          if (FPdfEncoding and not FSymbolic) and FSfnt.HasCmap(3, 1) and (Nm <> '') then
+          if (G = 0) and (FPdfEncoding and not FSymbolic) and FSfnt.HasCmap(3, 1) and (Nm <> '') then
           begin
             U := GlyphNameToUnicode(Nm);
             if U <> 0 then G := FSfnt.CmapGlyph(3, 1, U);
