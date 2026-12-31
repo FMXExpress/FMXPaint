@@ -33,11 +33,69 @@ const
 (* adds the lines as text objects above the active object (OX, OY: where
    the page's (0, 0) is in the document); returns how many *)
 function PdfAddTextLayers(Doc: TImgDocument; const Lines: TPdfTextRunArray; OX, OY: Integer): Integer;
+(* runs of Hebrew / Arabic in drawing order -> reading order *)
+function PdfVisualToLogical(const S: UnicodeString): UnicodeString;
 
 implementation
 
 uses
   ImgTextLayer, ImgMacro, ImgPdf;
+
+(* PDF text comes in drawing order: right-to-left script is stored
+   backwards. Each run of Hebrew / Arabic letters (with the spaces and
+   marks inside it) is turned back into reading order; a combining mark
+   stays after its letter. *)
+function IsRtlUnit(C: Integer): Boolean;
+begin
+  Result := ((C >= $0590) and (C <= $08FF)) or ((C >= $FB1D) and (C <= $FDFF)) or
+    ((C >= $FE70) and (C <= $FEFF));
+end;
+
+function IsMarkUnit(C: Integer): Boolean;
+begin
+  Result := ((C >= $0591) and (C <= $05C7) and (C <> $05BE) and (C <> $05C0) and (C <> $05C3) and (C <> $05C6)) or
+    ((C >= $0610) and (C <= $061A)) or ((C >= $064B) and (C <= $065F)) or (C = $0670) or
+    ((C >= $06D6) and (C <= $06ED)) or ((C >= $0300) and (C <= $036F));
+end;
+
+function PdfVisualToLogical(const S: UnicodeString): UnicodeString;
+var
+  I, J, K, E, N: Integer;
+  Seg: UnicodeString;
+begin
+  Result := S;
+  N := Length(S);
+  I := 1;
+  while I <= N do
+  begin
+    if not IsRtlUnit(Ord(S[I])) then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    (* the segment: RTL units, marks and the spaces between them *)
+    E := I;
+    J := I + 1;
+    while J <= N do
+    begin
+      if IsRtlUnit(Ord(S[J])) or IsMarkUnit(Ord(S[J])) then E := J
+      else if S[J] <> ' ' then Break;
+      Inc(J);
+    end;
+    (* reverse cluster by cluster (a letter and the marks after it) *)
+    Seg := '';
+    K := I;
+    while K <= E do
+    begin
+      J := K + 1;
+      while (J <= E) and IsMarkUnit(Ord(S[J])) do Inc(J);
+      Seg := Copy(S, K, J - K) + Seg;
+      K := J;
+    end;
+    for K := 1 to Length(Seg) do Result[I + K - 1] := Seg[K];
+    I := E + 1;
+  end;
+end;
 
 function LayerName(const U: UnicodeString): string;
 var
@@ -72,7 +130,7 @@ begin
     S.Color := Lines[I].Color;
     S.Color.A := 255;
     S.HScale := EnsureRange(Lines[I].HScale, 0.2, 5);
-    M := NewPointTextModel(Lines[I].Text, S, OX + Lines[I].X, OY + Lines[I].Y);
+    M := NewPointTextModel(PdfVisualToLogical(Lines[I].Text), S, OX + Lines[I].X, OY + Lines[I].Y);
     M.AntiAlias := taSmooth;
     Rad := DegToRad(Lines[I].Angle);
     CA := Cos(Rad);

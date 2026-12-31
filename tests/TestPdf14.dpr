@@ -656,6 +656,10 @@ begin
         Check(Near(Lines[I].X, 10, 0.5) and Near(Lines[I].Y, 20, 0.5) and Near(Lines[I].SizePx, 10, 0.1) and
           Near(Lines[I].Width, 20, 0.5), Format('run geometry %.1f %.1f %.1f %.1f',
           [Lines[I].X, Lines[I].Y, Lines[I].SizePx, Lines[I].Width]));
+    (* Hebrew stored in drawing order: back to reading order, marks after their letters *)
+    Check(PdfVisualToLogical(UnicodeString('Hebrew: ') + WideChar($05DD) + WideChar($05D5) + WideChar($05DC) +
+      WideChar($05E9) + WideChar($05BC) + UnicodeString(' x')) = UnicodeString('Hebrew: ') + WideChar($05E9) +
+      WideChar($05BC) + WideChar($05DC) + WideChar($05D5) + WideChar($05DD) + UnicodeString(' x'), 'right-to-left run reordered');
     (* text layers through ImgPdf *)
     IO := DefaultPdfImportOptions;
     IO.Mode := pmRender;
