@@ -348,17 +348,21 @@ Each `tests/Test*.dpr` builds the same way.
   opening; edited pixels fall back to their RGB. Layer effects (also on
   groups and clipping bases), knockout, fill layers of every kind and Lab
   Levels, Curves, Threshold, Brightness / Contrast and Classic Gradient
-  Maps are drawn in Lab; Multiply and Screen effects act on L only. Effects
-  in Colour, Luminosity, Hue, Saturation or Dissolve, Hue / Saturation,
-  Colour Balance, Photo Filter, Lookup and non-Classic Gradient Maps, and
-  knockouts with effects or clipped layers, are drawn on an RGB copy; no
-  Photoshop-made Lab file with effects or knockout was found, so those Lab
-  paths follow Photoshop's Lab blend rules unchecked. In CMYK, layer
-  effects in every mode (also on groups and clipping bases), knockout
-  (also with effects and clipped layers) and gradient strokes over any
-  fill blend on the inks; a "clips over" base that also knocks out, and
-  clipped knockouts inside Pass Through groups, fall back to inks rebuilt
-  from RGB. Dissolve's dot pattern is tied to document
+  Maps are drawn in Lab; Multiply and Screen effects act on L only. Photo
+  Filter, Hue / Saturation, Colour Balance, Colour Lookup and the other
+  RGB-defined adjustments, Gradient Maps of every method, effects in
+  Colour, Luminosity and Dissolve, and knockouts with effects or clipped
+  layers are drawn in Lab too; no Photoshop-made Lab file with these was
+  found, so they follow Photoshop's Lab rules unchecked. Effects in Hue or
+  Saturation are drawn on an RGB copy. In CMYK, layer effects in every
+  mode (also on groups and clipping bases), knockout (also with effects
+  and clipped layers, in Pass Through and isolated groups, and on "clips
+  over" bases), layers clipped to adjustments, adjustments in Dissolve and
+  gradient strokes over any fill blend on the inks; clipped knockouts with
+  "Blend clipped layers as group" knock out to the clipping base (Patchy's
+  documented Photoshop behaviour, no Photoshop file checks it in CMYK). The
+  rare cases still rebuilt from RGB are named by `CmykFallbackReason`.
+  Dissolve's dot pattern is tied to document
   position, as Photoshop's is, but Photoshop's random field couldn't be
   reproduced, so the dots differ. 32-bit documents keep values above white and
   save as 32-bit PSD / PSB, but the view clips at white (no tone mapping),
@@ -370,9 +374,9 @@ Each `tests/Test*.dpr` builds the same way.
     Hard and Soft, stroke emboss, corners, bevel textures, soften, Precise
     inner glows, satin with a curved contour and gradient glows follow
     Photoshop's, fitted on Photoshop-made files (the MIT / Apache-2.0
-    PhotoCraft corpus and Patchy's notes). Chisel Soft's faint streaks on
-    curves aren't copied, a centred stroke emboss under Chisel Soft differs
-    by about 3 levels, and the ramp of a gradient glow is fitted on two
+    PhotoCraft corpus and Patchy's notes), including Chisel Soft's streaks
+    on curves (its distance is measured on the layer cut at 50 % coverage).
+    A centred stroke emboss under Chisel Soft still differs by a few levels, and the ramp of a gradient glow is fitted on two
     files. Dissolve soft shadows differ slightly. Rotated patterns are copied as whole tiles with
     Photoshop's crisp seams at 100 % and whole-number scales (half turns
     scaled up included); scaling up by a fraction keeps an approximate
@@ -392,12 +396,17 @@ Each `tests/Test*.dpr` builds the same way.
   - Blending: Pass Through groups whose effects are only drop shadow or
     outer glow composite without isolation, and outer effects of layers in
     other modes add to the backdrop, as in Photoshop. The 8-bit compositor
-    rounds its mixes over opaque pixels as Photoshop does (files from
-    writers that round down, recognised by their missing version-info
-    resource, keep the old mixes); over half-transparent pixels, and in the
-    Dodge / Burn / Difference / light / HSL modes, it still rounds down,
-    where Photoshop may differ by a level. A Pass Through group with fill
-    below 100 % and no adjustment inside is approximate.
+    follows Photoshop's own arithmetic: rounded mixes in every mode with the
+    calibrated kernels published by the MIT-licensed Patchy project
+    (including fill-faded kernels), and premultiplied mixing over pixels
+    that aren't opaque and for clips over half-transparent bases. 16-bit
+    documents mix on Photoshop's 15-bit grid. Files from writers that round
+    down (recognised by their missing version-info resource) keep truncating
+    mixes, and that flag is kept in `.fxp` and on PSD re-save. Linear Light
+    and Hard Mix below 100 % fill have no Photoshop file to check them. In
+    RGB, clipped knockout layers still knock out to the Background or the
+    group start rather than the clipping base. A Pass Through group with
+    fill below 100 % and no adjustment inside is approximate.
   - Masks and shapes: a shape path's density over its stroke matches
     Photoshop; with a feather as well it is unchecked. Artboard guides and
     preset names follow psd-tools' reading of the format (no Photoshop file
@@ -409,21 +418,26 @@ Each `tests/Test*.dpr` builds the same way.
     old and new, are read, drawn live and written back (Photoshop's sample
     agrees to about 1 level). Shadows / Highlights works as a smart filter;
     its pixels aren't checked against Photoshop. Smart objects placed
-    smaller than their picture are reduced with a fitted cubic filter;
-    rotated or perspective reductions use the plain sampler. Adaptive
+    smaller than their picture are reduced with a fitted cubic filter, and
+    rotated, perspective and warped ones with an elliptical-footprint filter
+    fitted on Photoshop-made files (including a quarter-pixel offset that
+    matches Photoshop but isn't explained). Split-grid warps (quilt warps)
+    are read, drawn and written back. Adaptive
     Wide Angle, Vanishing Point, Shake Reduction and other unmapped filters
-    keep Photoshop's pixels (the reason is listed on open). Lens Blur and Oil
-    Paint are approximations, and split-grid warp
-    meshes aren't drawn. Filter masks written back haven't been opened in
-    Photoshop.
+    keep Photoshop's pixels (the reason is listed on open). Lens Blur (iris
+    shape, blade curvature, noise) and Oil Paint follow Adobe's
+    descriptions but are approximations no Photoshop file has checked.
+    Filter masks written back read identically in psd-tools but haven't
+    been opened in Photoshop.
   - Adjustments: Photo Filter and Colour Balance follow Photoshop (the
     calibrated models published by the MIT-licensed Patchy project);
     Vibrance's boost uses FMXPaint's fit and its reduction Patchy's model,
     and some dark saturated reds still differ. Hue / Saturation is within a few levels
     (rounding inside Photoshop); Shadows / Highlights is approximate.
-    16-bit Curves aren't checked against Photoshop. In CMYK files
-    adjustments work on the layers' real inks; in Lab files RGB-only
-    adjustments apply in RGB.
+    16-bit Curves aren't checked against Photoshop. Levels' gamma toe
+    follows Patchy's fit of Photoshop 2026. Adjustment vector masks are
+    drawn with their density and feather, combined with the layer mask. In
+    CMYK files adjustments work on the layers' real inks.
   - Text: edited text is drawn with the installed fonts, so it may differ
     slightly from Photoshop; missing fonts are replaced, with a warning.
     Warp styles and their horizontal / vertical distortion use Photoshop's
@@ -432,10 +446,16 @@ Each `tests/Test*.dpr` builds the same way.
     scale is placed as Photoshop places it. Combining marks are composed or
     drawn as their own glyphs at their GPOS offsets after GSUB 'ccmp',
     'locl' and 'rlig', as HarfBuzz does, in left-to-right and
-    right-to-left text (Hebrew, Arabic); Indic and South-East Asian
-    scripts keep the platform's cluster drawing, and glyphs from CFF
-    fonts and fonts outside Windows fall back to the platform when GSUB
-    replaces them. The caret, arrow keys and Backspace work on grapheme
+    right-to-left text. Complex scripts are shaped from the font's own
+    tables on every platform: Arabic joining from the font's GSUB, Indic
+    (Devanagari, Bengali and Tamil checked against HarfBuzz; the other
+    Indic scripts use the same code unchecked), Thai, Lao, Khmer and
+    Myanmar. Tibetan and other Universal Shaping Engine scripts keep the
+    platform's drawing, and `locl` uses the default language. OpenType
+    ligatures follow a per-run setting (read from and written to PSD), and
+    CFF (.otf) glyphs are drawn by index. Runs with ligatures are drawn
+    from outlines; under Wine the platform text sat about 0.1 em off, which
+    hasn't been checked on real Windows. The caret, arrow keys and Backspace work on grapheme
     clusters (Unicode 15.1). The macOS / iOS and Android font-table code
     is compiled but hasn't been run on those platforms yet.
   - Files written by FMXPaint with edited text, smart objects or layer
