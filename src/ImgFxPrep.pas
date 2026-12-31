@@ -117,7 +117,8 @@ function FxJobArea(Doc: TImgDocument; const J: TFxJobs; Job: Integer): TIntRect;
 implementation
 
 uses
-  ImgBlendOpts;
+  ImgBlendOpts,
+  ImgComp13; (* comp13 *)
 
 function FxIn(Doc: TImgDocument; First, Last: Integer): Boolean;
 var
@@ -243,6 +244,16 @@ begin
   begin
     if LayerFxActive(O) then AddJob(Doc, J, S, K, NoClips, NoClips, 0)
     else if O.IsGroup then WalkLevel(Doc, J, S, K - 1, O.Depth + 1);
+    (* ---- comp13 ---- a Pass Through group with only outer effects: its
+       layers are drawn again over the backdrop (ImgComp13; prepared after
+       it, not at the same time) *)
+    if PassOuterGroup(Doc, K) then
+    begin
+      Inc(J.Depth);
+      WalkLevel(Doc, J, S, K - 1, O.Depth + 1);
+      Dec(J.Depth);
+    end;
+    (* ---- end comp13 ---- *)
     Exit;
   end;
   if LayerFxActive(O) and not ObjClipsSeparate(O) then

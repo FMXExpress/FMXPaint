@@ -92,6 +92,8 @@ type
     FMarks: TOtIntArray;    (* 1 = the character is a combining mark *)
     FP: TOtPosArray;
     FN: Integer;
+    (* text13: the glyphs attached (cursive or mark) by the last Position *)
+    FLastAtt: TOtIntArray;
     function CollectKernLookups(const ScriptTag, LangTag, Feats: string; out L, KL: TOtIntArray;
       out HasKern: Boolean): Boolean;
     function KernTableValue(G1, G2: Integer): Integer;
@@ -152,6 +154,12 @@ type
     function GlyphKern(G1, G2: Integer; const Script: string = ''): Integer;
     (* the kerning of the character pair in font units *)
     function CharKern(C1, C2: Cardinal): Integer;
+    (* text13: True when glyph I of the last Position was attached to
+       another one (mark to base / ligature / mark, or cursive) *)
+    function Attached(I: Integer): Boolean;
+    (* text13: True when the script's language system has GPOS mark
+       attachment ('mark' / 'mkmk' lookups) *)
+    function HasMarkLookups(const Script: string): Boolean;
     property UnitsPerEm: Integer read FUpem;
     (* True when the font has a GPOS 'kern' feature (the kern table is
        then not used) *)
@@ -1398,6 +1406,7 @@ begin
   FMarks := Marks;
   FRtl := IsRtlScript(Script);
   Zero := ZeroMarksMode(Script);
+  SetLength(FLastAtt, 0); (* text13 *)
   SetLength(FP, FN);
   SetLength(FChain, FN);
   SetLength(FAttType, FN);
@@ -1482,6 +1491,9 @@ begin
     end;
     if FChain[I] <> 0 then Attached := True;
   end;
+  (* text13: which glyphs were attached *)
+  SetLength(FLastAtt, FN);
+  for I := 0 to FN - 1 do FLastAtt[I] := Ord(FChain[I] <> 0);
   if Attached then
     for I := 0 to FN - 1 do Propagate(I, 64);
   for I := 0 to FN - 1 do Dec(FP[I].XAdv, Base[I]);
@@ -1489,6 +1501,24 @@ begin
   SetLength(FG, 0);
   SetLength(FMarks, 0);
   FP := nil;
+end;
+
+function TOtKern.Attached(I: Integer): Boolean;
+begin
+  Result := (I >= 0) and (I <= High(FLastAtt)) and (FLastAtt[I] <> 0);
+end;
+
+function TOtKern.HasMarkLookups(const Script: string): Boolean;
+var
+  Feats: string;
+begin
+  Feats := FFeatures;
+  FFeatures := 'mark mkmk';
+  try
+    Result := FGposOk and (Length(LookupsFor(Script, '')) > 0);
+  finally
+    FFeatures := Feats;
+  end;
 end;
 
 function TOtKern.PositionChars(const Codes: TOtCardArray; const Lang: string; out Pos: TOtPosArray): Boolean;

@@ -95,6 +95,10 @@
           <UnitName Value="ImgClipFill"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgComp13.pas"/>
+          <UnitName Value="ImgComp13"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
         </Item>
@@ -343,6 +347,14 @@
           <UnitName Value="ImgLabStore"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabPlane.pas"/>
+          <UnitName Value="ImgLabPlane"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabFill.pas"/>
+          <UnitName Value="ImgLabFill"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>
@@ -361,6 +373,10 @@
         <Item>
           <Filename Value="../../src/ImgCmykFill.pas"/>
           <UnitName Value="ImgCmykFill"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykGrad.pas"/>
+          <UnitName Value="ImgCmykGrad"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgCmykFx.pas"/>
@@ -399,6 +415,10 @@
           <UnitName Value="ImgFxGlow"/>
           <Filename Value="../../src/ImgFxStroke.pas"/>
           <UnitName Value="ImgFxStroke"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgNoiseGrad.pas"/>
+          <UnitName Value="ImgNoiseGrad"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
@@ -441,8 +461,20 @@
           <UnitName Value="ImgOtKern"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgUniCompose.pas"/>
+          <UnitName Value="ImgUniCompose"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgTextWarp.pas"/>
           <UnitName Value="ImgTextWarp"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartPlace.pas"/>
+          <UnitName Value="ImgSmartPlace"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartSh.pas"/>
+          <UnitName Value="ImgSmartSh"/>
         </Item>
     </Files>
     <RequiredPkgs>

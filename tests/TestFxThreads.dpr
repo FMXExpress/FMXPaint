@@ -47,10 +47,20 @@ program TestFxThreads;
   (bevel12) An anti-aliased gloss contour with soften, an unlinked outer
   bevel texture with a phase (drawn beside the layer), a contoured pillow
   emboss lit with 3 x 3 normals, at the canvas edge.
+  (bevel13) Stroke emboss over a centred stroke, an anti-aliased bevel
+  contour, a softened chisel-soft pillow, satin, inner glow, inner shadow
+  and outer glow with anti-aliased curves, a Precise inner glow and a
+  gradient outer glow.
 
   (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
+  (cmyk13) The same with effects on a group and a clipping base, a deep
+  knockout with effects, overlays in Hue and Luminosity and a frame.
+  (comp13) A Pass Through group with only outer effects (not isolated:
+  its Multiply layer blends with what is below the group), and layers in
+  Multiply / Screen with a drop shadow and an outer glow (the layer and
+  its outer effects added against the backdrop), with fill under 100 %.
   Exit code 1 when a check fails.
 *)
 
@@ -62,8 +72,9 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
+  ImgLabPlane, (* lab13 *)
   ImgMask, ImgArtboard, (* shapemask *)
-  ImgFrame; (* frame12 *)
+  ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
 
 var
@@ -611,6 +622,73 @@ begin
 end;
 (* ---- end bevel12 ---- *)
 
+(* ---- bevel13 ---- *)
+procedure TestBevel13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Stroke emboss', 80, 60, -10, 20, MakePixel(90, 200, 140));
+    E := AddFx(O, fxStroke);
+    E.Size := 10;
+    E.Position := 2;
+    E.Color := MakePixel(60, 190, 130);
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 4;
+    E.Technique := 2;
+    E.Size := 8;
+    O := Blob(D, 'AA contour', 70, 60, 90, 20, MakePixel(220, 180, 90));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 14;
+    E.UseShape := True;
+    E.AntiAlias := True;
+    E.Range := 70;
+    E.Contour := FxTextToContour('0,0 64,255 128,40 192,255 255,0');
+    E.GlossAA := True;
+    E.Gloss := FxTextToContour('0,0 128,255 255,0');
+    O := Blob(D, 'Soft pillow', 70, 70, 180, 10, MakePixel(90, 160, 210));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 3;
+    E.Technique := 2;
+    E.Size := 10;
+    E.Soften := 3;
+    O := Blob(D, 'AA satin', 80, 70, 20, 110, MakePixel(200, 60, 160));
+    E := AddFx(O, fxSatin);
+    E.Size := 8;
+    E.Distance := 20;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 128,255 255,0');
+    E := AddFx(O, fxInnerShadow);
+    E.Size := 9;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 128,255 255,0');
+    O := Blob(D, 'Precise', 80, 70, 110, 110, MakePixel(40, 120, 220));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 18;
+    E.Spread := 30;
+    E.Technique := 1;
+    E.Source := 1;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 20;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 64,255 128,40 192,255 255,0');
+    O := Blob(D, 'Gradient glow', 60, 60, 210, 130, MakePixel(250, 190, 30));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 20;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 0, 0), MakePixel(0, 0, 255));
+    Finish(D);
+    CheckDoc(D, 'bevel13 stroke emboss, AA contours, soften, Precise glow, gradient glow');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end bevel13 ---- *)
+
 (* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
    contour), Precise and Center inner glows with a choke, inner glows and
    shadows in special modes, satin with a curved contour, at the edge *)
@@ -859,6 +937,47 @@ begin
   end;
 end;
 (* ---- end comp12 ---- *)
+
+(* ---- comp13 ---- *)
+procedure TestComp13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  N: Integer;
+begin
+  D := NewDoc(300, 220);
+  try
+    O := Blob(D, 'Under', 200, 60, 20, 80, MakePixel(40, 160, 220));
+    O := Blob(D, 'PT a', 90, 70, 30, 30, MakePixel(230, 40, 40));
+    O := Blob(D, 'PT b', 70, 80, 90, 60, MakePixel(200, 200, 60));
+    O.BlendMode := bmMultiply;
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'PassOuter');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    E := AddFx(D[D.Count - 1], fxDropShadow);
+    E.Distance := 14;
+    E.Size := 8;
+    E := AddFx(D[D.Count - 1], fxOuterGlow);
+    E.Size := 10;
+    O := Blob(D, 'Mul', 70, 60, 180, 30, MakePixel(250, 120, 60));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 12;
+    E.Color := MakePixel(255, 0, 0);
+    O := Blob(D, 'Scr', 70, 60, 200, 130, MakePixel(60, 90, 200));
+    O.BlendMode := bmScreen;
+    SetOpts(O, 140, 0);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 9;
+    E.Size := 6;
+    Finish(D);
+    CheckDoc(D, 'comp13 outer effects');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
 
 procedure TestKnockout;
 var
@@ -1345,6 +1464,80 @@ begin
 end;
 (* ---- end pat12 ---- *)
 
+(* ---- pat13 ---- noise gradients (ImgNoiseGrad), Smooth hard edges and
+   turning stops, Classic Catmull-Rom tangents, the half-covered box of a
+   soft layer's stroke gradient *)
+procedure TestPat13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+
+  procedure Stops3(E: TLayerEffect; const A, B, C: TPixel; Loc1, Loc2: Integer);
+  begin
+    SetLength(E.Gradient.Stops, 4);
+    E.Gradient.Stops[0].Loc := 0;
+    E.Gradient.Stops[0].Mid := 50;
+    E.Gradient.Stops[0].Color := A;
+    E.Gradient.Stops[1].Loc := Loc1;
+    E.Gradient.Stops[1].Mid := 40;
+    E.Gradient.Stops[1].Color := B;
+    E.Gradient.Stops[2].Loc := Loc2;
+    E.Gradient.Stops[2].Mid := 50;
+    E.Gradient.Stops[2].Color := C;
+    E.Gradient.Stops[3].Loc := 4096;
+    E.Gradient.Stops[3].Mid := 60;
+    E.Gradient.Stops[3].Color := A;
+  end;
+
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Noise overlay', 100, 80, 10, 10, MakePixel(200, 200, 60));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Angle := 30;
+    E.Gradient.Noise := True;
+    E.Gradient.NSeed := 2126732;
+    E.Gradient.NRough := 0.5;
+    E.Gradient.NRestrict := True;
+    E.Gradient.NTransp := True;
+    O := Blob(D, 'Noise stroke HSB', 90, 70, 130, 15, MakePixel(240, 240, 240));
+    for Y := 0 to O.Raster.Height - 1 do
+      for X := 0 to O.Raster.Width - 1 do
+        if (Y = 0) or (Y = O.Raster.Height - 1) then O.Raster[X, Y] := MakePixel(240, 240, 240, 90);
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    E.Position := 0;
+    E.FillType := 1;
+    E.Gradient.Noise := True;
+    E.Gradient.NSeed := 9052369;
+    E.Gradient.NModel := 1;
+    E.Gradient.NRough := 1;
+    O := Blob(D, 'Smooth hard edge', 110, 40, 60, 110, MakePixel(40, 90, 200));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Method := 'Smoo';
+    Stops3(E, MakePixel(255, 0, 0), MakePixel(0, 255, 0), MakePixel(0, 0, 255), 2048, 2048);
+    O := Blob(D, 'Classic three', 110, 40, 60, 155, MakePixel(40, 90, 200));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Method := 'Gcls';
+    Stops3(E, MakePixel(20, 40, 60), MakePixel(200, 120, 0), MakePixel(30, 250, 90), 1300, 2900);
+    E := AddFx(O, fxOuterGlow);
+    E.UseGradient := True;
+    E.Size := 12;
+    E.Range := 50;
+    Stops3(E, MakePixel(255, 0, 0), MakePixel(255, 255, 0), MakePixel(0, 0, 255), 1500, 3000);
+    Finish(D);
+    CheckDoc(D, 'pat13 noise, smooth edge, classic tangents, gradient glow ramp');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end pat13 ---- *)
+
 (* random structured documents with random effects *)
 (* ---- cmyk12 ---- layer effects drawn on a CMYK document's inks *)
 procedure InkPlane(D: TImgDocument; O: TImgObject; Seed: Integer);
@@ -1427,6 +1620,71 @@ begin
   end;
 end;
 (* ---- end cmyk12 ---- *)
+
+(* ---- lab13 ---- layers composited from their own Lab values
+   (ImgLabPlane): plain, partly painted, clipping bases, in a group, with
+   effects (drawn in RGB) and in modes Lab mixes natively and in RGB *)
+procedure LabPlaneFor(O: TImgObject; Seed: Integer);
+var
+  P: TLabPlane;
+  X, Y, I, Mx: Integer;
+begin
+  if Bits = 16 then P := TLabPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 16)
+  else P := TLabPlane.CreatePlane(O.Raster.Width, O.Raster.Height, 8);
+  if P.Bits = 16 then Mx := 65535 else Mx := 255;
+  for Y := 0 to P.Height - 1 do
+    for X := 0 to P.Width - 1 do
+    begin
+      I := (Y * P.Width + X) * 3;
+      P.Codes[I] := (Mx * (20 + (X * 7 + Seed * 13) mod 70)) div 100;
+      P.Codes[I + 1] := (Mx * ((Y * 5 + Seed * 31) mod 101)) div 100;
+      P.Codes[I + 2] := (Mx * ((X * 3 + Y * 2 + Seed * 17) mod 101)) div 100;
+    end;
+  SetObjLabPlane(O, P);
+end;
+
+procedure TestLab13Docs;
+var
+  D: TImgDocument;
+  A, B, C, E2: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+  H: TRaster16;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(150, 110);
+  try
+    A := Blob(D, 'A', 70, 50, 10, 12, MakePixel(200, 60, 40));
+    B := Blob(D, 'B', 60, 60, 40, 30, MakePixel(40, 160, 90));
+    B.BlendMode := bmMultiply;
+    B.Opacity := 200;
+    C := Blob(D, 'C', 40, 30, 30, 20, MakePixel(90, 90, 220));
+    SetClipped(D, D.Count - 1, True);
+    E2 := Blob(D, 'E', 50, 40, 90, 60, MakePixel(250, 200, 10));
+    E2.BlendMode := bmDifference;
+    E := AddFx(E2, fxDropShadow);
+    E.Distance := 5;
+    E.Size := 4;
+    GroupRange(D, D.Count - 1, D.Count - 1, 'G');
+    Finish(D);
+    LabPlaneFor(A, 1);
+    LabPlaneFor(B, 2);
+    LabPlaneFor(C, 3);
+    LabPlaneFor(E2, 4);
+    (* a stroke painted over part of B: those pixels fall back to RGB *)
+    for Y := 5 to 25 do
+      for X := 5 to 40 do
+        B.Raster.PixelPtr(X, Y)^ := MakePixel(10, 220, 240, B.Raster.PixelPtr(X, Y)^.A);
+    H := ObjHi(B);
+    if H <> nil then H.SyncFrom(B.Raster);
+    D.Changed;
+    Check(LabPlaneCount(D) = 4, 'Lab planes: every layer composited from its plane' + Tag);
+    CheckDoc(D, 'Lab planes');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab13 ---- *)
 
 function RandomDoc: TImgDocument;
 const
@@ -1517,6 +1775,82 @@ begin
     if Rnd(6) = 0 then SetChans(Result[I], 1 + Rnd(6));
   Finish(Result);
 end;
+(* ---- cmyk13 ---- a CMYK document's inks: effects on a group and on a
+   clipping base, a deep knockout with effects, overlays in Hue and
+   Luminosity, a frame's stroke *)
+procedure TestCmyk13Docs;
+var
+  D: TImgDocument;
+  A, B, C, K, T, G, F: TImgObject;
+  E: TLayerEffect;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(170, 130);
+      try
+        D[0].Name := 'Background';
+        A := Blob(D, 'A', 90, 60, 10, 10, MakePixel(200, 60, 40));
+        E := AddFx(A, fxColorOverlay);
+        E.Color := MakePixel(30, 160, 200);
+        E.Opacity := 70;
+        E := AddFx(A, fxDropShadow);
+        E.Distance := 6;
+        E.Size := 4;
+        B := Blob(D, 'B', 70, 70, 40, 20, MakePixel(40, 160, 90));
+        B.BlendMode := bmMultiply;
+        B.Clipped := True;
+        C := Blob(D, 'C', 60, 50, 80, 40, MakePixel(90, 90, 220));
+        E := AddFx(C, fxColorOverlay);
+        E.Mode := bmHue;
+        E.Color := MakePixel(250, 200, 10);
+        E := AddFx(C, fxStroke);
+        E.Size := 2;
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'G');
+        G := D[D.Count - 1];
+        G.BlendMode := bmNormal;
+        E := AddFx(G, fxStroke);
+        E.Size := 3;
+        E.Color := MakePixel(10, 10, 200);
+        E := AddFx(G, fxInnerShadow);
+        E.Distance := 3;
+        E.Size := 4;
+        K := Blob(D, 'K', 50, 40, 60, 60, MakePixel(240, 220, 30));
+        SetOpts(K, 60, KnockDeep);
+        E := AddFx(K, fxStroke);
+        E.Size := 2;
+        E := AddFx(K, fxColorOverlay);
+        E.Mode := bmLuminosity;
+        E.Color := MakePixel(20, 20, 20);
+        T := Blob(D, 'Photo', 60, 50, 100, 70, MakePixel(120, 30, 150));
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'Frame');
+        F := D[D.Count - 1];
+        MakeFrame(F, FrameRect_, IntRect(100, 70, 160, 120), 3, 2, MakePixel(0, 120, 0));
+        Finish(D);
+        InkPlane(D, A, 4);
+        InkPlane(D, B, 5);
+        InkPlane(D, C, 6);
+        InkPlane(D, K, 7);
+        InkPlane(D, T, 8);
+        D.Changed;
+        Check(CmykCompositeSupported(D), 'cmyk13 groups, clipping bases, knockout: composited on the inks' + Tag);
+        CheckDoc(D, 'cmyk13 groups, clipping bases, knockout');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk13 ---- *)
+
 
 procedure TestRandom;
 var
@@ -1571,10 +1905,15 @@ begin
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)
       TestBevel12Docs; (* bevel12 *)
+      TestBevel13Docs; (* bevel13 *)
       TestTurnedPatternDocs; (* pat11 *)
       TestPat12Docs; (* pat12 *)
+      TestPat13Docs; (* pat13 *)
       TestCmykInkFx; (* cmyk12 *)
+      TestCmyk13Docs; (* cmyk13 *)
       TestComp12Docs; (* comp12 *)
+      TestLab13Docs; (* lab13 *)
+      TestComp13Docs; (* comp13 *)
     end;
     TestRandom;
   except

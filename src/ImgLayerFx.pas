@@ -57,7 +57,8 @@ unit ImgLayerFx;
 interface
 
 uses
-  SysUtils, Classes, Math, Contnrs, ImgCore, ImgHiBit;
+  SysUtils, Classes, Math, Contnrs, ImgCore, ImgHiBit,
+  ImgNoiseGrad; (* pat13: noise gradients *)
 
 type
   TFxKind = (fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow, fxBevel, fxSatin,
@@ -81,9 +82,16 @@ type
   TFxGradient = record
     Name: string;
     Smooth: Double;    (* smoothness 0..100 *)
-    Noise: Boolean;    (* a noise gradient (drawn from its two end colours) *)
+    Noise: Boolean;    (* a noise gradient (ImgNoiseGrad) *)
     Stops: TFxGradStopArray;
     Alphas: TFxGradAlphaArray;
+    (* ---- pat13 ---- a noise gradient's settings *)
+    NSeed: Cardinal;
+    NRough: Double;        (* roughness 0..1 *)
+    NModel: Integer;       (* NoiseModel* *)
+    NRestrict, NTransp: Boolean;
+    NMin, NMax: TNoiseRange;
+    (* ---- end pat13 ---- *)
   end;
 
   TFxContourPt = record
@@ -352,6 +360,15 @@ function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TL
    layers (Photoshop; Patchy's docs/ps-compat.md, smart-complex-four-10.psd).
    Seed: the base with its other interior effects and the clipped layers on
    it, CR-sized; P prepared with SkipOver *)
+(* ---- comp13 ---- a layer and its outer effects add up against the
+   backdrop they both met (Photoshop; Patchy's MIT docs/ps-compat.md):
+   the share of the outer effects the object's shape takes back at
+   document (X, Y) (its shape, mask included, times its fill and opacity:
+   what an opaque Normal object would cover), and whether P paints any
+   outer effect. See ImgComp13. *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+(* ---- end comp13 ---- *)
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 procedure LayerFxOverClips16(P: TLayerFxPass; Seed: TRaster16; const CR: TIntRect);
 (* ---- end comp12 ---- *)
@@ -409,7 +426,8 @@ uses
   ImgFxGlow, (* fxglow: inner glows, gradient glows, contours *)
   ImgFxBevel, (* fxbevel *)
   ImgFxStroke, (* shapestroke *)
-  ImgWorkSpace, ImgLinear32; (* compose2: effects in linear light *)
+  ImgWorkSpace, ImgLinear32, (* compose2: effects in linear light *)
+  ImgComp13; (* comp13 *)
 
 const
   BigDist = 1e9;
@@ -1007,10 +1025,24 @@ begin
 end;
 
 function FxGradientDefault(const A, B: TPixel): TFxGradient;
+var
+  I: Integer;
 begin
   Result.Name := '';
   Result.Smooth := 100;
   Result.Noise := False;
+  (* ---- pat13 ---- *)
+  Result.NSeed := 0;
+  Result.NRough := 0.5;
+  Result.NModel := NoiseModelRGB;
+  Result.NRestrict := False;
+  Result.NTransp := False;
+  for I := 0 to 3 do
+  begin
+    Result.NMin[I] := 0;
+    Result.NMax[I] := 1;
+  end;
+  (* ---- end pat13 ---- *)
   SetLength(Result.Stops, 2);
   Result.Stops[0].Loc := 0;
   Result.Stops[0].Mid := 50;
@@ -1035,7 +1067,20 @@ begin
   Result := TJsonNode.NewObject;
   Result.AddStr('name', G.Name);
   Result.AddNum('smooth', G.Smooth);
-  if G.Noise then Result.AddBool('noise', True);
+  if G.Noise then
+  begin
+    Result.AddBool('noise', True);
+    (* ---- pat13 ---- *)
+    Result.AddNum('nseed', G.NSeed);
+    Result.AddNum('nrough', G.NRough);
+    Result.AddStr('nmodel', NoiseModelKey(G.NModel));
+    Result.AddBool('nrestrict', G.NRestrict);
+    Result.AddBool('ntransp', G.NTransp);
+    Result.AddStr('nrange', FNum(G.NMin[0]) + ' ' + FNum(G.NMin[1]) + ' ' + FNum(G.NMin[2]) + ' ' +
+      FNum(G.NMin[3]) + ' ' + FNum(G.NMax[0]) + ' ' + FNum(G.NMax[1]) + ' ' + FNum(G.NMax[2]) + ' ' +
+      FNum(G.NMax[3]));
+    (* ---- end pat13 ---- *)
+  end;
   S := '';
   for I := 0 to High(G.Stops) do
   begin
@@ -1074,6 +1119,23 @@ begin
   L := TStringList.Create;
   P := TStringList.Create;
   try
+    (* ---- pat13 ---- *)
+    if Result.Noise then
+    begin
+      Result.NSeed := Cardinal(Round(EnsureRange(N.GetNum('nseed', 0), 0, 4294967295.0)));
+      Result.NRough := EnsureRange(N.GetNum('nrough', 0.5), 0, 1);
+      Result.NModel := NoiseModelOf(N.GetStr('nmodel', 'RGBC'));
+      Result.NRestrict := N.GetBool('nrestrict', False);
+      Result.NTransp := N.GetBool('ntransp', False);
+      SplitWords(N.GetStr('nrange', ''), L);
+      if L.Count = 8 then
+        for I := 0 to 3 do
+        begin
+          if ParseFloatDot(L[I], V) then Result.NMin[I] := EnsureRange(V, 0, 1);
+          if ParseFloatDot(L[I + 4], V) then Result.NMax[I] := EnsureRange(V, 0, 1);
+        end;
+    end;
+    (* ---- end pat13 ---- *)
     P.Delimiter := ':';
     P.StrictDelimiter := True;
     if N.Has('colors') then
@@ -1636,7 +1698,12 @@ begin
   if (Mid <> 50) and (Mid > 0) and (Mid < 100) then
   begin
     M := Mid / 100;
-    U := Power(U, Ln(0.5) / Ln(M));
+    (* ---- pat13 ---- the midpoint maps to half way, each side linearly
+       (Photoshop Algorithms Arcana, Classic gradient interpolation; on
+       the corpus better than the power curve: effect-stroke-gradient's
+       opacity midpoints, layer_comps) *)
+    if U <= M then U := U / (2 * M) else U := 0.5 + (U - M) / (2 * (1 - M));
+    (* ---- end pat13 ---- *)
   end;
   Result := (1 - BendK) * U + BendK * U * U * (3 - 2 * U);
 end;
@@ -1644,6 +1711,41 @@ end;
 type
   TFxVec4 = array[0..3] of Double;
   TFxVec4Array = array of TFxVec4;
+
+(* ---- pat13 ---- *)
+
+(* Catmull-Rom by index: the chords themselves, not slopes scaled by the
+   segments' lengths (that variant, which lab13 fitted on an evenly spaced
+   Lab file, took layer_params from mean 0.33 to 0.39 and
+   effect-stroke-gradient from 0.25 to 0.26) *)
+procedure ClassicCRAt(const G: TFxGradient; K: Integer; U, S: Double; out R, Gr, B: Double);
+var
+  C: Integer;
+  V: array[0..3] of Double;
+  Res: array[0..2] of Double;
+  function Chan(const P: TPixel; Ch: Integer): Double;
+  begin
+    case Ch of
+      0: Chan := P.R;
+      1: Chan := P.G;
+    else
+      Chan := P.B;
+    end;
+  end;
+begin
+  for C := 0 to 2 do
+  begin
+    V[1] := Chan(G.Stops[K].Color, C);
+    V[2] := Chan(G.Stops[K + 1].Color, C);
+    if K > 0 then V[0] := V[1] - Chan(G.Stops[K - 1].Color, C) else V[0] := 0;
+    if K + 2 <= High(G.Stops) then V[3] := Chan(G.Stops[K + 2].Color, C) - V[2] else V[3] := 0;
+    Res[C] := FxClassicValue(V[1], V[2], V[0], V[3], U, S) / 255;
+  end;
+  R := EnsureRange(Res[0], 0, 1);
+  Gr := EnsureRange(Res[1], 0, 1);
+  B := EnsureRange(Res[2], 0, 1);
+end;
+(* ---- end pat13 ---- *)
 
 (* colour of the stops between which Z falls, mixed in Space (0 sRGB,
    1 linear light, 2 OKLab) with the bend *)
@@ -1676,11 +1778,15 @@ begin
   X0 := G.Stops[K].Loc / 4096;
   X1 := G.Stops[K + 1].Loc / 4096;
   if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
-  (* ---- shapestroke ---- *)
-  if (Space = 0) and (BendK > 0) and (FxClassicTurn(G, K) or FxClassicTurn(G, K + 1)) then
-    U := FxClassicBend(Bend(U, G.Stops[K + 1].Mid, 0), BendK, FxClassicTurn(G, K), FxClassicTurn(G, K + 1))
-  else
-  (* ---- end shapestroke ---- *)
+  (* ---- pat13 ---- Classic: Catmull-Rom tangents per channel, which
+     also rest the curve on a stop the colour turns back at (the
+     shapestroke FxClassicBend rule, kept for CMYK inks) *)
+  if (Space = 0) and (BendK > 0) then
+  begin
+    ClassicCRAt(G, K, Bend(U, G.Stops[K + 1].Mid, 0), BendK * 2, R, Gr, B);
+    Exit;
+  end;
+  (* ---- end pat13 ---- *)
   U := Bend(U, G.Stops[K + 1].Mid, BendK);
   C0 := G.Stops[K].Color;
   C1 := G.Stops[K + 1].Color;
@@ -1813,6 +1919,9 @@ begin
     for K := 0 to 3 do Tans[I][K] := Share * Bef[K] + (1 - Share) * Aft[K];
     if FlatB or FlatA then
       for K := 1 to 3 do Tans[I][K] := 0;
+    (* ---- pat13 ---- a hard edge (two stops at one location) *)
+    if (RB = 0) or (RA = 0) then FxSmoothEdgeTangent(Tans[I][0], Tans[I][1], Tans[I][2], Tans[I][3]);
+    (* ---- end pat13 ---- *)
   end;
   Samples := Max(2048 div (NP - 1), 16);
   NS := (NP - 1) * Samples;
@@ -1829,6 +1938,10 @@ begin
       H11 := Tt * Tt * Tt - Tt * Tt;
       for K := 0 to 3 do
         SCol[Q][K] := H00 * Pts[I][K] + H10 * Tans[I][K] + H01 * Pts[I + 1][K] + H11 * Tans[I + 1][K];
+      (* ---- pat13 ---- each colour component held to its segment's ends *)
+      for K := 1 to 3 do
+        SCol[Q][K] := EnsureRange(SCol[Q][K], Min(Pts[I][K], Pts[I + 1][K]), Max(Pts[I][K], Pts[I + 1][K]));
+      (* ---- end pat13 ---- *)
       PosV := EnsureRange(SCol[Q][0], Pts[I][0], Pts[I + 1][0]);
       if (Q > 0) and (PosV < SPos[Q - 1]) then PosV := SPos[Q - 1];
       SPos[Q] := PosV;
@@ -1861,6 +1974,26 @@ begin
   end;
 end;
 
+(* ---- pat13 ---- the noise ramp's 4097 entries resampled to N + 1 *)
+procedure NoiseTableAt(const G: TFxGradient; N: Integer; out T: TFxSingleArray);
+var
+  NT: TNoiseTable;
+  I, C, K: Integer;
+  P, F: Double;
+begin
+  NoiseGradientTable(G.NSeed, G.NRough, G.NModel, G.NRestrict, G.NTransp, G.NMin, G.NMax, NT);
+  SetLength(T, (N + 1) * 4);
+  for I := 0 to N do
+  begin
+    P := I / N * (NoiseEntries - 1);
+    K := Min(Floor(P), NoiseEntries - 2);
+    F := P - K;
+    for C := 0 to 3 do
+      T[I * 4 + C] := NT[K * 4 + C] + F * (NT[(K + 1) * 4 + C] - NT[K * 4 + C]);
+  end;
+end;
+(* ---- end pat13 ---- *)
+
 procedure FxGradientTable(const G: TFxGradient; const Method: string; N: Integer; out T: TFxSingleArray);
 var
   I, Space: Integer;
@@ -1868,6 +2001,13 @@ var
   Smooth: Boolean;
 begin
   if N < 1 then N := 1;
+  (* ---- pat13 ---- a noise gradient: Photoshop's generator (ImgNoiseGrad) *)
+  if G.Noise then
+  begin
+    NoiseTableAt(G, N, T);
+    Exit;
+  end;
+  (* ---- end pat13 ---- *)
   (* ---- pat11 ---- Stripes: each stop held up to the next (ImgFxStroke) *)
   if (Method = 'GIMs') and (Length(G.Stops) > 0) and not G.Noise then
   begin
@@ -2986,6 +3126,7 @@ begin
     FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
+    if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end
   else
   (* ---- end fxbevel ---- *)
@@ -2996,13 +3137,13 @@ begin
     FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
     if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
+    if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end; (* fxbevel *)
   (* ---- bevel11 ---- softened (the unsoftened height kept, see below) *)
   Ht0 := nil;
   if E.Soften > 0 then
   begin
     if E.BevelStyle <> 1 then Ht0 := Copy(Ht, 0, W * H);
-    FxBevelSoften(Ht, W, H, E.Soften * S);
   end;
   (* ---- end bevel11 ---- *)
   (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
@@ -3031,6 +3172,22 @@ begin
     OutSh := ShCov;
   end;
   (* ---- end fxbevel ---- *)
+  (* ---- bevel13 ---- Soften blurs the finished signed shading (a
+     pillow's two sides mixed by the layer's alpha first) *)
+  if E.Soften > 0 then
+  begin
+    if E.BevelStyle = 3 then
+    begin
+      for I := 0 to W * H - 1 do
+      begin
+        HiCov[I] := Shape[I] * HiCov[I] + (1 - Shape[I]) * OutHi[I];
+        ShCov[I] := Shape[I] * ShCov[I] + (1 - Shape[I]) * OutSh[I];
+      end;
+    end;
+    FxBevelSoftenShading(HiCov, ShCov, W, H, E.Soften * S);
+    OutHi := HiCov;
+    OutSh := ShCov;
+  end;
   (* ---- bevel11 ---- with a gloss contour, beside the layer the softened
      bevel ends where the unsoftened one does (fitted on two files) *)
   if (Length(Ht0) = W * H) and not FxContourIsLinear(E.Gloss) then
@@ -3090,6 +3247,12 @@ begin
         DX := FxEdgeWhole(DX);
         DY := FxEdgeWhole(DY);
         (* ---- end fxedge ---- *)
+        if E.AntiAlias and not FxContourIsLinear(E.Contour) then (* bevel13: anti-aliased contour *)
+        begin
+          FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, FxLinearContour, 1, Cov);
+          FxContourPlaneAA(Cov, W, H, E.Contour);
+        end
+        else
         FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, DX, DY, E.Contour, 1, Cov); (* fxedge *)
         if E.Knockout then Knock(Cov, Shape, Paint, Cut);
       end;
@@ -3100,6 +3263,13 @@ begin
       end;
     fxOuterGlow:
       begin
+        if E.AntiAlias and not FxContourIsLinear(E.Contour) then (* bevel13: anti-aliased contour *)
+        begin
+          if E.Technique = 1 then FxPreciseOuter(Shape, W, H, E.Size * S, E.Spread, Gain, FxLinearContour, Cov)
+          else FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, 0, 0, FxLinearContour, Gain, Cov);
+          FxContourPlaneAA(Cov, W, H, E.Contour);
+        end
+        else
         if E.Technique = 1 then FxPreciseOuter(Shape, W, H, E.Size * S, E.Spread, Gain, E.Contour, Cov) (* fxedge *)
         else FxOuterCoverage(Shape, W, H, E.Size * S, E.Spread, 0, 0, E.Contour, Gain, Cov); (* fxedge *)
         Knock(Cov, Shape, Paint, Cut);
@@ -3169,6 +3339,9 @@ begin
   begin
     if E.Align then Box := ShapeBounds(Shape, WR)
     else Box := IntRect(0, 0, Doc.Width, Doc.Height);
+    (* ---- pat13 ---- the box of the pixels at least half covered *)
+    if E.Align then Box := FxHalfBounds(Shape, WR, Box);
+    (* ---- end pat13 ---- *)
     (* ---- vecstroke ---- a shape's box is its path's, out to whole pixels *)
     (* ---- fxbevel ---- both sides floored (Photoshop: effects/shape-fx2,
        a path from 0.92 to 29.61 makes the box 0..29) *)
@@ -3249,6 +3422,52 @@ begin
   end;
 end;
 
+(* ---- bevel13 ---- the band a stroke emboss shades: the enabled
+   strokes' bands (union) beside the layer (BOut, a share of what the
+   layer leaves of the pixel) and on it (BIn, a share of the layer's
+   pixel); False when no stroke is on (Photoshop then draws nothing) *)
+function StrokeEmbossBand(Fx: TLayerFx; Rd: TFxRender; S: Double; out BOut, BIn: TFxSingleArray): Boolean;
+var
+  J, I, N: Integer;
+  E: TLayerEffect;
+  Cov, Ins: TFxSingleArray;
+  V: Double;
+begin
+  Result := False;
+  BOut := nil;
+  BIn := nil;
+  N := RectWidth(Rd.WR) * RectHeight(Rd.WR);
+  for J := 0 to Fx.Count - 1 do
+  begin
+    E := Fx[J];
+    if (E.Kind <> fxStroke) or not E.Enabled or (E.Size <= 0) then Continue;
+    if Length(Rd.VecD) > 0 then
+      StrokeBandD(Rd.VecD, Length(Rd.VecD), E.Size * S, E.Position, Cov, Ins)
+    else
+      StrokeBand(Rd.Shape, RectWidth(Rd.WR), RectHeight(Rd.WR), E.Size * S, E.Position, Cov, Ins);
+    if (Length(Cov) <> N) or (Length(Ins) <> N) then Continue;
+    if not Result then
+    begin
+      Result := True;
+      SetLength(BOut, N);
+      SetLength(BIn, N);
+      for I := 0 to N - 1 do
+      begin
+        BOut[I] := 0;
+        BIn[I] := 0;
+      end;
+    end;
+    for I := 0 to N - 1 do
+    begin
+      if Rd.Shape[I] < 1 then V := EnsureRange((Cov[I] - Ins[I]) / (1 - Rd.Shape[I]), 0, 1) else V := 0;
+      BOut[I] := Max(BOut[I], V);
+      if Rd.Shape[I] > 0 then V := EnsureRange(Ins[I] / Rd.Shape[I], 0, 1) else V := 0;
+      BIn[I] := Max(BIn[I], V);
+    end;
+  end;
+end;
+(* ---- end bevel13 ---- *)
+
 (* ---- fxglow ---- a gradient glow's colour and alpha: the strength
    through the range and the contour picks the gradient's position, the
    fade of its outer end comes from the plain coverage, the layer knocks
@@ -3282,7 +3501,9 @@ begin
     Cov[I] := FxGlowContour(E.Contour, E.AntiAlias, V);
   end;
   if (E.Kind = fxInnerGlow) and (E.Source = 1) then Raw := nil;
-  FxGlowGradientMap(E.Gradient, Cov, Raw, W, H, E.Jitter, 0, Col);
+  (* ---- pat13 ---- the alpha's fade-in ramp (ImgFxGlow) *)
+  FxGlowGradientMap(E.Gradient, Cov, Raw, W, H, E.Jitter, 0, Col, Sqr(E.Size * S) / 100);
+  (* ---- end pat13 ---- *)
   if E.Kind = fxOuterGlow then Knock(Cov, Rd.Shape, Rd.Paint, Cut);
 end;
 (* ---- end fxglow ---- *)
@@ -3347,7 +3568,8 @@ begin
     begin
       E := Fx[J];
       if (E.Kind <> K) or not E.Enabled then Continue;
-      if (E.Opacity <= 0) and not (K = fxBevel) then Continue;
+      if (E.Opacity <= 0) and not (K = fxBevel) and
+        not ((K = fxStroke) and (E.Position in [1, 2])) (* comp13: a 0 % inside stroke still cuts *) then Continue;
       case K of
         fxDropShadow, fxOuterGlow, fxInnerShadow, fxInnerGlow, fxSatin:
           begin
@@ -3460,6 +3682,24 @@ begin
           begin
             BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
             BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY, OHi, OSh); (* fxbevel *)
+            (* ---- bevel13 ---- a stroke emboss: the layer's own bevel
+               surface, shaded only across the strokes' band *)
+            if E.BevelStyle = 4 then
+            begin
+              if not StrokeEmbossBand(Fx, Rd, S, KD, KCut) then Continue;
+              OHi := Copy(OHi, 0, W * H);
+              OSh := Copy(OSh, 0, W * H);
+              HiC := Copy(HiC, 0, W * H);
+              ShC := Copy(ShC, 0, W * H);
+              for I := 0 to W * H - 1 do
+              begin
+                OHi[I] := OHi[I] * KD[I];
+                OSh[I] := OSh[I] * KD[I];
+                HiC[I] := HiC[I] * KCut[I];
+                ShC[I] := ShC[I] * KCut[I];
+              end;
+            end;
+            (* ---- end bevel13 ---- *)
             (* the outside of the bevel goes on the backdrop *)
             if E.BevelStyle <> 1 then
             begin
@@ -4581,6 +4821,35 @@ begin
 end;
 
 (* ---- comp12 ---- the effects that paint over the clipped layers *)
+(* ---- comp13 ---- *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+var
+  Rd: TFxRender;
+begin
+  Result := 0;
+  if (P = nil) or (P.Render = nil) then Exit;
+  Rd := TFxRender(P.Render);
+  if (X < Rd.WR.Left) or (X >= Rd.WR.Right) or (Y < Rd.WR.Top) or (Y >= Rd.WR.Bottom) then Exit;
+  Result := Rd.Shape[(Y - Rd.WR.Top) * RectWidth(Rd.WR) + (X - Rd.WR.Left)] * Rd.Paint;
+end;
+
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+var
+  Rd: TFxRender;
+  K: Integer;
+begin
+  Result := False;
+  if (P = nil) or (P.Render = nil) or RectIsEmpty(P.TB) then Exit;
+  Rd := TFxRender(P.Render);
+  for K := 0 to Rd.Layers.Count - 1 do
+    if TFxLayer(Rd.Layers[K]).Outer and not TFxLayer(Rd.Layers[K]).Band then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 var
   Rd: TFxRender;

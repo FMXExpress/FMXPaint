@@ -10,8 +10,8 @@ interface
 uses
   FxCodecs, FxPsd, FxCodecs.FPImage, ImgAdjust, ImgAdjustMore, ImgAdjustPs, 
   ImgAnim, ImgAv1Dec, ImgAv1Enc, ImgAv1Image, ImgAv1Post, ImgAv1Recon, 
-  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgClipFill, ImgCmyk, 
-  ImgColorBalancePs, ImgCore, ImgEngineData, ImgFile, ImgFilters, 
+  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgClipFill, ImgComp13, 
+  ImgCmyk, ImgColorBalancePs, ImgCore, ImgEngineData, ImgFile, ImgFilters, 
   ImgFormatsExtra, ImgGif, ImgGuides, ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, 
   ImgIcc, ImgIccIO, ImgIco, ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, 
   ImgLayerFx, ImgFxBevel, ImgLayerFxPsd, ImgLayers, ImgLayersHi, ImgMacro, 
@@ -21,11 +21,12 @@ uses
   ImgSmartObj, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, 
   ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, ImgVibrance, 
   ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, 
-  ImgWorkSpaceAdj, ImgLabStore, ImgLinear32, ImgChanBlend, ImgZlib, 
-  ImgCmykComp, ImgCmykFill, ImgCmykFx, ImgCmykPlane, ImgHueSat, ImgMaskFx, 
-  ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgFxPrep, 
-  ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
+  ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, ImgLabFill, ImgLinear32, 
+  ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykFill, ImgCmykGrad, ImgCmykFx, 
+  ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, 
+  ImgFxEdge, ImgFxGlow, ImgNoiseGrad, ImgFxPrep, ImgGradMap, ImgGradMapFx, 
+  ImgShadowHigh, ImgSmartFx, ImgSmartFx2, ImgLiquify, ImgSmartWarp, 
+  ImgTextBidi, ImgOtKern, ImgUniCompose, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
 
 implementation
 

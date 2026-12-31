@@ -28,7 +28,8 @@ uses
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgPng, ImgPsd, ImgPsdLayers, ImgLayers,
   ImgAdjust, ImgTone, ImgFilters, ImgTransform, ImgWarp, ImgMask, ImgMacro, ImgZlib,
   ImgPsdDesc, ImgSmartObj, ImgSmartFx, ImgSmartWarp, ImgSelCmd, ImgGuides,
-  ImgSmartFx2; (* smartfx2 *)
+  ImgSmartFx2, (* smartfx2 *)
+  ImgShadowHigh, ImgSmartSh; (* smart13 *)
 
 var
   Passed, Failed: Integer;
@@ -178,6 +179,7 @@ begin
         LensApply(LV, R);
       end;
     sfLiquify: ;
+    sfShadowHigh: ShApply8(R, SmartShParams(V)); (* smart13 *)
   else
     begin
       case SmartFxKind(I) of

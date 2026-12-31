@@ -236,9 +236,12 @@ begin
   Stop(G, 2, 4096, 255, 255, 255);
   Check(not FxClassicTurn(G, 1), 'black, grey, white: no turn');
   FxGradientTable(G, 'Gcls', 4096, T);
-  U := 0.5;
-  Plain := 0.5 * U + 0.5 * U * U * (3 - 2 * U);
-  Near(T[1024 * 4], Plain * 128 / 255, 1 / 255, 'monotone: the plain bend');
+  (* ---- pat13 ---- Catmull-Rom tangents (ImgFxStroke.FxClassicValue):
+     at the grey stop (128 - 0 + 255 - 128) / 2, at black 128 / 2; half
+     way 0.5 * 128 + 0.125 * 64 - 0.125 * 127.5 = 56.06 (the greyscale
+     corpus files match this exactly) *)
+  Near(T[1024 * 4], 56.0625 / 255, 1 / 255, 'monotone: Catmull-Rom tangents');
+  (* ---- end pat13 ---- *)
   (* a sharp angle short of a reversal keeps it too *)
   Stop(G, 0, 0, 255, 0, 0);
   Stop(G, 1, 2048, 255, 252, 0);

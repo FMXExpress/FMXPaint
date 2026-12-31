@@ -255,6 +255,10 @@ type
        (ImgFrame.TFrame), nil = none *)
     Frame: TImgObjectExtra;
     (* ---- end frame12 ---- *)
+    (* ---- lab13 ---- the Lab channels the object was read with
+       (ImgLabPlane.TLabPlane), nil = none *)
+    LabData: TImgObjectExtra;
+    (* ---- end lab13 ---- *)
     function IsGroup: Boolean; virtual;
     (* copies Depth, Clipped, a clone of LayerMask, PsdKind, PsdKeep,
        TextGammaBlend *)
@@ -1258,6 +1262,7 @@ begin
   CmykData.Free; (* cmykdata *)
   Artboard.Free; (* shapemask *)
   Frame.Free; (* frame12 *)
+  LabData.Free; (* lab13 *)
   Hi.Free;
   Raster.Free;
   inherited;
@@ -1337,6 +1342,10 @@ begin
   FreeAndNil(Frame);
   if Source.Frame <> nil then Frame := Source.Frame.CloneExtra;
   (* ---- end frame12 ---- *)
+  (* ---- lab13 ---- *)
+  FreeAndNil(LabData);
+  if Source.LabData <> nil then LabData := Source.LabData.CloneExtra;
+  (* ---- end lab13 ---- *)
 end;
 
 constructor TLayerMask.CreateMask(AWidth, AHeight: Integer; Fill: Byte);

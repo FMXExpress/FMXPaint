@@ -34,6 +34,7 @@ uses
   ImgFxEdge in '..\src\ImgFxEdge.pas',  (* fxedge: the edges of strokes, shadows and glows *)
   ImgFxGlow in '..\src\ImgFxGlow.pas',  (* fxglow: inner glows and shadows, satin, gradient glows *)
   ImgFxStroke in '..\src\ImgFxStroke.pas',  (* shapestroke: stroke knockout, Classic turning stops, half-turn patterns *)
+  ImgNoiseGrad in '..\src\ImgNoiseGrad.pas',  (* pat13: Photoshop's noise gradients *)
   ImgFxPrep in '..\src\ImgFxPrep.pas',  (* hifx16: layer effects prepared before the row bands *)
   ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)
@@ -42,9 +43,12 @@ uses
   ImgWorkSpace in '..\src\ImgWorkSpace.pas',  (* labmix: Lab / CMYK working spaces *)
   ImgWorkSpaceAdj in '..\src\ImgWorkSpaceAdj.pas',  (* labmix: adjustments in the working space *)
   ImgLabStore in '..\src\ImgLabStore.pas',  (* lab12: Lab pixel storage in the compositors *)
+  ImgLabPlane in '..\src\ImgLabPlane.pas',  (* lab13: the layers' own Lab values *)
+  ImgLabFill in '..\src\ImgLabFill.pas',  (* lab13: Lab fill layers *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
+  ImgCmykGrad in '..\src\ImgCmykGrad.pas',  (* cmyk13: CMYK gradients and patterns in inks *)
   ImgCmykFx in '..\src\ImgCmykFx.pas',  (* cmyk12: layer effects on the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
@@ -68,6 +72,7 @@ uses
   ImgPhotoFilter in '..\src\ImgPhotoFilter.pas', (* comp12 *)
   ImgColorBalancePs in '..\src\ImgColorBalancePs.pas', (* comp12 *)
   ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
+  ImgComp13 in '..\src\ImgComp13.pas', (* comp13 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',
@@ -176,6 +181,7 @@ uses
   (* ---- textplus ---- *)
   ImgTextBidi in '..\src\ImgTextBidi.pas',
   ImgOtKern in '..\src\ImgOtKern.pas',
+  ImgUniCompose in '..\src\ImgUniCompose.pas',
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',
@@ -223,6 +229,9 @@ uses
   ImgFrameHook in '..\src\ImgFrameHook.pas',
   ImgFrame in '..\src\ImgFrame.pas',
   ImgFrameCmd in '..\src\ImgFrameCmd.pas',
+  ImgSmartPlace in '..\src\ImgSmartPlace.pas', (* smart13 *)
+  ImgSmartSh in '..\src\ImgSmartSh.pas', (* smart13 *)
+  ImgFrameSmart in '..\src\ImgFrameSmart.pas', (* smart13 *)
   ImgPsdGuides in '..\src\ImgPsdGuides.pas',
   ImgArtboardPresets in '..\src\ImgArtboardPresets.pas',
   ImgArtboardCmd in '..\src\ImgArtboardCmd.pas',

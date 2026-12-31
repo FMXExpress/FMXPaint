@@ -53,7 +53,8 @@ function FrameAlignFromName(const S: string): Integer;
 implementation
 
 uses
-  ImgFile, ImgHiBit, ImgVecMask;
+  ImgFile, ImgHiBit, ImgVecMask,
+  ImgSmartObj, ImgFrameSmart; (* smart13 *)
 
 const
   AlignIds: array[0..2] of string = ('inside', 'center', 'outside');
@@ -216,40 +217,42 @@ begin
   Doc.Changed;
 end;
 
-(* O (detached) scaled to fill / fit R and centred on it *)
-procedure FitInto(Doc: TImgDocument; O: TImgObject; const R: TIntRect; const Fit: string);
+(* ---- smart13: the smart object drawn onto the fitted rectangle ---- *)
+procedure FitSmartInto(Doc: TImgDocument; S: TSmartObject; const R: TIntRect; const Fit: string);
 var
-  SX, SY, S: Double;
-  W, H: Integer;
+  X0, Y0, X1, Y1, W, H: Integer;
   H16: TRaster16;
 begin
-  if (Fit <> 'none') and (O.Raster.Width > 0) and (O.Raster.Height > 0) then
+  if (S.Source <> nil) and (S.Source.Picture <> nil) and (Fit = 'none') then
   begin
-    SX := RectWidth(R) / O.Raster.Width;
-    SY := RectHeight(R) / O.Raster.Height;
-    if Fit = 'fit' then S := Min(SX, SY) else S := Max(SX, SY);
-    W := Max(1, Round(O.Raster.Width * S));
-    H := Max(1, Round(O.Raster.Height * S));
-    if (W <> O.Raster.Width) or (H <> O.Raster.Height) then
+    W := S.Source.Picture.Width;
+    H := S.Source.Picture.Height;
+  end
+  else
+  begin
+    W := S.Raster.Width;
+    H := S.Raster.Height;
+    if (W = 0) and (S.Source <> nil) and (S.Source.Picture <> nil) then
     begin
-      if O.Hi <> nil then
-      begin
-        O.Hi.HiResample(W, H);
-        HiUpdateProxy(O);
-      end
-      else
-        O.Raster.Resample(W, H);
+      W := S.Source.Picture.Width;
+      H := S.Source.Picture.Height;
     end;
   end;
-  O.Left := (R.Left + R.Right - O.Raster.Width) div 2;
-  O.Top := (R.Top + R.Bottom - O.Raster.Height) div 2;
-  if HiDocIs16(Doc) and (O.Hi = nil) then
+  FrameSmartFitRect(W, H, R, Fit, X0, Y0, X1, Y1);
+  if not FrameSmartPlace(S, X0, Y0, X1, Y1) then
   begin
-    H16 := TRaster16.Create(O.Raster.Width, O.Raster.Height);
-    H16.FromRaster(O.Raster);
-    O.Hi := H16;
+    (* a smart object this program cannot draw: its pixels, moved *)
+    S.Left := (R.Left + R.Right - S.Raster.Width) div 2;
+    S.Top := (R.Top + R.Bottom - S.Raster.Height) div 2;
+  end;
+  if HiDocIs16(Doc) and (S.Hi = nil) then
+  begin
+    H16 := TRaster16.Create(S.Raster.Width, S.Raster.Height);
+    H16.FromRaster(S.Raster);
+    S.Hi := H16;
   end;
 end;
+(* ---- end smart13 ---- *)
 
 (* removes the frame's present content (its children) *)
 procedure ClearContent(Doc: TImgDocument; var G: Integer);
@@ -265,7 +268,6 @@ procedure ExecFramePlace(Cmd: TMacroCommand; Doc: TImgDocument; P: TMacroParams;
 var
   G, L: Integer;
   GO, O: TImgObject;
-  Src: TImgDocument;
   Fit: string;
 begin
   G := FrameTarget(Doc, P);
@@ -276,13 +278,10 @@ begin
   if P.Has('file') then
   begin
     if not FileExists(P.Str('file')) then raise EMacroError.Create('No file ' + P.Str('file'));
-    Src := LoadImageFile(P.Str('file'));
-    try
-      O := TImgObject.Create(ChangeFileExt(ExtractFileName(P.Str('file')), ''), Src.Width, Src.Height);
-      Src.Composite(O.Raster, False);
-    finally
-      Src.Free;
-    end;
+    (* ---- smart13: the picture is placed as a smart object ---- *)
+    O := FrameSmartFromFile(P.Str('file'), ChangeFileExt(ExtractFileName(P.Str('file')), ''));
+    if O = nil then raise EMacroError.Create('Cannot read ' + P.Str('file'));
+    (* ---- end smart13 ---- *)
   end
   else if P.Has('layer') then
   begin
@@ -293,11 +292,13 @@ begin
     O := Doc.ExtractObjectAt(L);
     if L < G then Dec(G);
     O.Clipped := False;
+    O := FrameSmartFromLayer(O); (* smart13: a smart object, as in Photoshop *)
+    if O = nil then raise EMacroError.Create('The layer is empty');
   end
   else
     raise EMacroError.Create('file= or layer=');
   try
-    FitInto(Doc, O, FrameRectOf(GO), Fit);
+    FitSmartInto(Doc, TSmartObject(O), FrameRectOf(GO), Fit); (* smart13 *)
     ClearContent(Doc, G);
     O.Depth := GO.Depth + 1;
     Doc.InsertObjectAt(G, O);

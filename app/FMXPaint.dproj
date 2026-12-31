@@ -88,6 +88,7 @@
         <DCCReference Include="..\src\ImgFxEdge.pas"/>
         <DCCReference Include="..\src\ImgFxGlow.pas"/>
         <DCCReference Include="..\src\ImgFxStroke.pas"/>
+        <DCCReference Include="..\src\ImgNoiseGrad.pas"/>
         <DCCReference Include="..\src\ImgFxPrep.pas"/>
         <DCCReference Include="..\src\ImgBatchHi.pas"/>
         <DCCReference Include="..\src\Img8bfHi.pas"/>
@@ -96,9 +97,12 @@
         <DCCReference Include="..\src\ImgWorkSpace.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceAdj.pas"/>
         <DCCReference Include="..\src\ImgLabStore.pas"/>
+        <DCCReference Include="..\src\ImgLabPlane.pas"/>
+        <DCCReference Include="..\src\ImgLabFill.pas"/>
         <DCCReference Include="..\src\ImgCmykPlane.pas"/>
         <DCCReference Include="..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\src\ImgCmykFill.pas"/>
+        <DCCReference Include="..\src\ImgCmykGrad.pas"/>
         <DCCReference Include="..\src\ImgCmykFx.pas"/>
         <DCCReference Include="..\src\ImgWorkSpaceCmd.pas"/>
         <DCCReference Include="..\src\ImgLinear32.pas"/>
@@ -122,6 +126,7 @@
         <DCCReference Include="..\src\ImgPhotoFilter.pas"/>
         <DCCReference Include="..\src\ImgColorBalancePs.pas"/>
         <DCCReference Include="..\src\ImgClipFill.pas"/>
+        <DCCReference Include="..\src\ImgComp13.pas"/>
         <DCCReference Include="..\src\ImgHueSat.pas"/>
         <DCCReference Include="..\src\ImgGradMap.pas"/>
         <DCCReference Include="..\src\ImgGradMapFx.pas"/>
@@ -250,6 +255,9 @@
         <DCCReference Include="..\src\ImgFrameHook.pas"/>
         <DCCReference Include="..\src\ImgFrame.pas"/>
         <DCCReference Include="..\src\ImgFrameCmd.pas"/>
+        <DCCReference Include="..\src\ImgSmartPlace.pas"/>
+        <DCCReference Include="..\src\ImgSmartSh.pas"/>
+        <DCCReference Include="..\src\ImgFrameSmart.pas"/>
         <DCCReference Include="..\src\ImgPsdGuides.pas"/>
         <DCCReference Include="..\src\ImgArtboardPresets.pas"/>
         <DCCReference Include="..\src\ImgArtboardCmd.pas"/>
@@ -266,6 +274,7 @@
         <DCCReference Include="FPTextEdit.pas"/>
         <DCCReference Include="..\src\ImgTextBidi.pas"/>
         <DCCReference Include="..\src\ImgOtKern.pas"/>
+        <DCCReference Include="..\src\ImgUniCompose.pas"/>
         <DCCReference Include="..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\src\ImgTextGeom.pas"/>
         <DCCReference Include="FPTextWarp.pas"/>

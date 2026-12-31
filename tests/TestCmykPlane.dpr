@@ -15,7 +15,7 @@ program TestCmykPlane;
       Selective Color) on the inks;
     - an object without inks keeps its exact RGB where it covers;
     - documents the unit does not composite fall back (effects in
-      non-separable modes, knockout, no inks);
+      Darker / Lighter Color, no inks);
     - PSD ('fxCK') and .fxp ('CMYP') round trips: the channels byte for
       byte, the composite unchanged; a changed layer writes none;
     - threaded row bands give the same result as one band, 8 and 16 bits.
@@ -684,9 +684,15 @@ begin
     D.Changed;
     (* cmyk12: effects in separable modes are drawn on the inks (ImgCmykFx) *)
     Check(CmykCompositeSupported(D), 'a drop shadow: supported (on the inks)');
+    (* ---- cmyk13 ---- Hue, Saturation, Color, Luminosity are drawn on the
+       inks too; Darker / Lighter Color are not *)
     ObjFx(D[1])[0].Mode := bmHue;
     D.Changed;
-    Check(not CmykCompositeSupported(D), 'an effect in a non-separable mode: not supported');
+    Check(CmykCompositeSupported(D), 'an effect in Hue: supported (on the inks)');
+    ObjFx(D[1])[0].Mode := bmDarkerColor;
+    D.Changed;
+    Check(not CmykCompositeSupported(D), 'an effect in Darker Color: not supported');
+    (* ---- end cmyk13 ---- *)
     ClearObjFx(D[1]);
     D.Changed;
     Check(CmykCompositeSupported(D), '... supported again without it');
