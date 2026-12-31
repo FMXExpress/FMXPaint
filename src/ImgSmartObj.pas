@@ -220,7 +220,8 @@ implementation
 uses
   ImgFile, ImgPsdLayers, ImgPsdDesc,
   ImgZlib, (* smartplus: zip-compressed filter masks *)
-  ImgPng, ImgJpegDec; (* sources: PNG and JPEG decoders (PSD comes through ImgFile) *)
+  ImgPng, ImgJpegDec, (* sources: PNG and JPEG decoders (PSD comes through ImgFile) *)
+  ImgSmartPlace; (* smart13: reductions filtered *)
 
 type
   TMap = record
@@ -787,7 +788,11 @@ begin
     ATop := Round(Q[0].Y);
   end
   else
+  begin
+    T := SmartPlaceReduce(FSource.Picture, Q, ALeft, ATop); (* smart13: a reduction, filtered *)
+    if T = nil then
     T := PerspectiveWarp(FSource.Picture, 0, 0, Q, rqBilinear, ALeft, ATop);
+  end;
   Any := False;
   Pad := 0;
   if FiltersEnabled then

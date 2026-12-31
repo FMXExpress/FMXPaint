@@ -15,10 +15,17 @@ unit ImgLiquify;
 
   This is how Photoshop's Liquify smart filter reads: fitted on a
   Photoshop-made file (ag-psd's test 'smart-filters-2', MIT) - a 64 x 64
-  mesh on a 256 x 256 canvas - this model reproduces Photoshop's stored
-  pixels with a mean alpha error of 0.28 and a mean colour error of 3.4
-  levels (bilinear resampling here; Photoshop's resampler is not
-  published). A forward reading of the same mesh is 15x worse.
+  mesh on a 256 x 256 canvas. A forward reading of the same mesh is 15x
+  worse. smart13: with the smart object's picture reduced the way
+  Photoshop reduces it (ImgSmartPlace) the render agrees with Photoshop's
+  stored pixels (mean 1.13, 0.4 % of pixels more than 8 off, premultiplied;
+  before: 4.41, 19.9 %), so such a file opens with Liquify drawn live. A
+  local optical-flow check of the residual shows the geometry right to
+  about 0.1 px everywhere. Measured there: the mesh interpolated
+  bilinearly fits as well as bicubically, and the picture sampled
+  bilinearly fits better than bicubic (Keys / B-spline) or supersampled
+  bilinear once the placement is right (Patchy's notes on Photoshop's
+  other distortion filters say the same: bilinear, with sub-pixel jitter).
 
   Photoshop's mesh ('LqMe' raw data in the 'LqFy' filter object):
     u32 BE 4 (a version), 'yfqLhseM' ("LqfyMesh" as little-endian

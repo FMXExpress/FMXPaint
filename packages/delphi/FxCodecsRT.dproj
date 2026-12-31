@@ -146,6 +146,8 @@
         <DCCReference Include="..\..\src\ImgSmartFx.pas"/>
         <DCCReference Include="..\..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\..\src\ImgSmartObj.pas"/>
+        <DCCReference Include="..\..\src\ImgSmartPlace.pas"/>
+        <DCCReference Include="..\..\src\ImgSmartSh.pas"/>
         <DCCReference Include="..\..\src\ImgSmartWarp.pas"/>
         <DCCReference Include="..\..\src\ImgSvg.pas"/>
         <DCCReference Include="..\..\src\ImgSvgFilter.pas"/>
