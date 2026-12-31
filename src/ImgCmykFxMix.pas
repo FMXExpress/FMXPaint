@@ -544,7 +544,7 @@ begin
   FxNeutralMix(Mode, R, G, B, W);
   S := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255));
   S.A := 255;
-  if Opacity > 0 then BlendPixel(D, S, Mode, Opacity);
+  if Opacity > 0 then BlendPixelPs(D, S, Mode, Opacity); (* cmyk15: as ImgLayerFx (prec14) *)
 end;
 
 procedure PaintOuter2x8(P: TLayerFxPass; PB: TLayerFxPass; A, B: TRaster; const CR: TIntRect; Ws: TWsBlender;
@@ -616,8 +616,9 @@ begin
           end
           else
           begin
-            BlendPixelAt(DA^, SA, VA[K].Mode, Min(Cov, 255), X, Y);
-            BlendPixelAt(DB^, SB, VA[K].Mode, Min(Cov, 255), X, Y);
+            (* cmyk15: rounded as ImgLayerFx's PaintOuter8 (prec14) *)
+            BlendPixelPsAt(DA^, SA, VA[K].Mode, Min(Cov, 255), X, Y);
+            BlendPixelPsAt(DB^, SB, VA[K].Mode, Min(Cov, 255), X, Y);
           end;
         end;
         Inc(DA);
@@ -734,8 +735,14 @@ begin
           end
           else if VA[K].Mode = bmDissolve then
           begin
-            BlendPixel16(DA^, SA, bmNormal, Min(Cov, 65535));
-            BlendPixel16(DB^, SB, bmNormal, Min(Cov, 65535));
+            (* ---- cmyk15 ---- whole pixels where the position's threshold
+               is below the coverage (ImgLayerFx's PaintOuter16) *)
+            if DissolveKeep16(X, Y, Min(Cov, 65535)) then
+            begin
+              BlendPixel16(DA^, SA, bmNormal, 65535);
+              BlendPixel16(DB^, SB, bmNormal, 65535);
+            end;
+            (* ---- end cmyk15 ---- *)
           end
           else if CmykMixCoupledMode(VA[K].Mode) then
           begin

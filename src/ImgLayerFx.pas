@@ -4829,14 +4829,26 @@ begin
           if Rd.LinB <> nil then
           begin
             if L.Mode = bmDissolve then
-              TLinBlender(Rd.LinB).Blend16(D^.R, D^.G, D^.B, D^.A, S.R, S.G, S.B, S.A, bmNormal, Min(Cov, 65535))
+            begin
+              (* ---- cmyk15 ---- Dissolve as above *)
+              if DissolveKeep16(X, Y, Min(Cov, 65535)) then
+                TLinBlender(Rd.LinB).Blend16(D^.R, D^.G, D^.B, D^.A, S.R, S.G, S.B, S.A, bmNormal, 65535);
+              (* ---- end cmyk15 ---- *)
+            end
             else
               TLinBlender(Rd.LinB).Blend16(D^.R, D^.G, D^.B, D^.A, S.R, S.G, S.B, S.A, L.Mode, Min(Cov, 65535));
           end
           else
           (* ---- end compose2 ---- *)
           if L.Soft then FxEdgeSoft16(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
-          else if L.Mode = bmDissolve then BlendPixel16(D^, S, bmNormal, Min(Cov, 65535))
+          (* ---- cmyk15 ---- Dissolve: the pixel drawn whole where the
+             document position's threshold is below the coverage, as at 8
+             bits (BlendPixelPsAt) and as layers (ImgLayersHi) *)
+          else if L.Mode = bmDissolve then
+          begin
+            if DissolveKeep16(X, Y, Min(Cov, 65535)) then BlendPixel16(D^, S, bmNormal, 65535);
+          end
+          (* ---- end cmyk15 ---- *)
           else BlendPixel16(D^, S, L.Mode, Min(Cov, 65535));
         end;
         Inc(D);
