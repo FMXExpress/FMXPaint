@@ -57,6 +57,10 @@ program TestFxThreads;
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
   (cmyk13) The same with effects on a group and a clipping base, a deep
   knockout with effects, overlays in Hue and Luminosity and a frame.
+  (comp13) A Pass Through group with only outer effects (not isolated:
+  its Multiply layer blends with what is below the group), and layers in
+  Multiply / Screen with a drop shadow and an outer glow (the layer and
+  its outer effects added against the backdrop), with fill under 100 %.
   Exit code 1 when a check fails.
 *)
 
@@ -933,6 +937,47 @@ begin
   end;
 end;
 (* ---- end comp12 ---- *)
+
+(* ---- comp13 ---- *)
+procedure TestComp13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  N: Integer;
+begin
+  D := NewDoc(300, 220);
+  try
+    O := Blob(D, 'Under', 200, 60, 20, 80, MakePixel(40, 160, 220));
+    O := Blob(D, 'PT a', 90, 70, 30, 30, MakePixel(230, 40, 40));
+    O := Blob(D, 'PT b', 70, 80, 90, 60, MakePixel(200, 200, 60));
+    O.BlendMode := bmMultiply;
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'PassOuter');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    E := AddFx(D[D.Count - 1], fxDropShadow);
+    E.Distance := 14;
+    E.Size := 8;
+    E := AddFx(D[D.Count - 1], fxOuterGlow);
+    E.Size := 10;
+    O := Blob(D, 'Mul', 70, 60, 180, 30, MakePixel(250, 120, 60));
+    O.BlendMode := bmMultiply;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 12;
+    E.Color := MakePixel(255, 0, 0);
+    O := Blob(D, 'Scr', 70, 60, 200, 130, MakePixel(60, 90, 200));
+    O.BlendMode := bmScreen;
+    SetOpts(O, 140, 0);
+    E := AddFx(O, fxDropShadow);
+    E.Distance := 9;
+    E.Size := 6;
+    Finish(D);
+    CheckDoc(D, 'comp13 outer effects');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
 
 procedure TestKnockout;
 var
@@ -1868,6 +1913,7 @@ begin
       TestCmyk13Docs; (* cmyk13 *)
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
+      TestComp13Docs; (* comp13 *)
     end;
     TestRandom;
   except

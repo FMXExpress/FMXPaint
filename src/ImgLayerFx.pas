@@ -360,6 +360,15 @@ function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TL
    layers (Photoshop; Patchy's docs/ps-compat.md, smart-complex-four-10.psd).
    Seed: the base with its other interior effects and the clipped layers on
    it, CR-sized; P prepared with SkipOver *)
+(* ---- comp13 ---- a layer and its outer effects add up against the
+   backdrop they both met (Photoshop; Patchy's MIT docs/ps-compat.md):
+   the share of the outer effects the object's shape takes back at
+   document (X, Y) (its shape, mask included, times its fill and opacity:
+   what an opaque Normal object would cover), and whether P paints any
+   outer effect. See ImgComp13. *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+(* ---- end comp13 ---- *)
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 procedure LayerFxOverClips16(P: TLayerFxPass; Seed: TRaster16; const CR: TIntRect);
 (* ---- end comp12 ---- *)
@@ -417,7 +426,8 @@ uses
   ImgFxGlow, (* fxglow: inner glows, gradient glows, contours *)
   ImgFxBevel, (* fxbevel *)
   ImgFxStroke, (* shapestroke *)
-  ImgWorkSpace, ImgLinear32; (* compose2: effects in linear light *)
+  ImgWorkSpace, ImgLinear32, (* compose2: effects in linear light *)
+  ImgComp13; (* comp13 *)
 
 const
   BigDist = 1e9;
@@ -3558,7 +3568,8 @@ begin
     begin
       E := Fx[J];
       if (E.Kind <> K) or not E.Enabled then Continue;
-      if (E.Opacity <= 0) and not (K = fxBevel) then Continue;
+      if (E.Opacity <= 0) and not (K = fxBevel) and
+        not ((K = fxStroke) and (E.Position in [1, 2])) (* comp13: a 0 % inside stroke still cuts *) then Continue;
       case K of
         fxDropShadow, fxOuterGlow, fxInnerShadow, fxInnerGlow, fxSatin:
           begin
@@ -4810,6 +4821,35 @@ begin
 end;
 
 (* ---- comp12 ---- the effects that paint over the clipped layers *)
+(* ---- comp13 ---- *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+var
+  Rd: TFxRender;
+begin
+  Result := 0;
+  if (P = nil) or (P.Render = nil) then Exit;
+  Rd := TFxRender(P.Render);
+  if (X < Rd.WR.Left) or (X >= Rd.WR.Right) or (Y < Rd.WR.Top) or (Y >= Rd.WR.Bottom) then Exit;
+  Result := Rd.Shape[(Y - Rd.WR.Top) * RectWidth(Rd.WR) + (X - Rd.WR.Left)] * Rd.Paint;
+end;
+
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+var
+  Rd: TFxRender;
+  K: Integer;
+begin
+  Result := False;
+  if (P = nil) or (P.Render = nil) or RectIsEmpty(P.TB) then Exit;
+  Rd := TFxRender(P.Render);
+  for K := 0 to Rd.Layers.Count - 1 do
+    if TFxLayer(Rd.Layers[K]).Outer and not TFxLayer(Rd.Layers[K]).Band then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 var
   Rd: TFxRender;

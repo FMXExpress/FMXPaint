@@ -10,8 +10,8 @@ interface
 uses
   FxCodecs, FxPsd, FxCodecs.FPImage, ImgAdjust, ImgAdjustMore, ImgAdjustPs, 
   ImgAnim, ImgAv1Dec, ImgAv1Enc, ImgAv1Image, ImgAv1Post, ImgAv1Recon, 
-  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgClipFill, ImgCmyk, 
-  ImgColorBalancePs, ImgCore, ImgEngineData, ImgFile, ImgFilters, 
+  ImgAv1Tables, ImgAvif, ImgBlend, ImgBlendOpts, ImgClipFill, ImgComp13, 
+  ImgCmyk, ImgColorBalancePs, ImgCore, ImgEngineData, ImgFile, ImgFilters, 
   ImgFormatsExtra, ImgGif, ImgGuides, ImgHeif, ImgHiBit, ImgHiFx, ImgHiPar, 
   ImgIcc, ImgIccIO, ImgIco, ImgJpegCmyk, ImgJpegDec, ImgJpegEnc, ImgJson, 
   ImgLayerFx, ImgFxBevel, ImgLayerFxPsd, ImgLayers, ImgLayersHi, ImgMacro, 
