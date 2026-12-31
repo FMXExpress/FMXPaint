@@ -527,12 +527,12 @@ begin
   T := Format(' (%d bits)', [Bits]);
   D := BaseDoc(Bits);
   try
-    E := NewFx(D[1], fxColorOverlay, bmColor);
+    E := NewFx(D[1], fxColorOverlay, bmHue); (* lab15: Color is drawn in Lab now *)
     E.Color := MakePixel(255, 0, 0);
-    Check(not LabFxSupported(D[1]), 'an effect in Color mode is not drawn in Lab' + T);
+    Check(not LabFxSupported(D[1]), 'an effect in Hue mode is not drawn in Lab' + T);
     D.Changed;
     LabAt(D, 20, 20, C);
-    Check(C[1] > 140, 'it is still drawn (on the RGB copy): ' + CodesTxt(C) + T);
+    Check(Near(C, 200, 128, 128, 1), 'it is still drawn (on the RGB copy): a grey keeps no hue ' + CodesTxt(C) + T); (* lab15 *)
   finally
     D.Free;
   end;
@@ -741,7 +741,7 @@ begin
     P.GradX := X2;
     TAdjustmentObject(D[1]).Params := P;
     D.Changed;
-    Check(LabAdjustNew(D, D[1]) = nil, 'a Perceptual Gradient Map is left to the RGB path' + T);
+    Check(LabAdjustNew(D, D[1]) <> nil, 'a Perceptual Gradient Map is drawn in Lab (lab15)' + T);
   finally
     D.Free;
   end;

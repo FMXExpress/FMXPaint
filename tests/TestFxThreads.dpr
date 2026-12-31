@@ -79,6 +79,7 @@ uses
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgLabPlane, (* lab13 *)
   ImgLabStore, ImgVecFill, ImgLabFillX, ImgNoiseGrad, (* lab14 *)
+  ImgGradMap, (* lab15 *)
   ImgMask, ImgArtboard, (* shapemask *)
   ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
@@ -1841,6 +1842,66 @@ begin
     D.Free;
   end;
 end;
+
+(* ---- lab15 ---- drawn in Lab now: effects in Color / Luminosity, a
+   knockout with effects, a knockout base with a clipped layer, Hue/Sat,
+   Photo Filter and Perceptual Gradient Map adjustments (ImgLabAdjX,
+   ImgLabAdj) *)
+procedure TestLab15Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  P: TAdjustParams;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(170, 120);
+  try
+    O := Blob(D, 'Under', 160, 50, 5, 60, MakePixel(40, 160, 220));
+    O := Blob(D, 'Col', 60, 50, -20, 10, MakePixel(220, 80, 40));
+    E := AddFx(O, fxColorOverlay);
+    E.Mode := bmColor;
+    E.Opacity := 70;
+    E.Color := MakePixel(20, 200, 90);
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmLuminosity;
+    E.Distance := 7;
+    E.Size := 5;
+    E.Color := MakePixel(250, 250, 250);
+    O := Blob(D, 'KoFx', 50, 50, 60, 30, MakePixel(60, 60, 200));
+    SetOpts(O, 60, 2);
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 9;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    E.Color := MakePixel(250, 0, 120);
+    O := Blob(D, 'KoBase', 60, 40, 100, 75, MakePixel(100, 250, 100));
+    SetOpts(O, 100, 1);
+    O := Blob(D, 'Clip', 50, 60, 120, 70, MakePixel(150, 0, 0));
+    SetClipped(D, D.Count - 1, True);
+    P := AdjustDefaults(akHueSat);
+    P.Hue := 40;
+    P.Saturation := 30;
+    AddAdjustmentLayer(D, P, 'Hue');
+    P := AdjustDefaults(akPhotoFilter);
+    P.PhotoColor := MakePixel(236, 138, 0);
+    P.PhotoDensity := 40;
+    AddAdjustmentLayer(D, P, 'Photo');
+    P := AdjustDefaults(akGradientMap);
+    P.GradX := GmTwoStops(MakePixel(20, 0, 90), MakePixel(250, 230, 120));
+    P.GradX.Method := GmMethodPerceptual;
+    P.GradStart := GmFirstColor(P.GradX);
+    P.GradEnd := GmLastColor(P.GradX);
+    AddAdjustmentLayer(D, P, 'Map');
+    D[D.Count - 1].Opacity := 90;
+    Finish(D);
+    Check(LabStoreFor(D), 'lab15: composites in Lab' + Tag);
+    CheckDoc(D, 'lab15 Lab effects, knockouts, adjustments');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
 (* ---- end lab14 ---- *)
 
 function RandomDoc: TImgDocument;
@@ -2172,6 +2233,7 @@ begin
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
       TestLab14Docs; (* lab14 *)
+      TestLab15Docs; (* lab15 *)
       TestComp13Docs; (* comp13 *)
       TestPrec14Docs; (* prec14 *)
     end;

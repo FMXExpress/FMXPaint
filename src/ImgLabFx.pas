@@ -43,12 +43,21 @@ unit ImgLabFx;
   checked by Patchy's group-records/lab.psd (Multiply and Screen groups,
   max 0) for layers only.
 
+  ---- lab15 ---- effects in Color and Luminosity: Photoshop's Lab
+  definitions (ImgWorkSpace.TLabBlender) take a, b from the effect and L
+  from below (Color), or the reverse (Luminosity); the effect is drawn as
+  Normal in the pass of the channels it sets and left out of the other.
+  Dissolve effects: as Normal (ImgLayerFx draws them so in RGB too).
+  NO PHOTOSHOP REFERENCE (no Photoshop-made Lab file with effects).
+  ---- end lab15 ----
+
   Not drawn this way (LabFxSupported False: the RGB copy as before):
-  effects in Hue, Saturation, Color, Luminosity, Dissolve, Darker /
-  Lighter Color and the modes Photoshop does not offer in Lab (Darken,
-  Lighten, the dodges and burns but Linear, Difference, Exclusion,
-  Subtract, Divide); an object in Dissolve; a shape's own stroke under
-  colour / gradient / pattern overlays (ImgVecFill paints it in RGB).
+  effects in Hue and Saturation (their Lab rule mixes a and b together,
+  which the stand-ins cannot), Darker / Lighter Color and the modes
+  Photoshop does not offer in Lab (Darken, Lighten, the dodges and burns
+  but Linear, Difference, Exclusion, Subtract, Divide); an object in
+  Dissolve; a shape's own stroke under colour / gradient / pattern
+  overlays (ImgVecFill paints it in RGB).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -159,18 +168,34 @@ end;
 function LabSepMode(M: TBlendMode): Boolean;
 begin
   Result := M in [bmNormal, bmMultiply, bmScreen, bmOverlay, bmSoftLight, bmHardLight,
-    bmVividLight, bmLinearLight, bmPinLight, bmHardMix, bmLinearBurn, bmAdd];
+    bmVividLight, bmLinearLight, bmPinLight, bmHardMix, bmLinearBurn, bmAdd,
+    bmColor, bmLuminosity, bmDissolve (* lab15 *)];
 end;
+
+(* ---- lab15 ---- Photoshop's Lab Luminosity takes L from the effect and
+   a, b from below, Color the reverse (ImgWorkSpace.TLabBlender): Normal
+   in the pass of the channels it sets, nothing (Off) in the other.
+   Dissolve: ImgLayerFx draws a Dissolve effect as Normal (in RGB too: its
+   pattern is not modelled), the same in both passes. *)
+const
+  OffOpacity = 1e-4; (* drawn (the same extents) but adds nothing *)
+
+function ModeOff(M: TBlendMode; Pass: Integer): Boolean;
+begin
+  Result := ((Pass = 1) and (M = bmLuminosity)) or ((Pass = 0) and (M = bmColor));
+end;
+(* ---- end lab15 ---- *)
 
 function ModeFor(M: TBlendMode; Pass: Integer): TBlendMode;
 begin
   Result := M;
   if (Pass = 1) and ((M = bmMultiply) or (M = bmScreen)) then Result := bmOverlay;
+  if (M = bmColor) or (M = bmLuminosity) then Result := bmNormal; (* lab15 *)
 end;
 
 function NeedsAB(M: TBlendMode): Boolean;
 begin
-  Result := (M = bmMultiply) or (M = bmScreen);
+  Result := (M = bmMultiply) or (M = bmScreen) or (M = bmColor) or (M = bmLuminosity); (* lab15 *)
 end;
 
 function EffectOk(E: TLayerEffect): Boolean;
@@ -617,6 +642,14 @@ begin
   for I := 0 to Result.Count - 1 do
   begin
     E := Result[I];
+    (* ---- lab15 ---- *)
+    if ModeOff(E.Mode, Pass) then E.Opacity := OffOpacity;
+    if E.Kind = fxBevel then
+    begin
+      if ModeOff(E.HiMode, Pass) then E.HiOpacity := OffOpacity;
+      if ModeOff(E.ShMode, Pass) then E.ShOpacity := OffOpacity;
+    end;
+    (* ---- end lab15 ---- *)
     E.Mode := ModeFor(E.Mode, Pass);
     if E.Kind = fxBevel then
     begin
@@ -672,6 +705,51 @@ end;
 
 { ---------- merging ---------- }
 
+(* ---- lab15 ---- a pass that leaves an effect out (Color, Luminosity)
+   has less alpha where nothing was below: there the other pass's values
+   fill the rest of the alpha *)
+function FillCh(V, Av, W, Aw: Double): Double;
+begin
+  if Aw <= 0 then Result := V else Result := (V * Av + W * (Aw - Av)) / Aw;
+end;
+
+procedure MergePx8(var P: TPixel; const PA, PB: TPixel);
+begin
+  P.R := PA.R;
+  P.G := PB.G;
+  P.B := PB.B;
+  P.A := PA.A;
+  if PA.A > PB.A then
+  begin
+    P.G := Round(FillCh(PB.G, PB.A, PA.G, PA.A));
+    P.B := Round(FillCh(PB.B, PB.A, PA.B, PA.A));
+  end
+  else if PB.A > PA.A then
+  begin
+    P.R := Round(FillCh(PA.R, PA.A, PB.R, PB.A));
+    P.A := PB.A;
+  end;
+end;
+
+procedure MergePx16(var P: TPixel16; const PA, PB: TPixel16);
+begin
+  P.R := PA.R;
+  P.G := PB.G;
+  P.B := PB.B;
+  P.A := PA.A;
+  if PA.A > PB.A then
+  begin
+    P.G := Round(FillCh(PB.G, PB.A, PA.G, PA.A));
+    P.B := Round(FillCh(PB.B, PB.A, PA.B, PA.A));
+  end
+  else if PB.A > PA.A then
+  begin
+    P.R := Round(FillCh(PA.R, PA.A, PB.R, PB.A));
+    P.A := PB.A;
+  end;
+end;
+(* ---- end lab15 ---- *)
+
 procedure LabFxMerge8(Buf, A, B: TRaster);
 var
   I: Integer;
@@ -683,10 +761,7 @@ begin
   PB := B.PixelPtr(0, 0);
   for I := 0 to Buf.Width * Buf.Height - 1 do
   begin
-    P^.R := PA^.R;
-    P^.G := PB^.G;
-    P^.B := PB^.B;
-    P^.A := PA^.A;
+    MergePx8(P^, PA^, PB^); (* lab15 *)
     Inc(P);
     Inc(PA);
     Inc(PB);
@@ -704,10 +779,7 @@ begin
   PB := B.PixelPtr(0, 0);
   for I := 0 to Buf.Width * Buf.Height - 1 do
   begin
-    P^.R := PA^.R;
-    P^.G := PB^.G;
-    P^.B := PB^.B;
-    P^.A := PA^.A;
+    MergePx16(P^, PA^, PB^); (* lab15 *)
     Inc(P);
     Inc(PA);
     Inc(PB);

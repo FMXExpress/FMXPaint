@@ -411,6 +411,14 @@
           <UnitName Value="ImgLabAdj"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabAdjX.pas"/>
+          <UnitName Value="ImgLabAdjX"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAdjVecMask.pas"/>
+          <UnitName Value="ImgAdjVecMask"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>
