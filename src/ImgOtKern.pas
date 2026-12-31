@@ -356,6 +356,56 @@ begin
   else if InR(C, $2E80, $2FDF) or (C = $3005) or (C = $3007) or InR(C, $3021, $3029) or InR(C, $3038, $303B) or
     InR(C, $3400, $4DBF) or InR(C, $4E00, $9FFF) or InR(C, $F900, $FAFF) or InR(C, $20000, $3FFFF) then
     Result := 'hani'
+  (* text16: the scripts of the Universal Shaping Engine, Mongolian *)
+  else if InR(C, $1800, $18AF) or InR(C, $11660, $1167F) then Result := 'mong'
+  else if InR(C, $1700, $171F) then Result := 'tglg'
+  else if InR(C, $1720, $173F) then Result := 'hano'
+  else if InR(C, $1740, $175F) then Result := 'buhd'
+  else if InR(C, $1760, $177F) then Result := 'tagb'
+  else if InR(C, $1900, $194F) then Result := 'limb'
+  else if InR(C, $1950, $197F) then Result := 'tale'
+  else if InR(C, $1980, $19DF) then Result := 'talu'
+  else if InR(C, $1A00, $1A1F) then Result := 'bugi'
+  else if InR(C, $1A20, $1AAF) then Result := 'lana'
+  else if InR(C, $1B00, $1B7F) then Result := 'bali'
+  else if InR(C, $1B80, $1BBF) or InR(C, $1CC0, $1CCF) then Result := 'sund'
+  else if InR(C, $1BC0, $1BFF) then Result := 'batk'
+  else if InR(C, $1C00, $1C4F) then Result := 'lepc'
+  else if InR(C, $A800, $A82F) then Result := 'sylo'
+  else if InR(C, $A880, $A8DF) then Result := 'saur'
+  else if InR(C, $A900, $A92F) then Result := 'kali'
+  else if InR(C, $A930, $A95F) then Result := 'rjng'
+  else if InR(C, $A980, $A9DF) then Result := 'java'
+  else if InR(C, $AA00, $AA5F) then Result := 'cham'
+  else if InR(C, $AA80, $AADF) then Result := 'tavt'
+  else if InR(C, $AAE0, $AAFF) or InR(C, $ABC0, $ABFF) then Result := 'mtei'
+  else if InR(C, $10A00, $10A5F) then Result := 'khar'
+  else if InR(C, $11000, $1107F) then Result := 'brah'
+  else if InR(C, $11080, $110CF) then Result := 'kthi'
+  else if InR(C, $11100, $1114F) then Result := 'cakm'
+  else if InR(C, $11150, $1117F) then Result := 'mahj'
+  else if InR(C, $11180, $111DF) then Result := 'shrd'
+  else if InR(C, $11200, $1124F) then Result := 'khoj'
+  else if InR(C, $112B0, $112FF) then Result := 'sind'
+  else if InR(C, $11300, $1137F) then Result := 'gran'
+  else if InR(C, $11400, $1147F) then Result := 'newa'
+  else if InR(C, $11480, $114DF) then Result := 'tirh'
+  else if InR(C, $11580, $115FF) then Result := 'sidd'
+  else if InR(C, $11600, $1165F) then Result := 'modi'
+  else if InR(C, $11680, $116CF) then Result := 'takr'
+  else if InR(C, $11700, $1174F) then Result := 'ahom'
+  else if InR(C, $11800, $1184F) then Result := 'dogr'
+  else if InR(C, $11900, $1195F) then Result := 'diak'
+  else if InR(C, $119A0, $119FF) then Result := 'nand'
+  else if InR(C, $11A00, $11A4F) then Result := 'zanb'
+  else if InR(C, $11A50, $11AAF) then Result := 'soyo'
+  else if InR(C, $11C00, $11C6F) then Result := 'bhks'
+  else if InR(C, $11C70, $11CBF) then Result := 'marc'
+  else if InR(C, $11D00, $11D5F) then Result := 'gonm'
+  else if InR(C, $11D60, $11DAF) then Result := 'gong'
+  else if InR(C, $11EE0, $11EFF) then Result := 'maka'
+  else if InR(C, $11F00, $11F5F) then Result := 'kawi'
+  (* ---- end text16 ---- *)
   else Result := 'DFLT';
 end;
 
@@ -706,7 +756,7 @@ end;
 function TOtKern.GlyphClass(I: Integer): Integer;
 begin
   if FGlyphClassDef > 0 then Result := ClassOf(FGdef, FGlyphClassDef, FG[I])
-  else if (I < Length(FMarks)) and (FMarks[I] <> 0) then Result := 3
+  else if (I < Length(FMarks)) and ((FMarks[I] and 1) <> 0) then Result := 3
   else Result := 1;
 end;
 
@@ -740,14 +790,16 @@ end;
 function TOtKern.NextIdx(I: Integer; const Lk: TOtLookup): Integer;
 begin
   Result := I + 1;
-  while (Result < FN) and Skip(Result, Lk) do Inc(Result);
+  (* text16: hidden default ignorables (Marks bit 2: ZWJ, ZWNJ, ...) are
+     skipped as HarfBuzz skips them in GPOS *)
+  while (Result < FN) and (Skip(Result, Lk) or ((Result < Length(FMarks)) and ((FMarks[Result] and 2) <> 0))) do Inc(Result);
   if Result >= FN then Result := -1;
 end;
 
 function TOtKern.PrevIdx(I: Integer; const Lk: TOtLookup): Integer;
 begin
   Result := I - 1;
-  while (Result >= 0) and Skip(Result, Lk) do Dec(Result);
+  while (Result >= 0) and (Skip(Result, Lk) or ((Result < Length(FMarks)) and ((FMarks[Result] and 2) <> 0))) do Dec(Result);
 end;
 
 function TOtKern.GetLookup(Index: Integer; out Lk: TOtLookup): Boolean;
@@ -1189,6 +1241,10 @@ begin
     (Script = 'taml') or (Script = 'telu') or (Script = 'knda') or (Script = 'mlym') or (Script = 'khmr') or
     (Script = 'hang') then Result := 0
   else if Script = 'mymr' then Result := 1
+  (* text16: the scripts of the Universal Shaping Engine: zeroed early *)
+  else if Pos(' ' + Script + ' ', ' sinh tibt tglg hano buhd tagb limb tale talu bugi lana bali sund batk lepc sylo saur ' +
+    'kali rjng java cham tavt mtei khar brah kthi cakm mahj shrd khoj sind gran newa tirh sidd modi takr ahom dogr diak ' +
+    'nand zanb soyo bhks marc gonm gong maka kawi ') > 0 then Result := 1
   else Result := 2;
 end;
 

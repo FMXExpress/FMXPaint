@@ -27,7 +27,9 @@ unit ImgTextCmds;
   text.set also takes kerning (metrics | optical | none) and kern (manual
   kerning after each character, 1/1000 em) (textplus), and hscale /
   vscale, the horizontal / vertical glyph scale (1 = 100 %, drawn from
-  1 % to 1000 %) (text3).
+  1 % to 1000 %) (text3), ligatures / dligatures (text15) and lang, the
+  text's language (a BCP 47 code 'sr' or an OpenType tag 'SRB'; '' = the
+  font's default), which picks the font's language forms (text16).
 
   The commands work on the active object. Text uses line feeds between
   paragraphs (the model keeps #13).
@@ -79,7 +81,7 @@ function ParamToText(const S: string): UnicodeString;
 implementation
 
 uses
-  ImgFile, ImgTextWarp, ImgTextGeom;
+  ImgFile, ImgTextWarp, ImgTextGeom, ImgTextShape;
 
 const
   AlignChoices = 'left|right|center|justify-left|justify-right|justify-center|justify-all';
@@ -253,6 +255,13 @@ begin
     if P.Has('ligatures') then S.Ligatures := P.Bool('ligatures');
     if P.Has('dligatures') then S.DLigatures := P.Bool('dligatures');
     Include(F, sfLigatures);
+  end;
+  (* text16: the language (a BCP 47 code 'sr' or an OpenType tag 'SRB';
+     '' = the font's default) *)
+  if P.Has('lang') then
+  begin
+    S.Lang := TxsOtLangTag(P.Str('lang'));
+    Include(F, sfLang);
   end;
   if F <> [] then
   begin
@@ -477,6 +486,7 @@ begin
     P.SetBool('ligatures', S.Ligatures);
     P.SetBool('dligatures', S.DLigatures);
   end;
+  if sfLang in F then P.SetStr('lang', Trim(S.Lang)); (* text16 *)
 end;
 
 procedure ParaParams(const A: TTxPara; F: TTxParaFields; P: TMacroParams);
@@ -723,6 +733,7 @@ begin
      MPOptional(MPInt('kern', 'Manual kerning (1/1000 em)', 0, -1000, 10000)),
      MPOptional(MPBool('ligatures', 'Ligatures', True)), (* text15 *)
      MPOptional(MPBool('dligatures', 'Discretionary ligatures', False)),
+     MPOptional(MPStr('lang', 'Language', '')), (* text16 *)
      MPOptional(MPStr('align', 'Alignment', 'left', AlignChoices)),
      MPOptional(MPFloat('first-indent', 'First-line indent', 0, -Big, Big)),
      MPOptional(MPFloat('start-indent', 'Start indent', 0, -Big, Big)),

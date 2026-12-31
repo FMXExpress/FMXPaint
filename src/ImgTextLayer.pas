@@ -99,6 +99,10 @@ type
        Ligatures, on by default) and discretionary ones ('dlig';
        Photoshop's DLigatures / Alternate Ligatures) *)
     Ligatures, DLigatures: Boolean;
+    (* text16: the text's language, an OpenType language tag ('SRB ',
+       ImgTextShape.TxsOtLangTag; Photoshop's Language), '' = the font's
+       default: picks the font's language system ('locl' forms) *)
+    Lang: string;
   end;
 
   TTxRun = record
@@ -117,7 +121,8 @@ type
 
   TTxStyleField = (sfFamily, sfBold, sfItalic, sfSize, sfColor, sfTracking, sfLeading,
     sfBaseline, sfUnderline, sfStrike, sfCaps, sfHScale, sfVScale, sfKernMode, sfKern,
-    sfLigatures); (* text15: Ligatures and DLigatures *)
+    sfLigatures, (* text15: Ligatures and DLigatures *)
+    sfLang);     (* text16 *)
   TTxStyleFields = set of TTxStyleField;
   TTxParaField = (pfAlign, pfFirstIndent, pfStartIndent, pfEndIndent, pfSpaceBefore,
     pfSpaceAfter, pfAutoLead);
@@ -291,11 +296,16 @@ type
        (ImgTextShape.TxsShape; Before / After: the characters around it);
        Upem: the font's units per em. False without the tables *)
     function FontShapeRun(const F: TTxFont; const Codes: TOtCardArray; Before, After: Cardinal;
-      const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer): Boolean;
+      const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer;
+      const Lang: string = ''): Boolean;
     (* the font's ligatures and contextual alternates over a run of glyphs
        (Gids, logical order): Gids becomes the glyphs, Src the first input
        glyph of each; False when nothing changed or the font has no GSUB *)
-    function FontLigatures(const F: TTxFont; const Script: string; Flags: Integer; var Gids, Src: TOtIntArray): Boolean;
+    function FontLigatures(const F: TTxFont; const Script: string; Flags: Integer; var Gids, Src: TOtIntArray;
+      const Lang: string = ''): Boolean; (* text16: Lang, with its 'locl' forms *)
+    (* text16: True when the font has forms ('locl') for the language Lang
+       in Script *)
+    function FontHasLangForms(const F: TTxFont; const Script, Lang: string): Boolean;
     (* ---- end text15 ---- *)
     (* text4: the file that holds the font (and its index in a
        collection), for the default FontTable; the default asks
@@ -644,6 +654,7 @@ begin
   Result.Kern := 0;
   Result.Ligatures := True; (* text15 *)
   Result.DLigatures := False;
+  Result.Lang := ''; (* text16 *)
 end;
 
 function DefaultTxPara: TTxPara;
@@ -688,6 +699,7 @@ begin
   if A.Kern <> B.Kern then Include(Result, sfKern);
   (* text15 *)
   if (A.Ligatures <> B.Ligatures) or (A.DLigatures <> B.DLigatures) then Include(Result, sfLigatures);
+  if A.Lang <> B.Lang then Include(Result, sfLang); (* text16 *)
 end;
 
 function TxStyleEqual(const A, B: TTxStyle): Boolean;
@@ -745,6 +757,7 @@ begin
     Dest.Ligatures := Src.Ligatures;
     Dest.DLigatures := Src.DLigatures;
   end;
+  if sfLang in Fields then Dest.Lang := Src.Lang; (* text16 *)
 end;
 
 procedure TxParaCopyFields(var Dest: TTxPara; const Src: TTxPara; Fields: TTxParaFields);
@@ -1327,7 +1340,7 @@ begin
         FStr(S.BaselineShift) + ';' + B01(S.Underline) + ';' + B01(S.Strike) + ';' +
         IntToStr(Ord(S.Caps)) + ';' + FStr(S.HScale) + ';' + FStr(S.VScale) + ';' +
         IntToStr(Ord(S.KernMode)) + ';' + IntToStr(S.Kern) + ';' +
-        B01(S.Ligatures) + ';' + B01(S.DLigatures)); (* text15 *)
+        B01(S.Ligatures) + ';' + B01(S.DLigatures) + ';' + EscU(TxUni(S.Lang))); (* text15, text16 *)
     end;
     for I := 0 to High(Paras) do
     begin
@@ -1451,6 +1464,7 @@ begin
           St.Ligatures := F[18] = '1';
           St.DLigatures := F[19] = '1';
         end;
+        if F.Count > 20 then St.Lang := TxsOtLangTag(TxStr(UnescU(F[20]))); (* text16 *)
         SetLength(Runs, Length(Runs) + 1);
         Runs[High(Runs)].Len := StrToIntDef(F[0], 0);
         Runs[High(Runs)].Style := St;
@@ -1965,7 +1979,7 @@ begin
 end;
 
 function TTxRasterizer.FontShapeRun(const F: TTxFont; const Codes: TOtCardArray; Before, After: Cardinal;
-  const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer): Boolean;
+  const Script: string; Flags: Integer; out G: TTxsGlyphArray; out Upem: Integer; const Lang: string): Boolean;
 var
   Ot: TOtKern;
   E: TTxFontExtra;
@@ -1978,11 +1992,22 @@ begin
   E := TTxFontExtra(OtExtra(F));
   if E.Gsub = nil then Exit;
   Upem := Ot.UnitsPerEm;
-  Result := TxsShape(E.Gsub, Ot, Codes, Before, After, Script, '', Flags, G) and (Length(G) > 0);
+  Result := TxsShape(E.Gsub, Ot, Codes, Before, After, Script, Lang, Flags, G) and (Length(G) > 0);
+end;
+
+function TTxRasterizer.FontHasLangForms(const F: TTxFont; const Script, Lang: string): Boolean;
+var
+  E: TTxFontExtra;
+begin
+  Result := False;
+  if (OtFont(F) = nil) or (TxsOtLangTag(Lang) = '') then Exit;
+  E := TTxFontExtra(OtExtra(F));
+  if E.Gsub = nil then Exit;
+  Result := Length(E.Gsub.LookupsFor(Script, TxsOtLangTag(Lang), 'locl')) > 0;
 end;
 
 function TTxRasterizer.FontLigatures(const F: TTxFont; const Script: string; Flags: Integer;
-  var Gids, Src: TOtIntArray): Boolean;
+  var Gids, Src: TOtIntArray; const Lang: string): Boolean;
 var
   E: TTxFontExtra;
   Run: TOtRun;
@@ -1999,7 +2024,15 @@ begin
   Run.G := Copy(Gids, 0, Length(Gids));
   SetLength(Run.Cl, Length(Gids));
   for I := 0 to High(Run.Cl) do Run.Cl[I] := I;
-  Result := E.Gsub.ApplyStage(Script, '', Feats, [], False, Run);
+  (* text16: the language's forms first, as HarfBuzz ('locl' then the
+     ligatures) *)
+  if TxsOtLangTag(Lang) <> '' then
+  begin
+    if E.Gsub.ApplyStage(Script, TxsOtLangTag(Lang), 'locl', [], False, Run) then Result := True;
+    if E.Gsub.ApplyStage(Script, TxsOtLangTag(Lang), Feats, [], False, Run) then Result := True;
+  end
+  else
+    Result := E.Gsub.ApplyStage(Script, '', Feats, [], False, Run);
   if Result then
   begin
     Gids := Run.G;
@@ -2692,7 +2725,7 @@ var
     C := TxCodeAt(M.Text, I, U);
     Scr := OtScriptOf(C);
     Sh := TxsShaperOf(Scr);
-    if not (Sh in [TxsArabic, TxsIndic, TxsKhmer, TxsMyanmar, TxsThai]) then Exit;
+    if not (Sh in [TxsArabic, TxsIndic, TxsKhmer, TxsMyanmar, TxsThai, TxsUse]) then Exit; (* text16: USE *)
     Sz := St.Size * Scale;
     AF.Family := ResolveFamily(R, St.Family);
     AF.Bold := St.Bold;
@@ -2726,7 +2759,7 @@ var
     if St.Ligatures then Fl := Fl or TxsLiga;
     if St.DLigatures then Fl := Fl or TxsDLig;
     if St.KernMode <> tkNone then Fl := Fl or TxsKern;
-    if not R.FontShapeRun(AF, Codes, Bf, Aft, Scr, Fl, Gl, Upem) then Exit;
+    if not R.FontShapeRun(AF, Codes, Bf, Aft, Scr, Fl, Gl, Upem, St.Lang) then Exit;
     Sc := Sz / Upem;
     SX := TxScaleOf(St.HScale);
     SY := TxScaleOf(St.VScale);
@@ -2843,7 +2876,7 @@ var
     Fl := 0;
     if St2.Ligatures then Fl := Fl or TxsLiga;
     if St2.DLigatures then Fl := Fl or TxsDLig;
-    if not R.FontLigatures(Glyphs[J].Font, Scr, Fl, Gs, Src) then Exit;
+    if not R.FontLigatures(Glyphs[J].Font, Scr, Fl, Gs, Src, St2.Lang) then Exit;
     (* each glyph from a run of the inputs, in order *)
     if (Length(Gs) = 0) or (Length(Gs) > Q - J) or (Length(Src) <> Length(Gs)) or (Src[0] <> 0) then Exit;
     for K := 1 to High(Src) do
@@ -3124,7 +3157,9 @@ begin
       Q := J + 1;
       while (Q < NG) and LigaGlyph(Q) and SameKernFont(Glyphs[J], Glyphs[Q]) and (Glyphs[Q].Run = Glyphs[J].Run) do
         Inc(Q);
-      if Q - J >= 2 then J := Ligate(J, Q) else J := Q;
+      (* text16: one glyph too, for its language's forms *)
+      if (Q - J >= 2) or R.FontHasLangForms(Glyphs[J].Font, OtScriptOf(FirstCode(Glyphs[J].Ch)),
+        M.Runs[Glyphs[J].Run].Style.Lang) then J := Ligate(J, Q) else J := Q;
     end;
     SetLength(Glyphs, NG);
   end;

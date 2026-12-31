@@ -331,6 +331,7 @@ begin
   begin
     FG[I + K] := Gs[K];
     FSubF[I + K] := 1; (* text15 *)
+    if K > 0 then FSubF[I + K] := 5; (* text16: a later component of a multiple substitution *)
   end;
 end;
 
