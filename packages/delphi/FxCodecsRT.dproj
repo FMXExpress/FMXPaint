@@ -152,6 +152,7 @@
         <DCCReference Include="..\..\src\ImgSvgRaster.pas"/>
         <DCCReference Include="..\..\src\ImgTextBidi.pas"/>
         <DCCReference Include="..\..\src\ImgOtKern.pas"/>
+        <DCCReference Include="..\..\src\ImgUniCompose.pas"/>
         <DCCReference Include="..\..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\..\src\ImgTextWarp.pas"/>
         <DCCReference Include="..\..\src\ImgTiff.pas"/>

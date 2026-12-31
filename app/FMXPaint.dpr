@@ -176,6 +176,7 @@ uses
   (* ---- textplus ---- *)
   ImgTextBidi in '..\src\ImgTextBidi.pas',
   ImgOtKern in '..\src\ImgOtKern.pas',
+  ImgUniCompose in '..\src\ImgUniCompose.pas',
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',

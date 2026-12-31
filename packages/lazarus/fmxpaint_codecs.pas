@@ -25,7 +25,7 @@ uses
   ImgCmykComp, ImgCmykFill, ImgCmykFx, ImgCmykPlane, ImgHueSat, ImgMaskFx, 
   ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgFxPrep, 
   ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
+  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, ImgTextWarp;
 
 implementation
 
