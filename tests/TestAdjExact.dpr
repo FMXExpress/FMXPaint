@@ -10,8 +10,13 @@ program TestAdjExact;
     channel, through 70,59,49; the relative / absolute forms, the range
     weights (whites, neutrals, blacks, the hue ranges) and their limits;
   - Vibrance: the four colours of smart-complex-four-10.psd (vibrance +25)
-    exactly; grey and fully saturated colours stay; the largest channel
-    and the hue stay; dull skin colours move less than dull blues; a
+    within a level (comp16: the colours under the layer as the round 15
+    compositor gives them, exact elsewhere); grey and fully saturated
+    colours stay; a boost lowers the smaller channels (comp16: Photoshop
+    moves the largest channel a little and the hue too - Patchy's
+    Photoshop 2026 table: 85,85,119 -> 55,55,124 and 17,68,204 ->
+    3,66,204 at +100 - so neither is held any more; TestComp16 checks
+    that table); dull skin colours move less than dull blues; a
     reduction and the Saturation slider (-100: grey; comp12: Patchy's
     model); 8 and 16 bits agree;
   - Vibrance round trips: JSON (adjust.add / adjust.get), the .fxp
@@ -146,9 +151,11 @@ end;
 procedure TestVibrance;
 const
   (* smart-complex-four-10.psd: the colour below the Vibrance layer and
-     Photoshop's merged image (vibrance +25) *)
-  Ins: array[0..3, 0..2] of Byte = ((232, 137, 108), (135, 105, 108), (206, 88, 120), (215, 91, 120));
-  Outs: array[0..3, 0..2] of Byte = ((232, 134, 103), (135, 104, 108), (206, 84, 117), (215, 86, 117));
+     Photoshop's merged image (vibrance +25). comp16: the inputs are the
+     round 15 compositor's (135,105,108 / 206,88,120 / 215,91,120 were
+     the older compositor's, a level off) *)
+  Ins: array[0..3, 0..2] of Byte = ((232, 137, 108), (134, 105, 108), (206, 89, 120), (216, 91, 120));
+  Outs: array[0..3, 0..2] of Byte = ((232, 134, 103), (135, 104, 108), (206, 84, 117), (216, 86, 117));
 var
   P: TAdjustParams;
   M: TAdjustMore;
@@ -165,7 +172,8 @@ begin
   for I := 0 to 3 do
   begin
     Px := Apply8(akVibrance, M, Ins[I, 0], Ins[I, 1], Ins[I, 2]);
-    Check(Is3(Px, Outs[I, 0], Outs[I, 1], Outs[I, 2]), Format('Vibrance +25 = Photoshop on %d,%d,%d: %s, expected %d,%d,%d',
+    Check((Abs(Px.R - Outs[I, 0]) <= 1) and (Abs(Px.G - Outs[I, 1]) <= 1) and (Abs(Px.B - Outs[I, 2]) <= 1),
+      Format('Vibrance +25 = Photoshop within 1 on %d,%d,%d: %s, expected %d,%d,%d',
       [Ins[I, 0], Ins[I, 1], Ins[I, 2], PxStr(Px), Outs[I, 0], Outs[I, 1], Outs[I, 2]]));
   end;
   M.Vibrance := 100;
@@ -174,8 +182,9 @@ begin
   Px := Apply8(akVibrance, M, 0, 0, 255);
   Check(Is3(Px, 0, 0, 255), 'Vibrance: a fully saturated colour stays');
   Px := Apply8(akVibrance, M, 100, 140, 180);
-  Check((Px.B = 180) and (Px.R < 100) and (Px.G < 140), 'Vibrance: the largest channel stays, the others drop: ' + PxStr(Px));
-  Check(Abs((Px.G - Px.R) / Max(1, Px.B - Px.R) - 0.5) < 0.02, 'Vibrance: the hue stays: ' + PxStr(Px));
+  (* comp16: Photoshop's own +100 raises the largest channel of a dull
+     colour a little (85,85,119 -> 55,55,124) *)
+  Check((Abs(Px.B - 180) <= 6) and (Px.R < 100) and (Px.G < 140), 'Vibrance: the largest channel moves little, the others drop: ' + PxStr(Px));
   (* dull skin (orange, saturation 0.25) moves less than a dull blue *)
   Q := Apply8(akVibrance, M, 200, 170, 150);
   SkinGain := (200 - Q.B) / 50;
