@@ -194,9 +194,10 @@ begin
     end;
   Check(True, 'satin difference');
   Ct := FxTextToContour('0,0 32,7 64,38 96,101 128,166 159,209 191,235 223,248 255,255');
-  FxGlowSatin(A, W, H, 5, 3.4, 0, Ct, True, False, CC);
+  (* bevel13: the curve maps each moved matte, then the difference *)
+  FxGlowSatin(A, W, H, 5, 3.4, 0, Ct, False, False, CC);
   for I := 0 to W * H - 1 do
-    if Abs(CC[I] - FxContourEval(Ct, C[I])) > 1e-5 then
+    if Abs(CC[I] - Abs(FxContourEval(Ct, B1[I]) - FxContourEval(Ct, B2[I]))) > 1e-5 then
     begin
       Check(False, 'satin contour');
       Break;

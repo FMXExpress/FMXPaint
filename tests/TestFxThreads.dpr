@@ -47,6 +47,10 @@ program TestFxThreads;
   (bevel12) An anti-aliased gloss contour with soften, an unlinked outer
   bevel texture with a phase (drawn beside the layer), a contoured pillow
   emboss lit with 3 x 3 normals, at the canvas edge.
+  (bevel13) Stroke emboss over a centred stroke, an anti-aliased bevel
+  contour, a softened chisel-soft pillow, satin, inner glow, inner shadow
+  and outer glow with anti-aliased curves, a Precise inner glow and a
+  gradient outer glow.
 
   (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
@@ -613,6 +617,73 @@ begin
   end;
 end;
 (* ---- end bevel12 ---- *)
+
+(* ---- bevel13 ---- *)
+procedure TestBevel13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Stroke emboss', 80, 60, -10, 20, MakePixel(90, 200, 140));
+    E := AddFx(O, fxStroke);
+    E.Size := 10;
+    E.Position := 2;
+    E.Color := MakePixel(60, 190, 130);
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 4;
+    E.Technique := 2;
+    E.Size := 8;
+    O := Blob(D, 'AA contour', 70, 60, 90, 20, MakePixel(220, 180, 90));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 1;
+    E.Size := 14;
+    E.UseShape := True;
+    E.AntiAlias := True;
+    E.Range := 70;
+    E.Contour := FxTextToContour('0,0 64,255 128,40 192,255 255,0');
+    E.GlossAA := True;
+    E.Gloss := FxTextToContour('0,0 128,255 255,0');
+    O := Blob(D, 'Soft pillow', 70, 70, 180, 10, MakePixel(90, 160, 210));
+    E := AddFx(O, fxBevel);
+    E.BevelStyle := 3;
+    E.Technique := 2;
+    E.Size := 10;
+    E.Soften := 3;
+    O := Blob(D, 'AA satin', 80, 70, 20, 110, MakePixel(200, 60, 160));
+    E := AddFx(O, fxSatin);
+    E.Size := 8;
+    E.Distance := 20;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 128,255 255,0');
+    E := AddFx(O, fxInnerShadow);
+    E.Size := 9;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 128,255 255,0');
+    O := Blob(D, 'Precise', 80, 70, 110, 110, MakePixel(40, 120, 220));
+    E := AddFx(O, fxInnerGlow);
+    E.Size := 18;
+    E.Spread := 30;
+    E.Technique := 1;
+    E.Source := 1;
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 20;
+    E.AntiAlias := True;
+    E.Contour := FxTextToContour('0,0 64,255 128,40 192,255 255,0');
+    O := Blob(D, 'Gradient glow', 60, 60, 210, 130, MakePixel(250, 190, 30));
+    E := AddFx(O, fxOuterGlow);
+    E.Size := 20;
+    E.UseGradient := True;
+    E.Gradient := FxGradientDefault(MakePixel(255, 0, 0), MakePixel(0, 0, 255));
+    Finish(D);
+    CheckDoc(D, 'bevel13 stroke emboss, AA contours, soften, Precise glow, gradient glow');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end bevel13 ---- *)
 
 (* ---- fxglow ---- gradient glows (outer and inner, with jitter and a
    contour), Precise and Center inner glows with a choke, inner glows and
@@ -1715,6 +1786,7 @@ begin
       TestShapeStrokeDocs; (* shapestroke *)
       TestBevel11Docs; (* bevel11 *)
       TestBevel12Docs; (* bevel12 *)
+      TestBevel13Docs; (* bevel13 *)
       TestTurnedPatternDocs; (* pat11 *)
       TestPat12Docs; (* pat12 *)
       TestCmykInkFx; (* cmyk12 *)
