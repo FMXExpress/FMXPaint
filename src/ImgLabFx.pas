@@ -29,10 +29,13 @@ unit ImgLabFx;
   the stops' Lab channel by channel with Photoshop's smoothness spline
   (ImgLabGrad.LabGradientAt, fitted in round 13 on a Photoshop-made Lab
   fill), given to ImgLayerFx as a dense Classic gradient; Stripes holds
-  each stop's Lab; Perceptual, Linear, Smooth and noise gradients are
-  mixed in RGB (ImgLayerFx's tables) and taken to Lab, corrected so that
-  every stop keeps its own Lab (no Photoshop-made Lab file with them was
-  found). Patterns are taken to Lab pixel by pixel.
+  each stop's Lab; Perceptual, Linear and Smooth gradients are mixed in
+  RGB (ImgLayerFx's tables) and taken to Lab, corrected so that every
+  stop keeps its own Lab (no Photoshop-made Lab file with them was
+  found); noise gradients come from ImgNoiseGrad's channels: the Lab
+  model as Lab, RGB and HSB read as Adobe RGB (1998) (fitted on psd-tools
+  gradients/noise-gradient-lab.psd, a Photoshop-made fill, within one
+  code). Patterns are taken to Lab pixel by pixel.
 
   NO PHOTOSHOP REFERENCE: no Photoshop-made Lab file with layer effects
   was found (searched: psd-tools, Patchy, psd-zoo, kimageformats, Krita,
@@ -56,7 +59,7 @@ unit ImgLabFx;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgHiBit, ImgLayerFx;
+  SysUtils, Classes, Math, ImgCore, ImgHiBit, ImgLayerFx, ImgPsdDesc, ImgLabGrad;
 
 type
   (* the prepared effects of one object (by object index) *)
@@ -96,10 +99,18 @@ function LabFxStyled16(SA, SB: TRaster16): TRaster16;
 (* the Lab codes (ImgLabStore's 8-bit encoding) of an RGB colour *)
 function LabCodesOf(const C: TPixel): TPixel;
 
+(* ---- content (also ImgLabFillX) ---- *)
+(* gradient G (its PSD content descriptor D, or nil) in Lab: N + 1 entries
+   along it (L 0..100, a, b) and their opacity (0..1) *)
+procedure LabFxGradientTable(D: TPsdDesc; const G: TFxGradient; const Method: string; N: Integer;
+  out T: TLabVecArr; out Al: TFxSingleArray);
+(* pattern P with its pixels as Lab codes (a new raster) *)
+function LabFxPatternCodes(P: TRaster): TRaster;
+
 implementation
 
 uses
-  ImgPsdDesc, ImgPsdVector, ImgLabStore, ImgLabGrad;
+  ImgPsdVector, ImgLabStore, ImgNoiseGrad;
 
 const
   DenseN = 256;
@@ -304,25 +315,125 @@ begin
   end;
 end;
 
-procedure ProxyGradient(D: TPsdDesc; var G: TFxGradient; var Method: string);
+{ ---------- noise gradients ---------- }
+
+(* Adobe RGB (1998) to Lab (D50): Photoshop reads the RGB and HSB noise of
+   a Lab document in that space (fitted on psd-tools
+   gradients/noise-gradient-lab.psd, Photoshop-made: sRGB is 10 L codes
+   off, Adobe RGB within one) *)
+function LabF(T: Double): Double;
+begin
+  if T > 216 / 24389 then Result := Power(T, 1 / 3) else Result := (24389 / 27 * T + 16) / 116;
+end;
+
+procedure AdobeToLab(R, G, B: Double; out V: TLabVec);
+const
+  Gam = 563 / 256;
+var
+  X, Y, Z, Fx, Fy, Fz: Double;
+begin
+  R := Power(EnsureRange(R, 0, 1), Gam);
+  G := Power(EnsureRange(G, 0, 1), Gam);
+  B := Power(EnsureRange(B, 0, 1), Gam);
+  X := 0.6097559 * R + 0.2052401 * G + 0.1492240 * B;
+  Y := 0.3111242 * R + 0.6256560 * G + 0.0632197 * B;
+  Z := 0.0194811 * R + 0.0608902 * G + 0.7448387 * B;
+  Fx := LabF(X / 0.9642);
+  Fy := LabF(Y);
+  Fz := LabF(Z / 0.8249);
+  V[0] := EnsureRange(116 * Fy - 16, 0, 100);
+  V[1] := EnsureRange(500 * (Fx - Fy), -128, 127);
+  V[2] := EnsureRange(200 * (Fy - Fz), -128, 127);
+end;
+
+procedure HsbToRgb01(H, S, Br: Double; out R, G, B: Double);
+var
+  I: Integer;
+  Fr, P, Q, T: Double;
+begin
+  H := H - 360 * Floor(H / 360);
+  H := H / 60;
+  I := Trunc(H);
+  Fr := H - I;
+  P := Br * (1 - S);
+  Q := Br * (1 - S * Fr);
+  T := Br * (1 - S * (1 - Fr));
+  case I mod 6 of
+    0: begin R := Br; G := T; B := P; end;
+    1: begin R := Q; G := Br; B := P; end;
+    2: begin R := P; G := Br; B := T; end;
+    3: begin R := P; G := Q; B := Br; end;
+    4: begin R := T; G := P; B := Br; end;
+  else
+    begin R := Br; G := P; B := Q; end;
+  end;
+end;
+
+(* the noise ramp in Lab: the model's channels (ImgNoiseGrad, drawn as
+   RGB to keep them unconverted), Lab as they are, RGB and HSB through
+   Adobe RGB *)
+procedure NoiseLab(const G: TFxGradient; N: Integer; var T: TLabVecArr; var Al: TFxSingleArray);
+var
+  NT: TNoiseTable;
+  I, K: Integer;
+  R, Gg, B: Double;
+begin
+  NoiseGradientTable(G.NSeed, G.NRough, NoiseModelRGB, G.NRestrict, G.NTransp, G.NMin, G.NMax, NT);
+  for I := 0 to N do
+  begin
+    K := EnsureRange(Round(I * (NoiseEntries - 1) / N), 0, NoiseEntries - 1);
+    R := NT[K * 4];
+    Gg := NT[K * 4 + 1];
+    B := NT[K * 4 + 2];
+    case G.NModel of
+      NoiseModelLab:
+        begin
+          T[I][0] := R * 100;
+          T[I][1] := Gg * 255 - 128;
+          T[I][2] := B * 255 - 128;
+        end;
+      NoiseModelHSB:
+        begin
+          HsbToRgb01(R * 360, Gg, B, R, Gg, B);
+          AdobeToLab(R, Gg, B, T[I]);
+        end;
+    else
+      AdobeToLab(R, Gg, B, T[I]);
+    end;
+    Al[I] := NT[K * 4 + 3];
+  end;
+end;
+
+{ ---------- gradients ---------- }
+
+procedure LabFxGradientTable(D: TPsdDesc; const G: TFxGradient; const Method: string; N: Integer;
+  out T: TLabVecArr; out Al: TFxSingleArray);
 var
   Gd, L, C: TPsdDesc;
   Items: array of TPsdDesc;
-  I, N, K, Ch: Integer;
+  I, M, K, Ch: Integer;
   Codes: array of TPixel;
   Stops: TLabStopArr;
-  DG: TFxGradient;
-  T: TFxSingleArray;
+  RT: TFxSingleArray;
   V: TLabVec;
   Q: TPixel;
   Corr: array of TLabVec;
   Z, U, Dl: Double;
   Zs: array of Double;
-  Lab: array of TLabVec;
   St: TLabStop;
 begin
+  T := nil;
+  Al := nil;
+  SetLength(T, N + 1);
+  SetLength(Al, N + 1);
+  for I := 0 to N do Al[I] := 1;
+  if G.Noise then
+  begin
+    NoiseLab(G, N, T, Al);
+    Exit;
+  end;
   Items := nil;
-  N := 0;
+  M := 0;
   Gd := nil;
   if D <> nil then Gd := D.GetObj('Grad');
   if Gd <> nil then
@@ -332,26 +443,31 @@ begin
       for I := 0 to L.Count - 1 do
         if L[I].Kind = dkObject then
         begin
-          SetLength(Items, N + 1);
-          Items[N] := L[I];
-          Inc(N);
+          SetLength(Items, M + 1);
+          Items[M] := L[I];
+          Inc(M);
         end;
   end;
   SetLength(Codes, Length(G.Stops));
   for I := 0 to High(G.Stops) do
   begin
     C := nil;
-    if (N = Length(G.Stops)) and (Items[I].GetEnum('Type', 'UsrS') = 'UsrS') then C := Items[I].GetObj('Clr ');
+    if (M = Length(G.Stops)) and (Items[I].GetEnum('Type', 'UsrS') = 'UsrS') then C := Items[I].GetObj('Clr ');
     if not DescCodes(C, G.Stops[I].Color, Codes[I]) then Codes[I] := LabCodesOf(G.Stops[I].Color);
   end;
-  if (Method = 'GIMs') and not G.Noise then
+  if Length(G.Stops) = 0 then Exit;
+  if Method = 'GIMs' then
   begin
-    (* Stripes: each stop's own colour, unchanged *)
-    for I := 0 to High(G.Stops) do G.Stops[I].Color := Codes[I];
+    (* Stripes: each stop's own colour from its location on (ImgCmykGrad) *)
+    for I := 0 to N do
+    begin
+      K := 0;
+      for M := 0 to High(G.Stops) do
+        if I / N * 4096 >= G.Stops[M].Loc - 1e-6 then K := M;
+      CodesToLab(Codes[K], T[I]);
+    end;
     Exit;
   end;
-  DenseFrom(G, DG);
-  DG.Alphas := G.Alphas;
   if not MixedInRgb(G, Method) then
   begin
     (* Classic: the stops' Lab mixed channel by channel (ImgLabGrad) *)
@@ -374,63 +490,80 @@ begin
         Dec(K);
       end;
     end;
-    for I := 0 to DenseN do
-    begin
-      LabGradientAt(Stops, G.Smooth, I / DenseN, V);
-      DG.Stops[I].Color := MakePixel(CodeL(V[0]), CodeAB(V[1]), CodeAB(V[2]));
-    end;
-  end
-  else
+    for I := 0 to N do LabGradientAt(Stops, G.Smooth, I / N, T[I]);
+    Exit;
+  end;
+  (* mixed in RGB (Perceptual, Linear, Smooth), taken to Lab; each stop
+     moved onto its own Lab, the move spread between the stops *)
+  FxGradientTable(G, Method, N, RT);
+  for I := 0 to N do
   begin
-    (* mixed in RGB (Perceptual, Linear, Smooth, noise), taken to Lab; each
-       stop moved onto its own Lab, the move spread between the stops *)
-    FxGradientTable(G, Method, DenseN, T);
-    SetLength(Lab, DenseN + 1);
-    for I := 0 to DenseN do
+    Q := MakePixel(EnsureRange(Round(RT[I * 4] * 255), 0, 255), EnsureRange(Round(RT[I * 4 + 1] * 255), 0, 255),
+      EnsureRange(Round(RT[I * 4 + 2] * 255), 0, 255));
+    CodesToLab(LabCodesOf(Q), T[I]);
+    Al[I] := EnsureRange(RT[I * 4 + 3], 0, 1);
+  end;
+  M := Length(G.Stops);
+  SetLength(Corr, M);
+  SetLength(Zs, M);
+  for K := 0 to M - 1 do
+  begin
+    Zs[K] := EnsureRange(G.Stops[K].Loc / 4096, 0, 1);
+    CodesToLab(Codes[K], V);
+    CodesToLab(LabCodesOf(G.Stops[K].Color), Corr[K]);
+    for Ch := 0 to 2 do Corr[K][Ch] := V[Ch] - Corr[K][Ch];
+  end;
+  for I := 0 to N do
+  begin
+    Z := I / N;
+    for Ch := 0 to 2 do
     begin
-      Q := MakePixel(EnsureRange(Round(T[I * 4] * 255), 0, 255), EnsureRange(Round(T[I * 4 + 1] * 255), 0, 255),
-        EnsureRange(Round(T[I * 4 + 2] * 255), 0, 255));
-      CodesToLab(LabCodesOf(Q), Lab[I]);
-    end;
-    if not G.Noise and (Length(G.Stops) > 0) then
-    begin
-      N := Length(G.Stops);
-      SetLength(Corr, N);
-      SetLength(Zs, N);
-      for K := 0 to N - 1 do
+      if Z <= Zs[0] then Dl := Corr[0][Ch]
+      else if Z >= Zs[M - 1] then Dl := Corr[M - 1][Ch]
+      else
       begin
-        Zs[K] := EnsureRange(G.Stops[K].Loc / 4096, 0, 1);
-        CodesToLab(Codes[K], V);
-        CodesToLab(LabCodesOf(G.Stops[K].Color), Corr[K]);
-        for Ch := 0 to 2 do Corr[K][Ch] := V[Ch] - Corr[K][Ch];
+        K := 0;
+        while (K < M - 2) and (Z >= Zs[K + 1]) do Inc(K);
+        if Zs[K + 1] - Zs[K] > 1e-12 then U := (Z - Zs[K]) / (Zs[K + 1] - Zs[K]) else U := 1;
+        Dl := Corr[K][Ch] + U * (Corr[K + 1][Ch] - Corr[K][Ch]);
       end;
-      for I := 0 to DenseN do
-      begin
-        Z := I / DenseN;
-        for Ch := 0 to 2 do
-        begin
-          if Z <= Zs[0] then Dl := Corr[0][Ch]
-          else if Z >= Zs[N - 1] then Dl := Corr[N - 1][Ch]
-          else
-          begin
-            K := 0;
-            while (K < N - 2) and (Z >= Zs[K + 1]) do Inc(K);
-            if Zs[K + 1] - Zs[K] > 1e-12 then U := (Z - Zs[K]) / (Zs[K + 1] - Zs[K]) else U := 1;
-            Dl := Corr[K][Ch] + U * (Corr[K + 1][Ch] - Corr[K][Ch]);
-          end;
-          Lab[I][Ch] := Lab[I][Ch] + Dl;
-        end;
-      end;
+      T[I][Ch] := T[I][Ch] + Dl;
     end;
+  end;
+end;
+
+procedure ProxyGradient(D: TPsdDesc; var G: TFxGradient; var Method: string);
+var
+  I: Integer;
+  DG: TFxGradient;
+  T: TLabVecArr;
+  Al: TFxSingleArray;
+begin
+  if (Method = 'GIMs') and not G.Noise then
+  begin
+    (* Stripes: each stop's own colour, unchanged *)
+    LabFxGradientTable(D, G, 'GIMs', 4096, T, Al);
+    for I := 0 to High(G.Stops) do
+      G.Stops[I].Color := MakePixel(CodeL(T[EnsureRange(G.Stops[I].Loc, 0, 4096)][0]),
+        CodeAB(T[EnsureRange(G.Stops[I].Loc, 0, 4096)][1]), CodeAB(T[EnsureRange(G.Stops[I].Loc, 0, 4096)][2]));
+    Exit;
+  end;
+  LabFxGradientTable(D, G, Method, DenseN, T, Al);
+  DenseFrom(G, DG);
+  if MixedInRgb(G, Method) then
+  begin
     SetLength(DG.Alphas, DenseN + 1);
     for I := 0 to DenseN do
     begin
-      DG.Stops[I].Color := MakePixel(CodeL(Lab[I][0]), CodeAB(Lab[I][1]), CodeAB(Lab[I][2]));
       DG.Alphas[I].Loc := DG.Stops[I].Loc;
       DG.Alphas[I].Mid := 50;
-      DG.Alphas[I].Opacity := EnsureRange(T[I * 4 + 3], 0, 1) * 100;
+      DG.Alphas[I].Opacity := Al[I] * 100;
     end;
-  end;
+  end
+  else
+    DG.Alphas := G.Alphas;
+  for I := 0 to DenseN do
+    DG.Stops[I].Color := MakePixel(CodeL(T[I][0]), CodeAB(T[I][1]), CodeAB(T[I][2]));
   G := DG;
   Method := 'Gcls';
 end;
@@ -451,7 +584,7 @@ begin
   Result := (E.Kind = fxPatternOverlay) or ((E.Kind = fxStroke) and (E.FillType = 2));
 end;
 
-function ProxyPattern(P: TRaster): TRaster;
+function LabFxPatternCodes(P: TRaster): TRaster;
 var
   I: Integer;
   Q: PPixel;
@@ -510,7 +643,7 @@ begin
       if UsesGradient(E) then ProxyGradient(D, E.Gradient, E.Method);
       if UsesPattern(E) and (E.Pattern <> nil) then
       begin
-        T := ProxyPattern(E.Pattern);
+        T := LabFxPatternCodes(E.Pattern);
         E.Pattern.Free;
         E.Pattern := T;
       end;

@@ -35,6 +35,7 @@ unit ImgLabFill;
   Other content (strokes, patterns, other interpolations, noise, stops or
   colours given in RGB / HSB / CMYK / grey, the foreground and background
   colour) keeps its RGB pixels, as before.
+  lab14: ImgLabFillX now draws that content in Lab too.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)

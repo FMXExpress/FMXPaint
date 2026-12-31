@@ -64,6 +64,11 @@ function WsAdjustKernelNew(Doc: TImgDocument; O: TImgObject): Pointer;
 procedure WsAdjustKernelRun(K: Pointer; var C, M, Y, Bk: Double; R, G, B: Double);
 procedure WsAdjustKernelFree(K: Pointer);
 (* ---- end cmykdata ---- *)
+(* ---- lab14 ---- the factor that takes the kernel's a and b output to
+   8-bit codes / 255 (a Gradient Map writes a / 256 + 0.5, ImgWorkSpace's
+   encoding; the other kinds keep the scale they were given) *)
+function WsAdjustKernelAbOut8(K: Pointer): Double;
+(* ---- end lab14 ---- *)
 
 var
   (* experiment switches (tests): CMYK curves / levels on ink instead of
@@ -707,6 +712,13 @@ begin
   Y := V[2];
   Bk := V[3];
 end;
+
+(* ---- lab14 ---- *)
+function WsAdjustKernelAbOut8(K: Pointer): Double;
+begin
+  if (K <> nil) and (PKernel(K)^.Kind = akGradientMap) then Result := 256 / 255 else Result := 1;
+end;
+(* ---- end lab14 ---- *)
 
 procedure WsAdjustKernelFree(K: Pointer);
 begin

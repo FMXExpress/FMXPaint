@@ -178,6 +178,7 @@
         <DCCReference Include="..\..\src\ImgLabFill.pas"/>
         <DCCReference Include="..\..\src\ImgLabGrad.pas"/>
         <DCCReference Include="..\..\src\ImgLabFx.pas"/>
+        <DCCReference Include="..\..\src\ImgLabFillX.pas"/>
         <DCCReference Include="..\..\src\ImgLabAdj.pas"/>
         <DCCReference Include="..\..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\..\src\ImgChanBlend.pas"/>

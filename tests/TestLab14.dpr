@@ -29,7 +29,8 @@ uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgLayersHi, ImgFile, ImgHiBit, ImgPsd,
   ImgPsdLayers, ImgWorkSpace, ImgLabStore, ImgLabPlane, ImgLayerFx, ImgPsdDesc, ImgBlendOpts,
-  ImgLabFx, ImgTone, ImgAdjust, ImgAdjustPs, ImgWorkSpaceAdj, ImgGradMap;
+  ImgLabFx, ImgTone, ImgAdjust, ImgAdjustPs, ImgWorkSpaceAdj, ImgGradMap,
+  ImgVecFill, ImgLabFillX, ImgNoiseGrad;
 
 var
   Passed, Failed: Integer;
@@ -734,7 +735,7 @@ begin
   D := AdjDoc(Bits, 64, 200, 40, P, '', nil);
   try
     LabAt(D, 3, 3, C);
-    Check(Near(C, 64, Round(128 + 80 - 160 * 64 / 255), Round(128 - 80 + 160 * 64 / 255), 1),
+    Check(Near(C, 64, Round(128 + 80 - 160 * 64 / 255), Round(128 - 80 + 160 * 64 / 255), Bits div 16),
       'Gradient Map in Lab: L* in, the Lab stops interpolated per channel: ' + CodesTxt(C) + T);
     X2.Method := GmMethodPerceptual;
     P.GradX := X2;
@@ -743,6 +744,106 @@ begin
     Check(LabAdjustNew(D, D[1]) = nil, 'a Perceptual Gradient Map is left to the RGB path' + T);
   finally
     D.Free;
+  end;
+end;
+
+{ ---------- fill layers (ImgLabFillX) ---------- }
+
+(* D[1] drawn again from Fill as a fill layer (it then covers the canvas),
+   its Lab given by ImgLabFillX (no PSD blocks: the colours' own Lab) *)
+function FillSquare(D: TImgDocument; Fill: TLayerEffect): Boolean;
+var
+  O: TImgObject;
+  Cv: TIntRect;
+begin
+  O := D[1];
+  Cv := IntRect(0, 0, D.Width, D.Height);
+  RenderVecFill(O, nil, O.Left, O.Top, Fill, nil, nil, 0, Cv, O.DocRect, 0, 0, D.BitDepth = 16, False);
+  Result := LabFillPlaneAll(O, nil, O.Left, O.Top, Fill, nil, nil, 0, Cv, O.DocRect, 0, 0,
+    D.BitDepth = 16, nil);
+  D.Changed;
+end;
+
+procedure TestFills(Bits: Integer);
+var
+  D: TImgDocument;
+  Own: TImgObject;
+  E: TLayerEffect;
+  C: TCodes;
+  P1, P2: TPixel;
+  T: string;
+  I: Integer;
+  Pat: TRaster;
+begin
+  T := Format(' (%d bits)', [Bits]);
+  Own := TImgObject.Create('fx', 1, 1);
+  D := BaseDoc(Bits);
+  try
+    P1 := LabCodesOf(MakePixel(230, 30, 20));
+    P2 := LabCodesOf(MakePixel(20, 60, 230));
+    (* Stripes: each stop's colour from its location on *)
+    E := EnsureObjFx(Own).AddNew(fxGradientOverlay);
+    E.Gradient := FxGradientDefault(MakePixel(230, 30, 20), MakePixel(20, 60, 230));
+    E.Gradient.Stops[1].Loc := 2048;
+    E.Method := 'GIMs';
+    E.Angle := 0;
+    Check(FillSquare(D, E), 'a Stripes gradient fill drawn in Lab' + T);
+    LabAt(D, 13, 20, C);
+    Check(Near(C, P1.R, P1.G, P1.B, 1), 'Stripes: the first stop''s Lab ' + CodesTxt(C) + T);
+    LabAt(D, 26, 20, C);
+    Check(Near(C, P2.R, P2.G, P2.B, 1), 'Stripes: the second stop''s Lab from its place on ' + CodesTxt(C) + T);
+    (* Perceptual: the ends are the stops' own Lab *)
+    E.Gradient.Stops[1].Loc := 4096;
+    E.Method := 'Perc';
+    Check(FillSquare(D, E), 'a Perceptual gradient fill drawn in Lab' + T);
+    LabAt(D, 0, 20, C);
+    Check(Near(C, P1.R, P1.G, P1.B, 3), 'Perceptual: its start at the first stop''s Lab ' + CodesTxt(C) + T);
+    LabAt(D, 39, 20, C);
+    Check(Near(C, P2.R, P2.G, P2.B, 3), 'Perceptual: its end at the last stop''s Lab ' + CodesTxt(C) + T);
+    (* noise, Lab model, one fixed colour outside sRGB: L 60, a +101, b -103 *)
+    E.Gradient.Noise := True;
+    E.Gradient.NModel := NoiseModelLab;
+    E.Gradient.NSeed := 7;
+    E.Gradient.NRough := 0.5;
+    E.Gradient.NRestrict := False;
+    E.Gradient.NTransp := False;
+    for I := 0 to 3 do
+    begin
+      E.Gradient.NMin[I] := 0;
+      E.Gradient.NMax[I] := 1;
+    end;
+    E.Gradient.NMin[0] := 0.6;
+    E.Gradient.NMax[0] := 0.6;
+    E.Gradient.NMin[1] := 0.9;
+    E.Gradient.NMax[1] := 0.9;
+    E.Gradient.NMin[2] := 0.1;
+    E.Gradient.NMax[2] := 0.1;
+    Check(FillSquare(D, E), 'a noise gradient fill drawn in Lab' + T);
+    LabAt(D, 20, 20, C);
+    Check(Near(C, 153, 229, 25, 1), 'noise in the Lab model: its channels as Lab, outside sRGB ' + CodesTxt(C) + T);
+    (* noise, RGB model: read as Adobe RGB (1998): (204, 102, 51) is L 59.6 a 49.1 b 56.6 *)
+    E.Gradient.NModel := NoiseModelRGB;
+    E.Gradient.NMin[0] := 0.8;
+    E.Gradient.NMax[0] := 0.8;
+    E.Gradient.NMin[1] := 0.4;
+    E.Gradient.NMax[1] := 0.4;
+    E.Gradient.NMin[2] := 0.2;
+    E.Gradient.NMax[2] := 0.2;
+    Check(FillSquare(D, E), 'an RGB noise gradient fill drawn in Lab' + T);
+    LabAt(D, 20, 20, C);
+    Check(Near(C, 152, 177, 185, 1), 'noise in the RGB model through Adobe RGB ' + CodesTxt(C) + T);
+    (* a pattern: its pixels' Lab *)
+    E := EnsureObjFx(Own).AddNew(fxPatternOverlay);
+    Pat := TRaster.Create(4, 4, MakePixel(40, 180, 90));
+    E.Pattern := Pat;
+    P1 := LabCodesOf(MakePixel(40, 180, 90));
+    Check(FillSquare(D, E), 'a pattern fill drawn in Lab' + T);
+    LabAt(D, 20, 20, C);
+    Check(Near(C, P1.R, P1.G, P1.B, 1), 'pattern fill: its pixels'' Lab ' + CodesTxt(C) + T);
+    Check(BandsAgree(D), 'banded render = whole Lab render (fills)' + T);
+  finally
+    D.Free;
+    Own.Free;
   end;
 end;
 
@@ -762,6 +863,8 @@ begin
     TestKnockout(8 + 8 * B);
     WriteLn('-- adjustments in Lab, ', 8 + 8 * B, ' bits');
     TestAdjust(8 + 8 * B);
+    WriteLn('-- fill layers in Lab, ', 8 + 8 * B, ' bits');
+    TestFills(8 + 8 * B);
   end;
   WriteLn(Format('TestLab14: %d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then Halt(1);

@@ -73,7 +73,7 @@ uses
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgLabPlane, (* lab13 *)
-  ImgLabStore, (* lab14 *)
+  ImgLabStore, ImgVecFill, ImgLabFillX, ImgNoiseGrad, (* lab14 *)
   ImgMask, ImgArtboard, (* shapemask *)
   ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
@@ -1691,6 +1691,42 @@ end;
    two-pass effects (Multiply / Screen) on layers, on a group, on a
    clipping base, nested, partly off the canvas, with a knockout and its
    own Lab planes *)
+(* a fill layer over D (the canvas), Overlay at half opacity, its Lab from
+   ImgLabFillX *)
+procedure LabFillDoc(D: TImgDocument; const Method: string; Noise: Boolean);
+var
+  O, Own: TImgObject;
+  E: TLayerEffect;
+  Cv: TIntRect;
+begin
+  Own := TImgObject.Create('fx', 1, 1);
+  try
+    E := EnsureObjFx(Own).AddNew(fxGradientOverlay);
+    E.Gradient := FxGradientDefault(MakePixel(230, 30, 20), MakePixel(20, 60, 230));
+    E.Method := Method;
+    E.Angle := 30;
+    if Noise then
+    begin
+      E.Gradient.Noise := True;
+      E.Gradient.NModel := NoiseModelLab;
+      E.Gradient.NSeed := 11;
+      E.Gradient.NRough := 0.7;
+      E.Gradient.NMin[0] := 0; E.Gradient.NMin[1] := 0; E.Gradient.NMin[2] := 0; E.Gradient.NMin[3] := 0;
+      E.Gradient.NMax[0] := 1; E.Gradient.NMax[1] := 1; E.Gradient.NMax[2] := 1; E.Gradient.NMax[3] := 1;
+    end;
+    O := Blob(D, 'Fill ' + Method, 10, 10, 0, 0, MakePixel(0, 0, 0));
+    O.BlendMode := bmOverlay;
+    O.Opacity := 128;
+    Cv := IntRect(0, 0, D.Width, D.Height);
+    RenderVecFill(O, nil, 0, 0, E, nil, nil, 0, Cv, Cv, 0, 0, Bits = 16, False);
+    Check(LabFillPlaneAll(O, nil, 0, 0, E, nil, nil, 0, Cv, Cv, 0, 0, Bits = 16, nil),
+      'lab14: a ' + Method + ' fill layer drawn in Lab' + Tag);
+    D.Changed;
+  finally
+    Own.Free;
+  end;
+end;
+
 procedure TestLab14Docs;
 var
   D: TImgDocument;
@@ -1742,6 +1778,10 @@ begin
     O := Blob(D, 'Ko', 30, 30, 20, 70, MakePixel(250, 250, 250));
     SetOpts(O, 128, 2);
     Finish(D);
+    (* fill layers drawn in Lab (ImgLabFillX): a Perceptual gradient, a
+       noise gradient in the Lab model *)
+    LabFillDoc(D, 'Perc', False);
+    LabFillDoc(D, 'Gcls', True);
     Check(LabStoreFor(D), 'lab14: a Lab document with a knockout composites in Lab' + Tag);
     CheckDoc(D, 'lab14 effects in Lab');
   finally
