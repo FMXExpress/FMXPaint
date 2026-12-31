@@ -24,9 +24,13 @@ unit ImgPdfJbig2;
   - page information, end of stripe (pages of unknown height), immediate
     and intermediate regions, page and region combination operators.
 
-  Not done: refinement inside Huffman-coded text regions and symbol
-  dictionaries (SBHUFF / SDHUFF with SBREFINE / SDREFAGG, which no
-  encoder we know writes), coloured regions (T.88 amendment 3).
+  - pdf16: refinement inside Huffman-coded text regions and symbol
+    dictionaries (SBHUFF with SBREFINE, SDHUFF with SDREFAGG: 6.4.11 and
+    6.5.8.2 with their Huffman tables, each refinement bitmap arithmetic
+    coded on its own, BMSIZE bytes from a byte boundary).
+
+  Not done: coloured regions (T.88 amendment 3), which PDF's JBIG2Decode
+  (a 1-bit filter) never carries.
 
   Adapted from pdf.js src/core/jbig2.js and arithmetic_decoder.js
   (v4.0.379), Copyright 2012 Mozilla Foundation, Apache License 2.0;
@@ -326,6 +330,9 @@ type
     destructor Destroy; override;
     function Dec: TJbArith;
     function Cx(P: TJbProc; MinSize: Integer = 65536): PJbCx;
+    (* pdf16: a new arithmetic decoder over Data[AS_..AE-1], keeping the
+       context tables (the refinement bitmaps of Huffman-coded regions) *)
+    procedure Restart(AS_, AE: Integer);
   end;
 
   TJbReader = class
@@ -405,7 +412,11 @@ type
     function DecodeTextRegion(Huffman, Refine: Boolean; W, H, DefPixel, NumInst, StripSize: Integer;
       Syms: TList; SymCodeLen: Integer; Transposed: Boolean; DSOffset, RefCorner, Op: Integer;
       SymIdTable, TFS, TDS, TDT: TJbHuff; RTemplate: Integer; const RAT: TJbPtArray;
-      Ctx: TJbCtx; LogStrip: Integer; HIn: TJbReader): TJbBitmap;
+      Ctx: TJbCtx; LogStrip: Integer; HIn: TJbReader; const RTabs: array of TJbHuff): TJbBitmap;
+    (* pdf16: a refinement bitmap of a Huffman-coded region: BMSIZE bytes of
+       arithmetic coded data from the next byte boundary of HIn *)
+    function DecodeHuffRefinement(W, H, Template: Integer; Ref: TJbBitmap; DX, DY,
+      BmSize: Integer; const AT: TJbPtArray; Ctx: TJbCtx; HIn: TJbReader): TJbBitmap;
     procedure SegSymbolDict(const Sh: TJbSegHeader; const D: TBytes);
     procedure SegTextRegion(const Sh: TJbSegHeader; const D: TBytes);
     procedure SegPatternDict(const Sh: TJbSegHeader; const D: TBytes);
@@ -678,6 +689,13 @@ function TJbCtx.Dec: TJbArith;
 begin
   if FDec = nil then FDec := TJbArith.Create(Data, S, E);
   Result := FDec;
+end;
+
+procedure TJbCtx.Restart(AS_, AE: Integer);
+begin
+  FreeAndNil(FDec);
+  S := AS_;
+  E := AE;
 end;
 
 function TJbCtx.Cx(P: TJbProc; MinSize: Integer): PJbCx;
@@ -1247,12 +1265,14 @@ end;
 function TJbDecoder.DecodeTextRegion(Huffman, Refine: Boolean; W, H, DefPixel, NumInst, StripSize: Integer;
   Syms: TList; SymCodeLen: Integer; Transposed: Boolean; DSOffset, RefCorner, Op: Integer;
   SymIdTable, TFS, TDS, TDT: TJbHuff; RTemplate: Integer; const RAT: TJbPtArray;
-  Ctx: TJbCtx; LogStrip: Integer; HIn: TJbReader): TJbBitmap;
+  Ctx: TJbCtx; LogStrip: Integer; HIn: TJbReader; const RTabs: array of TJbHuff): TJbBitmap;
 var
-  StripT, FirstS, CurS, CurT, T, Id, I, DT, DFS, DS, RI, RDW, RDH, RDX, RDY, SW, SH, X, Y: Integer;
+  StripT, FirstS, CurS, CurT, T, Id, I, DT, DFS, DS, RI, RDW, RDH, RDX, RDY, SW, SH, X, Y,
+    BmSize: Integer;
   Sym: TJbBitmap;
 begin
-  if Huffman and Refine then JbFail('refinement in Huffman-coded text regions is not supported');
+  (* pdf16: RTabs = SBHUFFRDW, RDH, RDX, RDY, RSIZE when Huffman and Refine *)
+  if Huffman and Refine and (Length(RTabs) < 5) then JbFail('missing refinement tables');
   Result := NewBitmap(W, H);
   if DefPixel <> 0 then Result.Fill(1);
   if Huffman then StripT := -TDT.DecodeReq(HIn)
@@ -1280,8 +1300,23 @@ begin
       if (Id < 0) or (Id >= Syms.Count) then JbFail('symbol ID out of range');
       Sym := TJbBitmap(Syms[Id]);
       RI := 0;
-      if Refine then RI := DecodeIntReq(Ctx, jpIARI);
-      if RI <> 0 then
+      if Refine then
+      begin
+        if Huffman then RI := HIn.ReadBit else RI := DecodeIntReq(Ctx, jpIARI);
+      end;
+      if (RI <> 0) and Huffman then
+      begin
+        (* pdf16: 6.4.11 with SBHUFF = 1 *)
+        RDW := RTabs[0].DecodeReq(HIn);
+        RDH := RTabs[1].DecodeReq(HIn);
+        RDX := RTabs[2].DecodeReq(HIn);
+        RDY := RTabs[3].DecodeReq(HIn);
+        BmSize := RTabs[4].DecodeReq(HIn);
+        if (Sym.W + RDW < 0) or (Sym.H + RDH < 0) then JbFail('invalid refinement size');
+        Sym := DecodeHuffRefinement(Sym.W + RDW, Sym.H + RDH, RTemplate, Sym,
+          FloorHalf(RDW) + RDX, FloorHalf(RDH) + RDY, BmSize, RAT, Ctx, HIn);
+      end
+      else if RI <> 0 then
       begin
         RDW := DecodeIntReq(Ctx, jpIARDW);
         RDH := DecodeIntReq(Ctx, jpIARDH);
@@ -1316,6 +1351,24 @@ begin
   end;
 end;
 
+(* pdf16: 6.4.11.3 / 6.5.8.2.2 with Huffman coding: the refinement data
+   start at the next byte boundary and are BMSIZE bytes long (the refinement
+   contexts carry on from the earlier bitmaps of the region / dictionary,
+   as in pdfium and jbig2dec); 0 = the rest of the data *)
+function TJbDecoder.DecodeHuffRefinement(W, H, Template: Integer; Ref: TJbBitmap; DX, DY,
+  BmSize: Integer; const AT: TJbPtArray; Ctx: TJbCtx; HIn: TJbReader): TJbBitmap;
+var
+  St, En: Integer;
+begin
+  HIn.ByteAlign;
+  St := HIn.Pos;
+  if (BmSize < 0) or (BmSize > HIn.E - St) then JbFail('invalid refinement data size');
+  if BmSize = 0 then En := HIn.E else En := St + BmSize;
+  Ctx.Restart(St, En);
+  Result := DecodeRefinement(W, H, Template, Ref, DX, DY, False, AT, Ctx);
+  HIn.Pos := St + BmSize;
+end;
+
 procedure ReadAT(const D: TBytes; var P: Integer; E, N: Integer; out AT: TJbPtArray);
 var
   I: Integer;
@@ -1348,7 +1401,8 @@ var
   AT, RAT: TJbPtArray;
   Ctx: TJbCtx;
   HIn: TJbReader;
-  TDH, TDW, TBM, TAgg, TB1: TJbHuff;
+  TDH, TDW, TBM, TAgg, TB1, TIds: TJbHuff;
+  IdLines: TJbHuffLineArray;
   Inp, NewSyms, All: TList;
   Widths: array of Integer;
   WN: Integer;
@@ -1373,7 +1427,6 @@ begin
   NumNew := Integer(RdU32(D, P + 4, E));
   Inc(P, 8);
   if (NumNew < 0) or (NumNew > 1 shl 20) or (NumEx < 0) then JbFail('invalid symbol count');
-  if Huffman and Refine then JbFail('refinement in Huffman-coded symbol dictionaries is not supported');
   Widths := nil;
   Inp := TList.Create;
   NewSyms := TList.Create;
@@ -1407,7 +1460,6 @@ begin
       TB1 := StdTable(1);
       if CodeLen < 1 then CodeLen := 1;
     end;
-    if TAgg = nil then ;
     CurH := 0;
     WN := 0;
     while NewSyms.Count < NumNew do
@@ -1429,7 +1481,44 @@ begin
         Inc(CurW, DW);
         if (CurW < 0) or (CurW > 1 shl 16) then JbFail('invalid symbol width');
         Inc(TotW, CurW);
-        if Refine then
+        if Refine and Huffman then
+        begin
+          (* pdf16: 6.5.8.2 with SDHUFF = 1: the tables of table 17, symbol
+             IDs as SBSYMCODELEN-bit numbers *)
+          NInst := TAgg.DecodeReq(HIn);
+          All.Clear;
+          for I := 0 to Inp.Count - 1 do All.Add(Inp[I]);
+          for I := 0 to NewSyms.Count - 1 do All.Add(NewSyms[I]);
+          if NInst > 1 then
+          begin
+            SetLength(IdLines, All.Count);
+            for I := 0 to All.Count - 1 do
+            begin
+              IdLines[I].Lo := I; IdLines[I].PL := CodeLen; IdLines[I].RL := 0;
+              IdLines[I].PC := I; IdLines[I].Low := False; IdLines[I].OOB := False;
+            end;
+            TIds := TJbHuff.Create(IdLines, True);
+            try
+              Bm := DecodeTextRegion(True, True, CurW, CurH, 0, NInst, 1, All, CodeLen, False, 0, 1, 0,
+                TIds, StdTable(6), StdTable(8), StdTable(11), RTemplate, RAT, Ctx, 0, HIn,
+                [StdTable(15), StdTable(15), StdTable(15), StdTable(15), StdTable(1)]);
+            finally
+              TIds.Free;
+            end;
+          end
+          else
+          begin
+            Id := Integer(HIn.ReadBits(CodeLen));
+            RDX := StdTable(15).DecodeReq(HIn);
+            RDY := StdTable(15).DecodeReq(HIn);
+            BmSize := StdTable(1).DecodeReq(HIn);
+            if (Id < 0) or (Id >= All.Count) then JbFail('symbol ID out of range');
+            Bm := DecodeHuffRefinement(CurW, CurH, RTemplate, TJbBitmap(All[Id]), RDX, RDY, BmSize,
+              RAT, Ctx, HIn);
+          end;
+          NewSyms.Add(Bm);
+        end
+        else if Refine then
         begin
           (* 6.5.8.2 *)
           NInst := DecodeIntReq(Ctx, jpIAAI);
@@ -1438,7 +1527,7 @@ begin
           for I := 0 to NewSyms.Count - 1 do All.Add(NewSyms[I]);
           if NInst > 1 then
             Bm := DecodeTextRegion(False, True, CurW, CurH, 0, NInst, 1, All, CodeLen, False, 0, 1, 0,
-              nil, nil, nil, nil, RTemplate, RAT, Ctx, 0, nil)
+              nil, nil, nil, nil, RTemplate, RAT, Ctx, 0, nil, [])
           else
           begin
             Id := DecodeIAID(Ctx, CodeLen);
@@ -1594,7 +1683,9 @@ var
   Ctx: TJbCtx;
   HIn: TJbReader;
   SymId, TFS, TDS, TDT: TJbHuff;
+  RTabs: array[0..4] of TJbHuff;
   Bm: TJbBitmap;
+  K, Sel: Integer;
 begin
   P := Sh.DataStart;
   E := Sh.DataEnd;
@@ -1625,6 +1716,7 @@ begin
   Ctx := TJbCtx.Create(D, P, E);
   HIn := TJbReader.Create(D, P, E);
   SymId := nil;
+  for K := 0 to 4 do RTabs[K] := nil;
   try
     CollectSymbols(Sh.Refs, Syms);
     TFS := nil; TDS := nil; TDT := nil;
@@ -1653,10 +1745,31 @@ begin
       else
         TDT := CustomTable(Sh.Refs, Ix);
       end;
+      (* pdf16: SBHUFFRDW, RDH, RDX, RDY (B.14, B.15 or custom) and
+         SBHUFFRSIZE (B.1 or custom), used when SBREFINE is 1 *)
+      for K := 0 to 3 do
+      begin
+        RTabs[K] := nil;
+        Sel := (HFlags shr (6 + 2 * K)) and 3;
+        if Refine then
+          case Sel of
+            0: RTabs[K] := StdTable(14);
+            1: RTabs[K] := StdTable(15);
+            3: RTabs[K] := CustomTable(Sh.Refs, Ix);
+          else
+            JbFail('invalid refinement table selection');
+          end;
+      end;
+      RTabs[4] := nil;
+      if Refine then
+      begin
+        if (HFlags and $4000) <> 0 then RTabs[4] := CustomTable(Sh.Refs, Ix)
+        else RTabs[4] := StdTable(1);
+      end;
     end;
     Bm := DecodeTextRegion(Huffman, Refine, Info.W, Info.H, DefPix, NumInst, 1 shl LogStrip, Syms,
       CeilLog2(Syms.Count), Transposed, DSOfs, RefCorner, Op, SymId, TFS, TDS, TDT, RTemplate, RAT,
-      Ctx, LogStrip, HIn);
+      Ctx, LogStrip, HIn, RTabs);
     if Sh.SegType = 4 then StoreRegion(Sh.Num, Info, Bm) else DrawRegion(Info, Bm);
   finally
     SymId.Free;
