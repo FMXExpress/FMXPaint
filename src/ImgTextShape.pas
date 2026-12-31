@@ -83,9 +83,14 @@ const
   TxsMyanmar = 4;
   TxsThai = 5;
   TxsDefault = 6;
+  TxsUse = 7;      (* text16: the Universal Shaping Engine *)
 
 (* the shaper of a script (OtScriptOf's tags) *)
 function TxsShaperOf(const Script: string): Integer;
+(* text16: True for a script the Universal Shaping Engine shapes *)
+function TxsIsUseScript(const Script: string): Boolean;
+(* text16: the USE category of C (the Ux constants) *)
+function TxsUseCategory(C: Cardinal): Integer;
 (* the joining type of C: 0 U (none), 1 R, 2 D, 3 C (causing), 4 L, 5 T *)
 function TxsJoiningType(C: Cardinal): Integer;
 (* the Indic syllabic category (the TxsIc constants) and positional category (0 none,
@@ -101,6 +106,16 @@ function TxsFontShapes(Gsub: TOtGsub; const Script: string): Boolean;
    ('' = default). False when the font's tables are missing *)
 function TxsShape(Gsub: TOtGsub; Ot: TOtKern; const Codes: TOtCardArray; Before, After: Cardinal;
   const Script, Lang: string; Flags: Integer; out Glyphs: TTxsGlyphArray): Boolean;
+
+(* ---- text16: language systems. TxsOtLangTag: the OpenType language tag
+   (4 characters, 'SRB ') for a BCP 47 language ('sr', 'sr-Cyrl', 'mr')
+   or a tag given ('SRB', 'srb ', 'MAR '); '' for none or unknown.
+   TxsPsdLangTag: the tag of a Photoshop text engine language number
+   (the style sheet's Language; '' for English and unknown numbers);
+   TxsPsdLangIndex: back (-1 = none) ---- *)
+function TxsOtLangTag(const Lang: string): string;
+function TxsPsdLangTag(Index: Integer): string;
+function TxsPsdLangIndex(const Tag: string): Integer;
 
 const
   (* Indic syllabic categories (HarfBuzz's) *)
@@ -132,9 +147,17 @@ const
   TxsIcMedRa = 24;
   TxsIcVS = 25;
 
+  (* text16: the Universal Shaping Engine categories (Microsoft's) *)
+  UxO = 0; UxB = 1; UxN = 2; UxGB = 3; UxCGJ = 4; UxSUB = 5; UxH = 6; UxHN = 7; UxZWNJ = 8; UxWJ = 9;
+  UxR = 10; UxCS = 11; UxIS = 12; UxRK = 13; UxHVM = 14; UxSk = 15; UxFAbv = 16; UxFBlw = 17; UxFPst = 18;
+  UxMAbv = 19; UxMBlw = 20; UxMPst = 21; UxMPre = 22; UxCMAbv = 23; UxCMBlw = 24; UxVAbv = 25; UxVBlw = 26;
+  UxVPst = 27; UxVPre = 28; UxVMAbv = 29; UxVMBlw = 30; UxVMPst = 31; UxVMPre = 32; UxSMAbv = 33; UxSMBlw = 34;
+  UxFMAbv = 35; UxFMBlw = 36; UxFMPst = 37;
+
 implementation
 
 {$I ImgTextShapeData.inc}
+{$I ImgTextUseData.inc}
 
 const
   (* positions, in HarfBuzz's order *)
@@ -205,6 +228,66 @@ begin
   end;
 end;
 
+(* ---- text16: the USE data ---- *)
+
+function UseRaw(C: Cardinal): Integer;
+var
+  Lo, Hi, Mid: Integer;
+begin
+  Result := 0;
+  Lo := 0;
+  Hi := TxuCatCount - 1;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    if C < TxuCats[Mid * 3] then Hi := Mid - 1
+    else if C > TxuCats[Mid * 3 + 1] then Lo := Mid + 1
+    else
+    begin
+      Result := TxuCats[Mid * 3 + 2];
+      Exit;
+    end;
+  end;
+end;
+
+function TxsUseCategory(C: Cardinal): Integer;
+begin
+  Result := UseRaw(C) and 127;
+end;
+
+(* a mark (general category Mn, Mc, Me) by the USE data *)
+function UseIsMark(C: Cardinal): Boolean;
+begin
+  Result := ((UseRaw(C) and 128) <> 0) or OtIsMark(C);
+end;
+
+function UseDecompose(C: Cardinal; out A, B: Cardinal): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  A := 0;
+  B := 0;
+  for I := 0 to TxuDecCount - 1 do
+    if TxuDec[I * 3] = C then
+    begin
+      A := TxuDec[I * 3 + 1];
+      B := TxuDec[I * 3 + 2];
+      Result := True;
+      Exit;
+    end;
+end;
+
+function TxsIsUseScript(const Script: string): Boolean;
+const
+  L = ' sinh tibt tglg hano buhd tagb limb tale talu bugi lana bali sund batk lepc sylo saur kali rjng java cham ' +
+    'tavt mtei khar brah kthi cakm mahj shrd khoj sind gran newa tirh sidd modi takr ahom dogr diak nand zanb ' +
+    'soyo bhks marc gonm gong maka kawi ';
+begin
+  Result := (Length(Script) = 4) and (Pos(' ' + Script + ' ', L) > 0);
+end;
+(* ---- end text16 ---- *)
+
 function RawIndic(C: Cardinal; out B: Integer): Boolean;
 begin
   Result := True;
@@ -248,6 +331,9 @@ begin
       if IsRaChar(C) then Cat := TxsIcRa;
       if (C = $0953) or (C = $0954) then Cat := TxsIcSM;
       if (C = $0CF1) or (C = $0CF2) then Cat := TxsIcCS;
+      (* text16: as HarfBuzz classifies them (TestText16) *)
+      if C = $0A51 then Cat := TxsIcM;
+      if C = $0B55 then Cat := TxsIcN;
     end;
   end;
 end;
@@ -266,6 +352,7 @@ begin
   else if Script = 'khmr' then Result := TxsKhmer
   else if Script = 'mymr' then Result := TxsMyanmar
   else if (Script = 'thai') or (Script = 'lao ') then Result := TxsThai
+  else if TxsIsUseScript(Script) then Result := TxsUse
   else if Script = '' then Result := TxsNone
   else Result := TxsDefault;
 end;
@@ -281,6 +368,20 @@ begin
     TxsIndic, TxsKhmer, TxsMyanmar: Result := Gsub.ScriptTagUsed(Script, '') <> '';
   else
     Result := True;
+  end;
+end;
+
+(* text16: the shaper HarfBuzz uses for the script with this font: the
+   default one where the font has no lookups under the script's own tag *)
+function EffectiveShaper(Gsub: TOtGsub; const Script: string): Integer;
+var
+  T: string;
+begin
+  Result := TxsShaperOf(Script);
+  if Result = TxsUse then
+  begin
+    T := Gsub.ScriptTagUsed(Script, '');
+    if (T = '') or (T = 'DFLT') or (T = 'dflt') or (T = 'latn') then Result := TxsDefault;
   end;
 end;
 
@@ -419,6 +520,11 @@ type
     procedure ShapeIndic;
     procedure ShapeKhmer;
     procedure ShapeMyanmar;
+    (* text16 *)
+    procedure UseSyllables(var Kinds: TOtIntArray);
+    function UseHalant(I: Integer): Boolean;
+    procedure UseReorder(A, B: Integer);
+    procedure ShapeUse;
     procedure SyllableBounds(Syl: Integer; out A, B: Integer);
     function Position(out Glyphs: TTxsGlyphArray): Boolean;
   end;
@@ -554,8 +660,74 @@ begin
     (C = $0EB1) or ((C >= $0EB4) and (C <= $0EB7)) or (C = $0EBB) or ((C >= $0EC8) and (C <= $0ECD));
 end;
 
+(* text16: an independent vowel followed by a vowel sign that must not
+   follow it (the "do not use" sequences of the Indic scripts, as
+   Microsoft's IndicShapingInvalidCluster lists them and HarfBuzz applies
+   them): a dotted circle goes between them *)
+function VowelConstraint(P2, P, C: Cardinal): Boolean;
+begin
+  case P of
+    $0905: Result := (C = $093A) or (C = $093B) or (C = $093E) or (C = $0945) or (C = $0946) or (C = $0949) or
+      (C = $094A) or (C = $094B) or (C = $094C) or (C = $094F) or (C = $0956) or (C = $0957);
+    $0906: Result := (C = $093A) or (C = $0945) or (C = $0946) or (C = $0947) or (C = $0948);
+    $0909: Result := C = $0941;
+    $090F: Result := (C = $0945) or (C = $0946) or (C = $0947);
+    $094D: Result := (P2 = $0930) and (C = $0907);
+    $0985: Result := C = $09BE;
+    $098B: Result := C = $09C3;
+    $098C: Result := C = $09E2;
+    $0A05: Result := (C = $0A3E) or (C = $0A48) or (C = $0A4C);
+    $0A72: Result := (C = $0A3F) or (C = $0A40) or (C = $0A47);
+    $0A73: Result := (C = $0A41) or (C = $0A42) or (C = $0A4B);
+    $0A85: Result := (C = $0ABE) or (C = $0AC5) or (C = $0AC7) or (C = $0AC8) or (C = $0AC9) or (C = $0ACB) or (C = $0ACC);
+    $0AC5: Result := C = $0ABE;
+    $0B05: Result := C = $0B3E;
+    $0B0F, $0B13: Result := C = $0B57;
+    $0B85: Result := C = $0BC2;
+    $0C12: Result := (C = $0C4C) or (C = $0C55);
+    $0C3F, $0C46, $0C4A: Result := C = $0C55;
+    $0C89, $0C8B: Result := C = $0CBE;
+    $0C92: Result := C = $0CCC;
+    $0D07, $0D09: Result := C = $0D57;
+    $0D0E: Result := C = $0D46;
+    $0D12: Result := (C = $0D3E) or (C = $0D57);
+    $0D85: Result := (C = $0DCF) or (C = $0DD0) or (C = $0DD1);
+    $0D8B, $0D8F, $0D94: Result := C = $0DDF;
+    $0D8D: Result := C = $0DD8;
+    $0D91: Result := (C = $0DCA) or (C = $0DD9) or (C = $0DDA) or (C = $0DDC) or (C = $0DDD) or (C = $0DDE);
+  else
+    Result := False;
+  end;
+end;
+
+(* text16: HarfBuzz's decomposition for the USE scripts: C into its
+   canonical parts where the font has the glyphs (Parts, '' = none) *)
+function UseDecomposeFor(Ot: TOtKern; C: Cardinal; var Parts: TOtCardArray): Boolean;
+var
+  A, B: Cardinal;
+  N: Integer;
+begin
+  Result := False;
+  if not UseDecompose(C, A, B) or (Ot.GlyphOf(B) = 0) then Exit;
+  N := Length(Parts);
+  if not UseDecomposeFor(Ot, A, Parts) then
+  begin
+    if Ot.GlyphOf(A) = 0 then
+    begin
+      SetLength(Parts, N);
+      Exit;
+    end;
+    SetLength(Parts, Length(Parts) + 1);
+    Parts[High(Parts)] := A;
+  end;
+  SetLength(Parts, Length(Parts) + 1);
+  Parts[High(Parts)] := B;
+  Result := True;
+end;
+
 procedure TShaper.Normalize;
 var
+  Parts: TOtCardArray;
   Cs: TOtCardArray;
   Sr, Cc: TOtIntArray;
   N, I, J, T, K, Sh, LastCc: Integer;
@@ -565,9 +737,13 @@ begin
   N := 0;
   SetLength(Cs, 0);
   SetLength(Sr, 0);
-  Sh := TxsShaperOf(Script);
+  Sh := EffectiveShaper(Gsub, Script);
   for I := 0 to High(Codes) do
   begin
+    (* text16: the vowel constraints *)
+    if (I > 0) and (Sh in [TxsIndic, TxsUse]) and VowelConstraint(Codes[Max(I - 2, 0)], Codes[I - 1], Codes[I]) and
+      ((Codes[I - 1] <> $094D) or (I >= 2)) then
+      Push(Cs, Sr, N, $25CC, I);
     (* Bengali ya + nukta: the font's yya, as HarfBuzz composes it *)
     if (Sh = TxsIndic) and (Codes[I] = $09BC) and (N > 0) and (Cs[N - 1] = $09AF) and (Ot.GlyphOf($09DF) > 0) then
       Cs[N - 1] := $09DF
@@ -578,6 +754,11 @@ begin
     begin
       Push(Cs, Sr, N, Codes[I] - 1, I);
       Push(Cs, Sr, N, $093C, I);
+    end
+    else if (Sh = TxsUse) and UseDecomposeFor(Ot, Codes[I], Parts) then
+    begin
+      for K := 0 to High(Parts) do Push(Cs, Sr, N, Parts[K], I);
+      SetLength(Parts, 0);
     end
     else if (Sh in [TxsIndic, TxsKhmer]) and Decompose(Codes[I], A, B) then
     begin
@@ -667,7 +848,40 @@ begin
   end;
   (* composition where the font has the composite (not for the Indic
      scripts, whose split vowels stay apart) *)
-  if not (Sh in [TxsIndic, TxsKhmer, TxsMyanmar]) then
+  (* text16: USE: a mark composed with the letter before it where the
+     font has the composite (never a mark with a mark: the split vowels
+     stay apart) *)
+  if Sh = TxsUse then
+  begin
+    (* only where the text given has a mark (else HarfBuzz leaves all
+       decomposed) *)
+    Changed := False;
+    for I := 0 to High(Codes) do
+      if UseIsMark(Codes[I]) then Changed := True;
+    if Changed then I := 1 else I := N;
+    while I < N do
+    begin
+      Comp := 0;
+      if UseIsMark(Cs[I]) and not UseIsMark(Cs[I - 1]) and ((I = 1) or (Cc[I - 1] = 0) or (Cc[I - 1] < Cc[I])) then
+        Comp := UcCompose(Cs[I - 1], Cs[I]);
+      if (Comp <> 0) and (Ot.GlyphOf(Comp) > 0) then
+      begin
+        Cs[I - 1] := Comp;
+        for K := I to N - 2 do
+        begin
+          Cs[K] := Cs[K + 1];
+          Sr[K] := Sr[K + 1];
+          Cc[K] := Cc[K + 1];
+        end;
+        Dec(N);
+        Continue;
+      end;
+      Inc(I);
+    end;
+    SetLength(Cs, N);
+    SetLength(Sr, N);
+  end
+  else if not (Sh in [TxsIndic, TxsKhmer, TxsMyanmar]) then
   begin
     I := 0;
     while I < N do
@@ -748,6 +962,7 @@ begin
         SetPos(I, PEnd);
       end;
     if Codes[I] = $0B01 then SetPos(I, PBeforeSub);
+    if Codes[I] = $0A51 then SetPos(I, PBelowC);
   end;
 end;
 
@@ -1196,6 +1411,9 @@ var
   HasReph, SeenBelow, NonJoiner: Boolean;
   Gs: array[0..1] of Integer;
 begin
+  (* text16: Kannada ra + halant + ZWJ acts as ra + ZWJ + halant *)
+  if (Script = 'knda') and (A + 3 <= B) and (Cat(A) = TxsIcRa) and (Cat(A + 1) = TxsIcH) and (Cat(A + 2) = TxsIcZWJ) then
+    Swap(A + 1, A + 2);
   (* positions: consonants by the font's below / post-base forms *)
   Vg := Ot.GlyphOf(Cfg.Virama);
   for I := A to B - 1 do
@@ -1220,7 +1438,8 @@ begin
   if (A + 3 <= B) and (((Cfg.RephMode = RephImplicit) and not IsJoiner(A + 2)) or
     ((Cfg.RephMode = RephExplicit) and (Cat(A + 2) = TxsIcZWJ))) and (Cat(A) = TxsIcRa) and (Cat(A + 1) = TxsIcH) then
   begin
-    if Gsub.WouldSubstitute(Script, Lang, 'rphf', [Run.G[A], Run.G[A + 1]]) then
+    if Gsub.WouldSubstitute(Script, Lang, 'rphf', [Run.G[A], Run.G[A + 1]]) or
+      ((Cfg.RephMode = RephExplicit) and Gsub.WouldSubstitute(Script, Lang, 'rphf', [Run.G[A], Run.G[A + 1], Run.G[A + 2]])) then
     begin
       Inc(Limit, 2);
       while (Limit < B) and IsJoiner(Limit) do Inc(Limit);
@@ -1770,6 +1989,370 @@ begin
   Stage(Trim('pres abvs blws psts calt rclt' + LigaFeats(Flags)), [], True);
 end;
 
+(* ---- text16: the Universal Shaping Engine ---- *)
+
+(* Microsoft, "Creating and supporting OpenType fonts for the Universal
+   Shaping Engine": the cluster grammar, the reordering of repha and the
+   pre-base vowels, the feature stages. HarfBuzz (MIT) is the reference
+   for behaviour, compared in TestText16; no code is taken from it. *)
+
+const
+  UsVirama = 0;
+  UsSakot = 1;
+  UsStandard = 2;
+  UsNumJoiner = 3;
+  UsNumeral = 4;
+  UsSymbol = 5;
+  UsBroken = 7;
+  UsNon = 8;
+
+  (* the topographical masks *)
+  MUIsol = 256;
+  MUInit = 512;
+  MUMedi = 1024;
+  MUFina = 2048;
+
+function UIsH(C: Integer): Boolean;
+begin
+  Result := (C = UxH) or (C = UxHVM) or (C = UxIS) or (C = UxSk);
+end;
+
+function UStar(const M: TSylMatcher; I, C: Integer): Integer;
+begin
+  while MC(M, I) = C do Inc(I);
+  Result := I;
+end;
+
+function UOpt(const M: TSylMatcher; I, C: Integer): Integer;
+begin
+  if MC(M, I) = C then Inc(I);
+  Result := I;
+end;
+
+(* consonant_modifiers: CMAbv... CMBlw..., then any number of (h B or SUB) each with CMAbv... CMBlw... *)
+function UConsMods(const M: TSylMatcher; I: Integer): Integer;
+begin
+  I := UStar(M, UStar(M, I, UxCMAbv), UxCMBlw);
+  repeat
+    if UIsH(MC(M, I)) and (MC(M, I + 1) = UxB) then Inc(I, 2)
+    else if MC(M, I) = UxSUB then Inc(I)
+    else Break;
+    I := UStar(M, UStar(M, I, UxCMAbv), UxCMBlw);
+  until False;
+  Result := I;
+end;
+
+(* the middle of a syllable: consonant modifiers, medial consonants,
+   dependent vowels (or a halant), vowel modifiers, (Sk B)* *)
+function UMiddle(const M: TSylMatcher; I: Integer): Integer;
+begin
+  I := UConsMods(M, I);
+  I := UOpt(M, UOpt(M, UOpt(M, UOpt(M, I, UxMPre), UxMAbv), UxMBlw), UxMPst);
+  if MC(M, I) = UxH then Inc(I)
+  else I := UStar(M, UStar(M, UStar(M, UStar(M, I, UxVPre), UxVAbv), UxVBlw), UxVPst);
+  I := UOpt(M, I, UxHVM);
+  I := UStar(M, UStar(M, UStar(M, UStar(M, I, UxVMPre), UxVMAbv), UxVMBlw), UxVMPst);
+  while (MC(M, I) = UxSk) and (MC(M, I + 1) = UxB) do Inc(I, 2);
+  Result := I;
+end;
+
+(* complex_syllable_tail: the middle, final consonants and modifiers *)
+function UTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  I := UStar(M, UStar(M, UStar(M, UMiddle(M, I), UxFAbv), UxFBlw), UxFPst);
+  if MC(M, I) = UxFMPst then Inc(I)
+  else I := UStar(M, UStar(M, I, UxFMAbv), UxFMBlw);
+  Result := I;
+end;
+
+function USakotTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  I := UMiddle(M, I);
+  if MC(M, I) = UxSk then Result := I + 1 else Result := -1;
+end;
+
+function UViramaTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  I := UConsMods(M, I);
+  if MC(M, I) = UxIS then Result := I + 1 else Result := -1;
+end;
+
+function USymbolTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  if MC(M, I) = UxSMAbv then Result := UStar(M, UStar(M, I, UxSMAbv), UxSMBlw)
+  else if MC(M, I) = UxSMBlw then Result := UStar(M, I, UxSMBlw)
+  else Result := -1;
+end;
+
+function UNumJoinTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  while (MC(M, I) = UxHN) and (MC(M, I + 1) = UxN) do Inc(I, 2);
+  if MC(M, I) = UxHN then Result := I + 1 else Result := -1;
+end;
+
+function UNumeralTail(const M: TSylMatcher; I: Integer): Integer;
+var
+  J: Integer;
+begin
+  J := I;
+  while (MC(M, J) = UxHN) and (MC(M, J + 1) = UxN) do Inc(J, 2);
+  if J > I then Result := J else Result := -1;
+end;
+
+(* the longest of the tails *)
+function UAnyTail(const M: TSylMatcher; I: Integer): Integer;
+begin
+  Result := Max(Max(UTail(M, I), USakotTail(M, I)), Max(USymbolTail(M, I), UViramaTail(M, I)));
+end;
+
+(* the cluster at I: its end and kind (the longest match, the first rule
+   on a tie) *)
+procedure UseMatch(const M: TSylMatcher; I: Integer; out Stop, Kind: Integer);
+var
+  Best, BK, S, E: Integer;
+
+  procedure Take(E, Kd: Integer);
+  begin
+    if E < 0 then Exit;
+    if MC(M, E) = UxZWNJ then Inc(E);
+    if E > Best then
+    begin
+      Best := E;
+      BK := Kd;
+    end;
+  end;
+
+begin
+  Best := I;
+  BK := UsNon;
+  (* complex_syllable_start = (R | CS)? (B | GB) *)
+  S := I;
+  if (MC(M, S) = UxR) or (MC(M, S) = UxCS) then Inc(S);
+  if (MC(M, S) = UxB) or (MC(M, S) = UxGB) then
+  begin
+    Inc(S);
+    Take(UViramaTail(M, S), UsVirama);
+    Take(USakotTail(M, S), UsSakot);
+    Take(UTail(M, S), UsStandard);
+  end;
+  if MC(M, I) = UxN then
+  begin
+    Take(UNumJoinTail(M, I + 1), UsNumJoiner);
+    E := UNumeralTail(M, I + 1);
+    if E < 0 then E := I + 1;
+    Take(E, UsNumeral);
+  end;
+  if (MC(M, I) = UxO) or (MC(M, I) = UxGB) then Take(UAnyTail(M, I + 1), UsSymbol);
+  if MC(M, I) = UxFMPst then
+  begin
+    if I + 1 > Best then
+    begin
+      Best := I + 1;
+      BK := UsNon;
+    end;
+  end;
+  (* broken_cluster = R? (tail | number joiner tail | numeral tail) *)
+  S := I;
+  if MC(M, S) = UxR then Inc(S);
+  E := Max(UAnyTail(M, S), Max(UNumJoinTail(M, S), UNumeralTail(M, S)));
+  if (E > I) and (E > Best) then
+  begin
+    Best := E;
+    BK := UsBroken;
+  end;
+  if Best <= I then
+  begin
+    Best := I + 1;
+    BK := UsNon;
+  end;
+  Stop := Best;
+  Kind := BK;
+end;
+
+procedure TShaper.UseSyllables(var Kinds: TOtIntArray);
+var
+  M: TSylMatcher;
+  Map: TOtIntArray;
+  I, J, N, Stop, Kind, S, A, B, K, Dc: Integer;
+  Keep: Boolean;
+begin
+  N := Length(Run.G);
+  (* the categories the grammar sees: CGJ never; ZWNJ not before a mark *)
+  SetLength(M.Cats, N);
+  SetLength(Map, N + 1);
+  M.N := 0;
+  for I := 0 to N - 1 do
+  begin
+    Keep := Cat(I) <> UxCGJ;
+    if Keep and (Cat(I) = UxZWNJ) then
+      for J := I + 1 to N - 1 do
+        if Cat(J) <> UxCGJ then
+        begin
+          Keep := not UseIsMark(Codes[Min(J, High(Codes))]);
+          Break;
+        end;
+    if Keep then
+    begin
+      M.Cats[M.N] := Cat(I);
+      Map[M.N] := I;
+      Inc(M.N);
+    end;
+  end;
+  Map[M.N] := N;
+  SetLength(Kinds, 0);
+  I := 0;
+  S := 0;
+  for K := 0 to N - 1 do Run.Syl[K] := 0;
+  while I < M.N do
+  begin
+    UseMatch(M, I, Stop, Kind);
+    if I = 0 then A := 0 else A := Map[I];
+    B := Map[Stop];
+    for K := A to B - 1 do Run.Syl[K] := S;
+    SetLength(Kinds, S + 1);
+    Kinds[S] := Kind;
+    Inc(S);
+    I := Stop;
+  end;
+  if S = 0 then
+  begin
+    SetLength(Kinds, 1);
+    Kinds[0] := UsNon;
+  end;
+  (* a dotted circle into broken clusters, after a repha *)
+  Dc := Ot.GlyphOf($25CC);
+  if Dc > 0 then
+  begin
+    I := 0;
+    while I < Length(Run.G) do
+    begin
+      if (Kinds[Run.Syl[I]] = UsBroken) and ((I = 0) or (Run.Syl[I - 1] <> Run.Syl[I])) then
+      begin
+        K := I;
+        if Cat(K) = UxR then Inc(K);
+        InsertAt(K, Dc, Run.Cl[Min(K, High(Run.G))], UxB, Run.Syl[I], MGlobal);
+        I := K + 1;
+        Continue;
+      end;
+      Inc(I);
+    end;
+  end;
+end;
+
+const
+  UPostBase: set of Byte = [UxFAbv, UxFBlw, UxFPst, UxMAbv, UxMBlw, UxMPst, UxMPre, UxVAbv, UxVBlw, UxVPst, UxVPre,
+    UxVMAbv, UxVMBlw, UxVMPst, UxVMPre];
+
+function TShaper.UseHalant(I: Integer): Boolean;
+begin
+  Result := (Cat(I) in [UxH, UxHVM, UxIS]) and not Ligated(I);
+end;
+
+procedure TShaper.UseReorder(A, B: Integer);
+var
+  I, J: Integer;
+begin
+  (* the repha towards the end, before the first post-base glyph *)
+  if (Cat(A) = UxR) and (B - A > 1) then
+    for I := A + 1 to B - 1 do
+      if (Cat(I) in UPostBase) or UseHalant(I) or (I = B - 1) then
+      begin
+        if (Cat(I) in UPostBase) or UseHalant(I) then Move(A, I - 1)
+        else Move(A, I);
+        Break;
+      end;
+  (* the pre-base vowels and vowel modifiers back, after the last halant *)
+  J := A;
+  for I := A to B - 1 do
+    if UseHalant(I) then J := I + 1
+    else if (Cat(I) in [UxVPre, UxVMPre]) and ((Run.Subst[I] and 4) = 0) and (J < I) then Move(I, J);
+end;
+
+procedure TShaper.ShapeUse;
+var
+  Kinds: TOtIntArray;
+  I, S, A, B, NS, Lim, LastForm, LastStart: Integer;
+  Join: Boolean;
+begin
+  for I := 0 to High(Run.G) do SetCat(I, TxsUseCategory(Codes[Min(I, High(Codes))]));
+  UseSyllables(Kinds);
+  NS := Length(Kinds);
+  (* the rphf mask: the repha, or the first three glyphs *)
+  for S := 0 to NS - 1 do
+  begin
+    SyllableBounds(S, A, B);
+    if A < 0 then Continue;
+    if Cat(A) = UxR then Lim := 1 else Lim := Min(3, B - A);
+    for I := A to A + Lim - 1 do Run.Mask[I] := Run.Mask[I] or MRphf;
+  end;
+  Stage('locl ccmp nukt akhn', [], True);
+  (* rphf: a substituted glyph becomes the repha *)
+  for I := 0 to High(Run.G) do Run.Subst[I] := Run.Subst[I] and not 1;
+  Stage('rphf', [MRphf], True);
+  for S := 0 to NS - 1 do
+  begin
+    SyllableBounds(S, A, B);
+    if A < 0 then Continue;
+    I := A;
+    while (I < B) and ((Run.Mask[I] and MRphf) <> 0) do
+    begin
+      if (Run.Subst[I] and 1) <> 0 then
+      begin
+        SetCat(I, UxR);
+        Break;
+      end;
+      Inc(I);
+    end;
+  end;
+  (* pref: a substituted glyph acts as a pre-base vowel *)
+  for I := 0 to High(Run.G) do Run.Subst[I] := Run.Subst[I] and not 1;
+  Stage('pref', [], True);
+  for S := 0 to NS - 1 do
+  begin
+    SyllableBounds(S, A, B);
+    if A < 0 then Continue;
+    for I := A to B - 1 do
+      if (Run.Subst[I] and 1) <> 0 then
+      begin
+        SetCat(I, UxVPre);
+        Break;
+      end;
+  end;
+  Stage('rkrf abvf blwf half pstf vatu cjct', [], True);
+  for S := 0 to NS - 1 do
+    if Kinds[S] in [UsVirama, UsSakot, UsStandard, UsSymbol, UsBroken] then
+    begin
+      SyllableBounds(S, A, B);
+      if A >= 0 then UseReorder(A, B);
+    end;
+  (* the topographical forms by clusters *)
+  LastForm := 0;
+  LastStart := 0;
+  for S := 0 to NS - 1 do
+  begin
+    SyllableBounds(S, A, B);
+    if A < 0 then Continue;
+    if Kinds[S] = UsNon then LastForm := 0
+    else
+    begin
+      Join := (LastForm = MUFina) or (LastForm = MUIsol);
+      if Join then
+      begin
+        if LastForm = MUFina then LastForm := MUMedi else LastForm := MUInit;
+        for I := LastStart to A - 1 do
+          Run.Mask[I] := (Run.Mask[I] and not (MUIsol or MUInit or MUMedi or MUFina)) or LastForm;
+      end;
+      if Join then LastForm := MUFina else LastForm := MUIsol;
+      for I := A to B - 1 do
+        Run.Mask[I] := (Run.Mask[I] and not (MUIsol or MUInit or MUMedi or MUFina)) or LastForm;
+    end;
+    LastStart := A;
+  end;
+  Stage('isol init medi fina', [MUIsol, MUInit, MUMedi, MUFina], False);
+  Stage(Trim('abvs blws haln pres psts rlig calt rclt' + LigaFeats(Flags)), [], False);
+end;
+(* ---- end text16 ---- *)
+
 (* ---- positioning and clusters ---- *)
 
 function IsDefaultIgnorable(C: Cardinal): Boolean;
@@ -1783,7 +2366,7 @@ end;
 function TShaper.Position(out Glyphs: TTxsGlyphArray): Boolean;
 var
   N, I, Zero, Sh: Integer;
-  Mk, Cl, Pm: TOtIntArray;
+  Mk, Cl, Pm, PMk: TOtIntArray;
   P: TOtPosArray;
   OldF: string;
   HasGdef: Boolean;
@@ -1799,18 +2382,23 @@ begin
   OldF := Ot.Features;
   if (Flags and TxsKern) <> 0 then Ot.Features := OtAllGposFeatures
   else Ot.Features := 'mark mkmk curs dist abvm blwm';
+  (* text16: the default ignorables left, hidden from GPOS (bit 2) *)
+  PMk := Copy(Run.Mk, 0, N);
+  for I := 0 to N - 1 do
+    if (Run.Subst[I] = 0) and (Run.Cl[I] >= 0) and (Run.Cl[I] <= High(Orig)) and IsDefaultIgnorable(Orig[Run.Cl[I]]) then
+      PMk[I] := PMk[I] or 2;
   try
-    Result := Ot.PositionLig(Run.G, Run.Mk, Run.Comp, Script, Lang, P);
+    Result := Ot.PositionLig(Run.G, PMk, Run.Comp, Script, Lang, P);
   finally
     Ot.Features := OldF;
   end;
-  Sh := TxsShaperOf(Script);
+  Sh := EffectiveShaper(Gsub, Script);
   if Sh in [TxsIndic, TxsKhmer] then Zero := 0 else Zero := 1;
   (* clusters: syllables for the syllabic scripts, else the sources;
      merged so that they never overlap *)
   SetLength(Cl, N);
   for I := 0 to N - 1 do
-    if Sh in [TxsIndic, TxsKhmer, TxsMyanmar] then Cl[I] := SylStart[Run.Syl[I]]
+    if Sh in [TxsIndic, TxsKhmer, TxsMyanmar, TxsUse] then Cl[I] := SylStart[Run.Syl[I]]
     else Cl[I] := Run.Cl[I];
   SetLength(Pm, N);
   for I := 0 to N - 1 do
@@ -1860,11 +2448,96 @@ begin
   Result := True;
 end;
 
+(* ---- text16: language systems ---- *)
+const
+  (* BCP 47 primary language, OpenType tag (the OpenType language system
+     registry; the first tag where HarfBuzz tries several) *)
+  TxsLangMap: array[0..63] of string = (
+    'en=ENG', 'fi=FIN', 'fr=FRA', 'de=DEU', 'it=ITA', 'nb=NOR', 'no=NOR', 'nn=NYN',
+    'pt=PTG', 'es=ESP', 'sv=SVE', 'nl=NLD', 'da=DAN', 'ca=CAT', 'ru=RUS', 'uk=UKR',
+    'bg=BGR', 'sr=SRB', 'cs=CSY', 'pl=PLK', 'ro=ROM', 'mo=MOL', 'el=ELL', 'tr=TRK',
+    'is=ISL', 'hu=HUN', 'zh=ZHS', 'ja=JAN', 'hr=HRV', 'he=IWR', 'sl=SLV', 'lt=LTH',
+    'lv=LVI', 'et=ETI', 'sk=SKY', 'mk=MKD', 'be=BEL', 'az=AZE', 'kk=KAZ', 'tt=TAT',
+    'crh=CRT', 'ba=BSH', 'cv=CHU', 'mr=MAR', 'ne=NEP', 'sa=SAN', 'hi=HIN', 'bn=BEN',
+    'as=ASM', 'pa=PAN', 'gu=GUJ', 'or=ORI', 'ta=TAM', 'te=TEL', 'kn=KAN', 'ml=MAL',
+    'si=SNH', 'ar=ARA', 'fa=FAR', 'ur=URD', 'ko=KOR', 'th=THA', 'vi=VIT', 'ga=IRI');
+  (* Photoshop's text engine languages by number, as the quotation marks
+     its engine data stores for each confirm: 0 English (USA), 1 Finnish,
+     2 French, 3 Canadian French, 4 German, 5 German (1901), 6 Swiss German,
+     7 Italian, 8 Norwegian Bokmal, 9 Nynorsk, 10 Portuguese, 11 Brazilian
+     Portuguese, 12 Spanish, 13 Swedish, 14 English (UK), 15 Dutch,
+     16 Danish, 17 Catalan, 18 Russian, 19 Ukrainian, 20 Bulgarian,
+     21 Serbian, 22 Czech, 23 Polish, 24 Romanian, 25 Greek, 26 Turkish,
+     27 Icelandic, 28 Hungarian, 29 Chinese, 30 Japanese, 31 Croatian,
+     32 Hebrew, 33 Slovenian *)
+  TxsPsdLangs: array[0..33] of string = (
+    'ENG', 'FIN', 'FRA', 'FRA', 'DEU', 'DEU', 'DEU', 'ITA', 'NOR', 'NYN', 'PTG', 'PTG',
+    'ESP', 'SVE', 'ENG', 'NLD', 'DAN', 'CAT', 'RUS', 'UKR', 'BGR', 'SRB', 'CSY', 'PLK',
+    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'ZHS', 'JAN', 'HRV', 'IWR', 'SLV');
+
+function TxsOtLangTag(const Lang: string): string;
+var
+  L: string;
+  I, P: Integer;
+begin
+  Result := '';
+  L := Trim(Lang);
+  if L = '' then Exit;
+  (* a tag given: upper case, or four characters (no subtags) *)
+  if ((L <> LowerCase(L)) or (Length(Lang) = 4)) and (Length(L) <= 4) and (Pos('-', L) = 0) and (Pos('_', L) = 0) then
+  begin
+    Result := Copy(UpperCase(L) + '    ', 1, 4);
+    Exit;
+  end;
+  P := Pos('-', L);
+  if P = 0 then P := Pos('_', L);
+  if P > 0 then L := Copy(L, 1, P - 1);
+  for I := 0 to High(TxsLangMap) do
+    if Copy(TxsLangMap[I], 1, Pos('=', TxsLangMap[I]) - 1) = L then
+    begin
+      Result := Copy(Copy(TxsLangMap[I], Pos('=', TxsLangMap[I]) + 1, 4) + '    ', 1, 4);
+      Exit;
+    end;
+  (* a three-letter tag in lower case ('srb') *)
+  if Length(L) = 3 then
+    for I := 0 to High(TxsLangMap) do
+      if Copy(TxsLangMap[I], Pos('=', TxsLangMap[I]) + 1, 4) = UpperCase(L) then
+      begin
+        Result := UpperCase(L) + ' ';
+        Exit;
+      end;
+end;
+
+function TxsPsdLangTag(Index: Integer): string;
+begin
+  Result := '';
+  (* English, the default, as none: fonts rarely have forms for it *)
+  if (Index > 0) and (Index <= High(TxsPsdLangs)) and (Index <> 14) then Result := TxsPsdLangs[Index] + ' ';
+end;
+
+function TxsPsdLangIndex(const Tag: string): Integer;
+var
+  I: Integer;
+  T: string;
+begin
+  Result := -1;
+  T := TxsOtLangTag(Tag);
+  if T = '' then Exit;
+  for I := 0 to High(TxsPsdLangs) do
+    if TxsPsdLangs[I] + ' ' = T then
+    begin
+      Result := I;
+      Exit;
+    end;
+end;
+(* ---- end text16 ---- *)
+
 function TxsShape(Gsub: TOtGsub; Ot: TOtKern; const Codes: TOtCardArray; Before, After: Cardinal;
   const Script, Lang: string; Flags: Integer; out Glyphs: TTxsGlyphArray): Boolean;
 var
   S: TShaper;
-  I, NS: Integer;
+  I, NS, Prev: Integer;
+  SylEnd: TOtIntArray;
 begin
   SetLength(Glyphs, 0);
   Result := False;
@@ -1874,7 +2547,7 @@ begin
     S.Gsub := Gsub;
     S.Ot := Ot;
     S.Script := Script;
-    S.Lang := Lang;
+    S.Lang := TxsOtLangTag(Lang); (* text16 *)
     S.Flags := Flags;
     S.Before := Before;
     S.After := After;
@@ -1882,12 +2555,13 @@ begin
     S.Orig := Copy(Codes, 0, Length(Codes));
     S.Normalize;
     S.MapGlyphs;
-    case TxsShaperOf(Script) of
+    case EffectiveShaper(Gsub, Script) of
       TxsArabic: S.ShapeArabic;
       TxsIndic: S.ShapeIndic;
       TxsKhmer: S.ShapeKhmer;
       TxsMyanmar: S.ShapeMyanmar;
       TxsThai: S.ShapeThai;
+      TxsUse: S.ShapeUse;
     else
       S.ShapeDefault;
     end;
@@ -1898,6 +2572,20 @@ begin
     for I := 0 to NS - 1 do S.SylStart[I] := MaxInt;
     for I := 0 to High(S.Run.Syl) do
       S.SylStart[S.Run.Syl[I]] := Min(S.SylStart[S.Run.Syl[I]], S.Run.Cl[I]);
+    (* text16: a syllable starts after the one before it ends (its first
+       source may be gone into a ligature taking a later one's, as a
+       Gujarati reph with the au matra), the first at 0 *)
+    SetLength(SylEnd, NS);
+    for I := 0 to NS - 1 do SylEnd[I] := -1;
+    for I := 0 to High(S.Run.Syl) do
+      SylEnd[S.Run.Syl[I]] := Max(SylEnd[S.Run.Syl[I]], S.Run.Cl[I]);
+    Prev := -1;
+    for I := 0 to NS - 1 do
+      if SylEnd[I] >= 0 then
+      begin
+        if S.SylStart[I] > Prev + 1 then S.SylStart[I] := Prev + 1;
+        Prev := Max(Prev, SylEnd[I]);
+      end;
     Result := S.Position(Glyphs);
   finally
     S.Free;

@@ -89,7 +89,7 @@ procedure PsdTextUpdateKeep(T: TImgTextObject);
 implementation
 
 uses
-  ImgPsd, ImgPsdLayers, ImgTextWarp;
+  ImgPsd, ImgPsdLayers, ImgTextWarp, ImgTextShape;
 
 (* ---------------- helpers ---------------- *)
 
@@ -382,6 +382,8 @@ begin
   if SSD.Get('AlternateLigatures') <> nil then
     Result.DLigatures := Result.DLigatures or SSD.BoolOf('AlternateLigatures', False);
   (* ---- end text15 ---- *)
+  (* text16: the language, as an OpenType language tag *)
+  if SSD.Get('Language') <> nil then Result.Lang := TxsPsdLangTag(SSD.IntOf('Language', 0));
 end;
 
 function ParaFromProps(Pr: TEdNode; const Base: TTxPara): TTxPara;
@@ -710,6 +712,11 @@ begin
   (* text15 *)
   SSD.SetBool('Ligatures', S.Ligatures);
   SSD.SetBool('DLigatures', S.DLigatures);
+  (* text16: the language where Photoshop has a number for it and the
+     original's is another *)
+  if (TxsPsdLangIndex(S.Lang) >= 0) and ((Orig = nil) or
+    (TxsPsdLangTag(Orig.IntOf('Language', 0)) <> TxsOtLangTag(S.Lang))) then
+    SSD.SetInt('Language', TxsPsdLangIndex(S.Lang));
   if (Orig = nil) or not SameColorNode(Orig.Get('FillColor'), S.Color) then
     SetColorNode(SSD, 'FillColor', S.Color);
 end;

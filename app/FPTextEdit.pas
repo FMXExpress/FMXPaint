@@ -173,6 +173,7 @@ type
     FTrack: TSpinBox;
     FKern: TComboBox;   (* textplus: Metrics / Optical / 0 *)
     FLiga: TSpeedButton; (* text15: the font's ligatures *)
+    FDLig: TSpeedButton; (* text16: the font's discretionary ligatures *)
     FLead: TSpinBox;
     FHScale, FVScale: TSpinBox; (* text3: horizontal / vertical scale, % *)
     FAA: TComboBox;
@@ -185,6 +186,8 @@ type
     procedure TrackChange(Sender: TObject);
     procedure KernChange(Sender: TObject);
     procedure LigaClick(Sender: TObject); (* text15 *)
+    procedure DLigClick(Sender: TObject); (* text16 *)
+    procedure SpinPainting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF); (* text16 *)
     procedure LeadChange(Sender: TObject);
     procedure ScaleChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
@@ -918,7 +921,11 @@ begin
       if sfColor in F then Prm.SetColor('color', S.Color);
       if sfTracking in F then Prm.SetInt('tracking', S.Tracking);
       if sfKernMode in F then Prm.SetStr('kerning', TxKernNames[S.KernMode]); (* textplus *)
-      if sfLigatures in F then Prm.SetBool('ligatures', S.Ligatures); (* text15 *)
+      if sfLigatures in F then
+      begin
+        Prm.SetBool('ligatures', S.Ligatures); (* text15 *)
+        Prm.SetBool('dligatures', S.DLigatures); (* text16 *)
+      end;
       if sfHScale in F then Prm.SetFloat('hscale', S.HScale); (* text3 *)
       if sfVScale in F then Prm.SetFloat('vscale', S.VScale);
       if sfLeading in F then
@@ -1340,6 +1347,16 @@ begin
   if (Root <> nil) and TextEditActive then Root.Focused := nil;
 end;
 
+(* text16: a spin box's value, its text written even where the value does
+   not change (a new box keeps an empty text at its first value, shown so
+   on Linux) *)
+procedure SetSpin(S: TSpinBox; V: Double);
+begin
+  S.Value := S.Min;
+  S.Value := S.Max;
+  S.Value := V;
+end;
+
 procedure TTextOptionsBar.Fill(const S: TTxStyle; const P: TTxPara; AA: TTxAntiAlias);
 var
   I: Integer;
@@ -1353,19 +1370,20 @@ begin
       I := FFont.Items.IndexOf(S.Family);
     end;
     FFont.ItemIndex := I;
-    FSize.Value := S.Size;
+    SetSpin(FSize, S.Size); (* text16: SetSpin *)
     FBold.IsPressed := S.Bold;
     FItalic.IsPressed := S.Italic;
     FUnder.IsPressed := S.Underline;
     FColorValue := S.Color;
     FColor.Fill.Color := PixelToAlphaColor(MakePixel(S.Color.R, S.Color.G, S.Color.B, 255));
     FAlign.ItemIndex := Ord(P.Align);
-    FTrack.Value := S.Tracking;
+    SetSpin(FTrack, S.Tracking);
     FKern.ItemIndex := Ord(S.KernMode);
     FLiga.IsPressed := S.Ligatures; (* text15 *)
-    if S.AutoLeading then FLead.Value := 0 else FLead.Value := S.Leading;
-    FHScale.Value := Round(S.HScale * 1000) / 10;
-    FVScale.Value := Round(S.VScale * 1000) / 10;
+    FDLig.IsPressed := S.DLigatures; (* text16 *)
+    if S.AutoLeading then SetSpin(FLead, 0) else SetSpin(FLead, S.Leading);
+    SetSpin(FHScale, Round(S.HScale * 1000) / 10);
+    SetSpin(FVScale, Round(S.VScale * 1000) / 10);
     FAA.ItemIndex := Ord(AA);
   finally
     FFilling := False;
@@ -1470,6 +1488,58 @@ begin
   Refocus;
 end;
 
+(* text16: discretionary ligatures on or off (the standard ones kept) *)
+procedure TTextOptionsBar.DLigClick(Sender: TObject);
+var
+  S: TTxStyle;
+  P: TTxPara;
+  AA: TTxAntiAlias;
+begin
+  if FFilling then Exit;
+  Editor.CurrentStyle(S, P, AA);
+  S.DLigatures := FDLig.IsPressed;
+  Editor.ApplyStyle(S, [sfLigatures]);
+  Refocus;
+end;
+
+(* text16: the style object of Obj (or below it) named Name *)
+function FindStyleObj(Obj: TFmxObject; const Name: string): TFmxObject;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if Obj = nil then Exit;
+  if SameText(Obj.StyleName, Name) then Exit(Obj);
+  for I := 0 to Obj.ChildrenCount - 1 do
+  begin
+    Result := FindStyleObj(Obj.Children[I], Name);
+    if Result <> nil then Exit;
+  end;
+end;
+
+(* text16: the Linux (Ubuntu) style lays its spin box buttons out beside
+   the text area and keeps a 21-pixel margin for them as well, so a box
+   narrower than about 100 pixels shows no value. The margins taken back
+   where a button is laid out beside the text *)
+procedure TTextOptionsBar.SpinPainting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
+{$IFDEF LINUX}
+var
+  C, Mi, Pl: TFmxObject;
+{$ENDIF}
+begin
+{$IFDEF LINUX}
+  if not (Sender is TFmxObject) then Exit;
+  C := FindStyleObj(TFmxObject(Sender), 'content');
+  Mi := FindStyleObj(TFmxObject(Sender), 'minusbutton');
+  Pl := FindStyleObj(TFmxObject(Sender), 'plusbutton');
+  if not (C is TControl) then Exit;
+  if (Mi is TControl) and (TControl(Mi).Align = TAlignLayout.Left) and (TControl(C).Margins.Left > 2) then
+    TControl(C).Margins.Left := 2;
+  if (Pl is TControl) and (TControl(Pl).Align = TAlignLayout.Right) and (TControl(C).Margins.Right > 2) then
+    TControl(C).Margins.Right := 2;
+{$ENDIF}
+end;
+
 procedure TTextOptionsBar.LeadChange(Sender: TObject);
 var
   S: TTxStyle;
@@ -1537,6 +1607,9 @@ var
 
   function Spin(Min, Max, Inc: Double; Digits: Integer; W: Single; Ev: TNotifyEvent): TSpinBox;
   begin
+    {$IFDEF LINUX}
+    W := W + 20; (* text16: the Linux style's wider buttons *)
+    {$ENDIF}
     Result := TSpinBox.Create(B);
     Result.Parent := B;
     Result.SetBounds(CX, 8, W, 24);
@@ -1551,6 +1624,7 @@ var
     Result.Max := Max;
     Result.Increment := Inc;
     Result.OnChange := Ev;
+    Result.OnPainting := B.SpinPainting; (* text16 *)
     CX := CX + W + 6;
   end;
 
@@ -1643,6 +1717,7 @@ begin
   B.FKern.OnChange := B.KernChange;
   CX := CX + 80;
   B.FLiga := Toggle('fi', 'Ligatures', B.LigaClick); (* text15 *)
+  B.FDLig := Toggle('st', 'Discretionary ligatures', B.DLigClick); (* text16 *)
   CX := CX + 4;
   Lbl('Leading', 48);
   B.FLead := Spin(0, 10000, 1, 1, 76, B.LeadChange);
