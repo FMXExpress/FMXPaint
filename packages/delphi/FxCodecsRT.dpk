@@ -69,6 +69,7 @@ contains
   ImgFxEdge in '..\..\src\ImgFxEdge.pas',
   ImgFxGlow in '..\..\src\ImgFxGlow.pas',
   ImgFxStroke in '..\..\src\ImgFxStroke.pas',
+  ImgNoiseGrad in '..\..\src\ImgNoiseGrad.pas',
   ImgFxPrep in '..\..\src\ImgFxPrep.pas',
   ImgGif in '..\..\src\ImgGif.pas',
   ImgGradMap in '..\..\src\ImgGradMap.pas',

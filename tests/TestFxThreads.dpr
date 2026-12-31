@@ -1419,6 +1419,80 @@ begin
 end;
 (* ---- end pat12 ---- *)
 
+(* ---- pat13 ---- noise gradients (ImgNoiseGrad), Smooth hard edges and
+   turning stops, Classic Catmull-Rom tangents, the half-covered box of a
+   soft layer's stroke gradient *)
+procedure TestPat13Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+
+  procedure Stops3(E: TLayerEffect; const A, B, C: TPixel; Loc1, Loc2: Integer);
+  begin
+    SetLength(E.Gradient.Stops, 4);
+    E.Gradient.Stops[0].Loc := 0;
+    E.Gradient.Stops[0].Mid := 50;
+    E.Gradient.Stops[0].Color := A;
+    E.Gradient.Stops[1].Loc := Loc1;
+    E.Gradient.Stops[1].Mid := 40;
+    E.Gradient.Stops[1].Color := B;
+    E.Gradient.Stops[2].Loc := Loc2;
+    E.Gradient.Stops[2].Mid := 50;
+    E.Gradient.Stops[2].Color := C;
+    E.Gradient.Stops[3].Loc := 4096;
+    E.Gradient.Stops[3].Mid := 60;
+    E.Gradient.Stops[3].Color := A;
+  end;
+
+begin
+  D := NewDoc(260, 200);
+  try
+    O := Blob(D, 'Noise overlay', 100, 80, 10, 10, MakePixel(200, 200, 60));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Angle := 30;
+    E.Gradient.Noise := True;
+    E.Gradient.NSeed := 2126732;
+    E.Gradient.NRough := 0.5;
+    E.Gradient.NRestrict := True;
+    E.Gradient.NTransp := True;
+    O := Blob(D, 'Noise stroke HSB', 90, 70, 130, 15, MakePixel(240, 240, 240));
+    for Y := 0 to O.Raster.Height - 1 do
+      for X := 0 to O.Raster.Width - 1 do
+        if (Y = 0) or (Y = O.Raster.Height - 1) then O.Raster[X, Y] := MakePixel(240, 240, 240, 90);
+    E := AddFx(O, fxStroke);
+    E.Size := 5;
+    E.Position := 0;
+    E.FillType := 1;
+    E.Gradient.Noise := True;
+    E.Gradient.NSeed := 9052369;
+    E.Gradient.NModel := 1;
+    E.Gradient.NRough := 1;
+    O := Blob(D, 'Smooth hard edge', 110, 40, 60, 110, MakePixel(40, 90, 200));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Method := 'Smoo';
+    Stops3(E, MakePixel(255, 0, 0), MakePixel(0, 255, 0), MakePixel(0, 0, 255), 2048, 2048);
+    O := Blob(D, 'Classic three', 110, 40, 60, 155, MakePixel(40, 90, 200));
+    E := AddFx(O, fxGradientOverlay);
+    E.FillType := 1;
+    E.Method := 'Gcls';
+    Stops3(E, MakePixel(20, 40, 60), MakePixel(200, 120, 0), MakePixel(30, 250, 90), 1300, 2900);
+    E := AddFx(O, fxOuterGlow);
+    E.UseGradient := True;
+    E.Size := 12;
+    E.Range := 50;
+    Stops3(E, MakePixel(255, 0, 0), MakePixel(255, 255, 0), MakePixel(0, 0, 255), 1500, 3000);
+    Finish(D);
+    CheckDoc(D, 'pat13 noise, smooth edge, classic tangents, gradient glow ramp');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end pat13 ---- *)
+
 (* random structured documents with random effects *)
 (* ---- cmyk12 ---- layer effects drawn on a CMYK document's inks *)
 procedure InkPlane(D: TImgDocument; O: TImgObject; Seed: Integer);
@@ -1789,6 +1863,7 @@ begin
       TestBevel13Docs; (* bevel13 *)
       TestTurnedPatternDocs; (* pat11 *)
       TestPat12Docs; (* pat12 *)
+      TestPat13Docs; (* pat13 *)
       TestCmykInkFx; (* cmyk12 *)
       TestCmyk13Docs; (* cmyk13 *)
       TestComp12Docs; (* comp12 *)

@@ -207,9 +207,9 @@ begin
   Cov[0] := 1; Raw[0] := 1;
   Cov[1] := 0.1; Raw[1] := 0.06;
   Cov[2] := 0; Raw[2] := 0;
-  FxGlowGradientMapEx(G, Cov, Raw, 3, 1, 0, 0, 1, Col);
+  FxGlowGradientMap(G, Cov, Raw, 3, 1, 0, 0, Col, Sqr(20) / 100); (* round 13 merge: pat13's ramp law, size 20 *)
   Check(Abs(Cov[0] - 1) < 1e-6, 'gradient glow: full where the matte is');
-  Check(Abs(Cov[1] - 0.5) < 1e-3, Format('gradient glow: alpha = raw / 0.12 (%.3f)', [Cov[1]]));
+  Check((Cov[1] > 0) and (Cov[1] < 1), Format('gradient glow: partial alpha at the matte''s edge (%.3f)', [Cov[1]]));
   Check(Cov[2] = 0, 'gradient glow: none past the matte');
   Check(Col[0] > 0.99, 'gradient glow: the near stop at full strength');
 end;

@@ -226,18 +226,19 @@ begin
     Cov[I] := I / (W - 1);
     Raw[I] := 1;
   end;
-  FxGlowGradientMap(G, Cov, Raw, W, H, 0, 0, Col);
+  FxGlowGradientMap(G, Cov, Raw, W, H, 0, 0, Col, 1e12); (* pat13: no ramp *)
   (* full strength: the left end; none: the right end *)
   Near(Col[(W - 1) * 3], 1, 1e-3, 'gradient glow: strongest is the first stop (red)');
   Near(Col[(W - 1) * 3 + 2], 0, 1e-3, 'gradient glow: strongest has no blue');
   Near(Col[0], 0, 1e-3, 'gradient glow: weakest is the last stop');
   Near(Cov[W - 1], 1, 1e-3, 'gradient glow: opacity at the first stop');
-  Near(Cov[0], 0.2, 1e-3, 'gradient glow: opacity at the last stop');
+  Near(Cov[0], 0, 1e-3, 'gradient glow: none at no strength (pat13 ramp)');
+  Near(Cov[1], 0.2 + 0.8 / 7, 2e-3, 'gradient glow: opacity near the last stop');
   Near(Cov[3], 0.2 + 0.8 * 3 / 7, 2e-3, 'gradient glow: opacity between');
   (* the fade of the outer end, from the plain coverage *)
-  for I := 0 to W - 1 do Cov[I] := 0;
+  for I := 0 to W - 1 do Cov[I] := 1e-9;
   Raw[0] := 0; Raw[1] := 0.4 / 255; Raw[2] := 1.65 / 255; Raw[3] := 2.9 / 255; Raw[4] := 10 / 255;
-  FxGlowGradientMap(G, Cov, Raw, W, H, 0, 0, Col);
+  FxGlowGradientMap(G, Cov, Raw, W, H, 0, 0, Col, 1e12);
   Near(Cov[0], 0, 1e-6, 'gradient glow fade: none');
   Near(Cov[1], 0, 1e-6, 'gradient glow fade: starts');
   Near(Cov[2], 0.2 * 0.5, 1e-4, 'gradient glow fade: half');
@@ -252,8 +253,8 @@ begin
     Raw[I] := 1;
   end;
   Cov2 := Copy(Cov, 0, 64);
-  FxGlowGradientMap(G, Cov, Raw, 64, 1, 30, 7, Col);
-  FxGlowGradientMap(G, Cov2, Raw, 64, 1, 30, 7, Col2);
+  FxGlowGradientMap(G, Cov, Raw, 64, 1, 30, 7, Col, 1e12);
+  FxGlowGradientMap(G, Cov2, Raw, 64, 1, 30, 7, Col2, 1e12);
   for I := 0 to 63 do
   begin
     Check((Cov[I] >= 0.2 + 0.8 * 0.35 - 2e-3) and (Cov[I] <= 0.2 + 0.8 * 0.65 + 2e-3),

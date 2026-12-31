@@ -34,6 +34,7 @@ uses
   ImgFxEdge in '..\src\ImgFxEdge.pas',  (* fxedge: the edges of strokes, shadows and glows *)
   ImgFxGlow in '..\src\ImgFxGlow.pas',  (* fxglow: inner glows and shadows, satin, gradient glows *)
   ImgFxStroke in '..\src\ImgFxStroke.pas',  (* shapestroke: stroke knockout, Classic turning stops, half-turn patterns *)
+  ImgNoiseGrad in '..\src\ImgNoiseGrad.pas',  (* pat13: Photoshop's noise gradients *)
   ImgFxPrep in '..\src\ImgFxPrep.pas',  (* hifx16: layer effects prepared before the row bands *)
   ImgBatchHi in '..\src\ImgBatchHi.pas',  (* hiperf: batch at 16 bits *)
   Img8bfHi in '..\src\Img8bfHi.pas',  (* hiperf: 16-bit plug-in data *)

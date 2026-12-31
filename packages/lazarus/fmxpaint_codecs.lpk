@@ -413,6 +413,10 @@
           <UnitName Value="ImgFxStroke"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgNoiseGrad.pas"/>
+          <UnitName Value="ImgNoiseGrad"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFxPrep.pas"/>
           <UnitName Value="ImgFxPrep"/>
         </Item>

@@ -24,9 +24,9 @@ uses
   ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, ImgLabFill, ImgLinear32, 
   ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykFill, ImgCmykGrad, ImgCmykFx, 
   ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, 
-  ImgFxEdge, ImgFxGlow, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, 
-  ImgSmartFx, ImgSmartFx2, ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, 
-  ImgUniCompose, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
+  ImgFxEdge, ImgFxGlow, ImgNoiseGrad, ImgFxPrep, ImgGradMap, ImgGradMapFx, 
+  ImgShadowHigh, ImgSmartFx, ImgSmartFx2, ImgLiquify, ImgSmartWarp, 
+  ImgTextBidi, ImgOtKern, ImgUniCompose, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
 
 implementation
 

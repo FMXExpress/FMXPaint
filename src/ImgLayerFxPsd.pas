@@ -29,7 +29,8 @@ unit ImgLayerFxPsd;
 interface
 
 uses
-  SysUtils, Classes, Math, ImgCore, ImgLayerFx, ImgPsdDesc;
+  SysUtils, Classes, Math, ImgCore, ImgLayerFx, ImgPsdDesc,
+  ImgNoiseGrad; (* pat13 *)
 
 (* called by ImgPsd's reader *)
 procedure PsdFxBeginLoad;
@@ -421,6 +422,61 @@ begin
   end;
 end;
 
+(* ---- pat13 ---- *)
+function ItemNum(D: TPsdDesc): Double;
+begin
+  case D.Kind of
+    dkDouble, dkUnitFloat: Result := D.Num;
+    dkLong, dkLargeInt: Result := D.Int;
+  else
+    Result := 0;
+  end;
+end;
+
+function NewLongItem(V: Integer): TPsdDesc;
+begin
+  Result := TPsdDesc.Create(dkLong, 'long');
+  Result.Int := V;
+end;
+
+procedure PsdNoiseOf(G: TPsdDesc; var R: TFxGradient);
+var
+  L: TPsdDesc;
+  I: Integer;
+  V: Double;
+begin
+  V := G.GetNum('RndS', 0);
+  if V < 0 then V := V + 4294967296.0;
+  R.NSeed := Cardinal(Round(EnsureRange(V, 0, 4294967295.0)));
+  R.NRough := EnsureRange(G.GetNum('Smth', 2048) / 4096, 0, 1);
+  R.NModel := NoiseModelOf(G.GetEnum('ClrS', 'RGBC'));
+  R.NRestrict := G.GetBool('VctC', False);
+  R.NTransp := G.GetBool('ShTr', False);
+  L := G.GetList('Mnm ');
+  if L <> nil then
+    for I := 0 to Min(L.Count, 4) - 1 do R.NMin[I] := EnsureRange(ItemNum(L[I]) / 100, 0, 1);
+  L := G.GetList('Mxm ');
+  if L <> nil then
+    for I := 0 to Min(L.Count, 4) - 1 do R.NMax[I] := EnsureRange(ItemNum(L[I]) / 100, 0, 1);
+end;
+
+procedure PsdSetNoise(O: TPsdDesc; const G: TFxGradient);
+var
+  L: TPsdDesc;
+  I: Integer;
+begin
+  O.SetBool('ShTr', G.NTransp);
+  O.SetBool('VctC', G.NRestrict);
+  O.SetEnum('ClrS', 'ClrS', NoiseModelKey(G.NModel));
+  O.SetLong('RndS', Integer(G.NSeed));
+  O.SetLong('Smth', Round(G.NRough * 4096));
+  L := O.SetList('Mnm ');
+  for I := 0 to 3 do L.Add(NewLongItem(Round(G.NMin[I] * 100)));
+  L := O.SetList('Mxm ');
+  for I := 0 to 3 do L.Add(NewLongItem(Round(G.NMax[I] * 100)));
+end;
+(* ---- end pat13 ---- *)
+
 function GradientOf(G: TPsdDesc): TFxGradient;
 var
   L, C: TPsdDesc;
@@ -470,8 +526,11 @@ begin
   end;
   if Result.Noise then
   begin
-    (* drawn as a ramp between its first two colours *)
+    (* the stops are unused: a ramp between black and white *)
     Result.Stops := FxGradientDefault(MakePixel(0, 0, 0), MakePixel(255, 255, 255)).Stops;
+    (* ---- pat13 ---- the generator's settings (ImgNoiseGrad) *)
+    PsdNoiseOf(G, Result);
+    (* ---- end pat13 ---- *)
   end;
 end;
 
@@ -480,6 +539,12 @@ var
   I: Integer;
 begin
   Result := (A.Name = B.Name) and (Abs(A.Smooth - B.Smooth) < 1e-6) and (A.Noise = B.Noise) and
+    (* ---- pat13 ---- *)
+    (not A.Noise or ((A.NSeed = B.NSeed) and (Abs(A.NRough - B.NRough) < 1e-6) and (A.NModel = B.NModel) and
+      (A.NRestrict = B.NRestrict) and (A.NTransp = B.NTransp) and
+      (Abs(A.NMin[0] - B.NMin[0]) + Abs(A.NMin[1] - B.NMin[1]) + Abs(A.NMin[2] - B.NMin[2]) + Abs(A.NMin[3] - B.NMin[3]) +
+       Abs(A.NMax[0] - B.NMax[0]) + Abs(A.NMax[1] - B.NMax[1]) + Abs(A.NMax[2] - B.NMax[2]) + Abs(A.NMax[3] - B.NMax[3]) < 1e-6))) and
+    (* ---- end pat13 ---- *)
     (Length(A.Stops) = Length(B.Stops)) and (Length(A.Alphas) = Length(B.Alphas));
   if not Result then Exit;
   for I := 0 to High(A.Stops) do
@@ -500,6 +565,14 @@ begin
   if (O <> nil) and SameGradient(GradientOf(O), G) then Exit;
   O := D.SetObj('Grad', 'Grdn');
   O.SetText('Nm  ', WithNul(G.Name));
+  (* ---- pat13 ---- a noise gradient keeps its generator *)
+  if G.Noise then
+  begin
+    O.SetEnum('GrdF', 'GrdF', 'ClNs');
+    PsdSetNoise(O, G);
+    Exit;
+  end;
+  (* ---- end pat13 ---- *)
   O.SetEnum('GrdF', 'GrdF', 'CstS');
   O.SetDouble('Intr', Round(G.Smooth / 100 * 4096));
   L := O.SetList('Clrs');
@@ -1198,13 +1271,16 @@ begin
     (* ---- end fxbevel ---- *)
     if (E.Kind in [fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow]) and (E.Noise > 0) then
       PsdAddReason(Reasons, 'layer effects: noise');
-    if (E.Kind in [fxOuterGlow, fxInnerGlow]) and (E.UseGradient or (E.Jitter > 0)) then
-      PsdAddReason(Reasons, 'layer effects: gradient glows');
+    (* ---- pat13 ---- gradient glows without jitter follow Photoshop
+       (ImgFxGlow: PhotoCraft outer-glow-gradient max 9, mean 1.1;
+       the fade-in's size law is fitted on two files) *)
+    if (E.Kind in [fxOuterGlow, fxInnerGlow]) and (E.Jitter > 0) then
+      PsdAddReason(Reasons, 'layer effects: glow jitter');
+    (* ---- end pat13 ---- *)
     if (E.Kind in [fxDropShadow, fxInnerShadow, fxOuterGlow, fxInnerGlow]) and
       not FxContourIsLinear(E.Contour) then
       PsdAddReason(Reasons, 'layer effects: contours');
-    if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and E.Gradient.Noise then
-      PsdAddReason(Reasons, 'layer effects: noise gradients');
+    (* ---- pat13 ---- noise gradients follow Photoshop's generator now (ImgNoiseGrad) *)
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (E.Pattern = nil) then
       PsdAddReason(Reasons, 'layer effects: a pattern the file does not hold');
     (* what is drawn close to Photoshop but not the same *)
@@ -1224,8 +1300,8 @@ begin
     if (E.Kind in [fxDropShadow, fxOuterGlow]) and (E.Size > 0) and (E.Mode = bmDissolve) then
       PsdAddReason(Reasons, 'layer effects: soft shadows and glows in Dissolve are unchecked');
     (* ---- end fxedge ---- *)
-    if (E.FillType = 1) and (E.Kind in [fxGradientOverlay, fxStroke]) and (E.Method = 'Smoo') then
-      PsdAddReason(Reasons, 'layer effects: Smooth gradients are interpolated approximately');
+    (* ---- pat13 ---- Smooth gradients follow Photoshop now (turning stops
+       and hard edges: ImgLayerFx SmoothTable, ImgFxStroke) *)
     if (E.FillType = 2) and (E.Kind in [fxPatternOverlay, fxStroke]) and (Abs(E.PatAngle) > 1e-9) and
       (Abs(E.Scale - 100) > 1e-9) and not FxPatternTurnChecked(E.PatAngle, E.Scale / 100) (* pat12 *) then
       PsdAddReason(Reasons, 'layer effects: rotated, scaled patterns are resampled differently');
