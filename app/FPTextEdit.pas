@@ -20,7 +20,8 @@ unit FPTextEdit;
   same steps as the history.
 
   The text options bar (AddTextOptions) shows the font, size, style,
-  colour, alignment, tracking, leading and anti-aliasing of the selection
+  colour, alignment, tracking, kerning, ligatures, language (text17),
+  leading, scale and anti-aliasing of the selection
   and changes them: for the selection while editing, for the whole active
   text object otherwise (one undo step), and for new text.
 
@@ -62,6 +63,10 @@ function TextEditSwallowMenu(SC: TShortCut): Boolean;
 
 (* ---- options bar ---- *)
 function AddTextOptions(Bar: TControl; X: Single): Single;
+(* text17: the bar shows the settings of the active text object again
+   (FPMain calls it when the object list is refreshed: another object or
+   document selected); nothing while text is being edited *)
+procedure TextEditSyncBar;
 
 (* the Objects palette line for a text object *)
 function TextObjectInfo(Obj: TImgObject): string;
@@ -71,10 +76,18 @@ implementation
 uses
   System.Math.Vectors, System.TypInfo, FMX.Platform, FMX.DialogService, System.Rtti,
   FPBridge, FPDialogs, FPTextRender,
-  ImgTxGrapheme; (* rtl14 *)
+  ImgTxGrapheme, (* rtl14 *)
+  ImgTextShape; (* text17: the languages *)
 
 type
   TTextOptionsBar = class;
+
+  {$IFDEF LINUX}
+  TTextSpinFix = class (* text17 *)
+  public
+    class procedure Painting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
+  end;
+  {$ENDIF}
 
   TUndoSnap = record
     Data: string;
@@ -174,6 +187,8 @@ type
     FKern: TComboBox;   (* textplus: Metrics / Optical / 0 *)
     FLiga: TSpeedButton; (* text15: the font's ligatures *)
     FDLig: TSpeedButton; (* text16: the font's discretionary ligatures *)
+    FLang: TComboBox;    (* text17: the language; 'Default' first *)
+    FLangExtra: Boolean; (* text17: the last item is a tag not listed *)
     FLead: TSpinBox;
     FHScale, FVScale: TSpinBox; (* text3: horizontal / vertical scale, % *)
     FAA: TComboBox;
@@ -187,6 +202,8 @@ type
     procedure KernChange(Sender: TObject);
     procedure LigaClick(Sender: TObject); (* text15 *)
     procedure DLigClick(Sender: TObject); (* text16 *)
+    procedure LangChange(Sender: TObject); (* text17 *)
+    procedure FillLang(const Lang: string); (* text17 *)
     procedure LeadChange(Sender: TObject);
     procedure ScaleChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
@@ -199,8 +216,9 @@ type
   end;
 
 const
-  AlignItems: array[0..6] of string = ('Left', 'Right', 'Centre', 'Justify, last left',
-    'Justify, last right', 'Justify, last centred', 'Justify all');
+  (* text17: short, for the compact bar (the hint says the rest) *)
+  AlignItems: array[0..6] of string = ('Left', 'Right', 'Centre', 'Justify L',
+    'Justify R', 'Justify C', 'Justify all');
   AAItems: array[TTxAntiAlias] of string = ('None', 'Sharp', 'Crisp', 'Strong', 'Smooth');
 
 var
@@ -925,6 +943,7 @@ begin
         Prm.SetBool('ligatures', S.Ligatures); (* text15 *)
         Prm.SetBool('dligatures', S.DLigatures); (* text16 *)
       end;
+      if sfLang in F then Prm.SetStr('lang', Trim(S.Lang)); (* text17 *)
       if sfHScale in F then Prm.SetFloat('hscale', S.HScale); (* text3 *)
       if sfVScale in F then Prm.SetFloat('vscale', S.VScale);
       if sfLeading in F then
@@ -1380,6 +1399,7 @@ begin
     FKern.ItemIndex := Ord(S.KernMode);
     FLiga.IsPressed := S.Ligatures; (* text15 *)
     FDLig.IsPressed := S.DLigatures; (* text16 *)
+    FillLang(S.Lang); (* text17 *)
     if S.AutoLeading then SetSpin(FLead, 0) else SetSpin(FLead, S.Leading);
     SetSpin(FHScale, Round(S.HScale * 1000) / 10);
     SetSpin(FVScale, Round(S.VScale * 1000) / 10);
@@ -1501,6 +1521,48 @@ begin
   Refocus;
 end;
 
+(* ---- text17: the language ---- *)
+
+(* selects the item of Lang (an OpenType tag; '' = Default); a tag not
+   listed gets an item of its own at the end, until the next fill *)
+procedure TTextOptionsBar.FillLang(const Lang: string);
+var
+  I: Integer;
+  T: string;
+begin
+  if FLangExtra and (FLang.Count > TxsLangCount + 1) then FLang.Items.Delete(FLang.Count - 1);
+  FLangExtra := False;
+  T := Trim(Lang);
+  if T = '' then
+  begin
+    FLang.ItemIndex := 0;
+    Exit;
+  end;
+  I := TxsLangFind(T);
+  if I >= 0 then
+  begin
+    FLang.ItemIndex := I + 1;
+    Exit;
+  end;
+  FLang.Items.Add(T);
+  FLangExtra := True;
+  FLang.ItemIndex := FLang.Count - 1;
+end;
+
+procedure TTextOptionsBar.LangChange(Sender: TObject);
+var
+  S: TTxStyle;
+begin
+  if FFilling or (FLang.ItemIndex < 0) then Exit;
+  S := DefaultTxStyle;
+  if FLang.ItemIndex = 0 then S.Lang := ''
+  else if FLang.ItemIndex <= TxsLangCount then S.Lang := TxsLangTag(FLang.ItemIndex - 1)
+  else S.Lang := TxsOtLangTag(FLang.Items[FLang.ItemIndex]);
+  Editor.ApplyStyle(S, [sfLang]);
+  Refocus;
+end;
+(* ---- end text17 ---- *)
+
 procedure TTextOptionsBar.LeadChange(Sender: TObject);
 var
   S: TTxStyle;
@@ -1569,7 +1631,7 @@ var
   function Spin(Min, Max, Inc: Double; Digits: Integer; W: Single; Ev: TNotifyEvent): TSpinBox;
   begin
     {$IFDEF LINUX}
-    W := W + 20; (* text16: the Linux style's wider buttons *)
+    W := W + 10; (* text16: the Linux style's wider buttons (text17: narrowed, TextSpinPainting) *)
     {$ENDIF}
     Result := TSpinBox.Create(B);
     Result.Parent := B;
@@ -1586,6 +1648,9 @@ var
     Result.Increment := Inc;
     Result.OnChange := Ev;
     FixSpinBox(Result); (* text16: FPDialogs *)
+    {$IFDEF LINUX}
+    Result.OnPainting := TTextSpinFix.Painting; (* text17 *)
+    {$ENDIF}
     CX := CX + W + 6;
   end;
 
@@ -1612,13 +1677,32 @@ var
     CX := CX + W + 4;
   end;
 
+  (* text17: a line drawing on a button *)
+  procedure Glyph(Bt: TButton; const Data, Hint: string);
+  var
+    P: TPath;
+  begin
+    Bt.Hint := Hint;
+    Bt.ShowHint := True;
+    P := TPath.Create(Bt);
+    P.Parent := Bt;
+    P.Align := TAlignLayout.Client;
+    P.Margins.Rect := RectF(8, 7, 8, 7);
+    P.HitTest := False;
+    P.WrapMode := TPathWrapMode.Fit;
+    P.Data.Data := Data;
+    P.Fill.Kind := TBrushKind.None;
+    P.Stroke.Color := $FF303030;
+    P.Stroke.Thickness := 2;
+  end;
+
 begin
   B := TTextOptionsBar.Create(Bar);
   B.Parent := Bar;
   CX := 0;
   B.FFont := TComboBox.Create(B);
   B.FFont.Parent := B;
-  B.FFont.SetBounds(CX, 8, 150, 24);
+  B.FFont.SetBounds(CX, 8, 132, 24); (* text17: compact *)
   B.FFont.DropDownCount := 20;
   L := TStringList.Create;
   try
@@ -1636,9 +1720,10 @@ begin
     L.Free;
   end;
   B.FFont.OnChange := B.FontChange;
-  CX := CX + 154;
-  B.FSize := Spin(0.5, 5000, 1, 1, 80, B.SizeChange);
-  Lbl('px', 20);
+  CX := CX + 136;
+  B.FSize := Spin(0.5, 5000, 1, 1, 72, B.SizeChange);
+  B.FSize.Hint := 'Size (px)';
+  B.FSize.ShowHint := True;
   B.FBold := Toggle('B', 'Bold (Ctrl+B)', B.StyleClick);
   B.FBold.StyledSettings := B.FBold.StyledSettings - [TStyledSetting.Style];
   B.FBold.TextSettings.Font.Style := [TFontStyle.fsBold];
@@ -1660,48 +1745,67 @@ begin
   B.FColor.Stroke.Color := TAlphaColors.Gray;
   B.FAlign := TComboBox.Create(B);
   B.FAlign.Parent := B;
-  B.FAlign.SetBounds(CX, 8, 140, 24);
+  B.FAlign.SetBounds(CX, 8, 90, 24);
   for I := 0 to High(AlignItems) do B.FAlign.Items.Add(AlignItems[I]);
+  B.FAlign.Hint := 'Alignment (Justify L / R / C: the last line left, right, centred)';
+  B.FAlign.ShowHint := True;
   B.FAlign.OnChange := B.AlignChange;
-  CX := CX + 146;
-  Lbl('Tracking', 52);
-  B.FTrack := Spin(-1000, 10000, 10, 0, 72, B.TrackChange);
+  CX := CX + 94;
+  Lbl('Track', 34);
+  B.FTrack := Spin(-1000, 10000, 10, 0, 62, B.TrackChange);
+  B.FTrack.Hint := 'Tracking (1/1000 em)';
+  B.FTrack.ShowHint := True;
   (* textplus: kerning (optical is drawn with the font's pairs, as metrics) *)
   B.FKern := TComboBox.Create(B);
   B.FKern.Parent := B;
-  B.FKern.SetBounds(CX, 8, 74, 24);
+  B.FKern.SetBounds(CX, 8, 72, 24);
   B.FKern.Items.Add('Metrics');
   B.FKern.Items.Add('Optical');
   B.FKern.Items.Add('0');
   B.FKern.Hint := 'Kerning';
   B.FKern.ShowHint := True;
   B.FKern.OnChange := B.KernChange;
-  CX := CX + 80;
+  CX := CX + 76;
   B.FLiga := Toggle('fi', 'Ligatures', B.LigaClick); (* text15 *)
   B.FDLig := Toggle('st', 'Discretionary ligatures', B.DLigClick); (* text16 *)
   CX := CX + 4;
-  Lbl('Leading', 48);
-  B.FLead := Spin(0, 10000, 1, 1, 76, B.LeadChange);
-  B.FLead.Hint := '0 = auto';
+  (* text17: the language (the font's language forms: 'locl') *)
+  B.FLang := TComboBox.Create(B);
+  B.FLang.Parent := B;
+  B.FLang.SetBounds(CX, 8, 96, 24);
+  B.FLang.DropDownCount := 24;
+  B.FLang.Items.Add('Default');
+  for I := 0 to TxsLangCount - 1 do B.FLang.Items.Add(TxsLangName(I));
+  B.FLang.ItemIndex := 0;
+  B.FLang.Hint := 'Language (the font''s language forms)';
+  B.FLang.ShowHint := True;
+  B.FLang.OnChange := B.LangChange;
+  CX := CX + 102;
+  Lbl('Lead', 32);
+  B.FLead := Spin(0, 10000, 1, 1, 70, B.LeadChange);
+  B.FLead.Hint := 'Leading (px; 0 = auto)';
   B.FLead.ShowHint := True;
   (* text3: horizontal / vertical scale *)
   Lbl('H', 12);
-  B.FHScale := Spin(1, 1000, 5, 0, 84, B.ScaleChange);
+  B.FHScale := Spin(1, 1000, 5, 0, 70, B.ScaleChange);
   B.FHScale.Hint := 'Horizontal scale (%)';
   B.FHScale.ShowHint := True;
   Lbl('V', 12);
-  B.FVScale := Spin(1, 1000, 5, 0, 84, B.ScaleChange);
+  B.FVScale := Spin(1, 1000, 5, 0, 70, B.ScaleChange);
   B.FVScale.Hint := 'Vertical scale (%)';
   B.FVScale.ShowHint := True;
-  Lbl('Anti-alias', 58);
+  Lbl('AA', 18);
   B.FAA := TComboBox.Create(B);
   B.FAA.Parent := B;
   B.FAA.SetBounds(CX, 8, 80, 24);
   for A := Low(TTxAntiAlias) to High(TTxAntiAlias) do B.FAA.Items.Add(AAItems[A]);
+  B.FAA.Hint := 'Anti-aliasing';
+  B.FAA.ShowHint := True;
   B.FAA.OnChange := B.AAChange;
-  CX := CX + 86;
-  Btn('Commit', 60, B.CommitClick).Hint := 'Commit the text (Ctrl+Enter)';
-  Btn('Cancel', 56, B.CancelClick).Hint := 'Cancel the editing (Esc)';
+  CX := CX + 84;
+  (* text17: compact: a tick and a cross, drawn (fonts may lack them) *)
+  Glyph(Btn('', 28, B.CommitClick), 'M0,5 L4,9 L11,0', 'Commit the text (Ctrl+Enter)');
+  Glyph(Btn('', 28, B.CancelClick), 'M0,0 L10,10 M10,0 L0,10', 'Cancel the editing (Esc)');
   B.SetBounds(X, 0, CX, 40);
   Editor.Bar := B;
   Editor.UpdateBar;
@@ -1709,6 +1813,55 @@ begin
 end;
 
 (* ---------- hooks ---------- *)
+
+{$IFDEF LINUX}
+(* text17: the Linux style's spin buttons, narrower for the compact bar,
+   and the value's margins as FPDialogs.FixSpinBox sets them *)
+function FindStyled(Obj: TFmxObject; const Name: string): TFmxObject;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if Obj = nil then Exit;
+  if SameText(Obj.StyleName, Name) then Exit(Obj);
+  for I := 0 to Obj.ChildrenCount - 1 do
+  begin
+    Result := FindStyled(Obj.Children[I], Name);
+    if Result <> nil then Exit;
+  end;
+end;
+
+class procedure TTextSpinFix.Painting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
+var
+  C, Mi, Pl: TFmxObject;
+begin
+  if not (Sender is TFmxObject) then Exit;
+  C := FindStyled(TFmxObject(Sender), 'content');
+  Mi := FindStyled(TFmxObject(Sender), 'minusbutton');
+  Pl := FindStyled(TFmxObject(Sender), 'plusbutton');
+  if Mi is TControl then
+  begin
+    if TControl(Mi).Width > 18 then TControl(Mi).Width := 18;
+  end;
+  if Pl is TControl then
+  begin
+    if TControl(Pl).Width > 18 then TControl(Pl).Width := 18;
+  end;
+  if C is TControl then
+  begin
+    if (Mi is TControl) and (TControl(Mi).Align = TAlignLayout.Left) and (TControl(C).Margins.Left > 2) then
+      TControl(C).Margins.Left := 2;
+    if (Pl is TControl) and (TControl(Pl).Align = TAlignLayout.Right) and (TControl(C).Margins.Right > 2) then
+      TControl(C).Margins.Right := 2;
+  end;
+end;
+{$ENDIF}
+
+(* text17 *)
+procedure TextEditSyncBar;
+begin
+  if (GEditor <> nil) and (GEditor.Bar <> nil) and not GEditor.Active then GEditor.UpdateBar;
+end;
 
 function TextEditActive: Boolean;
 begin
