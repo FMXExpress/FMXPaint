@@ -266,8 +266,10 @@ begin
       for X := 0 to 11 do
       begin
         P := T[X, Y];
-        if Base.Raster[X, Y].A = 255 then BlendPixelLayer(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255)
-        else BlendPixelTrunc(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255);
+        (* ---- comp15 ---- Overlay over a half-transparent base: the rounded
+           straight mix as over an opaque one (ImgComp15) *)
+        BlendPixelLayer(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255);
+        (* ---- end comp15 ---- *)
         T[X, Y] := P;
       end;
     for Y := 0 to 11 do
@@ -872,8 +874,12 @@ begin
     H := TRaster16.Create(0, 0);
     try
       HiComposite(D, H);
-      Ok := (H.PixelPtr(1, 0)^.R = 0) and (H.PixelPtr(1, 0)^.G = 21845) and (H.PixelPtr(1, 0)^.B = 21845) and
-        (H.PixelPtr(2, 0)^.R = 43690) and (H.PixelPtr(2, 0)^.G = 43690) and (H.PixelPtr(2, 0)^.B = 65535);
+      (* ---- comp15 ---- the composite lands on Photoshop's 15-bit grid:
+         21845 -> 21846, 43690 -> 43689 (the corpus' posterize_16bits files
+         hold 21844 and 43689) *)
+      Ok := (H.PixelPtr(1, 0)^.R = 0) and (H.PixelPtr(1, 0)^.G = 21846) and (H.PixelPtr(1, 0)^.B = 21846) and
+        (H.PixelPtr(2, 0)^.R = 43689) and (H.PixelPtr(2, 0)^.G = 43689) and (H.PixelPtr(2, 0)^.B = 65535);
+      (* ---- end comp15 ---- *)
       Check(Ok, Format('16-bit posterize (4 levels) as Photoshop: %d %d %d / %d %d %d',
         [H.PixelPtr(1, 0)^.R, H.PixelPtr(1, 0)^.G, H.PixelPtr(1, 0)^.B,
          H.PixelPtr(2, 0)^.R, H.PixelPtr(2, 0)^.G, H.PixelPtr(2, 0)^.B]));
