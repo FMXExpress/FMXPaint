@@ -46,6 +46,9 @@ unit ImgAdjustMore;
     the MIT-licensed Patchy editor fitted to Photoshop 2026 (ImgVibrance);
     psd-zoo's vibrance.psd (+50, Saturation +20): 8 -> 4 levels off;
     fill_adjustments.psd's -6 / +2 now goes through it too.
+    (comp16) A boost goes through that model too, with refitted red terms
+    (ImgVibrance): the HSB fit above had been made on colours the old
+    compositor got 1 level wrong; it is no longer used.
   - Color Lookup: a 3D lookup table. Sources: an ICC device-link profile
     ('mAB ' A2B0: A curves, CLUT, M curves, matrix, B curves; what
     Photoshop stores and renders from), or the text of a .cube or .3dl
@@ -366,56 +369,8 @@ end;
 (* Vibrance                                                                *)
 (* ====================================================================== *)
 
-(* ---- adjexact ---- Vibrance constants, fitted (see the unit header) *)
-const
-  VibGain = 0.75;
-  VibSkinExp = 1.4;
-
-(* hue in degrees (0 = red) of a colour with Mx > Mn *)
-function HueDeg(R, G, B, Mx, Mn: Double): Double;
-begin
-  if Mx = R then Result := 60 * (G - B) / (Mx - Mn)
-  else if Mx = G then Result := 60 * ((B - R) / (Mx - Mn) + 2)
-  else Result := 60 * ((R - G) / (Mx - Mn) + 4);
-  if Result < 0 then Result := Result + 360;
-end;
-
-(* ---- adjexact ---- Vibrance in HSB: the hue and the largest channel
-   stay, the saturation S = (max - min) / max moves (see the unit header) *)
-procedure PixVib(const M: TAdjustMore; var R, G, B: Double; UseSat: Boolean = True);
-var
-  Mx, Mn, S, S2, V, H, D, W, Prot, F: Double;
-begin
-  Mx := Max(R, Max(G, B));
-  Mn := Min(R, Min(G, B));
-  if (Mx <= 0) or (Mx <= Mn) then Exit;
-  S := (Mx - Mn) / Mx;
-  S2 := S;
-  if M.Vibrance <> 0 then
-  begin
-    V := M.Vibrance / 100;
-    Prot := 1;
-    if V > 0 then
-    begin
-      (* skin tones (dull reds to oranges) are protected *)
-      H := HueDeg(R, G, B, Mx, Mn);
-      if H > 180 then D := H - 360 else D := H;
-      if (D >= -30) and (D <= 45) then W := 1
-      else if D < -30 then W := Max(0, 1 - (-30 - D) / 30)
-      else W := Max(0, 1 - (D - 45) / 30);
-      Prot := 1 - W * (1 - Power(S, VibSkinExp));
-    end;
-    S2 := S2 + V * VibGain * S2 * (1 - S2) * Prot;
-  end;
-  if UseSat and (M.VibSaturation <> 0) then S2 := S2 * (1 + M.VibSaturation / 100); (* comp12: UseSat *)
-  S2 := Cl01(S2);
-  if S2 = S then Exit;
-  F := S2 / S;
-  R := Cl01(Mx - (Mx - R) * F);
-  G := Cl01(Mx - (Mx - G) * F);
-  B := Cl01(Mx - (Mx - B) * F);
-end;
-(* ---- end adjexact ---- *)
+(* comp16: the Vibrance kernel is ImgVibrance.VibranceLegacy (adjexact's HSB
+   fit, described in the unit header, was removed) *)
 
 (* ====================================================================== *)
 (* Color Lookup                                                            *)
@@ -1169,16 +1124,11 @@ begin
     mkBlackWhite: PixBW(M, R, G, B);
     mkSelectiveColor: PixSel(M, R, G, B);
     mkVibrance:
-      (* ---- comp12 ---- a boost through the HSB fit (exact on the corpus'
-         Photoshop colours), a reduction and the Saturation slider through
-         Patchy's fitted model (ImgVibrance) *)
-      if M.Vibrance < 0 then VibranceLegacy(M.Vibrance, M.VibSaturation, R, G, B)
-      else
-      begin
-        PixVib(M, R, G, B, False);
-        if M.VibSaturation <> 0 then VibranceLegacy(0, M.VibSaturation, R, G, B);
-      end;
-      (* ---- end comp12 ---- *)
+      (* ---- comp16 ---- every setting through the fitted model
+         (ImgVibrance: Patchy's, with comp16's red terms); comp12's HSB
+         fit is no longer used *)
+      VibranceLegacy(M.Vibrance, M.VibSaturation, R, G, B);
+      (* ---- end comp16 ---- *)
     mkColorLookup: PixLut(M, R, G, B);
   end;
 end;

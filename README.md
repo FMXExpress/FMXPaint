@@ -403,10 +403,15 @@ Each `tests/Test*.dpr` builds the same way.
     documents mix on Photoshop's 15-bit grid. Files from writers that round
     down (recognised by their missing version-info resource) keep truncating
     mixes, and that flag is kept in `.fxp` and on PSD re-save. Linear Light
-    and Hard Mix below 100 % fill have no Photoshop file to check them. In
-    RGB, clipped knockout layers still knock out to the Background or the
-    group start rather than the clipping base. A Pass Through group with
-    fill below 100 % and no adjustment inside is approximate.
+    and Hard Mix below 100 % fill have no Photoshop file to check them. With
+    "Blend clipped layers as group" on, a clipped knockout layer knocks out
+    to its clipping base in every working space (Patchy's documented
+    Photoshop behaviour; no Photoshop file in the corpus has one), and to
+    the real backdrop with the option off. A Pass Through group with fill
+    below 100 % over a Lighter Color layer differs by up to 19 levels from
+    Photoshop's one such file (Photoshop shows part of the layer even where
+    Lighter Color keeps the backdrop; no rule found), and Hue, Saturation
+    and Colour over pixels that aren't opaque are within 2 to 3 levels.
   - Masks and shapes: a shape path's density over its stroke matches
     Photoshop; with a feather as well it is unchecked. Artboard guides and
     preset names follow psd-tools' reading of the format (no Photoshop file
@@ -431,8 +436,9 @@ Each `tests/Test*.dpr` builds the same way.
     been opened in Photoshop.
   - Adjustments: Photo Filter and Colour Balance follow Photoshop (the
     calibrated models published by the MIT-licensed Patchy project);
-    Vibrance's boost uses FMXPaint's fit and its reduction Patchy's model,
-    and some dark saturated reds still differ. Hue / Saturation is within a few levels
+    Vibrance uses Patchy's model, with FMXPaint's refit of the red terms of
+    a boost (Patchy's Photoshop 2026 table: mean 0.71 level, up to 9 on
+    saturated reds and oranges). Hue / Saturation is within a few levels
     (rounding inside Photoshop); Shadows / Highlights is approximate.
     16-bit Curves aren't checked against Photoshop. Levels' gamma toe
     follows Patchy's fit of Photoshop 2026. Adjustment vector masks are

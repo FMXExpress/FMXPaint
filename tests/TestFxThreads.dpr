@@ -69,6 +69,9 @@ program TestFxThreads;
   Pass Through groups under a steep curve (the rounded 8-bit mixes), a
   clipping group on a half-transparent base, a clip on an adjustment, and
   the same with the truncating mixes (BlendTrunc8).
+  (comp16) Clipped shallow and deep knockouts to the clipping base, at the
+  top level, in Pass Through and isolated groups, and with "Blend clipped
+  layers as group" off.
   Exit code 1 when a check fails.
 *)
 
@@ -1032,6 +1035,63 @@ begin
     D.Free;
   end;
 end;
+
+(* ---- comp16 ---- layers clipped to a base whose clipped layers blend
+   as a group knock out to the base (shallow and deep; at the top level, in
+   a Pass Through group, in an isolated group), and with the option off to
+   the real backdrop - in every depth and working space *)
+procedure TestComp16Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  Bo: TBlendOptions;
+  N: Integer;
+begin
+  D := NewDoc(220, 160);
+  try
+    D[0].Name := 'Background';
+    Blob(D, 'Under', 200, 140, 10, 10, MakePixel(40, 160, 220));
+    (* the top level: a shallow and a deep clipped knockout *)
+    Blob(D, 'Base', 90, 70, 10, 10, MakePixel(220, 60, 160));
+    Blob(D, 'C1', 80, 50, 20, 20, MakePixel(240, 230, 40)).Clipped := True;
+    O := Blob(D, 'Ko sh', 40, 60, 30, 15, MakePixel(20, 20, 230));
+    O.Clipped := True;
+    SetOpts(O, 128, KnockShallow);
+    O := Blob(D, 'Ko dp', 30, 60, 60, 15, MakePixel(20, 220, 30));
+    O.Clipped := True;
+    O.BlendMode := bmMultiply;
+    SetOpts(O, 200, KnockDeep);
+    (* a Pass Through group holding a clipping group with a knockout *)
+    Blob(D, 'PBase', 80, 60, 110, 10, MakePixel(200, 200, 60));
+    O := Blob(D, 'PKo', 50, 50, 120, 20, MakePixel(60, 20, 200));
+    O.Clipped := True;
+    SetOpts(O, 90, KnockDeep);
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'PT');
+    D[D.Count - 1].BlendMode := bmPassThrough;
+    (* an isolated group: a clipped shallow knockout inside *)
+    Blob(D, 'IBase', 80, 60, 20, 90, MakePixel(90, 220, 200));
+    O := Blob(D, 'IKo', 50, 50, 30, 95, MakePixel(230, 90, 20));
+    O.Clipped := True;
+    SetOpts(O, 160, KnockShallow);
+    N := D.Count - 1;
+    GroupRange(D, N - 1, N, 'Iso');
+    D[D.Count - 1].BlendMode := bmNormal;
+    (* "Blend clipped layers as group" off: to the real backdrop *)
+    O := Blob(D, 'Sep', 80, 60, 120, 90, MakePixel(160, 90, 240));
+    Bo := GetBlendOptions(O);
+    Bo.BlendClips := False;
+    SetBlendOptions(O, Bo);
+    O := Blob(D, 'SKo', 50, 50, 130, 95, MakePixel(250, 250, 120));
+    O.Clipped := True;
+    SetOpts(O, 110, KnockShallow);
+    Finish(D);
+    CheckDoc(D, 'comp16 clipped knockouts');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end comp16 ---- *)
 
 (* ---- compose2 ---- *)
 procedure SetChans(O: TImgObject; Off: Cardinal);
@@ -2322,6 +2382,7 @@ begin
       TestLab15Docs; (* lab15 *)
       TestComp13Docs; (* comp13 *)
       TestPrec14Docs; (* prec14 *)
+      TestComp16Docs; (* comp16 *)
     end;
     TestRandom;
   except
