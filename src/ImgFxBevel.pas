@@ -150,6 +150,25 @@ unit ImgFxBevel;
     (CC0) 5.26 -> 0. A centred stroke under Chisel Soft keeps 2.97 (the
     band's outermost pixels).
 
+  fx16 (references: psd-tools' layer_params.psd / .psb, MIT; the
+  PhotoCraft corpus as above; Patchy's notes as above; references only)
+  - A smooth pillow emboss's outer half (beside the layer) ends half the
+    size, not rounded, from the layer: the chessboard distance from the
+    centre of the nearest covered pixel less its coverage
+    (FxPillowOuterCut). layer_params (size 5): 1922 pixels over 8 levels
+    -> 1385, mean 0.33 -> 0.28. Fitted on that file alone; a Euclidean
+    distance or the same cut on emboss / chisel pillows made PhotoCraft
+    and Patchy files worse.
+  - A stroke emboss over a centred stroke lights the emboss's surface
+    (half the size each side) instead of the outer bevel's (ImgLayerFx):
+    PhotoCraft bevel-stroke-emboss-center-stroke-chisel-soft mean 2.23 ->
+    0.23.
+  - A stroke emboss shades the outside stroke's own colour, which then
+    meets the backdrop by the stroke's coverage, so a half-covered rim
+    pixel keeps the full highlight (ImgLayerFx.StrokeEmbossFold):
+    PhotoCraft bevel-stroke-chisel-hard / -soft / -smooth >8-level pixels
+    0.53 / 0.61 / 0.42 % -> 0 / 0.06 / 0 %.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -197,6 +216,15 @@ procedure FxBevelShapeContour(var Ht: TFxSingleArray; N, Style: Integer; RangePc
    a tent of N = max(2, round(Soften)) pixels each way, weights
    (N - |k|) / N^2, zero past the plane; Hi and Sh are its two signs *)
 procedure FxBevelSoftenShading(var Hi, Sh: TFxSingleArray; W, H: Integer; Soften: Double);
+
+(* ---- fx16 ---- the outer half of a smooth pillow emboss ends Reach
+   (half the size, not rounded) from the layer: OutHi / OutSh (W x H) are
+   cleared on the pixels outside the layer (Shape 0) whose Chebyshev
+   distance to the layer, counted from the centre of the nearest covered
+   pixel less its coverage (as ChiselDistance seeds it: d + 0.5 - a), is
+   Reach or more *)
+procedure FxPillowOuterCut(const Shape: TFxSingleArray; W, H: Integer; Reach: Double;
+  var OutHi, OutSh: TFxSingleArray);
 
 (* ---- bevel13 ---- the contour's "Anti-aliased": the contoured height
    moved a third of a pixel towards +x, then towards +y (W x H) *)
@@ -419,6 +447,65 @@ begin
     V := EnsureRange(0.5 - (DD - 0.5) / (2 * Se), 0, 1);
     Ht[I] := V;
   end;
+end;
+
+procedure FxPillowOuterCut(const Shape: TFxSingleArray; W, H: Integer; Reach: Double;
+  var OutHi, OutSh: TFxSingleArray);
+var
+  X, Y, I, Pass: Integer;
+  D: TFxSingleArray;
+
+  (* chessboard steps: D at I from D at the neighbour (NX, NY) plus one *)
+  procedure Relax(NX, NY: Integer);
+  begin
+    if (NX < 0) or (NY < 0) or (NX >= W) or (NY >= H) then Exit;
+    if D[NY * W + NX] + 1 < D[I] then D[I] := D[NY * W + NX] + 1;
+  end;
+
+begin
+  if (W <= 0) or (H <= 0) or (Length(Shape) < W * H) or (Length(OutHi) < W * H) or
+    (Length(OutSh) < W * H) then Exit;
+  SetLength(D, W * H);
+  for I := 0 to W * H - 1 do
+    if Shape[I] > 0 then D[I] := 0.5 - Shape[I] else D[I] := 1e9;
+  (* two raster passes each way, every row swept back as well, as
+     ImgLayerFx's ChiselDistance does: the least chessboard distance plus
+     the seed's offset *)
+  for Pass := 0 to 1 do
+  begin
+    for Y := 0 to H - 1 do
+    begin
+      for X := 0 to W - 1 do
+      begin
+        I := Y * W + X;
+        Relax(X - 1, Y); Relax(X - 1, Y - 1); Relax(X, Y - 1); Relax(X + 1, Y - 1);
+      end;
+      for X := W - 2 downto 0 do
+      begin
+        I := Y * W + X;
+        Relax(X + 1, Y);
+      end;
+    end;
+    for Y := H - 1 downto 0 do
+    begin
+      for X := W - 1 downto 0 do
+      begin
+        I := Y * W + X;
+        Relax(X + 1, Y); Relax(X + 1, Y + 1); Relax(X, Y + 1); Relax(X - 1, Y + 1);
+      end;
+      for X := 1 to W - 1 do
+      begin
+        I := Y * W + X;
+        Relax(X - 1, Y);
+      end;
+    end;
+  end;
+  for I := 0 to W * H - 1 do
+    if (Shape[I] <= 0) and (D[I] >= Reach - 1e-6) then
+    begin
+      OutHi[I] := 0;
+      OutSh[I] := 0;
+    end;
 end;
 
 procedure FxContourTable(const Contour: TFxContour; AntiAlias: Boolean; out Tab: TFxSingleArray);
