@@ -355,6 +355,18 @@
           <UnitName Value="ImgLabFill"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabGrad.pas"/>
+          <UnitName Value="ImgLabGrad"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabFx.pas"/>
+          <UnitName Value="ImgLabFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabAdj.pas"/>
+          <UnitName Value="ImgLabAdj"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>

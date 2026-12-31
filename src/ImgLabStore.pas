@@ -112,8 +112,9 @@ end;
 
 function LabStoreFor(Doc: TImgDocument): Boolean;
 begin
+  (* lab14: knockouts too (ImgLayers / ImgLayersHi draw them in Lab) *)
   Result := LabStoreOn and (Doc <> nil) and Doc.LabBlend and not Doc.CmykBlend and
-    (Doc.Count > 0) and not RangeHasKnockout(Doc, 0, Doc.Count - 1);
+    (Doc.Count > 0);
   if Result then Lab; (* built before the bands *)
 end;
 

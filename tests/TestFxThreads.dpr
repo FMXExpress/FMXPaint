@@ -73,6 +73,7 @@ uses
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgLabPlane, (* lab13 *)
+  ImgLabStore, (* lab14 *)
   ImgMask, ImgArtboard, (* shapemask *)
   ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
@@ -1686,6 +1687,69 @@ begin
 end;
 (* ---- end lab13 ---- *)
 
+(* ---- lab14 ---- effects, knockouts drawn in Lab (ImgLabFx): one- and
+   two-pass effects (Multiply / Screen) on layers, on a group, on a
+   clipping base, nested, partly off the canvas, with a knockout and its
+   own Lab planes *)
+procedure TestLab14Docs;
+var
+  D: TImgDocument;
+  O, B: TImgObject;
+  E: TLayerEffect;
+  N: Integer;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(170, 120);
+  try
+    O := Blob(D, 'Under', 160, 50, 5, 60, MakePixel(40, 160, 220));
+    O := Blob(D, 'Mul', 60, 50, -20, 10, MakePixel(220, 80, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmMultiply;
+    E.Distance := 7;
+    E.Size := 5;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    E.Color := MakePixel(20, 200, 90);
+    O := Blob(D, 'Scr', 50, 50, 60, 30, MakePixel(60, 60, 200));
+    E := AddFx(O, fxOuterGlow);
+    E.Mode := bmScreen;
+    E.Size := 9;
+    E := AddFx(O, fxColorOverlay);
+    E.Mode := bmOverlay;
+    E.Opacity := 60;
+    E.Color := MakePixel(250, 220, 0);
+    N := D.Count - 1;
+    O := Blob(D, 'G in', 40, 40, 110, 20, MakePixel(200, 200, 60));
+    E := AddFx(O, fxInnerShadow);
+    E.Mode := bmMultiply;
+    E.Size := 4;
+    GroupRange(D, N + 1, N + 1, 'G');
+    E := AddFx(D[D.Count - 1], fxStroke);
+    E.Size := 4;
+    E.Color := MakePixel(250, 0, 120);
+    E := AddFx(D[D.Count - 1], fxDropShadow);
+    E.Mode := bmMultiply;
+    E.Distance := 6;
+    E.Size := 3;
+    B := Blob(D, 'Base', 60, 40, 100, 75, MakePixel(100, 250, 100));
+    E := AddFx(B, fxStroke);
+    E.Size := 2;
+    E := AddFx(B, fxInnerGlow);
+    E.Mode := bmScreen;
+    E.Size := 5;
+    O := Blob(D, 'Clip', 50, 60, 120, 70, MakePixel(150, 0, 0));
+    SetClipped(D, D.Count - 1, True);
+    O := Blob(D, 'Ko', 30, 30, 20, 70, MakePixel(250, 250, 250));
+    SetOpts(O, 128, 2);
+    Finish(D);
+    Check(LabStoreFor(D), 'lab14: a Lab document with a knockout composites in Lab' + Tag);
+    CheckDoc(D, 'lab14 effects in Lab');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab14 ---- *)
+
 function RandomDoc: TImgDocument;
 const
   Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
@@ -1913,6 +1977,7 @@ begin
       TestCmyk13Docs; (* cmyk13 *)
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
+      TestLab14Docs; (* lab14 *)
       TestComp13Docs; (* comp13 *)
     end;
     TestRandom;

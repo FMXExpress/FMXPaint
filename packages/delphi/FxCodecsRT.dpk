@@ -144,6 +144,9 @@ contains
   ImgLabStore in '..\..\src\ImgLabStore.pas',
   ImgLabPlane in '..\..\src\ImgLabPlane.pas',
   ImgLabFill in '..\..\src\ImgLabFill.pas',
+  ImgLabGrad in '..\..\src\ImgLabGrad.pas',
+  ImgLabFx in '..\..\src\ImgLabFx.pas',
+  ImgLabAdj in '..\..\src\ImgLabAdj.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';

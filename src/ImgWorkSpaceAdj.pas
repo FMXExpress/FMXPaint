@@ -76,7 +76,8 @@ var
 implementation
 
 uses
-  ImgTone, ImgAdjust, ImgPsdLayers, ImgWorkSpace, ImgFile;
+  ImgTone, ImgAdjust, ImgPsdLayers, ImgWorkSpace, ImgFile,
+  ImgAdjustPs, ImgLabAdj; (* lab14: Brightness/Contrast, Gradient Map in Lab *)
 
 const
   WsaTag = 'WSA1';
@@ -310,6 +311,7 @@ var
   L: TChanLuts;
   M: TMixer4;
   Mono, Keep: Boolean;
+  Gm: TLabGmTable; (* lab14 *)
 begin
   Result := '';
   if not (Obj is TAdjustmentObject) then Exit; (* not shown: its own reason *)
@@ -334,6 +336,17 @@ begin
     akCurves: Keep := CurvesLuts(Data, NCh, L);
     akLevels: Keep := LevelsLuts(Data, NCh, L);
     akChannelMixer: Keep := (Space = 2) and MixerCmyk(Data, M, Mono);
+    (* ---- lab14 ---- Lab: Brightness/Contrast keeps its block (the Lab
+       flag); a Classic Gradient Map is drawn from its settings *)
+    akBrightContrast: Keep := (Space = 1) and ((Key = 'brit') or (Key = 'CgEd'));
+    akGradientMap:
+      if Space = 1 then
+      begin
+        A.WsAdjust := nil;
+        if not LabGmTable(A.Params, Gm) then Result := Own;
+        Exit;
+      end;
+    (* ---- end lab14 ---- *)
     akInvert, akPosterize, akThreshold:
       begin
         A.WsAdjust := nil;
@@ -377,6 +390,12 @@ type
     Mix: TMixer4;
     Levels: Integer;    (* posterize *)
     Thr: Integer;       (* threshold *)
+    (* ---- lab14 ---- Lab: Brightness/Contrast's curve and its Lab flag
+       (L only), the Gradient Map's ramp (ImgLabAdj) *)
+    BcLut: TToneLut;
+    BcLab: Boolean;
+    Gm: TLabGmTable;
+    (* ---- end lab14 ---- *)
   end;
 
 function LutF(const L: TToneLut; V: Double): Double;
@@ -432,6 +451,18 @@ begin
           akChannelMixer: Result := (K.Space = wsCmyk) and MixerCmyk(Data, K.Mix, Mono);
         end;
       end;
+    (* ---- lab14 ---- Lab only (ImgLabAdj) *)
+    akBrightContrast:
+      if K.Space = wsLab then
+      begin
+        if not KeptBlock(A, Space, Key, Data) or (Space <> 1) then Exit;
+        K.BcLab := LabBcFlag(Key, Data, False);
+        PsBCLut(P.Brightness, P.Contrast, P.BcModern, K.BcLut);
+        Result := True;
+      end;
+    akGradientMap:
+      if K.Space = wsLab then Result := LabGmTable(P, K.Gm);
+    (* ---- end lab14 ---- *)
   end;
 end;
 
@@ -461,6 +492,13 @@ begin
     akThreshold:
       begin
         T := 0.299 * R + 0.587 * G + 0.114 * B;
+        (* ---- lab14 ---- Lab: L* against the level (Patchy: the first
+           white 16-bit sample is 257 * level - 1) *)
+        if K.Space = wsLab then
+        begin
+          if Round(V[0] * 65535) >= 257 * K.Thr - 1 then T := 1 else T := 0;
+        end;
+        (* ---- end lab14 ---- *)
         if Round(T * 255) >= K.Thr then
         begin
           if K.Space = wsCmyk then
@@ -496,10 +534,25 @@ begin
       begin
         T := V[I];
         if (K.Space = wsCmyk) and WsCmykToneOnInk then T := 1 - T;
-        T := LutF(K.Luts[0], LutF(K.Luts[I + 1], T));
+        (* lab14: Lab leaves the composite record out (Patchy: Photoshop
+           ignores slot 0) *)
+        if K.Space = wsLab then T := LutF(K.Luts[I + 1], T)
+        else T := LutF(K.Luts[0], LutF(K.Luts[I + 1], T));
         if (K.Space = wsCmyk) and WsCmykToneOnInk then T := 1 - T;
         V[I] := T;
       end;
+    (* ---- lab14 ---- *)
+    akBrightContrast:
+      for I := 0 to 2 do
+        if (I = 0) or not K.BcLab then V[I] := LutF(K.BcLut, V[I]);
+    akGradientMap:
+      begin
+        LabGmAt(K.Gm, V[0], T, Ink[1], Ink[2]);
+        V[0] := T / 100;
+        V[1] := Ink[1] / 256 + 0.5;
+        V[2] := Ink[2] / 256 + 0.5;
+      end;
+    (* ---- end lab14 ---- *)
     akChannelMixer:
       begin
         for I := 0 to 3 do
