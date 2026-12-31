@@ -49,6 +49,8 @@ uses
   ImgLabFx in '..\src\ImgLabFx.pas',
   ImgLabFillX in '..\src\ImgLabFillX.pas',  (* lab14: Lab fills *)  (* lab14: layer effects in Lab *)
   ImgLabAdj in '..\src\ImgLabAdj.pas',  (* lab14: adjustments in Lab *)
+  ImgLabAdjX in '..\src\ImgLabAdjX.pas',  (* lab15: more adjustments in Lab *)
+  ImgAdjVecMask in '..\src\ImgAdjVecMask.pas',  (* lab15: adjustment vector masks *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)

@@ -99,7 +99,8 @@ procedure LabAdjustBack16(O: TImgObject; Buf, Adj: TRaster16; L, T: Integer);
 implementation
 
 uses
-  ImgWorkSpace, ImgWorkSpaceAdj, ImgBlendOpts, ImgAdjust, ImgBlend;
+  ImgWorkSpace, ImgWorkSpaceAdj, ImgBlendOpts, ImgAdjust, ImgBlend,
+  ImgLabAdjX; (* lab15 *)
 
 var
   GLabWs: TWsBlender = nil;
@@ -693,17 +694,111 @@ end;
 (* adjustments                                                             *)
 (* ====================================================================== *)
 
+(* ---- lab15 ---- the kernel: ImgWorkSpaceAdj's (per pixel) or
+   ImgLabAdjX's (whole buffers) *)
+type
+  TLabKn = record
+    Ws: Pointer;
+    X: TLabAdjX;
+  end;
+  PLabKn = ^TLabKn;
+
 function LabAdjustNew(Doc: TImgDocument; O: TImgObject): Pointer;
+var
+  Ws: Pointer;
+  X: TLabAdjX;
+  K: PLabKn;
 begin
   Result := nil;
   if not (O is TAdjustmentObject) or (O.BlendMode = bmDissolve) then Exit;
-  Result := WsAdjustKernelNew(Doc, O);
+  Ws := WsAdjustKernelNew(Doc, O);
+  X := nil;
+  if Ws = nil then X := LabAdjXNew(O);
+  if (Ws = nil) and (X = nil) then Exit;
+  New(K);
+  K^.Ws := Ws;
+  K^.X := X;
+  Result := K;
 end;
 
 procedure LabAdjustFree(K: Pointer);
 begin
-  WsAdjustKernelFree(K);
+  if K = nil then Exit;
+  WsAdjustKernelFree(PLabKn(K)^.Ws);
+  PLabKn(K)^.X.Free;
+  Dispose(PLabKn(K));
 end;
+
+function KnX(K: Pointer): TLabAdjX;
+begin
+  Result := PLabKn(K)^.X;
+end;
+
+(* the ImgLabAdjX kernel over a whole buffer, in place *)
+procedure RunX8(X: TLabAdjX; Buf: TRaster);
+var
+  V: TLabXVecArr;
+  I, N: Integer;
+  P: PPixel;
+  W: TWsVec;
+begin
+  N := Buf.Width * Buf.Height;
+  if N = 0 then Exit;
+  SetLength(V, N);
+  P := Buf.PixelPtr(0, 0);
+  for I := 0 to N - 1 do
+  begin
+    Vec8(P^, W);
+    V[I][0] := W[0];
+    V[I][1] := W[1];
+    V[I][2] := W[2];
+    Inc(P);
+  end;
+  X.Run(V, N, False);
+  P := Buf.PixelPtr(0, 0);
+  for I := 0 to N - 1 do
+  begin
+    W[0] := V[I][0];
+    W[1] := V[I][1];
+    W[2] := V[I][2];
+    W[3] := 0;
+    PutVec8(P^, W);
+    Inc(P);
+  end;
+end;
+
+procedure RunX16(X: TLabAdjX; Buf: TRaster16);
+var
+  V: TLabXVecArr;
+  I, N: Integer;
+  P: PPixel16;
+  W: TWsVec;
+begin
+  N := Buf.Width * Buf.Height;
+  if N = 0 then Exit;
+  SetLength(V, N);
+  P := Buf.PixelPtr(0, 0);
+  for I := 0 to N - 1 do
+  begin
+    Vec16(P^, W);
+    V[I][0] := W[0];
+    V[I][1] := W[1];
+    V[I][2] := W[2];
+    Inc(P);
+  end;
+  X.Run(V, N, True);
+  P := Buf.PixelPtr(0, 0);
+  for I := 0 to N - 1 do
+  begin
+    W[0] := V[I][0];
+    W[1] := V[I][1];
+    W[2] := V[I][2];
+    W[3] := 0;
+    PutVec16(P^, W);
+    Inc(P);
+  end;
+end;
+(* ---- end lab15 ---- *)
 
 (* the kernel on V, given in ImgWorkSpace's encoding *)
 procedure RunVec(K: Pointer; var V: TWsVec);
@@ -712,7 +807,7 @@ var
 begin
   Lab.FromSpace(V, R, G, B);
   Z := 0;
-  WsAdjustKernelRun(K, V[0], V[1], V[2], Z, C01(R), C01(G), C01(B));
+  WsAdjustKernelRun(PLabKn(K)^.Ws, V[0], V[1], V[2], Z, C01(R), C01(G), C01(B)); (* lab15 *)
   V[3] := 0;
 end;
 
@@ -729,9 +824,9 @@ begin
   V[1] := P.G / 255;
   V[2] := P.B / 255;
   Z := 0;
-  WsAdjustKernelRun(K, V[0], V[1], V[2], Z, R / 255, G / 255, B / 255);
+  WsAdjustKernelRun(PLabKn(K)^.Ws, V[0], V[1], V[2], Z, R / 255, G / 255, B / 255); (* lab15 *)
   (* lab14: a and b written as a / 256 + 0.5 (Gradient Map) to codes / 255 *)
-  Z := WsAdjustKernelAbOut8(K);
+  Z := WsAdjustKernelAbOut8(PLabKn(K)^.Ws); (* lab15 *)
   if Z <> 1 then
   begin
     V[1] := V[1] * Z;
@@ -760,11 +855,26 @@ end;
 
 procedure LabAdjust8(K: Pointer; O: TImgObject; Buf: TRaster; L, T: Integer);
 var
+  Tx: TRaster; (* lab15 *)
   X, Y, C: Integer;
   P: PPixel;
   Q: TPixel;
   V, A: TWsVec;
 begin
+  (* ---- lab15 ---- *)
+  if KnX(K) <> nil then
+  begin
+    if O.Opacity = 0 then Exit;
+    Tx := Buf.Clone;
+    try
+      RunX8(KnX(K), Tx);
+      LabAdjustBack8(O, Buf, Tx, L, T);
+    finally
+      Tx.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.Opacity = 0 then Exit;
   for Y := 0 to Buf.Height - 1 do
   begin
@@ -800,10 +910,25 @@ end;
 
 procedure LabAdjust16(K: Pointer; O: TImgObject; Buf: TRaster16; L, T: Integer);
 var
+  Tx: TRaster16; (* lab15 *)
   X, Y, C: Integer;
   P: PPixel16;
   V, A: TWsVec;
 begin
+  (* ---- lab15 ---- *)
+  if KnX(K) <> nil then
+  begin
+    if O.Opacity = 0 then Exit;
+    Tx := Buf.Clone;
+    try
+      RunX16(KnX(K), Tx);
+      LabAdjustBack16(O, Buf, Tx, L, T);
+    finally
+      Tx.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.Opacity = 0 then Exit;
   for Y := 0 to Buf.Height - 1 do
   begin
@@ -832,6 +957,11 @@ var
   I: Integer;
   P: PPixel;
 begin
+  if KnX(K) <> nil then
+  begin
+    RunX8(KnX(K), Buf); (* lab15 *)
+    Exit;
+  end;
   if Buf.Width * Buf.Height = 0 then Exit;
   P := Buf.PixelPtr(0, 0);
   for I := 0 to Buf.Width * Buf.Height - 1 do
@@ -847,6 +977,11 @@ var
   P: PPixel16;
   V: TWsVec;
 begin
+  if KnX(K) <> nil then
+  begin
+    RunX16(KnX(K), Buf); (* lab15 *)
+    Exit;
+  end;
   if Buf.Width * Buf.Height = 0 then Exit;
   P := Buf.PixelPtr(0, 0);
   for I := 0 to Buf.Width * Buf.Height - 1 do

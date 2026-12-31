@@ -164,6 +164,8 @@ contains
   ImgLabFx in '..\..\src\ImgLabFx.pas',
   ImgLabFillX in '..\..\src\ImgLabFillX.pas',
   ImgLabAdj in '..\..\src\ImgLabAdj.pas',
+  ImgLabAdjX in '..\..\src\ImgLabAdjX.pas',
+  ImgAdjVecMask in '..\..\src\ImgAdjVecMask.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';

@@ -92,6 +92,7 @@ uses
   ImgArtboard, (* shapemask: artboards *)
   ImgFrameHook, (* frame12 *)
   ImgLabStore, (* lab12: Lab pixel storage *)
+  ImgLabAdjX, (* lab15 *)
   ImgLabPlane, (* lab13: the layers' own Lab values *)
   ImgLabFx; (* lab14: layer effects in Lab *)
 
@@ -1845,7 +1846,7 @@ begin
   O := C.Doc[K];
   Mode := UnitMode(C, K);
   Result := O.Visible and not O.IsAdjustment and LayerFxActive(O) and LabFxSupported(O) and
-    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    ((ObjKnockout(O) = KnockNone) or (NClips = 0)) (* lab15 *) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
     (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode)) and not OuterAdditive(O, Mode);
   if not Result then Exit;
@@ -2021,7 +2022,46 @@ begin
   LabFxWalk16(CC, Result, First, Last, Depth, C.CR);
 end;
 
-function LabFxDrawn16(const C: TCtx; K: Integer; Buf: TRaster16): Boolean;
+procedure LabKnockBackdrop16(const C: TCtx; X: TRaster16; Ko: TRaster16; KL, KT: Integer; Obj: TImgObject); forward; (* lab15 *)
+(* ---- lab15 ---- a layer or group with effects that knocks out (as
+   ImgCmykComp.FxKnockout, fitted there on a Photoshop-made CMYK file; NO
+   PHOTOSHOP REFERENCE in Lab): once what goes below it is painted, its
+   shape takes the knockout backdrop back by its opacity and mask, its
+   styled pixels then go over that *)
+procedure LabFxKnock16(const C: TCtx; S, K: Integer; Buf: TRaster16);
+var
+  O: TImgObject;
+  X, T: TRaster16;
+  SL, ST: Integer;
+begin
+  O := C.Doc[K];
+  if ObjKnockout(O) = KnockNone then Exit;
+  if O.IsGroup then
+  begin
+    T := NewBuf(C);
+    LabGroupIso16(C, S, K, T);
+    SL := C.CR.Left;
+    ST := C.CR.Top;
+  end
+  else
+  begin
+    T := LabObjCodes16(C, O);
+    SL := O.Left;
+    ST := O.Top;
+  end;
+  X := NewBuf(C);
+  try
+    if ObjKnockout(O) = KnockShallow then LabKnockBackdrop16(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else LabKnockBackdrop16(C, X, nil, 0, 0, C.KoDeepObj);
+    MixShape16(Buf, X, C.CR, T, SL, ST, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    T.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
+
+function LabFxDrawn16(const C: TCtx; S, K: Integer; Buf: TRaster16): Boolean; (* lab15: S *)
 var
   O: TImgObject;
   E: TLabFxEntry;
@@ -2039,6 +2079,7 @@ begin
   begin
     FA := LayerFxApply16(E.P0, Buf, C.CR);
     try
+      LabFxKnock16(C, S, K, Buf); (* lab15 *)
       if FA.Styled16 <> nil then
         LabBlend16(C, Buf, BufSrc(FA.Styled16, FA.OutL, FA.OutT), True, Mode, O.Opacity, MaskOn(O));
       LayerFxEnd16(FA, Buf, C.CR);
@@ -2055,6 +2096,7 @@ begin
     FA := LayerFxApply16(E.P0, A, C.CR);
     FB := LayerFxApply16(E.P1, B, C.CR);
     LabFxMerge16(Buf, A, B);
+    LabFxKnock16(C, S, K, Buf); (* lab15 *)
     if (FA.Styled16 <> nil) and (FB.Styled16 <> nil) then
     begin
       St := LabFxStyled16(FA.Styled16, FB.Styled16);
@@ -2123,19 +2165,55 @@ begin
   end;
 end;
 
-function LabKnockDrawn16(const C: TCtx; S, K, NClips: Integer; Buf: TRaster16): Boolean;
+function LabKnockDrawn16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr; (* lab15: clips *)
+  NClips: Integer; Buf: TRaster16): Boolean;
 var
   O: TImgObject;
   Mode: TBlendMode;
   T: TRaster16;
+  Seed, Own: TRaster16; (* lab15 *)
+  I: Integer; (* lab15 *)
+  NoClips: TIntArr; (* lab15 *)
 begin
+  NoClips := nil; (* lab15 *)
   O := C.Doc[K];
   Mode := UnitMode(C, K);
-  Result := (NClips = 0) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
+  (* lab15: with clipped layers blended as a group too *)
+  Result := ((NClips = 0) or not (ObjClipsSeparate(O) or (O.VecShape <> nil) or
+    (O.IsGroup and (Mode = bmPassThrough)))) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
     (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
     (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode));
   if not Result then Exit;
+  (* ---- lab15 ---- clipped layers: the clipping group's composite
+     (the base's alpha) knocks out, as DrawUnitBody's Seed in RGB *)
+  if NClips > 0 then
+  begin
+    T := NewBuf(C);
+    Seed := nil;
+    try
+      if O.IsGroup then LabGroupIso16(C, S, K, T)
+      else
+      begin
+        Own := LabObjCodes16(C, O);
+        try
+          T.CopyRect(Own, Own.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+        finally
+          Own.Free;
+        end;
+      end;
+      Seed := T.Clone;
+      SetAlpha16(Seed, nil);
+      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SetAlpha16(Seed, T);
+      LabKnockout16(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode);
+    finally
+      T.Free;
+      Seed.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.IsGroup then
   begin
     T := NewBuf(C);
@@ -2203,8 +2281,8 @@ begin
   end;
   Mode := UnitMode(C, K);
   (* ---- lab14 ---- effects and knockouts in Lab *)
-  if LabFxDrawn16(C, K, Buf) then Exit;
-  if LabKnockDrawn16(C, S, K, NClips, Buf) then Exit;
+  if LabFxDrawn16(C, S, K, Buf) then Exit; (* lab15: S *)
+  if LabKnockDrawn16(C, S, K, ClipS, ClipK, NClips, Buf) then Exit; (* lab15: clips *)
   (* ---- end lab14 ---- *)
   if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
     (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
@@ -2773,6 +2851,7 @@ end;
 initialization
   InitHiperf; (* hiperf *)
   HiLayerCompositeProc := HiLayersCompositeHi;
+  LabRgbKernel16 := AdjustKernel; (* lab15: ImgLabAdjX's 16-bit RGB kernel *)
 
 finalization
   FreeAndNil(GLutLock); (* hiperf *)
