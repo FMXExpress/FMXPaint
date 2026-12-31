@@ -345,12 +345,20 @@ Each `tests/Test*.dpr` builds the same way.
   them has been found, so what Photoshop does with them isn't known. Lab
   documents composite in Lab, and each layer keeps the file's own L, a, b
   values (saved back to PSD and `.fxp`), so colours outside RGB survive
-  opening; edited pixels fall back to their RGB, and layer effects,
-  knockouts and RGB-only adjustments are drawn on an RGB copy. In CMYK,
-  layer effects (also on groups and clipping bases, and in Hue / Saturation
-  / Colour / Luminosity) and knockout blend on the inks; effects in Darker /
-  Lighter Colour or Dissolve, and a few knockout-with-effects combinations,
-  fall back to inks rebuilt from RGB. Dissolve's dot pattern is tied to document
+  opening; edited pixels fall back to their RGB. Layer effects (also on
+  groups and clipping bases), knockout, fill layers of every kind and Lab
+  Levels, Curves, Threshold, Brightness / Contrast and Classic Gradient
+  Maps are drawn in Lab; Multiply and Screen effects act on L only. Effects
+  in Colour, Luminosity, Hue, Saturation or Dissolve, Hue / Saturation,
+  Colour Balance, Photo Filter, Lookup and non-Classic Gradient Maps, and
+  knockouts with effects or clipped layers, are drawn on an RGB copy; no
+  Photoshop-made Lab file with effects or knockout was found, so those Lab
+  paths follow Photoshop's Lab blend rules unchecked. In CMYK, layer
+  effects in every mode (also on groups and clipping bases), knockout
+  (also with effects and clipped layers) and gradient strokes over any
+  fill blend on the inks; a "clips over" base that also knocks out, and
+  clipped knockouts inside Pass Through groups, fall back to inks rebuilt
+  from RGB. Dissolve's dot pattern is tied to document
   position, as Photoshop's is, but Photoshop's random field couldn't be
   reproduced, so the dots differ. 32-bit documents keep values above white and
   save as 32-bit PSD / PSB, but the view clips at white (no tone mapping),
@@ -377,14 +385,19 @@ Each `tests/Test*.dpr` builds the same way.
     and frame strokes use their own inks; Perceptual, Linear and Smooth
     gradients are mixed in RGB and separated (no Photoshop reference), and
     gradient or pattern frame strokes are rebuilt from RGB. In Lab files
-    solid fills and Classic gradients are mixed in Lab; other gradients in
-    RGB. Per-channel blending over transparency is unchecked.
+    fills of every kind are drawn in Lab (Classic and Stripes from their
+    Lab stops; Perceptual, Linear and Smooth corrected toward each stop's
+    Lab; RGB and HSB noise read as Adobe RGB, as Photoshop's noise-gradient
+    file shows). Per-channel blending over transparency is unchecked.
   - Blending: Pass Through groups whose effects are only drop shadow or
     outer glow composite without isolation, and outer effects of layers in
-    other modes add to the backdrop, as in Photoshop. A Pass Through group
-    with fill below 100 % and no adjustment inside is approximate, and
-    adjustment layers over half-transparent edges can differ by rounding
-    (Photoshop keeps more precision there).
+    other modes add to the backdrop, as in Photoshop. The 8-bit compositor
+    rounds its mixes over opaque pixels as Photoshop does (files from
+    writers that round down, recognised by their missing version-info
+    resource, keep the old mixes); over half-transparent pixels, and in the
+    Dodge / Burn / Difference / light / HSL modes, it still rounds down,
+    where Photoshop may differ by a level. A Pass Through group with fill
+    below 100 % and no adjustment inside is approximate.
   - Masks and shapes: a shape path's density over its stroke matches
     Photoshop; with a feather as well it is unchecked. Artboard guides and
     preset names follow psd-tools' reading of the format (no Photoshop file
@@ -417,9 +430,13 @@ Each `tests/Test*.dpr` builds the same way.
     own mesh construction (after the MIT-licensed Patchy project); Arch has
     no Photoshop-made sample to compare pixels with. Horizontal / vertical
     scale is placed as Photoshop places it. Combining marks are composed or
-    drawn as their own glyphs at their GPOS offsets, as HarfBuzz does,
-    except in right-to-left and complex scripts; GSUB 'ccmp' isn't
-    applied. The macOS / iOS and Android font-table code
+    drawn as their own glyphs at their GPOS offsets after GSUB 'ccmp',
+    'locl' and 'rlig', as HarfBuzz does, in left-to-right and
+    right-to-left text (Hebrew, Arabic); Indic and South-East Asian
+    scripts keep the platform's cluster drawing, and glyphs from CFF
+    fonts and fonts outside Windows fall back to the platform when GSUB
+    replaces them. The caret, arrow keys and Backspace work on grapheme
+    clusters (Unicode 15.1). The macOS / iOS and Android font-table code
     is compiled but hasn't been run on those platforms yet.
   - Files written by FMXPaint with edited text, smart objects or layer
     effects are checked with psd-tools, not yet in Photoshop itself.
