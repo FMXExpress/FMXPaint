@@ -95,6 +95,9 @@ type
     AltKind: TCsKind;
     AltN: Integer;
     NoInk: Boolean;
+    (* pdf15: Separation / DeviceN colourant names, '|'-separated (for
+       overprint) *)
+    Colorants: string;
   end;
   (* ---- end pdf14 ---- *)
 
@@ -180,6 +183,8 @@ type
     KeepPageText: Boolean;    (* with TextLayers: the page raster keeps the text too *)
     Annotations: Boolean;     (* draw annotation appearances (built-in renderer) *)
     (* ---- end pdf14 ---- *)
+    (* pdf15: simulate overprinting (built-in renderer; then used for the page) *)
+    OverprintPreview: Boolean;
   end;
 
 var
@@ -957,6 +962,7 @@ begin
     CS.N := 1;
     Named := F.Resolve(CSObj.Item(1));
     if (Named <> nil) and Named.IsName('None') then CS.NoInk := True;
+    if (Named <> nil) and (Named.Kind = pkName) then CS.Colorants := Named.Str;   (* pdf15 *)
     LoadTint(F, CSObj, Res, Depth, CS);
     Result := True;
   end
@@ -964,6 +970,14 @@ begin
   begin
     Named := F.Resolve(CSObj.Item(1));
     NComp := Named.Count;
+    (* pdf15: the colourant names *)
+    if Named.Kind = pkArray then
+      for I := 0 to Named.Count - 1 do
+      begin
+        if I > 0 then CS.Colorants := CS.Colorants + '|';
+        if (F.Resolve(Named.Item(I)) <> nil) and (F.Resolve(Named.Item(I)).Kind = pkName) then
+          CS.Colorants := CS.Colorants + F.Resolve(Named.Item(I)).Str;
+      end;
     if LoadTint(F, CSObj, Res, Depth, CS) and (NComp >= 1) and (NComp <= 32) then
     begin
       CS.Kind := ckTint; CS.N := NComp;
@@ -2441,6 +2455,7 @@ begin
   Result.KeepPageText := False;
   Result.Annotations := True;
   (* ---- end pdf14 ---- *)
+  Result.OverprintPreview := False;   (* pdf15 *)
 end;
 
 (* ---- pdf14: a page through the system renderer or the built-in one;
@@ -2459,7 +2474,8 @@ begin
   Result := nil;
   Runs := nil;
   (* text layers need the built-in renderer's text *)
-  UseSystem := Assigned(PdfPageRenderer) and (Opts.Engine <> peBuiltin) and not Opts.TextLayers;
+  UseSystem := Assigned(PdfPageRenderer) and (Opts.Engine <> peBuiltin) and not Opts.TextLayers and
+    not Opts.OverprintPreview;   (* pdf15 *)
   if UseSystem then
   begin
     try
@@ -2483,6 +2499,7 @@ begin
   RO.Annotations := Opts.Annotations;
   RO.CollectText := Opts.TextLayers;
   RO.HideText := Opts.TextLayers and not Opts.KeepPageText;
+  RO.OverprintPreview := Opts.OverprintPreview;   (* pdf15 *)
   Result := PdfRenderPage(R, Index, RO, Runs);
 end;
 

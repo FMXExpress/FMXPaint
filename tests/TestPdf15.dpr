@@ -427,6 +427,205 @@ begin
   Check(Raised, 'JBIG2 garbage raises EJbig2');
 end;
 
+(* ---------------------------------------------- pdf15 rendering features *)
+
+function RenderOpts(const Data: TBytes; Overprint, StrokeAdj: Boolean): TRaster;
+var
+  R: TPdfReader;
+  O: TPdfRenderOptions;
+  T: TPdfTextRunArray;
+begin
+  R := TPdfReader.Create(Data);
+  try
+    O := DefaultPdfRenderOptions;
+    O.DPI := 72;
+    O.OverprintPreview := Overprint;
+    O.StrokeAdjust := StrokeAdj;
+    Result := PdfRenderPage(R, 0, O, T);
+  finally
+    R.Free;
+  end;
+end;
+
+function SamePx(const A, B: TPixel; Tol: Integer): Boolean;
+begin
+  Result := (Abs(A.R - B.R) <= Tol) and (Abs(A.G - B.G) <= Tol) and (Abs(A.B - B.B) <= Tol);
+end;
+
+function GroupPage(const GroupDict, Body: string): TBytes;
+var
+  B: TPdfBuilder;
+  G: Integer;
+begin
+  B := TPdfBuilder.Create;
+  try
+    G := B.AddStream('/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency ' +
+      GroupDict + ' >> /Resources << /ExtGState << /A << /ca 0.6 >> >> >>', Body);
+    Result := B.Build(['0 1 0 rg 0 0 100 30 re f /G Do'], ['<< /XObject << /G ' + IntToStr(G) + ' 0 R >> >>'],
+      [''], 100, 100);
+  finally
+    B.Free;
+  end;
+end;
+
+procedure TestKnockout;
+const
+  Body = '/A gs 1 0 0 rg 10 10 50 50 re f 0 0 1 rg 40 40 50 50 re f';
+var
+  R: TRaster;
+begin
+  WriteLn('-- knockout groups');
+  (* isolated knockout: the blue square replaces the red one where they
+     overlap: blue at 0.6 over white *)
+  R := RenderOne(GroupPage('/K true /I true', Body));
+  try
+    Check(PxNear(At(R, 50, 50), 102, 102, 255, 3), 'isolated knockout overlap ' + PxStr(At(R, 50, 50)));
+    Check(PxNear(At(R, 20, 55), 255, 102, 102, 3), 'isolated knockout red alone ' + PxStr(At(R, 20, 55)));
+  finally
+    R.Free;
+  end;
+  (* non-isolated knockout: over the initial backdrop (green below y 30) *)
+  R := RenderOne(GroupPage('/K true', '/A gs 1 0 0 rg 10 10 50 50 re f 0 0 1 rg 20 10 50 50 re f'));
+  try
+    Check(PxNear(At(R, 40, 80), 0, 102, 153, 3), 'non-isolated knockout over the backdrop ' + PxStr(At(R, 40, 80)));
+    Check(PxNear(At(R, 40, 40), 102, 102, 255, 3), 'non-isolated knockout over white ' + PxStr(At(R, 40, 40)));
+  finally
+    R.Free;
+  end;
+  (* without /K the two compose *)
+  R := RenderOne(GroupPage('/I true', Body));
+  try
+    Check(PxNear(At(R, 50, 50), 102, 41, 194, 3), 'no knockout: both show ' + PxStr(At(R, 50, 50)));
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TestOverprint;
+const
+  GS = '/ExtGState << /OP << /OP true /op true /OPM 1 >> /OP0 << /OP true /op true /OPM 0 >> >>';
+  Sp = '/ColorSpace << /S [/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] ' +
+    '/C1 [0 0.9 0.7 0] /N 1 >>] /M [/Separation /Magenta /DeviceCMYK << /FunctionType 2 /Domain [0 1] ' +
+    '/C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >>';
+var
+  A, B, C: TRaster;
+  Doc: TBytes;
+begin
+  WriteLn('-- overprint');
+  Doc := SimplePage('1 0 0 0 k 10 10 80 80 re f /OP gs 0 1 0 0 k 30 30 40 40 re f', '<< ' + GS + ' >>');
+  A := RenderOpts(Doc, True, True);
+  B := RenderOpts(SimplePage('1 1 0 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  C := RenderOpts(Doc, False, True);
+  try
+    Check(SamePx(At(A, 50, 50), At(B, 50, 50), 2), 'OPM 1: magenta over cyan keeps the cyan ' + PxStr(At(A, 50, 50)) +
+      ' ' + PxStr(At(B, 50, 50)));
+    Check(not SamePx(At(C, 50, 50), At(B, 50, 50), 20), 'without the preview: knocks out');
+    Check(SamePx(At(A, 15, 15), At(C, 15, 15), 2), 'cyan alone unchanged by the preview');
+  finally
+    A.Free; B.Free; C.Free;
+  end;
+  (* OPM 0: the zero components are painted too *)
+  Doc := SimplePage('1 0 0 0 k 10 10 80 80 re f /OP0 gs 0 1 0 0 k 30 30 40 40 re f', '<< ' + GS + ' >>');
+  A := RenderOpts(Doc, True, True);
+  B := RenderOpts(SimplePage('0 1 0 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  try
+    Check(SamePx(At(A, 50, 50), At(B, 50, 50), 2), 'OPM 0: CMYK paints every process colourant');
+  finally
+    A.Free; B.Free;
+  end;
+  (* a Separation spot over cyan: both inks, as its alternate CMYK *)
+  Doc := SimplePage('1 0 0 0 k 10 10 80 80 re f /OP0 gs /S cs 1 scn 30 30 40 40 re f', '<< ' + GS + ' ' + Sp + ' >>');
+  A := RenderOpts(Doc, True, True);
+  B := RenderOpts(SimplePage('1 0.9 0.7 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  try
+    Check(SamePx(At(A, 50, 50), At(B, 50, 50), 3), 'spot overprints cyan ' + PxStr(At(A, 50, 50)) + ' ' +
+      PxStr(At(B, 50, 50)));
+  finally
+    A.Free; B.Free;
+  end;
+  (* a Separation of a process colourant leaves the others alone even
+     with OPM 0 *)
+  Doc := SimplePage('0 0 1 0 k 10 10 80 80 re f /OP0 gs /M cs 1 scn 30 30 40 40 re f', '<< ' + GS + ' ' + Sp + ' >>');
+  A := RenderOpts(Doc, True, True);
+  B := RenderOpts(SimplePage('0 1 1 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  try
+    Check(SamePx(At(A, 50, 50), At(B, 50, 50), 2), 'Magenta separation over yellow');
+  finally
+    A.Free; B.Free;
+  end;
+  (* the stroke uses OP, the fill op *)
+  Doc := SimplePage('1 0 0 0 k 10 10 80 80 re f /S2 gs 0 1 0 0 K 0 1 0 0 k 10 w 20 50 m 80 50 l S 40 70 20 10 re f',
+    '<< /ExtGState << /S2 << /OP true /op false /OPM 1 >> >> >>');
+  A := RenderOpts(Doc, True, True);
+  B := RenderOpts(SimplePage('1 1 0 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  C := RenderOpts(SimplePage('0 1 0 0 k 10 10 80 80 re f', '<< >>'), True, True);
+  try
+    Check(SamePx(At(A, 50, 50), At(B, 50, 50), 2), 'stroke overprints (OP)');
+    Check(SamePx(At(A, 50, 25), At(C, 50, 25), 2), 'fill knocks out (op false)');
+  finally
+    A.Free; B.Free; C.Free;
+  end;
+end;
+
+procedure TestTransfer;
+var
+  R: TRaster;
+begin
+  WriteLn('-- transfer functions, halftones, BG / UCR');
+  R := RenderOne(SimplePage('/T gs 1 0 0 rg 10 10 30 30 re f /I gs 0 0 1 rg 60 10 30 30 re f ' +
+    '/D gs 0 1 0 rg 10 60 30 30 re f /A gs 0.5 0.5 0.5 rg 60 60 30 30 re f',
+    '<< /ExtGState << /T << /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> ' +
+    '/I << /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> /TR2 /Identity >> /D << /TR /Default >> ' +
+    '/A << /TR [<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >> /Identity ' +
+    '<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> /Identity] ' +
+    '/HT << /Type /Halftone /HalftoneType 1 /Frequency 60 /Angle 45 /SpotFunction /Round >> ' +
+    '/BG << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> /UCR << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> /SA true >> >> >>'));
+  try
+    Check(PxNear(At(R, 25, 75), 0, 255, 255, 1), 'TR inverts red ' + PxStr(At(R, 25, 75)));
+    Check(PxNear(At(R, 75, 75), 0, 0, 255, 1), 'TR2 /Identity overrides TR ' + PxStr(At(R, 75, 75)));
+    Check(PxNear(At(R, 25, 25), 0, 255, 0, 1), 'TR /Default resets ' + PxStr(At(R, 25, 25)));
+    Check(PxNear(At(R, 75, 25), 64, 128, 127, 2), 'TR per channel, halftone ignored ' + PxStr(At(R, 75, 25)));
+  finally
+    R.Free;
+  end;
+end;
+
+procedure TestStrokeAdjust;
+var
+  R, R2: TRaster;
+  Doc: TBytes;
+begin
+  WriteLn('-- stroke adjustment');
+  (* 2.3 wide at x 10.3 covers 9.15 .. 11.45: snapped to pixels 9 and 10 *)
+  Doc := SimplePage('0 0 0 RG 2.3 w 10.3 10 m 10.3 90 l S 2.6 w 30 40.4 m 90 40.4 l S', '<< >>');
+  R := RenderOpts(Doc, False, True);
+  R2 := RenderOpts(Doc, False, False);
+  try
+    Check(PxNear(At(R, 9, 50), 0, 0, 0, 0) and PxNear(At(R, 10, 50), 0, 0, 0, 0) and
+      PxNear(At(R, 8, 50), 255, 255, 255, 0) and PxNear(At(R, 11, 50), 255, 255, 255, 0),
+      'vertical stroke on whole pixels ' + PxStr(At(R, 8, 50)) + PxStr(At(R, 9, 50)) + PxStr(At(R, 10, 50)) +
+      PxStr(At(R, 11, 50)));
+    (* y 40.4 in a 100 pt page: device 59.6, 58.3 .. 60.9 -> rows 58 .. 60 *)
+    Check(PxNear(At(R, 60, 58), 0, 0, 0, 0) and PxNear(At(R, 60, 60), 0, 0, 0, 0) and
+      PxNear(At(R, 60, 57), 255, 255, 255, 0) and PxNear(At(R, 60, 61), 255, 255, 255, 0),
+      'horizontal stroke on whole pixels ' + PxStr(At(R, 60, 57)) + PxStr(At(R, 60, 58)) + PxStr(At(R, 60, 61)));
+    (* butt cap ends on pixel edges too: 30 .. 90 *)
+    Check(PxNear(At(R, 29, 59), 255, 255, 255, 0) and PxNear(At(R, 30, 59), 0, 0, 0, 0),
+      'cap end snapped');
+    Check(not PxNear(At(R2, 9, 50), 0, 0, 0, 10), 'StrokeAdjust off: anti-aliased edge ' + PxStr(At(R2, 9, 50)));
+  finally
+    R.Free; R2.Free;
+  end;
+  (* /SA false in the graphics state turns it off *)
+  R := RenderOpts(SimplePage('/N gs 0 0 0 RG 2.3 w 10.3 10 m 10.3 90 l S', '<< /ExtGState << /N << /SA false >> >> >>'),
+    False, True);
+  try
+    Check(not PxNear(At(R, 9, 50), 0, 0, 0, 10), '/SA false ' + PxStr(At(R, 9, 50)));
+  finally
+    R.Free;
+  end;
+end;
+
 
 begin
   Passed := 0;
@@ -437,6 +636,10 @@ begin
   if ParamCount >= 2 then ScriptPath := ParamStr(2) else ScriptPath := '';
   try
     TestBilevelUnits;
+    TestKnockout;
+    TestOverprint;
+    TestTransfer;
+    TestStrokeAdjust;
     TestFixtures;
   except
     on E: Exception do

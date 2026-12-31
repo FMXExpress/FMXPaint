@@ -558,6 +558,7 @@ type
     FHasSystem: Boolean;      (* Windows.Data.Pdf can render *)
     FEngine: TComboBox;       (* nil without the system renderer *)
     FTextLayers, FKeepText: TCheckBox;
+    FOverprint: TCheckBox;    (* pdf15 *)
     (* ---- end pdf14 ---- *)
     procedure Build(const Title: string; const P: TPdfOpenParams);
     procedure ListChange(Sender: TObject);
@@ -686,10 +687,13 @@ begin
   FTextLayers := AddCheck('Text as editable text layers', 325, 214, P.Import.TextLayers, 285);
   FTextLayers.OnChange := OptChange;
   FKeepText := AddCheck('Keep the text in the page image too', 345, 240, P.Import.KeepPageText, 265);
-  AddLabel('Several pages', 325, 274, 200);
-  FLayout := AddCombo(325, 296, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
-  FInfo := AddLabel('', 325, 334, 285);
-  FInfo.Height := 150;
+  (* pdf15 *)
+  FOverprint := AddCheck('Simulate overprinting', 325, 264, P.Import.OverprintPreview, 285);
+  FOverprint.OnChange := OptChange;
+  AddLabel('Several pages', 325, 296, 200);
+  FLayout := AddCombo(325, 318, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
+  FInfo := AddLabel('', 325, 356, 285);
+  FInfo.Height := 128;
   (* ---- end pdf14 ---- *)
   FInfo.WordWrap := True;
   FInfo.VertTextAlign := TTextAlign.Leading;
@@ -721,7 +725,9 @@ begin
         S := S + #10'Only the images of this page can be imported: rendering whole pages needs Windows 10 or later.';
       (* ---- pdf14 ---- *)
       if FTextLayers.IsChecked and FHasSystem and (FEngine.ItemIndex = 0) then
-        S := S + #10'Text layers use the built-in renderer.';
+        S := S + #10'Text layers use the built-in renderer.'
+      else if (FOverprint <> nil) and FOverprint.IsChecked and FHasSystem and (FEngine.ItemIndex = 0) then   (* pdf15 *)
+        S := S + #10'Overprint simulation uses the built-in renderer.';
       (* ---- end pdf14 ---- *)
     end;
     if Info.Unsupported <> '' then S := S + #10'Skipped: ' + Info.Unsupported;
@@ -759,6 +765,7 @@ begin
   begin
     FTextLayers.Enabled := FMode.ItemIndex <> 2;
     FKeepText.Enabled := FTextLayers.Enabled and FTextLayers.IsChecked;
+    if FOverprint <> nil then FOverprint.Enabled := FMode.ItemIndex <> 2;   (* pdf15 *)
   end;
   (* ---- end pdf14 ---- *)
 end;
@@ -793,6 +800,7 @@ begin
   else Result.Import.Engine := peBuiltin;
   Result.Import.TextLayers := FTextLayers.IsChecked and FTextLayers.Enabled;
   Result.Import.KeepPageText := FKeepText.IsChecked;
+  Result.Import.OverprintPreview := FOverprint.IsChecked and FOverprint.Enabled;   (* pdf15 *)
   (* ---- end pdf14 ---- *)
   Result.Separate := FLayout.ItemIndex = 1;
 end;
