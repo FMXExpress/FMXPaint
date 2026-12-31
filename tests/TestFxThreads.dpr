@@ -55,12 +55,17 @@ program TestFxThreads;
   (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
+  (cmyk14) Effects in Darker / Lighter Color and Dissolve on the inks.
   (cmyk13) The same with effects on a group and a clipping base, a deep
   knockout with effects, overlays in Hue and Luminosity and a frame.
   (comp13) A Pass Through group with only outer effects (not isolated:
   its Multiply layer blends with what is below the group), and layers in
   Multiply / Screen with a drop shadow and an outer glow (the layer and
   its outer effects added against the backdrop), with fill under 100 %.
+  (prec14) Half-transparent Normal, Darken and Multiply layers in nested
+  Pass Through groups under a steep curve (the rounded 8-bit mixes), a
+  clipping group on a half-transparent base, a clip on an adjustment, and
+  the same with the truncating mixes (BlendTrunc8).
   Exit code 1 when a check fails.
 *)
 
@@ -73,6 +78,7 @@ uses
   SysUtils, Classes, Math, ImgCore, ImgLayers, ImgHiBit, ImgAdjust, ImgLayerFx, ImgBlendOpts,
   ImgLayersHi, ImgHiPar, ImgFxPrep, ImgWorkSpace, ImgMacro, ImgAdjustCmd,
   ImgLabPlane, (* lab13 *)
+  ImgLabStore, ImgVecFill, ImgLabFillX, ImgNoiseGrad, (* lab14 *)
   ImgMask, ImgArtboard, (* shapemask *)
   ImgFrame, (* frame12 *)
   ImgCmykPlane, ImgCmykComp; (* cmyk12 *)
@@ -979,6 +985,7 @@ begin
 end;
 (* ---- end comp13 ---- *)
 
+
 procedure TestKnockout;
 var
   D: TImgDocument;
@@ -1686,6 +1693,156 @@ begin
 end;
 (* ---- end lab13 ---- *)
 
+(* ---- prec14 ---- rounded 8-bit mixes: half-transparent Normal, Darken
+   and Multiply layers over an opaque backdrop under a steep curve, nested
+   Pass Through groups, a clipping group on a half-transparent base (its
+   clips keep the truncating mix there), a clip on an adjustment, and the
+   same document with the truncating mixes (BlendTrunc8) *)
+procedure TestPrec14Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  N, Pass: Integer;
+begin
+  for Pass := 0 to 1 do
+  begin
+    D := NewDoc(260, 200);
+    try
+      D.BlendTrunc8 := Pass = 1;
+      O := Blob(D, 'Soft', 180, 120, 20, 30, MakePixel(250, 30, 20));
+      O.Opacity := 141;
+      O := Blob(D, 'Dark', 150, 110, 70, 60, MakePixel(20, 240, 250));
+      O.BlendMode := bmDarken;
+      O := Blob(D, 'Mul', 120, 90, 40, 90, MakePixel(240, 140, 60));
+      O.BlendMode := bmMultiply;
+      O.Opacity := 170;
+      N := D.Count - 1;
+      GroupRange(D, N - 1, N, 'PT inner');
+      D[D.Count - 1].BlendMode := bmPassThrough;
+      AddAdj(D, 'curves', '{"rgb":[[0,0],[90,10],[100,240],[255,255]]}');
+      N := D.Count - 1;
+      GroupRange(D, N - 1, N, 'PT outer');
+      D[D.Count - 1].BlendMode := bmPassThrough;
+      O := Blob(D, 'Base', 110, 90, 130, 20, MakePixel(90, 90, 200));
+      O.Opacity := 255;
+      O := Blob(D, 'Clip', 90, 140, 150, 10, MakePixel(10, 200, 40));
+      O.Opacity := 128;
+      SetClipped(D, D.Count - 1, True);
+      AddAdj(D, 'invert', '');
+      O := Blob(D, 'On adj', 60, 60, 20, 120, MakePixel(0, 0, 0));
+      O.Opacity := 120;
+      SetClipped(D, D.Count - 1, True);
+      Finish(D);
+      CheckDoc(D, Format('prec14 rounded mixes (truncating %d)', [Pass]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end prec14 ---- *)
+(* ---- lab14 ---- effects, knockouts drawn in Lab (ImgLabFx): one- and
+   two-pass effects (Multiply / Screen) on layers, on a group, on a
+   clipping base, nested, partly off the canvas, with a knockout and its
+   own Lab planes *)
+(* a fill layer over D (the canvas), Overlay at half opacity, its Lab from
+   ImgLabFillX *)
+procedure LabFillDoc(D: TImgDocument; const Method: string; Noise: Boolean);
+var
+  O, Own: TImgObject;
+  E: TLayerEffect;
+  Cv: TIntRect;
+begin
+  Own := TImgObject.Create('fx', 1, 1);
+  try
+    E := EnsureObjFx(Own).AddNew(fxGradientOverlay);
+    E.Gradient := FxGradientDefault(MakePixel(230, 30, 20), MakePixel(20, 60, 230));
+    E.Method := Method;
+    E.Angle := 30;
+    if Noise then
+    begin
+      E.Gradient.Noise := True;
+      E.Gradient.NModel := NoiseModelLab;
+      E.Gradient.NSeed := 11;
+      E.Gradient.NRough := 0.7;
+      E.Gradient.NMin[0] := 0; E.Gradient.NMin[1] := 0; E.Gradient.NMin[2] := 0; E.Gradient.NMin[3] := 0;
+      E.Gradient.NMax[0] := 1; E.Gradient.NMax[1] := 1; E.Gradient.NMax[2] := 1; E.Gradient.NMax[3] := 1;
+    end;
+    O := Blob(D, 'Fill ' + Method, 10, 10, 0, 0, MakePixel(0, 0, 0));
+    O.BlendMode := bmOverlay;
+    O.Opacity := 128;
+    Cv := IntRect(0, 0, D.Width, D.Height);
+    RenderVecFill(O, nil, 0, 0, E, nil, nil, 0, Cv, Cv, 0, 0, Bits = 16, False);
+    Check(LabFillPlaneAll(O, nil, 0, 0, E, nil, nil, 0, Cv, Cv, 0, 0, Bits = 16, nil),
+      'lab14: a ' + Method + ' fill layer drawn in Lab' + Tag);
+    D.Changed;
+  finally
+    Own.Free;
+  end;
+end;
+
+procedure TestLab14Docs;
+var
+  D: TImgDocument;
+  O, B: TImgObject;
+  E: TLayerEffect;
+  N: Integer;
+begin
+  if Space <> wsLab then Exit;
+  D := NewDoc(170, 120);
+  try
+    O := Blob(D, 'Under', 160, 50, 5, 60, MakePixel(40, 160, 220));
+    O := Blob(D, 'Mul', 60, 50, -20, 10, MakePixel(220, 80, 40));
+    E := AddFx(O, fxDropShadow);
+    E.Mode := bmMultiply;
+    E.Distance := 7;
+    E.Size := 5;
+    E := AddFx(O, fxStroke);
+    E.Size := 3;
+    E.Color := MakePixel(20, 200, 90);
+    O := Blob(D, 'Scr', 50, 50, 60, 30, MakePixel(60, 60, 200));
+    E := AddFx(O, fxOuterGlow);
+    E.Mode := bmScreen;
+    E.Size := 9;
+    E := AddFx(O, fxColorOverlay);
+    E.Mode := bmOverlay;
+    E.Opacity := 60;
+    E.Color := MakePixel(250, 220, 0);
+    N := D.Count - 1;
+    O := Blob(D, 'G in', 40, 40, 110, 20, MakePixel(200, 200, 60));
+    E := AddFx(O, fxInnerShadow);
+    E.Mode := bmMultiply;
+    E.Size := 4;
+    GroupRange(D, N + 1, N + 1, 'G');
+    E := AddFx(D[D.Count - 1], fxStroke);
+    E.Size := 4;
+    E.Color := MakePixel(250, 0, 120);
+    E := AddFx(D[D.Count - 1], fxDropShadow);
+    E.Mode := bmMultiply;
+    E.Distance := 6;
+    E.Size := 3;
+    B := Blob(D, 'Base', 60, 40, 100, 75, MakePixel(100, 250, 100));
+    E := AddFx(B, fxStroke);
+    E.Size := 2;
+    E := AddFx(B, fxInnerGlow);
+    E.Mode := bmScreen;
+    E.Size := 5;
+    O := Blob(D, 'Clip', 50, 60, 120, 70, MakePixel(150, 0, 0));
+    SetClipped(D, D.Count - 1, True);
+    O := Blob(D, 'Ko', 30, 30, 20, 70, MakePixel(250, 250, 250));
+    SetOpts(O, 128, 2);
+    Finish(D);
+    (* fill layers drawn in Lab (ImgLabFillX): a Perceptual gradient, a
+       noise gradient in the Lab model *)
+    LabFillDoc(D, 'Perc', False);
+    LabFillDoc(D, 'Gcls', True);
+    Check(LabStoreFor(D), 'lab14: a Lab document with a knockout composites in Lab' + Tag);
+    CheckDoc(D, 'lab14 effects in Lab');
+  finally
+    D.Free;
+  end;
+end;
+(* ---- end lab14 ---- *)
+
 function RandomDoc: TImgDocument;
 const
   Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
@@ -1850,6 +2007,106 @@ begin
   end;
 end;
 (* ---- end cmyk13 ---- *)
+(* ---- cmyk14 ---- a CMYK document's inks: effects in Darker / Lighter
+   Color (ImgCmykFxMix: both stand-ins painted together) and Dissolve, an
+   object in Darker Color with interior effects, a 'clips over' base with
+   a clipped knockout, a group with effects that knocks out *)
+procedure TestCmyk14Docs;
+var
+  D: TImgDocument;
+  A, B, C, P, Q, H, Kg, G: TImgObject;
+  Bo: TBlendOptions;
+  E: TLayerEffect;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(160, 120);
+      try
+        A := Blob(D, 'A', 70, 50, 10, 12, MakePixel(200, 60, 40));
+        E := AddFx(A, fxDropShadow);
+        E.Distance := 9;
+        E.Size := 6;
+        E.Mode := bmDarkerColor;
+        E.Color := MakePixel(20, 10, 40);
+        E := AddFx(A, fxColorOverlay);
+        E.Mode := bmLighterColor;
+        E.Color := MakePixel(250, 230, 40);
+        E := AddFx(A, fxStroke);
+        E.Size := 4;
+        E.Mode := bmDissolve;
+        E.Opacity := 60;
+        B := Blob(D, 'B', 60, 60, 60, 40, MakePixel(40, 160, 90));
+        B.BlendMode := bmDarkerColor;
+        E := AddFx(B, fxInnerShadow);
+        E.Distance := 4;
+        E.Size := 5;
+        E := AddFx(B, fxInnerGlow);
+        E.Mode := bmLighterColor;
+        E.Size := 6;
+        E := AddFx(B, fxOuterGlow);
+        E.Mode := bmDarkerColor;
+        E.Size := 7;
+        C := Blob(D, 'C', 50, 40, 100, 70, MakePixel(90, 90, 220));
+        C.BlendMode := bmDissolve;
+        C.Opacity := 170;
+        E := AddFx(C, fxBevel);
+        E.Size := 6;
+        E.HiMode := bmLighterColor;
+        E.ShMode := bmDarkerColor;
+        (* a 'clips over' base, a layer clipped to it that knocks out to
+           the Background; a group with effects that knocks out *)
+        D[0].Name := 'Background';
+        P := Blob(D, 'P', 70, 50, 40, 60, MakePixel(60, 200, 120));
+        E := AddFx(P, fxInnerShadow);
+        E.Distance := 5;
+        E.Size := 4;
+        E := AddFx(P, fxStroke);
+        E.Size := 3;
+        Bo := GetBlendOptions(P);
+        Bo.BlendClips := False;
+        Bo.BlendInterior := True;
+        Bo.Fill := 180;
+        SetBlendOptions(P, Bo);
+        Q := Blob(D, 'Q', 30, 80, 60, 40, MakePixel(200, 200, 40));
+        Q.BlendMode := bmMultiply;
+        Q.Clipped := True;
+        H := Blob(D, 'H', 70, 20, 10, 100, MakePixel(20, 20, 200));
+        H.Clipped := True;
+        SetOpts(H, 0, KnockDeep);
+        Kg := Blob(D, 'Kg', 40, 40, 110, 70, MakePixel(220, 120, 20));
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'KG');
+        G := D[D.Count - 1];
+        G.BlendMode := bmNormal;
+        E := AddFx(G, fxStroke);
+        E.Size := 2;
+        SetOpts(G, 120, KnockDeep);
+        Finish(D);
+        InkPlane(D, A, 9);
+        InkPlane(D, B, 10);
+        InkPlane(D, C, 11);
+        InkPlane(D, P, 12);
+        InkPlane(D, Q, 13);
+        InkPlane(D, H, 14);
+        InkPlane(D, Kg, 15);
+        D.Changed;
+        Check(LayerFxClipsOver(P), 'cmyk14: clips over' + Tag);
+        Check(CmykCompositeSupported(D), 'cmyk14 Darker / Lighter Color, Dissolve: composited on the inks' + Tag);
+        CheckDoc(D, 'cmyk14 Darker / Lighter Color, Dissolve');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk14 ---- *)
 
 
 procedure TestRandom;
@@ -1911,9 +2168,12 @@ begin
       TestPat13Docs; (* pat13 *)
       TestCmykInkFx; (* cmyk12 *)
       TestCmyk13Docs; (* cmyk13 *)
+      TestCmyk14Docs; (* cmyk14 *)
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
+      TestLab14Docs; (* lab14 *)
       TestComp13Docs; (* comp13 *)
+      TestPrec14Docs; (* prec14 *)
     end;
     TestRandom;
   except

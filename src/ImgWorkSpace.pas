@@ -140,6 +140,10 @@ function WsBlenderFor(Doc: TImgDocument; Mode: TBlendMode): TWsBlender;
 function WsMixerFor(Doc: TImgDocument): TWsBlender;
 (* the blender of a space (CMYK: Icc's tables) - tests and adjustments *)
 function WsBlenderOf(WS: TWorkSpace; const Icc: TBytes): TWsBlender;
+(* ---- cmyk14 ---- the CMYK profile a CMYK blender converts with (the
+   file's, or the default one); empty for other blenders *)
+function WsCmykProfile(Ws: TWsBlender): TBytes;
+(* ---- end cmyk14 ---- *)
 
 (* ---- conversions (tests, adjustments) ---- *)
 (* CMYK as stored by Photoshop (1 = no ink), through Icc (empty = generic) *)
@@ -1410,6 +1414,16 @@ begin
     Result := nil;
   end;
 end;
+
+(* ---- cmyk14 ---- *)
+function WsCmykProfile(Ws: TWsBlender): TBytes;
+begin
+  Result := nil;
+  if not (Ws is TCmykBlender) then Exit;
+  if CmykProfileUsable(TCmykBlender(Ws).Icc) then Result := TCmykBlender(Ws).Icc
+  else Result := CmykDefaultProfile;
+end;
+(* ---- end cmyk14 ---- *)
 
 function WsBlenderFor(Doc: TImgDocument; Mode: TBlendMode): TWsBlender;
 var

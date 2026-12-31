@@ -52,11 +52,13 @@ contains
   ImgBlendOpts in '..\..\src\ImgBlendOpts.pas',
   ImgClipFill in '..\..\src\ImgClipFill.pas',
   ImgComp13 in '..\..\src\ImgComp13.pas',
+  ImgPrec14 in '..\..\src\ImgPrec14.pas',
   ImgCmyk in '..\..\src\ImgCmyk.pas',
   ImgCmykComp in '..\..\src\ImgCmykComp.pas',
   ImgCmykFill in '..\..\src\ImgCmykFill.pas',
   ImgCmykGrad in '..\..\src\ImgCmykGrad.pas',
   ImgCmykFx in '..\..\src\ImgCmykFx.pas',
+  ImgCmykFxMix in '..\..\src\ImgCmykFxMix.pas',
   ImgCmykPlane in '..\..\src\ImgCmykPlane.pas',
   ImgColorBalancePs in '..\..\src\ImgColorBalancePs.pas',
   ImgCore in '..\..\src\ImgCore.pas',
@@ -126,6 +128,9 @@ contains
   ImgTextBidi in '..\..\src\ImgTextBidi.pas',
   ImgOtKern in '..\..\src\ImgOtKern.pas',
   ImgUniCompose in '..\..\src\ImgUniCompose.pas',
+  ImgOtGsub in '..\..\src\ImgOtGsub.pas', (* rtl14 *)
+  ImgGlyphOutline in '..\..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTxGrapheme in '..\..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextLayer in '..\..\src\ImgTextLayer.pas',
   ImgTextWarp in '..\..\src\ImgTextWarp.pas',
   ImgTiff in '..\..\src\ImgTiff.pas',
@@ -144,6 +149,10 @@ contains
   ImgLabStore in '..\..\src\ImgLabStore.pas',
   ImgLabPlane in '..\..\src\ImgLabPlane.pas',
   ImgLabFill in '..\..\src\ImgLabFill.pas',
+  ImgLabGrad in '..\..\src\ImgLabGrad.pas',
+  ImgLabFx in '..\..\src\ImgLabFx.pas',
+  ImgLabFillX in '..\..\src\ImgLabFillX.pas',
+  ImgLabAdj in '..\..\src\ImgLabAdj.pas',
   ImgLinear32 in '..\..\src\ImgLinear32.pas',
   ImgChanBlend in '..\..\src\ImgChanBlend.pas',
   ImgZlib in '..\..\src\ImgZlib.pas';

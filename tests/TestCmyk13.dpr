@@ -871,7 +871,7 @@ begin
     Check(Same, 'four bands as one' + Tag);
     ObjFx(D[D.Count - 2])[0].Mode := bmDarkerColor;
     D.Changed;
-    Check(not CmykCompositeSupported(D), 'an effect in Darker Color: the general compositor' + Tag);
+    Check(CmykCompositeSupported(D), 'an effect in Darker Color: on the inks (cmyk14)' + Tag);
   finally
     A.Free;
     B.Free;

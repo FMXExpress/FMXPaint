@@ -350,7 +350,10 @@ begin
       Check(A.MaskAt(-5, -5) = 255, 'outside the mask = full effect');
       ApplyFilter(FindFilter('Hue/Saturation/Lightness'), Below, M, 0, 0, [P.Hue, P.Saturation, P.Lightness], clBlackPx);
       Got := Comp(Doc);
-      Check(SameRaster(Got, Below), 'masked Hue/Saturation layer = Hue/Saturation applied to that selection');
+      (* prec14: the layer's mask mix rounds as Photoshop's does (ImgPrec14:
+         nested_composition_3, invert_rgb, threshold_grayscale ... now match
+         exactly); the selection mix of a destructive filter still truncates *)
+      Check(MaxDiff(Got, Below) <= 1, 'masked Hue/Saturation layer = Hue/Saturation applied to that selection (within the rounding of the mask mix)');
       Got.Free;
     finally
       M.Free;

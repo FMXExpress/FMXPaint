@@ -99,6 +99,10 @@
           <UnitName Value="ImgComp13"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPrec14.pas"/>
+          <UnitName Value="ImgPrec14"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
         </Item>
@@ -355,6 +359,22 @@
           <UnitName Value="ImgLabFill"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabGrad.pas"/>
+          <UnitName Value="ImgLabGrad"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabFx.pas"/>
+          <UnitName Value="ImgLabFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabFillX.pas"/>
+          <UnitName Value="ImgLabFillX"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgLabAdj.pas"/>
+          <UnitName Value="ImgLabAdj"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>
@@ -381,6 +401,10 @@
         <Item>
           <Filename Value="../../src/ImgCmykFx.pas"/>
           <UnitName Value="ImgCmykFx"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCmykFxMix.pas"/>
+          <UnitName Value="ImgCmykFxMix"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgCmykPlane.pas"/>
@@ -463,6 +487,18 @@
         <Item>
           <Filename Value="../../src/ImgUniCompose.pas"/>
           <UnitName Value="ImgUniCompose"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgOtGsub.pas"/>
+          <UnitName Value="ImgOtGsub"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgGlyphOutline.pas"/>
+          <UnitName Value="ImgGlyphOutline"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgTxGrapheme.pas"/>
+          <UnitName Value="ImgTxGrapheme"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgTextWarp.pas"/>

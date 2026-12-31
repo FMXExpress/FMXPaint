@@ -70,7 +70,8 @@ implementation
 
 uses
   System.Math.Vectors, System.TypInfo, FMX.Platform, FMX.DialogService, System.Rtti,
-  FPBridge, FPDialogs, FPTextRender;
+  FPBridge, FPDialogs, FPTextRender,
+  ImgTxGrapheme; (* rtl14 *)
 
 type
   TTextOptionsBar = class;
@@ -1108,7 +1109,9 @@ begin
         if SelLen > 0 then DeleteSel
         else if FCaret > 0 then
         begin
-          if Ctrl then FAnchor := WordLeft(FCaret) else FAnchor := FCaret - 1;
+          (* rtl14: Backspace takes the last mark alone (a whole emoji
+             sequence, flag, CR LF); Delete the whole grapheme cluster *)
+          if Ctrl then FAnchor := WordLeft(FCaret) else FAnchor := TxBackspaceStart(FObj.Model.Text, FCaret);
           DeleteSel;
         end;
       end;
@@ -1118,7 +1121,7 @@ begin
         if SelLen > 0 then DeleteSel
         else if FCaret < FObj.Model.Len then
         begin
-          if Ctrl then FAnchor := WordRight(FCaret) else FAnchor := FCaret + 1;
+          if Ctrl then FAnchor := WordRight(FCaret) else FAnchor := TxDeleteEnd(FObj.Model.Text, FCaret); (* rtl14 *)
           DeleteSel;
         end;
       end;
@@ -1128,7 +1131,7 @@ begin
         if (SelLen > 0) and not Ext then MoveCaret(SelStart, False)
         else if Ctrl then MoveCaret(WordLeft(FCaret), Ext)
         else if FFlow <> nil then MoveCaret(FFlow.VisualMove(FCaret, -1), Ext) (* textplus: on screen *)
-        else MoveCaret(FCaret - 1, Ext);
+        else MoveCaret(TxPrevGrapheme(FObj.Model.Text, FCaret), Ext); (* rtl14 *)
       end;
     vkRight:
       begin
@@ -1136,7 +1139,7 @@ begin
         if (SelLen > 0) and not Ext then MoveCaret(SelStart + SelLen, False)
         else if Ctrl then MoveCaret(WordRight(FCaret), Ext)
         else if FFlow <> nil then MoveCaret(FFlow.VisualMove(FCaret, 1), Ext)
-        else MoveCaret(FCaret + 1, Ext);
+        else MoveCaret(TxNextGrapheme(FObj.Model.Text, FCaret), Ext); (* rtl14 *)
       end;
     vkUp, vkDown:
       if FFlow <> nil then

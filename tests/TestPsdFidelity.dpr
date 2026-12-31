@@ -65,7 +65,9 @@ begin
   begin
     P := Result.Data[I];
     W := MakePixel(255, 255, 255, 255);
-    BlendPixel(W, P, bmNormal, 255);
+    (* prec14: the matte the corpus figures were measured with (BlendPixel
+       now rounds over opaque pixels) *)
+    BlendPixelTrunc(W, P, bmNormal, 255);
     Result.Data[I] := W;
   end;
 end;

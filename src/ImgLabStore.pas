@@ -112,8 +112,9 @@ end;
 
 function LabStoreFor(Doc: TImgDocument): Boolean;
 begin
+  (* lab14: knockouts too (ImgLayers / ImgLayersHi draw them in Lab) *)
   Result := LabStoreOn and (Doc <> nil) and Doc.LabBlend and not Doc.CmykBlend and
-    (Doc.Count > 0) and not RangeHasKnockout(Doc, 0, Doc.Count - 1);
+    (Doc.Count > 0);
   if Result then Lab; (* built before the bands *)
 end;
 
@@ -729,6 +730,13 @@ begin
   V[2] := P.B / 255;
   Z := 0;
   WsAdjustKernelRun(K, V[0], V[1], V[2], Z, R / 255, G / 255, B / 255);
+  (* lab14: a and b written as a / 256 + 0.5 (Gradient Map) to codes / 255 *)
+  Z := WsAdjustKernelAbOut8(K);
+  if Z <> 1 then
+  begin
+    V[1] := V[1] * Z;
+    V[2] := V[2] * Z;
+  end;
   P.R := Q8(V[0]);
   P.G := Q8(V[1]);
   P.B := Q8(V[2]);

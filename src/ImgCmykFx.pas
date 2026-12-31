@@ -38,10 +38,15 @@ unit ImgCmykFx;
   Groups and clipping bases get their effects on their composite
   (ImgCmykComp).
 
+  cmyk14: Dissolve (its pattern is decided by the effect's coverage at
+  each document pixel, the same in both passes; interior effects and the
+  object's own interior blend take it as Normal, as ImgLayerFx does) and
+  Darker / Lighter Color (one whole colour chosen by (30 C + 59 M + 11 Y)
+  K: ImgCmykFxMix paints the two prepared passes together, ImgCmykComp).
+
   Not drawn this way (CmykFxSupported False: the document goes to the
-  general compositor, as before): effects or objects in Darker / Lighter
-  Color or Dissolve, and a shape's own stroke under colour / gradient /
-  pattern overlays (ImgVecFill paints it in RGB).
+  general compositor, as before): a shape's own stroke under colour /
+  gradient / pattern overlays (ImgVecFill paints it in RGB).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -80,7 +85,10 @@ uses
    passes cannot share) nor Dissolve. *)
 function SeparableMode(M: TBlendMode): Boolean;
 begin
-  Result := not (M in [bmDarkerColor, bmLighterColor, bmDissolve]);
+  (* ---- cmyk14 ---- every mode: Dissolve on both passes alike, Darker /
+     Lighter Color by ImgCmykFxMix *)
+  Result := True;
+  (* ---- end cmyk14 ---- *)
 end;
 
 (* every interpolation: Classic and Stripes on the inks themselves,

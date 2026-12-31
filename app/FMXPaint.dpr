@@ -45,11 +45,16 @@ uses
   ImgLabStore in '..\src\ImgLabStore.pas',  (* lab12: Lab pixel storage in the compositors *)
   ImgLabPlane in '..\src\ImgLabPlane.pas',  (* lab13: the layers' own Lab values *)
   ImgLabFill in '..\src\ImgLabFill.pas',  (* lab13: Lab fill layers *)
+  ImgLabGrad in '..\src\ImgLabGrad.pas',  (* lab14: Lab gradients *)
+  ImgLabFx in '..\src\ImgLabFx.pas',
+  ImgLabFillX in '..\src\ImgLabFillX.pas',  (* lab14: Lab fills *)  (* lab14: layer effects in Lab *)
+  ImgLabAdj in '..\src\ImgLabAdj.pas',  (* lab14: adjustments in Lab *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
   ImgCmykGrad in '..\src\ImgCmykGrad.pas',  (* cmyk13: CMYK gradients and patterns in inks *)
   ImgCmykFx in '..\src\ImgCmykFx.pas',  (* cmyk12: layer effects on the inks *)
+  ImgCmykFxMix in '..\src\ImgCmykFxMix.pas',  (* cmyk14: Darker / Lighter Color effects on the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
   ImgChanBlend in '..\src\ImgChanBlend.pas',  (* compose2: per-channel blending, split special fill *)
@@ -73,6 +78,7 @@ uses
   ImgColorBalancePs in '..\src\ImgColorBalancePs.pas', (* comp12 *)
   ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgComp13 in '..\src\ImgComp13.pas', (* comp13 *)
+  ImgPrec14 in '..\src\ImgPrec14.pas', (* prec14 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',
@@ -182,6 +188,9 @@ uses
   ImgTextBidi in '..\src\ImgTextBidi.pas',
   ImgOtKern in '..\src\ImgOtKern.pas',
   ImgUniCompose in '..\src\ImgUniCompose.pas',
+  ImgOtGsub in '..\src\ImgOtGsub.pas', (* rtl14 *)
+  ImgGlyphOutline in '..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTxGrapheme in '..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',
   FPTextWarp in 'FPTextWarp.pas',

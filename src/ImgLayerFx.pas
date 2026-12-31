@@ -381,6 +381,26 @@ function LayerFxApply16(Prep: TLayerFxPass; Buf: TRaster16; const CR: TIntRect):
 function LayerFxExtent(O: TImgObject): Integer;
 (* ---- end hifx16 ---- *)
 
+(* ---- cmyk14 ---- what a pass paints, read by ImgCmykFxMix (a CMYK
+   document's effects drawn on two stand-ins and mixed where they meet:
+   Darker / Lighter Color). The arrays are the pass's own, to be read
+   only, and live as long as the pass. *)
+type
+  TFxLayerView = record
+    Outer, Band, Solid, AbsCov, Soft, Neutral, Cut, OverClips, Fold: Boolean;
+    Mode: TBlendMode;
+    Opacity: Double;
+    Color: TPixel;
+    Cov, Col: TFxSingleArray;
+  end;
+function LayerFxViewCount(P: TLayerFxPass): Integer;
+procedure LayerFxView(P: TLayerFxPass; K: Integer; out V: TFxLayerView);
+(* the render's rectangle and shape; HasAbs / HasFold / Linear as the
+   render has them; False without a render *)
+function LayerFxViewRender(P: TLayerFxPass; out WR: TIntRect; out Shape: TFxSingleArray;
+  out HasAbs, HasFold, Linear: Boolean): Boolean;
+(* ---- end cmyk14 ---- *)
+
 (* ---- rendering, exposed for tests ---- *)
 (* the coverage (0..1) of one effect over WR for a shape plane (WR sized,
    0..1), as the compositor uses it: outer effects absolute, interior ones a
@@ -4376,7 +4396,7 @@ begin
   FxNeutralMix(L.Mode, R, G, B, W);
   S := MakePixel(ClampF255(R * 255), ClampF255(G * 255), ClampF255(B * 255));
   S.A := 255;
-  if Opacity > 0 then BlendPixel(D, S, L.Mode, Opacity);
+  if Opacity > 0 then BlendPixelPs(D, S, L.Mode, Opacity); (* prec14: was BlendPixel *)
 end;
 
 (* ---- end fxbevel ---- *)
@@ -4428,7 +4448,7 @@ begin
             ClampF255(L.Col[I * 3 + 2] * 255));
           S.A := 255;
           if L.Soft then FxEdgeSoft8(D^, S, L.Mode, C * L.Opacity * P.Opacity / 255) (* fxedge *)
-          else BlendPixelAt(D^, S, L.Mode, Min(Cov, 255), X, Y);
+          else BlendPixelPsAt(D^, S, L.Mode, Min(Cov, 255), X, Y); (* prec14: was BlendPixelAt *)
         end;
         Inc(D);
       end;
@@ -5006,6 +5026,55 @@ begin
     end;
   end;
 end;
+
+(* ---- cmyk14 ---- *)
+function LayerFxViewCount(P: TLayerFxPass): Integer;
+begin
+  Result := 0;
+  if (P <> nil) and (P.Render <> nil) then Result := TFxRender(P.Render).Layers.Count;
+end;
+
+procedure LayerFxView(P: TLayerFxPass; K: Integer; out V: TFxLayerView);
+var
+  L: TFxLayer;
+begin
+  L := TFxLayer(TFxRender(P.Render).Layers[K]);
+  V.Outer := L.Outer;
+  V.Band := L.Band;
+  V.Solid := L.Solid;
+  V.AbsCov := L.AbsCov;
+  V.Soft := L.Soft;
+  V.Neutral := L.Neutral;
+  V.Cut := L.Cut;
+  V.OverClips := L.OverClips;
+  V.Fold := L.Fold;
+  V.Mode := L.Mode;
+  V.Opacity := L.Opacity;
+  V.Color := L.Color;
+  V.Cov := L.Cov;
+  V.Col := L.Col;
+end;
+
+function LayerFxViewRender(P: TLayerFxPass; out WR: TIntRect; out Shape: TFxSingleArray;
+  out HasAbs, HasFold, Linear: Boolean): Boolean;
+var
+  Rd: TFxRender;
+begin
+  Result := (P <> nil) and (P.Render <> nil);
+  WR := IntRect(0, 0, 0, 0);
+  Shape := nil;
+  HasAbs := False;
+  HasFold := False;
+  Linear := False;
+  if not Result then Exit;
+  Rd := TFxRender(P.Render);
+  WR := Rd.WR;
+  Shape := Rd.Shape;
+  HasAbs := Rd.HasAbs;
+  HasFold := Rd.HasFold;
+  Linear := Rd.LinB <> nil;
+end;
+(* ---- end cmyk14 ---- *)
 
 { ====================================================================== }
 { .fxp chunk 'LYFX' and undo                                             }
