@@ -207,6 +207,7 @@ uses
   ImgUniCompose in '..\src\ImgUniCompose.pas',
   ImgOtGsub in '..\src\ImgOtGsub.pas', (* rtl14 *)
   ImgGlyphOutline in '..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTextShape in '..\src\ImgTextShape.pas', (* text15 *)
   ImgTxGrapheme in '..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',

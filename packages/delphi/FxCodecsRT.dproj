@@ -179,6 +179,7 @@
         <DCCReference Include="..\..\src\ImgUniCompose.pas"/>
         <DCCReference Include="..\..\src\ImgOtGsub.pas"/>
         <DCCReference Include="..\..\src\ImgGlyphOutline.pas"/>
+        <DCCReference Include="..\..\src\ImgTextShape.pas"/>
         <DCCReference Include="..\..\src\ImgTxGrapheme.pas"/>
         <DCCReference Include="..\..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\..\src\ImgTextWarp.pas"/>
