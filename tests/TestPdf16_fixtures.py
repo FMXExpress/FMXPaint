@@ -12,6 +12,7 @@ lines of manifest.txt:  <name> <kind> [<expected>]
 MIT licence, part of FMXPaint.
 """
 import sys, os, struct, zlib
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from TestPdf15_fixtures import pdf, stream
 import TestPdf16_jbig2 as J16
