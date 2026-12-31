@@ -2673,33 +2673,60 @@ begin
   else Result := IntRect(L + WR.Left, T + WR.Top, R + 1 + WR.Left, B + 1 + WR.Top);
 end;
 
+(* ---- fx16 ---- a vector shape's own box for an aligned gradient: its
+   path's bounds as they are, not out to whole pixels (Use False: the
+   integer box). Photoshop: psd-tools layer_comps.psd / .psb, Patchy's
+   arrows.psd, effects/shape-fx2.psd *)
+type
+  TFxGradBox = record
+    Use: Boolean;
+    X0, Y0, X1, Y1: Double;
+  end;
+(* ---- end fx16 ---- *)
+
 (* Photoshop's gradient line through Box *)
 procedure GradientLine(const Box: TIntRect; E: TLayerEffect; Centered: Boolean;
-  out OX, OY, EX, EY: Double);
+  const FB: TFxGradBox; out OX, OY, EX, EY: Double);
 var
   Wd, Ht, X, Y, DX, DY, Half, Sc: Double;
   MX, MY, SX, SY, TX, TY, Across, Along: Integer;
+  Ep: Double; (* fx16 *)
 begin
   Sc := E.Scale / 100;
   Wd := Max(RectWidth(Box), 1);
   Ht := Max(RectHeight(Box), 1);
   X := Box.Left + Wd * (0.5 + E.OffX / 100);
   Y := Box.Top + Ht * (0.5 + E.OffY / 100);
+  (* ---- fx16 ---- a shape's path box: the middle and the half-lengths
+     from it, then snapped to whole pixels as the integer box's are, the
+     values within 0.005 below a whole pixel counted as on it (arrows.psd:
+     a path box from 260.9986 starts its ramp at 261; layer_comps.psd: a
+     half-length of 2.9976 is 3) *)
+  Ep := 1e-3;
+  if FB.Use then
+  begin
+    Wd := Max(FB.X1 - FB.X0, 1);
+    Ht := Max(FB.Y1 - FB.Y0, 1);
+    X := FB.X0 + Wd * (0.5 + E.OffX / 100);
+    Y := FB.Y0 + Ht * (0.5 + E.OffY / 100);
+    Ep := 5e-3;
+  end;
+  (* ---- end fx16 ---- *)
   DX := Cos(E.Angle * Pi / 180);
   DY := -Sin(E.Angle * Pi / 180);
   Half := 0.5 / Max(Abs(DX) / Wd, Abs(DY) / Ht);
   DX := DX * Half;
   DY := DY * Half;
-  MX := Floor(X + 1e-3);
-  MY := Floor(Y + 1e-3);
-  SX := Floor(X - DX + 1e-3);
-  SY := Floor(Y - DY + 1e-3);
-  TX := Floor(X + DX + 1e-3);
-  TY := Floor(Y + DY + 1e-3);
+  MX := Floor(X + Ep);
+  MY := Floor(Y + Ep);
+  SX := Floor(X - DX + Ep);
+  SY := Floor(Y - DY + Ep);
+  TX := Floor(X + DX + Ep);
+  TY := Floor(Y + DY + Ep);
   if Abs(Sc - 1) > 1e-9 then
   begin
-    if DX >= 0 then Across := Trunc(DX * Sc + 1e-3) else Across := Trunc(DX * Sc - 1e-3);
-    if DY >= 0 then Along := Trunc(DY * Sc + 1e-3) else Along := Trunc(DY * Sc - 1e-3);
+    if DX >= 0 then Across := Trunc(DX * Sc + Ep) else Across := Trunc(DX * Sc - Ep);
+    if DY >= 0 then Along := Trunc(DY * Sc + Ep) else Along := Trunc(DY * Sc - Ep);
     SX := MX - Across;
     SY := MY - Along;
     TX := MX + Across;
@@ -2737,7 +2764,23 @@ begin
 end;
 
 (* gradient colour and alpha over WR (inside Box's layout) *)
+procedure GradientFillB(E: TLayerEffect; const Box, WR: TIntRect; const FB: TFxGradBox;
+  out Col, Alpha: TFxSingleArray); forward; (* fx16 *)
+
 procedure GradientFill(E: TLayerEffect; const Box, WR: TIntRect; out Col, Alpha: TFxSingleArray);
+var
+  FB: TFxGradBox;
+begin
+  FB.Use := False;
+  FB.X0 := 0;
+  FB.Y0 := 0;
+  FB.X1 := 0;
+  FB.Y1 := 0;
+  GradientFillB(E, Box, WR, FB, Col, Alpha);
+end;
+
+procedure GradientFillB(E: TLayerEffect; const Box, WR: TIntRect; const FB: TFxGradBox;
+  out Col, Alpha: TFxSingleArray);
 var
   W, H, X, Y, I, K: Integer;
   OX, OY, EX, EY, DX, DY, Unt, PX, PY, Along, Beside, Z: Double;
@@ -2749,7 +2792,7 @@ begin
   H := RectHeight(WR);
   SetLength(Col, W * H * 3);
   SetLength(Alpha, W * H);
-  GradientLine(Box, E, E.GradStyle <> 0, OX, OY, EX, EY);
+  GradientLine(Box, E, E.GradStyle <> 0, FB, OX, OY, EX, EY);
   DX := EX - OX;
   DY := EY - OY;
   Unt := 1 / Max(DX * DX + DY * DY, 1e-12);
@@ -3211,10 +3254,27 @@ begin
 end;
 (* ---- end stroke15 ---- *)
 
+(* ---- fx16 ---- whether a stroke emboss's first enabled stroke is
+   centred on the edge *)
+function FxStrokeEmbossCentred(Fx: TLayerFx): Boolean;
+var
+  J: Integer;
+begin
+  Result := False;
+  for J := 0 to Fx.Count - 1 do
+    if (Fx[J].Kind = fxStroke) and Fx[J].Enabled and (Fx[J].Size > 0) then
+    begin
+      Result := Fx[J].Position = 2;
+      Exit;
+    end;
+end;
+(* ---- end fx16 ---- *)
+
 procedure BevelCoverage(Doc: TImgDocument; E: TLayerEffect; S: Double; const Shape: TFxSingleArray;
   W, H: Integer; out HiCov, ShCov: TFxSingleArray; const WR: TIntRect; TexAX, TexAY: Double;
-  out OutHi, OutSh: TFxSingleArray); (* fxbevel: OutHi, OutSh *)
+  out OutHi, OutSh: TFxSingleArray; StyleOverride: Integer = -1); (* fxbevel: OutHi, OutSh; fx16: StyleOverride *)
 var
+  St: Integer; (* fx16: the style whose surface is lit *)
   D, Ht, Tx: TFxSingleArray;
   Ht0: TFxSingleArray; (* bevel11 *)
   TxM: TFxSingleArray; (* bevel12 *)
@@ -3222,13 +3282,15 @@ var
   I: Integer;
   Size, K, TK: Double;
 begin
+  St := E.BevelStyle;
+  if StyleOverride >= 0 then St := StyleOverride; (* fx16 *)
   Size := Max(E.Size * S, 1);
   (* ---- fxbevel ---- Smooth: Photoshop's blurred alpha (ImgFxBevel) *)
   if E.Technique = 0 then
   begin
-    FxBevelSmoothHeight(Shape, W, H, E.BevelStyle, Size, E.Depth, E.Up, Ht, K);
+    FxBevelSmoothHeight(Shape, W, H, St, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
-    if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
+    if E.UseShape then FxBevelShapeContour(Ht, W * H, St, E.Range, E.Contour, E.AntiAlias); (* bevel11 *)
     if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end
   else
@@ -3253,16 +3315,16 @@ begin
     else
       ChiselDistance(Shape, W, H, D);
     (* ---- end stroke15 ---- *)
-    FxBevelChiselHeight(D, W * H, E.BevelStyle, E.Technique, Size, E.Depth, E.Up, Ht, K);
+    FxBevelChiselHeight(D, W * H, St, E.Technique, Size, E.Depth, E.Up, Ht, K);
     BevelTexMask(E, Shape, Ht, W, H, TxM); (* bevel12 *)
-    if E.UseShape then FxBevelShapeContour(Ht, W * H, E.BevelStyle, E.Range, E.Contour, E.AntiAlias);
+    if E.UseShape then FxBevelShapeContour(Ht, W * H, St, E.Range, E.Contour, E.AntiAlias);
     if E.UseShape and E.AntiAlias then FxBevelContourAA(Ht, W, H); (* bevel13 *)
   end; (* fxbevel *)
   (* ---- bevel11 ---- softened (the unsoftened height kept, see below) *)
   Ht0 := nil;
   if E.Soften > 0 then
   begin
-    if E.BevelStyle <> 1 then Ht0 := Copy(Ht, 0, W * H);
+    if St <> 1 then Ht0 := Copy(Ht, 0, W * H);
   end;
   (* ---- end bevel11 ---- *)
   (* ---- shapeedit ---- the texture: its own relief, TexDepth % of 4 px *)
@@ -3282,7 +3344,7 @@ begin
      makes no step); the chisels lit as the smooth bevel *)
   FxBevelLightTexAA(Ht, Tx, TxM, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
     E.GlossAA, E.UseShape or (E.Technique <> 0), True, False, HiCov, ShCov); (* bevel12: TxM, GlossAA, normals *)
-  if E.BevelStyle = 3 then (* every technique *)
+  if St = 3 then (* every technique *)
     FxBevelLightTexAA(Ht, Tx, TxM, W, H, K, TK, E.EffAngle(Doc), E.EffAltitude(Doc), E.Gloss,
       E.GlossAA, E.UseShape or (E.Technique <> 0), True, True, OutHi, OutSh)
   else
@@ -3291,11 +3353,15 @@ begin
     OutSh := ShCov;
   end;
   (* ---- end fxbevel ---- *)
+  (* ---- fx16 ---- a smooth pillow emboss's outer half ends half the
+     size from the edge (ImgFxBevel.FxPillowOuterCut) *)
+  if (St = 3) and (E.Technique = 0) then FxPillowOuterCut(Shape, W, H, Size / 2, OutHi, OutSh);
+  (* ---- end fx16 ---- *)
   (* ---- bevel13 ---- Soften blurs the finished signed shading (a
      pillow's two sides mixed by the layer's alpha first) *)
   if E.Soften > 0 then
   begin
-    if E.BevelStyle = 3 then
+    if St = 3 then
     begin
       for I := 0 to W * H - 1 do
       begin
@@ -3311,7 +3377,7 @@ begin
      bevel ends where the unsoftened one does (fitted on two files) *)
   if (Length(Ht0) = W * H) and not FxContourIsLinear(E.Gloss) then
   begin
-    if E.BevelStyle <> 3 then
+    if St <> 3 then
     begin
       OutHi := Copy(HiCov, 0, W * H);
       OutSh := Copy(ShCov, 0, W * H);
@@ -3451,6 +3517,8 @@ var
   AX, AY: Double;
   Shape: TFxSingleArray;
   WR: TIntRect;
+  FB: TFxGradBox; (* fx16 *)
+  Gr: Double; (* fx16 *)
 begin
   Shape := Rd.Shape;
   WR := Rd.WR;
@@ -3469,6 +3537,13 @@ begin
         Floor(Rd.VX1 + 1e-4), Floor(Rd.VY1 + 1e-4));
     (* ---- end fxbevel ---- *)
     (* ---- end vecstroke ---- *)
+    (* ---- fx16 ---- the gradient's line from the path's own box *)
+    FB.Use := E.Align and (Rd.Vec <> nil) and (Rd.VX1 > Rd.VX0) and (Rd.VY1 > Rd.VY0);
+    FB.X0 := Rd.VX0;
+    FB.Y0 := Rd.VY0;
+    FB.X1 := Rd.VX1;
+    FB.Y1 := Rd.VY1;
+    (* ---- end fx16 ---- *)
     if RectIsEmpty(Box) then Box := WR;
     if E.Kind = fxStroke then
     begin
@@ -3478,8 +3553,17 @@ begin
       else if E.Position = 2 then
         Box := IntRect(Box.Left - Round(E.Size / 2), Box.Top - Round(E.Size / 2),
           Box.Right + Round(E.Size / 2), Box.Bottom + Round(E.Size / 2));
+      (* ---- fx16 ---- *)
+      Gr := 0;
+      if E.Position = 0 then Gr := Round(E.Size)
+      else if E.Position = 2 then Gr := Round(E.Size / 2);
+      FB.X0 := FB.X0 - Gr;
+      FB.Y0 := FB.Y0 - Gr;
+      FB.X1 := FB.X1 + Gr;
+      FB.Y1 := FB.Y1 + Gr;
+      (* ---- end fx16 ---- *)
     end;
-    GradientFill(E, Box, WR, Col, Alpha);
+    GradientFillB(E, Box, WR, FB, Col, Alpha); (* fx16 *)
   end
   else if E.FillType = 2 then
   begin
@@ -3586,6 +3670,82 @@ begin
   end;
 end;
 (* ---- end bevel13 ---- *)
+
+(* ---- fx16 ---- a stroke emboss beside the layer shades the outside
+   stroke's own colour, which then meets the backdrop by the stroke's
+   coverage (PhotoCraft bevel-stroke-* files: on the stroke's
+   anti-aliased rim the highlight keeps its full strength on the stroke's
+   colour, where a shading laid over the pixel by the band's share fades
+   it). OHi / OSh (already times KD) are folded into the colour of the
+   outside stroke layer and cleared there *)
+procedure FxShadeColour(Mode: TBlendMode; const C: TPixel; W: Double; var R, G, B: Double);
+var
+  ER, EG, EB: Double;
+  Bk, Sr, Bl: TBlendRGB;
+begin
+  if W <= 0 then Exit;
+  ER := C.R / 255;
+  EG := C.G / 255;
+  EB := C.B / 255;
+  FxNeutralMix(Mode, ER, EG, EB, W);
+  if W > 1 then W := 1;
+  Bk.R := R; Bk.G := G; Bk.B := B;
+  Sr.R := ER; Sr.G := EG; Sr.B := EB;
+  BlendRGBF(Mode, Bk, Sr, Bl);
+  R := R + (Bl.R - R) * W;
+  G := G + (Bl.G - G) * W;
+  B := B + (Bl.B - B) * W;
+end;
+
+procedure StrokeEmbossFold(E: TLayerEffect; Rd: TFxRender; N: Integer; var OHi, OSh: TFxSingleArray;
+  const KD: TFxSingleArray);
+var
+  K, I, Found: Integer;
+  L, St: TFxLayer;
+  R, G, B, Sh, Hi: Double;
+begin
+  St := nil;
+  Found := 0;
+  for K := 0 to Rd.Layers.Count - 1 do
+  begin
+    L := TFxLayer(Rd.Layers[K]);
+    if L.Outer and L.Band then
+    begin
+      St := L;
+      Inc(Found);
+    end;
+  end;
+  if (Found <> 1) or (Length(St.Cov) <> N) then Exit;
+  if St.Solid then
+  begin
+    SetLength(St.Col, N * 3);
+    for I := 0 to N - 1 do
+    begin
+      St.Col[I * 3] := St.Color.R / 255;
+      St.Col[I * 3 + 1] := St.Color.G / 255;
+      St.Col[I * 3 + 2] := St.Color.B / 255;
+    end;
+    St.Solid := False;
+  end;
+  if Length(St.Col) <> N * 3 then Exit;
+  for I := 0 to N - 1 do
+  begin
+    if (Rd.Shape[I] >= 1) or (St.Cov[I] <= 0) or (KD[I] <= 0) then Continue;
+    Sh := OSh[I] / KD[I] * E.ShOpacity / 100;
+    Hi := OHi[I] / KD[I] * E.HiOpacity / 100;
+    R := St.Col[I * 3];
+    G := St.Col[I * 3 + 1];
+    B := St.Col[I * 3 + 2];
+    FxShadeColour(E.ShMode, E.ShColor, Sh, R, G, B);
+    FxShadeColour(E.HiMode, E.HiColor, Hi, R, G, B);
+    St.Col[I * 3] := R;
+    St.Col[I * 3 + 1] := G;
+    St.Col[I * 3 + 2] := B;
+    OHi[I] := 0;
+    OSh[I] := 0;
+  end;
+end;
+(* ---- end fx16 ---- *)
 
 (* ---- fxglow ---- a gradient glow's colour and alpha: the strength
    through the range and the contour picks the gradient's position, the
@@ -3800,6 +3960,12 @@ begin
         fxBevel:
           begin
             BevelTexAnchor(E, Fx, O, Rd.Shape, Rd.WR, TAX, TAY); (* shapeedit *)
+            (* ---- fx16 ---- a stroke emboss over a centred stroke lights
+               the emboss's surface (half the size each side of the edge) *)
+            if (E.BevelStyle = 4) and FxStrokeEmbossCentred(Fx) then
+              BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY, OHi, OSh, 2)
+            else
+            (* ---- end fx16 ---- *)
             BevelCoverage(Doc, E, S, Rd.Shape, W, H, HiC, ShC, Rd.WR, TAX, TAY, OHi, OSh); (* fxbevel *)
             (* ---- bevel13 ---- a stroke emboss: the layer's own bevel
                surface, shaded only across the strokes' band *)
@@ -3817,6 +3983,7 @@ begin
                 HiC[I] := HiC[I] * KCut[I];
                 ShC[I] := ShC[I] * KCut[I];
               end;
+              StrokeEmbossFold(E, Rd, W * H, OHi, OSh, KD); (* fx16 *)
             end;
             (* ---- end bevel13 ---- *)
             (* the outside of the bevel goes on the backdrop *)
