@@ -2872,6 +2872,12 @@ var
         Tmp[K].Adv := R.FontGlyphAdvance(Tmp[K].Font, Gs[K]) * Tmp[K].SX + Cover * Trk;
       end;
     end;
+    (* the run's other glyphs drawn by outline too: the platform's text
+       drawing need not place a glyph where the outlines do (Wine's
+       Direct2D draws a little to the right) *)
+    if CanOut then
+      for K := 0 to High(Gs) do
+        if (Tmp[K].Gid = 0) and not Tmp[K].Space then Tmp[K].Gid := Gs[K];
     D := (Q - J) - Length(Gs);
     for K := 0 to High(Tmp) do Glyphs[J + K] := Tmp[K];
     if D > 0 then
