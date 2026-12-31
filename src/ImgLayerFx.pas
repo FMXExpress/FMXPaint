@@ -3172,85 +3172,26 @@ begin
 end;
 (* ---- end bevel12 ---- *)
 
-(* ---- stroke15 ---- the chisels' signed distance: the least of the
-   distance to an edge pixel plus that pixel's own offset (0.5 - a seen
-   from outside, a - 0.5 from inside), not the offset of the nearest edge
-   pixel (FxSignedDistance). Fitted on the PhotoCraft Chisel Hard files:
-   emboss 0.29 -> 0.01 %, pillow 0.30 -> 0.02 %, inner 0.34 -> 0.11 %,
-   outer 0.75 -> 0.42 %, stroke 0.66 -> 0.53 % over 8 levels. The seed is
-   carried by raster sweeps each way (8SSEDT-style propagation), twice;
-   against a brute-force minimum over every seed within 14 px it differs
-   by under 0.05 % of pixels over 8 levels *)
+(* ---- stroke15 ---- the chisels' signed distance (> 0 outside, < 0
+   inside, 0.5 - a on partial pixels): the least of the distance to an edge
+   pixel plus that pixel's own offset (0.5 - a seen from outside, a - 0.5
+   from inside), not the offset of the nearest edge pixel
+   (FxSignedDistance). Fitted on the PhotoCraft Chisel Hard files.
+   ---- fx17 ---- the distance is a 5 x 5 chamfer with Euclidean steps
+   (ImgFxBevel.FxChamferChisel), not the exact one: Photoshop's ramps end
+   up to 0.25 px nearer the layer on curves whose normal is 5 - 40 degrees
+   off an axis, as that chamfer measures them (up to 2.7 % long, at 13
+   degrees; exact at 0, 26.6 and 45). PhotoCraft Chisel Hard pixels over
+   8 levels: outer 0.42 -> 0 % (max 21 -> 2), inner 0.11 -> 0 %, emboss /
+   pillow 0.01 / 0.02 -> 0 % *)
 procedure ChiselDistance(const A: TFxSingleArray; W, H: Integer; out D: TFxSingleArray);
-const
-  FX: array[0..3] of Integer = (-1, -1, 0, 1);
-  FY: array[0..3] of Integer = (0, -1, -1, -1);
 var
-  Side, I, X, Y, K, Pass, N: Integer;
-  C, Off: TFxSingleArray;
-  Seed: TFxIntArray;
-  Inside: Boolean;
-
-  procedure Relax(I2, NX, NY: Integer);
-  var
-    J, Q: Integer;
-    T: Double;
-  begin
-    if (NX < 0) or (NY < 0) or (NX >= W) or (NY >= H) then Exit;
-    J := NY * W + NX;
-    Q := Seed[J];
-    if (Q < 0) or (Q = Seed[I2]) then Exit;
-    T := Sqrt(Sqr((Q mod W) - (I2 mod W)) + Sqr((Q div W) - (I2 div W))) + Off[Q];
-    if T < C[I2] then
-    begin
-      C[I2] := T;
-      Seed[I2] := Q;
-    end;
-  end;
-
+  I: Integer;
 begin
-  N := W * H;
-  SetLength(D, N);
-  SetLength(C, N);
-  SetLength(Off, N);
-  SetLength(Seed, N);
-  for Side := 0 to 1 do
-  begin
-    Inside := Side = 1;
-    for I := 0 to N - 1 do
-      if (not Inside and (A[I] > 0)) or (Inside and (A[I] < 1)) then
-      begin
-        if Inside then Off[I] := A[I] - 0.5 else Off[I] := 0.5 - A[I];
-        C[I] := Off[I];
-        Seed[I] := I;
-      end
-      else
-      begin
-        Off[I] := 0;
-        C[I] := BigDist;
-        Seed[I] := -1;
-      end;
-    for Pass := 0 to 1 do
-    begin
-      for Y := 0 to H - 1 do
-      begin
-        for X := 0 to W - 1 do
-          for K := 0 to 3 do Relax(Y * W + X, X + FX[K], Y + FY[K]);
-        for X := W - 2 downto 0 do Relax(Y * W + X, X + 1, Y);
-      end;
-      for Y := H - 1 downto 0 do
-      begin
-        for X := W - 1 downto 0 do
-          for K := 0 to 3 do Relax(Y * W + X, X - FX[K], Y - FY[K]);
-        for X := 1 to W - 1 do Relax(Y * W + X, X - 1, Y);
-      end;
-    end;
-    for I := 0 to N - 1 do
-      if Inside and (A[I] >= 1) then D[I] := -C[I]
-      else if not Inside and (A[I] <= 0) then D[I] := C[I];
-  end;
-  for I := 0 to N - 1 do
-    if (A[I] > 0) and (A[I] < 1) then D[I] := 0.5 - A[I];
+  SetLength(D, W * H);
+  for I := 0 to W * H - 1 do
+    if (A[I] > 0) and (A[I] < 1) then D[I] := 0.5 - A[I] else D[I] := 0;
+  FxChamferChisel(A, W, H, True, True, D); (* fx17 *)
 end;
 (* ---- end stroke15 ---- *)
 
@@ -3311,6 +3252,18 @@ begin
       for I := 0 to W * H - 1 do
         if Shape[I] >= 0.5 then Bin[I] := 1 else Bin[I] := 0;
       ChiselDistance(Bin, W, H, D);
+      (* ---- fx17 ---- a pixel of alpha 128 is the cut itself: inside
+         as the outside is measured, outside as the inside is, and at 0
+         itself (PhotoCraft chisel soft files: outer 0.69 -> 0.07 % over
+         8 levels, max 31 -> 18; inner 0.35 -> 0.02 %; emboss 0.34 ->
+         0.24 %; pillow 0.30 -> 0.21 %; stroke 0.06 -> 0.04 %; with 128
+         inside both ways the streaks inside fall a pixel off) *)
+      for I := 0 to W * H - 1 do
+        if Shape[I] >= FxChiselSoftIn then Bin[I] := 1 else Bin[I] := 0;
+      FxChamferChisel(Bin, W, H, False, True, D);
+      for I := 0 to W * H - 1 do
+        if (Shape[I] >= 0.5) and (Shape[I] < FxChiselSoftIn) then D[I] := 0;
+      (* ---- end fx17 ---- *)
     end
     else
       ChiselDistance(Shape, W, H, D);
