@@ -1008,6 +1008,27 @@ begin
     Result := ResolveColorSpace(F, Named, Res, Depth + 1, CS);
 end;
 
+(* pdf16: Bradford chromatic adaptation of X, Y, Z from white (WX, WY,
+   WZ) to D65 *)
+procedure AdaptToD65(WX, WY, WZ: Double; var X, Y, Z: Double);
+var
+  SL, SM, SS, DL, DM, DS, L, M, S: Double;
+begin
+  SL := 0.8951 * WX + 0.2664 * WY - 0.1614 * WZ;
+  SM := -0.7502 * WX + 1.7135 * WY + 0.0367 * WZ;
+  SS := 0.0389 * WX - 0.0685 * WY + 1.0296 * WZ;
+  DL := 0.8951 * 0.95047 + 0.2664 - 0.1614 * 1.08883;
+  DM := -0.7502 * 0.95047 + 1.7135 + 0.0367 * 1.08883;
+  DS := 0.0389 * 0.95047 - 0.0685 + 1.0296 * 1.08883;
+  if (Abs(SL) < 1E-9) or (Abs(SM) < 1E-9) or (Abs(SS) < 1E-9) then Exit;
+  L := (0.8951 * X + 0.2664 * Y - 0.1614 * Z) * DL / SL;
+  M := (-0.7502 * X + 1.7135 * Y + 0.0367 * Z) * DM / SM;
+  S := (0.0389 * X - 0.0685 * Y + 1.0296 * Z) * DS / SS;
+  X := 0.9869929 * L - 0.1470543 * M + 0.1599627 * S;
+  Y := 0.4323053 * L + 0.5183603 * M + 0.0492912 * S;
+  Z := -0.0085287 * L + 0.0400428 * M + 0.9684867 * S;
+end;
+
 function LabToPixel(const CS: TColorSpace; L, A, B: Double): TPixel;
 var
   FY, FX, FZ, X, Y, Z, R, G, Bl: Double;
@@ -1027,7 +1048,11 @@ begin
   X := CS.WP[0] * FInv(FX);
   Y := CS.WP[1] * FInv(FY);
   Z := CS.WP[2] * FInv(FZ);
-  (* XYZ (D50-ish white points are common; treated as D65 here) -> linear sRGB *)
+  (* pdf16: from the space's white point to D65 (Bradford), so that its
+     white is white (as Poppler and PDFium) *)
+  if (CS.WP[1] > 0) and ((Abs(CS.WP[0] - 0.95047) > 0.001) or (Abs(CS.WP[2] - 1.08883) > 0.001)) then
+    AdaptToD65(CS.WP[0], CS.WP[1], CS.WP[2], X, Y, Z);
+  (* XYZ -> linear sRGB *)
   R := 3.2406 * X - 1.5372 * Y - 0.4986 * Z;
   G := -0.9689 * X + 1.8758 * Y + 0.0415 * Z;
   Bl := 0.0557 * X - 0.2040 * Y + 1.0570 * Z;

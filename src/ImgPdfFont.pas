@@ -16,6 +16,12 @@ unit ImgPdfFont;
     writing) and /CIDToGIDMap; pdf15: installed substitutes for vertical
     text use their GSUB 'vrt2' / 'vert' forms, and CIDs of the four CJK
     collections find their characters through the bundled CMaps;
+    pdf16: embedded fonts with Identity-V keep their CIDs' glyphs (no
+    'vert' substitution, as Poppler, PDFium and Ghostscript); substitutes
+    for Identity CIDFontType2 fonts take /ToUnicode /Identity-H codes as
+    text, and CIDs of Arial / Times New Roman / Courier New as their
+    glyph ids (pdf.js's table); TrueType Differences
+    names g<n> are glyph ids;
   - font programs: /FontFile (Type 1, ImgType1Font), /FontFile2
     (TrueType: 'glyf' outlines through ImgGlyphOutline, the cmap
     subtables (3,1) (3,0) (1,0) in formats 0 / 4 / 6 / 12, 'post' glyph
@@ -190,6 +196,7 @@ type
     FCidKind: Integer;         (* 0 = CIDFontType0, 2 = CIDFontType2 *)
     FOrdering: string;         (* CIDSystemInfo: Japan1, GB1, CNS1, Korea1, ... *)
     FCidUni: TPdfToUnicode;    (* CID -> text from the ordering's UCS2 CMap *)
+    FUniCodes: Boolean;        (* pdf16: /ToUnicode /Identity-H: the codes are UCS-2 *)
     FCidUniTried: Boolean;
     (* programs *)
     FSource: TPdfGlyphSource;
@@ -220,6 +227,7 @@ type
     function UnicodeOfCode(Code: Cardinal; N: Integer): UnicodeString;
     function GetVertical: Boolean;
     function CidUni: TPdfToUnicode;
+    function StdOrderFont: Boolean;   (* pdf16 *)
     procedure LoadFallbacks;
     function FallbackPath(Code: Cardinal; N: Integer; PixelsPerEm: Double; Path: TCurvePath): Boolean;
     procedure AddW2(First, Last: Integer; W1Y, VX, VY: Double);   (* pdf15 *)
@@ -1169,11 +1177,7 @@ begin
   if (Result = 0) and (U <= $FFFF) then Result := SubLookup(FindSub(3, 10), U);
 end;
 
-procedure TPdfSfnt.LoadPost;
-var
-  N, I, Idx, P, L, K, MaxIdx: Integer;
-  Extra: TStringList;
-  S: string;
+(* the 258 glyphs of the Macintosh standard order (post table format 1 / 2) *)
 const
   MacStd: string = '.notdef .null nonmarkingreturn space exclam quotedbl numbersign dollar percent ' +
     'ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two ' +
@@ -1195,6 +1199,12 @@ const
     'Lslash lslash Scaron scaron Zcaron zcaron brokenbar Eth eth Yacute yacute Thorn thorn minus ' +
     'multiply onesuperior twosuperior threesuperior onehalf onequarter threequarters franc Gbreve ' +
     'gbreve Idotaccent Scedilla scedilla Cacute cacute Ccaron ccaron dcroat';
+
+procedure TPdfSfnt.LoadPost;
+var
+  N, I, Idx, P, L, K, MaxIdx: Integer;
+  Extra: TStringList;
+  S: string;
 var
   Std: TStringList;
 begin
@@ -1417,7 +1427,9 @@ begin
       begin
         FToUni := TPdfToUnicode.Create;
         FToUni.Parse(F.DecodeStream(F.DictGet(Dict, 'ToUnicode')).Data);
-      end;
+      end
+      else if F.DictGet(Dict, 'ToUnicode').Kind = pkName then   (* pdf16 *)
+        FUniCodes := Pos('Identity', F.DictName(Dict, 'ToUnicode')) = 1;
   except
     on E: EImgFormat do FreeAndNil(FToUni);
   end;
@@ -2304,6 +2316,106 @@ begin
   VY := FDW2Y / 1000;
 end;
 
+(* pdf16: glyph id -> Unicode of the TrueType core fonts (Arial, Times New
+   Roman, Courier New share the order) for Identity CIDFontType2 fonts that
+   are not embedded. Adapted from pdf.js (src/core/standard_fonts.js,
+   getGlyphMapForStandardFonts), Copyright 2015 Mozilla Foundation,
+   Apache License 2.0. *)
+const
+  StdGidCount = 496;
+  StdGidIds: array[0..StdGidCount - 1] of Word = (
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137,
+    138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 156, 157,
+    158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 179, 180, 181, 182, 200,
+    203, 207, 210, 223, 224, 225, 226, 227, 228, 229, 233, 234, 252, 253, 254, 258, 260, 261, 265,
+    266, 267, 268, 269, 275, 276, 278, 283, 284, 285, 286, 292, 295, 296, 298, 305, 306, 307, 308,
+    309, 310, 311, 312, 313, 337, 493, 494, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580,
+    581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598, 599,
+    600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615, 616, 617, 618,
+    619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 672, 673, 674, 675,
+    676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688, 689, 690, 691, 692, 693, 694,
+    695, 696, 697, 698, 705, 706, 710, 711, 759, 761, 763, 775, 777, 778, 779, 780, 782, 783, 786,
+    788, 790, 791, 792, 795, 797, 798, 799, 800, 801, 802, 803, 804, 805, 2424, 2425, 2426, 2427,
+    2428, 2429, 2430, 2433, 2678, 2679, 2830, 2838, 2840, 2842, 2843, 2844, 2846, 2856, 2857, 2858,
+    2862, 2863, 2864, 2865, 2866, 2906, 2908, 2909, 2910, 2912, 2913, 2914, 2916, 2917, 2918, 2920,
+    2921, 2922, 2924, 2925, 2926, 2928, 2929, 2930, 2932, 2933, 2934, 2936, 2937, 2938, 2940, 2941,
+    2942, 2944, 2946, 2948, 2950, 2951, 2952, 2954, 2955, 2956, 2958, 2959, 2960, 2962, 2963, 2964,
+    2966, 2967, 2968, 2970, 2971, 2972, 2974, 2975, 2976, 2978, 2979, 2980, 2982, 2983, 2984, 2986,
+    2987, 2988, 2990, 2991, 2995, 2999, 3002, 3003, 3004, 3006, 3007, 3008, 3011, 3014, 3015, 3017,
+    3018, 3019, 3075, 3076, 3079, 3080, 3083, 3084, 3087, 3088, 3091, 3092, 3095, 3096, 3099, 3100,
+    3103, 3104, 3107, 3108, 3116, 3119, 3120, 3123, 3124, 3127, 3128, 3131, 3132, 3135, 3136, 3139,
+    3140, 3143, 3144, 3147, 3148, 3153, 3154, 3157, 3158, 3161, 3162, 3165, 3166, 3169, 3170, 3173,
+    3174, 3181, 3182, 3282, 3316, 3379, 3393, 3416);
+  StdGidUni: array[0..StdGidCount - 1] of Word = (
+    10, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+    55, 56, 57, 58, 894, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
+    78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100,
+    101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119,
+    120, 121, 122, 123, 124, 125, 126, 196, 197, 199, 201, 209, 214, 220, 225, 224, 226, 228, 227,
+    229, 231, 233, 232, 234, 235, 237, 236, 238, 239, 241, 243, 242, 244, 246, 245, 250, 249, 251,
+    252, 8224, 176, 162, 163, 167, 8226, 182, 223, 174, 169, 8482, 180, 168, 8800, 198, 216, 8734,
+    177, 8804, 8805, 165, 181, 8706, 8721, 8719, 8747, 170, 186, 8486, 230, 248, 191, 161, 172,
+    8730, 402, 8776, 8710, 171, 187, 8230, 8220, 8221, 8216, 8217, 193, 205, 211, 218, 711, 321,
+    322, 352, 353, 381, 382, 221, 253, 263, 268, 269, 258, 260, 261, 280, 281, 282, 283, 313, 323,
+    324, 328, 344, 345, 346, 347, 367, 377, 378, 380, 963, 964, 966, 8215, 8252, 8319, 8359, 8592,
+    8593, 9552, 1039, 1040, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1048, 1049, 1050, 1051,
+    1052, 1053, 1054, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067,
+    1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079, 1080, 1081, 1082, 1083,
+    1084, 1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097, 1098, 1099,
+    1100, 1101, 1102, 1103, 1488, 1489, 1490, 1491, 1492, 1493, 1494, 1495, 1496, 1497, 1498, 1499,
+    1500, 1501, 1502, 1503, 1504, 1505, 1506, 1507, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1524,
+    8362, 64288, 64298, 1617, 1776, 1778, 1652, 1764, 1780, 1781, 1782, 771, 64726, 8363, 8532,
+    768, 769, 768, 803, 64336, 64337, 64342, 64343, 64344, 64345, 64362, 64363, 64364, 7821, 7822,
+    7823, 7824, 7825, 7826, 7827, 7682, 8045, 8046, 1552, 686, 751, 753, 754, 755, 757, 767, 848,
+    849, 853, 854, 855, 861, 862, 7460, 7462, 7463, 7464, 7466, 7467, 7468, 7470, 7471, 7472, 7474,
+    7475, 7476, 7478, 7479, 7480, 7482, 7483, 7484, 7486, 7487, 7488, 7490, 7491, 7492, 7494, 7495,
+    7496, 7498, 7500, 7502, 7504, 7505, 7506, 7508, 7509, 7510, 7512, 7513, 7514, 7516, 7517, 7518,
+    7520, 7521, 7522, 7524, 7525, 7526, 7528, 7529, 7530, 1537, 1538, 1539, 1549, 1551, 1552, 1554,
+    1555, 1556, 1623, 1624, 1775, 1791, 64290, 64291, 64292, 64294, 64295, 64296, 1900, 8223, 8244,
+    7532, 7533, 7534, 7590, 7591, 7594, 7595, 7598, 7599, 7602, 7603, 7606, 7607, 7610, 7611, 7614,
+    7615, 7618, 7619, 8337, 8338, 1884, 1885, 1885, 1886, 1886, 1887, 1887, 1888, 1888, 1889, 1889,
+    1890, 1890, 1891, 1891, 1892, 1892, 580, 581, 584, 585, 588, 589, 891, 892, 1274, 1275, 1278,
+    1279, 7622, 7623, 11799, 578, 42785, 1159, 8377);
+
+(* the Unicode of glyph G of the core fonts' order, 0 when not known *)
+function StdGidUnicode(G: Integer): Integer;
+var
+  Lo, Hi, Mid: Integer;
+begin
+  Result := 0;
+  Lo := 0;
+  Hi := StdGidCount - 1;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    if StdGidIds[Mid] = G then
+    begin
+      Result := StdGidUni[Mid];
+      Exit;
+    end;
+    if StdGidIds[Mid] < G then Lo := Mid + 1 else Hi := Mid - 1;
+  end;
+end;
+
+(* pdf16: a CIDFontType2 with Identity CIDs naming one of the TrueType
+   core fonts, whose glyph order StdGidIds gives *)
+function TPdfFont.StdOrderFont: Boolean;
+var
+  N: string;
+begin
+  N := LowerCase(FBaseFont);
+  if (Length(N) > 7) and (N[7] = '+') then Delete(N, 1, 7);
+  Result := (FOrdering = 'Identity') or (FOrdering = '');
+  Result := Result and ((Pos('arial', N) = 1) or (Pos('timesnewroman', N) = 1) or
+    (Pos('times new roman', N) = 1) or (Pos('couriernew', N) = 1) or (Pos('courier new', N) = 1)) and
+    (Pos('black', N) = 0) and (Pos('unicode', N) = 0);
+end;
+
 function TPdfFont.GlyphOfCode(Code: Cardinal; N: Integer): Integer;
 var
   Nm: string;
@@ -2338,6 +2450,16 @@ begin
             if (Length(S) >= 2) and (U >= $D800) and (U <= $DBFF) then
               U := ((U - $D800) shl 10) + (Cardinal(Ord(S[2])) - $DC00) + $10000;
             Result := FSfnt.UnicodeGlyph(U);
+          end
+          else if FUniCodes then
+            (* pdf16: /ToUnicode /Identity-H: the codes are the text *)
+            Result := FSfnt.UnicodeGlyph(Code)
+          else if (CID > 0) and StdOrderFont then
+          begin
+            (* pdf16: Identity CIDs of a TrueType core font that is not
+               embedded are its glyph ids (the order of pdf.js's table) *)
+            U := StdGidUnicode(CID);
+            if U > 0 then Result := FSfnt.UnicodeGlyph(U);
           end;
           (* pdf15: vertical writing with an installed font: its vertical
              forms (GSUB vrt2 / vert, as Poppler) *)
@@ -2424,8 +2546,14 @@ begin
         end
         else
         begin
+          (* pdf16: Differences names g<n> (no such post name) are
+             glyph ids, as Poppler and PDFium *)
+          if (Length(Nm) >= 2) and (Nm[1] = 'g') and (StrToIntDef(Copy(Nm, 2, 6), -1) > 0) and
+            (Copy(Nm, 2, 1) <> '0') and (FSfnt.GlyphOfPostName(Nm) = 0) and
+            (StrToIntDef(Copy(Nm, 2, 6), -1) < FSfnt.NumGlyphs) then
+            G := StrToIntDef(Copy(Nm, 2, 6), 0);
           (* 9.6.6.4 *)
-          if (FPdfEncoding and not FSymbolic) and FSfnt.HasCmap(3, 1) and (Nm <> '') then
+          if (G = 0) and (FPdfEncoding and not FSymbolic) and FSfnt.HasCmap(3, 1) and (Nm <> '') then
           begin
             U := GlyphNameToUnicode(Nm);
             if U <> 0 then G := FSfnt.CmapGlyph(3, 1, U);

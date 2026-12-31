@@ -65,11 +65,63 @@ procedure DlgImageInfo(Doc: TImgDocument; UndoBytes: Int64; UndoSteps: Integer);
 function PixelHex(const P: TPixel): string;
 function SizeText(Bytes: Int64): string;
 
+(* text16: the Linux (Ubuntu) style lays a spin box's buttons out beside
+   the text area and keeps a 21-pixel margin for them as well, so a box
+   narrower than about 100 pixels shows its value cut or not at all;
+   FixSpinBox gives the margins back when the box is drawn (Linux only) *)
+procedure FixSpinBox(S: TSpinBox);
+
 var
   (* anchor (0..8, row-major, 4 = centre) chosen in the last DlgCanvasSize *)
   DlgCanvasLastAnchor: Integer = 4;
 
 implementation
+
+(* ---- text16 ---- *)
+{$IFDEF LINUX}
+type
+  TSpinBoxFix = class
+  public
+    class procedure Painting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
+  end;
+
+function FindStyleObj(Obj: TFmxObject; const Name: string): TFmxObject;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if Obj = nil then Exit;
+  if SameText(Obj.StyleName, Name) then Exit(Obj);
+  for I := 0 to Obj.ChildrenCount - 1 do
+  begin
+    Result := FindStyleObj(Obj.Children[I], Name);
+    if Result <> nil then Exit;
+  end;
+end;
+
+class procedure TSpinBoxFix.Painting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
+var
+  C, Mi, Pl: TFmxObject;
+begin
+  if not (Sender is TFmxObject) then Exit;
+  C := FindStyleObj(TFmxObject(Sender), 'content');
+  Mi := FindStyleObj(TFmxObject(Sender), 'minusbutton');
+  Pl := FindStyleObj(TFmxObject(Sender), 'plusbutton');
+  if not (C is TControl) then Exit;
+  if (Mi is TControl) and (TControl(Mi).Align = TAlignLayout.Left) and (TControl(C).Margins.Left > 2) then
+    TControl(C).Margins.Left := 2;
+  if (Pl is TControl) and (TControl(Pl).Align = TAlignLayout.Right) and (TControl(C).Margins.Right > 2) then
+    TControl(C).Margins.Right := 2;
+end;
+{$ENDIF}
+
+procedure FixSpinBox(S: TSpinBox);
+begin
+{$IFDEF LINUX}
+  if (S <> nil) and not Assigned(S.OnPainting) then S.OnPainting := TSpinBoxFix.Painting;
+{$ENDIF}
+end;
+(* ---- end text16 ---- *)
 
 var
   GEffectsInit: TSingleArray;      (* DlgEffectsGalleryWith: starting values *)
@@ -121,6 +173,7 @@ begin
   Result.Min := AMin;
   Result.Max := AMax;
   Result.Value := AValue;
+  FixSpinBox(Result); (* text16 *)
 end;
 
 function TFPDialog.AddTrack(X, Y, W: Single; AMin, AMax, AValue: Single): TTrackBar;

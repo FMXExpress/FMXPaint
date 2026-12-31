@@ -376,8 +376,14 @@ Each `tests/Test*.dpr` builds the same way.
     Photoshop's, fitted on Photoshop-made files (the MIT / Apache-2.0
     PhotoCraft corpus and Patchy's notes), including Chisel Soft's streaks
     on curves (its distance is measured on the layer cut at 50 % coverage).
-    A centred stroke emboss under Chisel Soft still differs by a few levels, and the ramp of a gradient glow is fitted on two
-    files. Dissolve soft shadows differ slightly. Rotated patterns are copied as whole tiles with
+    Stroke embosses (also over a centred stroke) and the outer half of a
+    smooth pillow emboss follow Photoshop; the pillow's end is fitted on
+    the one corpus file with a bevel and a stroke together. Outer Chisel
+    Soft and Hard bevels on curves are a little darker at the rim, and the
+    ramp of a gradient glow is fitted on two files. Aligned gradients on
+    vector shapes take their box from the path's own bounds; Photoshop
+    CS5 and CC 2017 round one corpus file's box differently, so one of the
+    two stays a level or so off. Dissolve soft shadows differ slightly. Rotated patterns are copied as whole tiles with
     Photoshop's crisp seams at 100 % and whole-number scales (half turns
     scaled up included); scaling up by a fraction keeps an approximate
     resampling, and the 45-degree 50 % case still differs. A few thin
@@ -403,10 +409,15 @@ Each `tests/Test*.dpr` builds the same way.
     documents mix on Photoshop's 15-bit grid. Files from writers that round
     down (recognised by their missing version-info resource) keep truncating
     mixes, and that flag is kept in `.fxp` and on PSD re-save. Linear Light
-    and Hard Mix below 100 % fill have no Photoshop file to check them. In
-    RGB, clipped knockout layers still knock out to the Background or the
-    group start rather than the clipping base. A Pass Through group with
-    fill below 100 % and no adjustment inside is approximate.
+    and Hard Mix below 100 % fill have no Photoshop file to check them. With
+    "Blend clipped layers as group" on, a clipped knockout layer knocks out
+    to its clipping base in every working space (Patchy's documented
+    Photoshop behaviour; no Photoshop file in the corpus has one), and to
+    the real backdrop with the option off. A Pass Through group with fill
+    below 100 % over a Lighter Color layer differs by up to 19 levels from
+    Photoshop's one such file (Photoshop shows part of the layer even where
+    Lighter Color keeps the backdrop; no rule found), and Hue, Saturation
+    and Colour over pixels that aren't opaque are within 2 to 3 levels.
   - Masks and shapes: a shape path's density over its stroke matches
     Photoshop; with a feather as well it is unchecked. Artboard guides and
     preset names follow psd-tools' reading of the format (no Photoshop file
@@ -431,8 +442,9 @@ Each `tests/Test*.dpr` builds the same way.
     been opened in Photoshop.
   - Adjustments: Photo Filter and Colour Balance follow Photoshop (the
     calibrated models published by the MIT-licensed Patchy project);
-    Vibrance's boost uses FMXPaint's fit and its reduction Patchy's model,
-    and some dark saturated reds still differ. Hue / Saturation is within a few levels
+    Vibrance uses Patchy's model, with FMXPaint's refit of the red terms of
+    a boost (Patchy's Photoshop 2026 table: mean 0.71 level, up to 9 on
+    saturated reds and oranges). Hue / Saturation is within a few levels
     (rounding inside Photoshop); Shadows / Highlights is approximate.
     16-bit Curves aren't checked against Photoshop. Levels' gamma toe
     follows Patchy's fit of Photoshop 2026. Adjustment vector masks are
@@ -448,11 +460,18 @@ Each `tests/Test*.dpr` builds the same way.
     'locl' and 'rlig', as HarfBuzz does, in left-to-right and
     right-to-left text. Complex scripts are shaped from the font's own
     tables on every platform: Arabic joining from the font's GSUB, Indic
-    (Devanagari, Bengali and Tamil checked against HarfBuzz; the other
-    Indic scripts use the same code unchecked), Thai, Lao, Khmer and
-    Myanmar. Tibetan and other Universal Shaping Engine scripts keep the
-    platform's drawing, and `locl` uses the default language. OpenType
-    ligatures follow a per-run setting (read from and written to PSD), and
+    (Devanagari, Bengali, Tamil, Gurmukhi, Gujarati, Oriya, Telugu,
+    Kannada, Malayalam and Sinhala), Thai, Lao, Khmer, Myanmar, the Universal Shaping Engine
+    scripts (Tibetan, Javanese, Balinese, Tai Tham, Sundanese, Buginese,
+    Batak, Cham) and Mongolian; all checked word for word against HarfBuzz
+    (one Tibetan mark-on-mark combination still sits too high). A text
+    layer's language (macro `text.set lang=`, read from and written to PSD)
+    picks the font's language forms; Photoshop's language numbers aren't
+    published, so the PSD table is inferred, and languages without a known
+    number (Macedonian, Marathi, Nepali) aren't written to PSD. There is no
+    language picker in the options bar yet. OpenType ligatures and
+    discretionary ligatures ("fi" / "st" in the options bar) follow a
+    per-run setting (read from and written to PSD), and
     CFF (.otf) glyphs are drawn by index. Runs with ligatures are drawn
     from outlines; under Wine the platform text sat about 0.1 em off, which
     hasn't been checked on real Windows. The caret, arrow keys and Backspace work on grapheme
@@ -468,7 +487,11 @@ Each `tests/Test*.dpr` builds the same way.
   to any installed font, and to boxes with a warning when there is none.
   Knockout groups, transfer functions, JBIG2 and CCITT fax images and
   vertical CJK text are drawn; overprinting can be simulated (an option
-  of the page picker). Halftone screens are ignored, as in other screen
+  of the page picker): every group keeps its own process and spot inks
+  (up to 64 spots), and CMYK, Separation and DeviceN images paint their
+  own ink values; shadings and JPX images get inks derived from RGB, and
+  blend modes other than Normal mix inks three at a time. Coloured JBIG2
+  regions can't occur in PDF and aren't decoded. Halftone screens are ignored, as in other screen
   renderers. Text is drawn without hinting, so small text differs
   slightly from other renderers. The ToUnicode handling is adapted from
   FMXExpress pdftotext (MIT); glyph names come from the Adobe Glyph List

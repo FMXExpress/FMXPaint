@@ -126,6 +126,11 @@ type
     (* ---- end compose2 ---- *)
     LabBuf: Boolean; (* lab12: the buffers hold Lab (ImgLabStore) *)
     LabFx: TLabFxSet; (* lab14: effects prepared in Lab (ImgLabFx), or nil *)
+    (* ---- comp16 ---- the deep knockout backdrop as a buffer (or nil), as
+       in ImgLayers: the clipping base for its clipped layers *)
+    KoDp: TRaster16;
+    KoDpL, KoDpT: Integer;
+    (* ---- end comp16 ---- *)
   end;
   PCtx = ^TCtx;
 
@@ -1176,6 +1181,7 @@ begin
   C.NormalK := -1; (* compose2 *)
   C.LabBuf := False; (* lab12 *)
   C.LabFx := nil; (* lab14 *)
+  C.KoDp := nil; (* comp16 *)
 end;
 
 function ChildCtx(const C: TCtx; S, K: Integer; Isolated: Boolean; Buf: TRaster16;
@@ -1189,6 +1195,7 @@ begin
     Result.KoSh := nil;
     Result.KoShObj := nil;
     Result.KoDeepObj := nil;
+    Result.KoDp := nil; (* comp16 *)
   end
   else
   begin
@@ -1199,6 +1206,35 @@ begin
     Result.KoShObj := nil;
   end;
 end;
+
+(* ---- comp16 ---- "Blend clipped layers as group" off *)
+function ClipsBlendSeparately(O: TImgObject): Boolean;
+begin
+  Result := (ObjFx(O) <> nil) and ObjFx(O).ClipsOver and not O.IsAdjustment;
+end;
+
+(* the context for the layers ClipS..ClipK clipped to O (Seed: the base's
+   colour taken as opaque, covering C.CR): with "Blend clipped layers as
+   group" on their knockouts, shallow and deep, reveal the clipping base
+   (Floor: a copy of Seed to free afterwards); see ImgLayers.ClipFloorCtx *)
+function ClipFloorCtx(const C: TCtx; O: TImgObject; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Seed: TRaster16; out Floor: TRaster16): TCtx;
+begin
+  Result := C;
+  Floor := nil;
+  if (NClips = 0) or (Seed = nil) or ClipsBlendSeparately(O) or
+    not RangeHasKnockout(C.Doc, ClipS[0], ClipK[NClips - 1]) then Exit;
+  Floor := Seed.Clone;
+  Result.KoSh := Floor;
+  Result.KoShL := C.CR.Left;
+  Result.KoShT := C.CR.Top;
+  Result.KoShObj := nil;
+  Result.KoDp := Floor;
+  Result.KoDpL := C.CR.Left;
+  Result.KoDpT := C.CR.Top;
+  Result.KoDeepObj := nil;
+end;
+(* ---- end comp16 ---- *)
 
 (* the source's pixels as one 16-bit raster (Owned: a new one) *)
 function SrcRaster(const S: TSrc; out Owned: Boolean): TRaster16;
@@ -1266,7 +1302,7 @@ begin
   F := nil;
   try
     if ObjKnockout(O) = KnockShallow then KnockBackdrop16(X, C.CR, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
-    else KnockBackdrop16(X, C.CR, nil, 0, 0, C.KoDeepObj);
+    else KnockBackdrop16(X, C.CR, C.KoDp, C.KoDpL, C.KoDpT, C.KoDeepObj); (* comp16: KoDp *)
     Op := 255;
     F := FillSource16(O, R, Mode, Op);
     if F = nil then F := R.Clone;
@@ -1540,7 +1576,10 @@ var
   FX: TLayerFxPass; (* fxpsd *)
   GC: TCtx; (* fxpsd *)
   Own: TRaster16; (* blendopt *)
+  SC: TCtx; (* comp16 *)
+  Floor: TRaster16; (* comp16 *)
 begin
+  Floor := nil; (* comp16 *)
   O := C.Doc[K];
   if not O.Visible then Exit;
   NoClips := nil;
@@ -1754,7 +1793,8 @@ begin
         Inc(P);
       end;
     end;
-    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    SC := ClipFloorCtx(C, O, ClipS, ClipK, NClips, Seed, Floor); (* comp16 *)
+    for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed); (* comp16: SC *)
     if FX <> nil then LayerFxOverClips16(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke16Hook) then VecClipStroke16Hook(O, Seed, T, C.CR.Left, C.CR.Top);
@@ -1786,6 +1826,7 @@ begin
     T.Free;
     Seed.Free;
     FX.Free; (* fxpsd *)
+    Floor.Free; (* comp16 *)
   end;
 end;
 
@@ -1838,10 +1879,12 @@ var
   R, B0: TRaster16;
   C2: TCtx;
   Ko: TRaster16; (* lab14 *)
+  KoD: TRaster16; (* comp16 *)
 begin
   R := Buf.Clone;
   B0 := nil;
   Ko := nil; (* lab14 *)
+  KoD := nil; (* comp16 *)
   try
     LabRasterToRgb16(R);
     B0 := R.Clone;
@@ -1855,12 +1898,22 @@ begin
       C2.KoSh := Ko;
     end;
     (* ---- end lab14 ---- *)
+    (* ---- comp16 ---- the clipping base's floor too *)
+    if C.KoDp = C.KoSh then C2.KoDp := C2.KoSh
+    else if C.KoDp <> nil then
+    begin
+      KoD := C.KoDp.Clone;
+      LabRasterToRgb16(KoD);
+      C2.KoDp := KoD;
+    end;
+    (* ---- end comp16 ---- *)
     DrawUnit(C2, S, K, ClipS, ClipK, NClips, R);
     LabWriteBack16(Buf, B0, R);
   finally
     R.Free;
     B0.Free;
     Ko.Free; (* lab14 *)
+    KoD.Free; (* comp16 *)
   end;
 end;
 
@@ -1998,6 +2051,8 @@ var
   B, Seed: TRaster16;
   I: Integer;
   NoClips: TIntArr;
+  SC: TCtx; (* comp16 *)
+  Floor: TRaster16; (* comp16 *)
 begin
   O := C.Doc[K];
   NoClips := nil;
@@ -2030,7 +2085,12 @@ begin
     Seed := B.Clone;
     try
       SetAlpha16(Seed, nil);
-      for I := 0 to NClips - 1 do DrawUnit(GC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SC := ClipFloorCtx(GC, O, ClipS, ClipK, NClips, Seed, Floor); (* comp16 *)
+      try
+        for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed); (* comp16: SC *)
+      finally
+        Floor.Free; (* comp16 *)
+      end;
       SetAlpha16(Seed, B);
     except
       Seed.Free;
@@ -2154,7 +2214,7 @@ begin
   X := NewBuf(C);
   try
     if ObjKnockout(O) = KnockShallow then LabKnockBackdrop16(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
-    else LabKnockBackdrop16(C, X, nil, 0, 0, C.KoDeepObj);
+    else LabKnockBackdrop16(C, X, C.KoDp, C.KoDpL, C.KoDpT, C.KoDeepObj); (* comp16: KoDp *)
     MixShape16(Buf, X, C.CR, T, SL, ST, O.Opacity, MaskOn(O));
   finally
     X.Free;
@@ -2256,7 +2316,7 @@ begin
   F := nil;
   try
     if ObjKnockout(O) = KnockShallow then LabKnockBackdrop16(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
-    else LabKnockBackdrop16(C, X, nil, 0, 0, C.KoDeepObj);
+    else LabKnockBackdrop16(C, X, C.KoDp, C.KoDpL, C.KoDpT, C.KoDeepObj); (* comp16: KoDp *)
     F := Src.Clone;
     OpaqueRaster16(F);
     LabBlend16(C, X, BufSrc(F, SL, ST), True, Mode, FillTimes(O, 255), nil);
@@ -2276,7 +2336,10 @@ var
   Seed, Own: TRaster16; (* lab15 *)
   I: Integer; (* lab15 *)
   NoClips: TIntArr; (* lab15 *)
+  SC: TCtx; (* comp16 *)
+  Floor: TRaster16; (* comp16 *)
 begin
+  Floor := nil; (* comp16 *)
   NoClips := nil; (* lab15 *)
   O := C.Doc[K];
   Mode := UnitMode(C, K);
@@ -2306,12 +2369,14 @@ begin
       end;
       Seed := T.Clone;
       SetAlpha16(Seed, nil);
-      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SC := ClipFloorCtx(C, O, ClipS, ClipK, NClips, Seed, Floor); (* comp16 *)
+      for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed); (* comp16: SC *)
       SetAlpha16(Seed, T);
       LabKnockout16(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode);
     finally
       T.Free;
       Seed.Free;
+      Floor.Free; (* comp16 *)
     end;
     Exit;
   end;
@@ -2349,7 +2414,10 @@ var
   Mode: TBlendMode;
   I: Integer;
   NoClips: TIntArr;
+  SC: TCtx; (* comp16 *)
+  Floor: TRaster16; (* comp16 *)
 begin
+  Floor := nil; (* comp16 *)
   O := C.Doc[K];
   if not O.Visible then Exit;
   NoClips := nil;
@@ -2448,12 +2516,14 @@ begin
     if not O.IsGroup and (LabPlaneSrc16(C.Doc, O) = nil) then LabRasterFromRgb16(T); (* lab13: plane *)
     Seed := T.Clone;
     SetAlpha16(Seed, nil);
-    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    SC := ClipFloorCtx(C, O, ClipS, ClipK, NClips, Seed, Floor); (* comp16 *)
+    for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed); (* comp16: SC *)
     SetAlpha16(Seed, T);
     LabBlend16(C, Buf, BufSrc(Seed, C.CR.Left, C.CR.Top), True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
   finally
     T.Free;
     Seed.Free;
+    Floor.Free; (* comp16 *)
   end;
 end;
 (* ---- end lab12 ---- *)
