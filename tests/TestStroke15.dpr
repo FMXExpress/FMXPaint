@@ -12,7 +12,11 @@ program TestStroke15;
     at all (no stroke round it); at a level or more it is;
   - a Chisel Hard / Soft emboss or pillow emboss reaches half its size
     rounded half up, as the smooth ones do (size 7: 4); the other styles
-    reach their whole size.
+    reach their whole size;
+  - Chisel Soft measures its distance on the layer's alpha thresholded at
+    a half (PhotoCraft chisel-soft files, MIT): a fringe under half
+    coverage leaves its shading on the layer unchanged, while Chisel
+    Hard's (the least distance plus each edge pixel's own offset) moves.
 
   Exit code 1 when a check fails.
 *)
@@ -123,11 +127,74 @@ begin
   Check(Abs(FxEmbossReach(7) - 4) < 1e-9, 'FxEmbossReach(7) = 4');
 end;
 
+(* a white document, an opaque square 20..43 with (Fringe) a column of
+   alpha 40 % at x = 44, an inner chisel bevel of Technique, size 6 *)
+function ChiselDoc(Technique: Integer; Fringe: Boolean): TRaster;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  E: TLayerEffect;
+  X, Y: Integer;
+begin
+  D := TImgDocument.Create(64, 64, MakePixel(255, 255, 255, 255));
+  try
+    O := D.AddObject('s');
+    O.Raster.Clear(MakePixel(0, 0, 0, 0));
+    for Y := 20 to 43 do
+    begin
+      for X := 20 to 43 do O.Raster[X, Y] := MakePixel(90, 120, 170, 255);
+      if Fringe then O.Raster[44, Y] := MakePixel(90, 120, 170, 102);
+    end;
+    E := EnsureObjFx(O).AddNew(fxBevel);
+    E.BevelStyle := 1;
+    E.Technique := Technique;
+    E.Size := 6;
+    E.UseGlobal := False;
+    E.Angle := 180;
+    D.Changed;
+    Result := TRaster.Create(D.Width, D.Height);
+    D.Composite(Result, False);
+  finally
+    D.Free;
+  end;
+end;
+
+(* the largest channel difference on the square, the fringe's rows *)
+function ChiselFringeMoves(Technique: Integer): Integer;
+var
+  A, B: TRaster;
+  X, Y: Integer;
+  P, Q: TPixel;
+begin
+  Result := 0;
+  A := ChiselDoc(Technique, False);
+  B := ChiselDoc(Technique, True);
+  try
+    for Y := 26 to 37 do
+      for X := 20 to 43 do
+      begin
+        P := A[X, Y];
+        Q := B[X, Y];
+        Result := Max(Result, Max(Abs(P.R - Q.R), Max(Abs(P.G - Q.G), Abs(P.B - Q.B))));
+      end;
+  finally
+    A.Free;
+    B.Free;
+  end;
+end;
+
+procedure TestChiselSoftThreshold;
+begin
+  Check(ChiselFringeMoves(2) = 0, Format('Chisel Soft: a fringe under half coverage changes nothing on the layer (%d)', [ChiselFringeMoves(2)]));
+  Check(ChiselFringeMoves(1) > 0, 'Chisel Hard: the same fringe moves its edge');
+end;
+
 begin
   NPass := 0;
   NFail := 0;
   TestMaskedAlpha;
   TestChiselReach;
+  TestChiselSoftThreshold;
   WriteLn(Format('TestStroke15: %d passed, %d failed', [NPass, NFail]));
   if NFail > 0 then Halt(1);
 end.
