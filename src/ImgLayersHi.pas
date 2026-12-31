@@ -76,6 +76,7 @@ uses
   ImgHueSat, (* huesat *)
   ImgGradMap, ImgShadowHigh, ImgExposure, (* adjmore *)
   ImgPhotoFilter, ImgColorBalancePs, ImgClipFill, (* comp12 *)
+  ImgComp13, (* comp13 *)
   ImgLayerFx, (* fxpsd: layer effects *)
   ImgLinear32, (* compose2: HDR view *)
   ImgVecMask, (* vecshape: vector masks *)
@@ -1205,18 +1206,73 @@ end;
 
 (* an object with prepared effects: what goes below it, then its styled
    pixels, as BlendStyled *)
+(* ---- comp13 ---- as ImgLayers.OuterAdd8 *)
+function OuterAdd16(const C: TCtx; O: TImgObject; Buf, Snap: TRaster16; FX: TLayerFxPass;
+  Mode: TBlendMode; Gamma: Single): Boolean;
+var
+  L, Old: TRaster16;
+  X, Y: Integer;
+  B, S, Q, D: PPixel16;
+  K: Double;
+begin
+  Result := False;
+  if (FX.Styled16 = nil) or FX.Separate or not LayerFxHasOuter(FX) then Exit;
+  Result := True;
+  L := Snap.Clone;
+  Old := Buf.Clone;
+  try
+    BlendLayer(C, L, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
+    BlendLayer(C, Old, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      S := Snap.PixelPtr(0, Y);
+      Q := L.PixelPtr(0, Y);
+      D := Old.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if (S^.A = 65535) and (B^.A = 65535) and (Q^.A = 65535) then
+        begin
+          K := LayerFxPaintShare(FX, X + C.CR.Left, Y + C.CR.Top);
+          B^.R := OuterAddChannel(S^.R, B^.R, Q^.R, K, 65535);
+          B^.G := OuterAddChannel(S^.G, B^.G, Q^.G, K, 65535);
+          B^.B := OuterAddChannel(S^.B, B^.B, Q^.B, K, 65535);
+        end
+        else
+          B^ := D^;
+        Inc(B);
+        Inc(S);
+        Inc(Q);
+        Inc(D);
+      end;
+    end;
+  finally
+    L.Free;
+    Old.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure BlendFromPass(const C: TCtx; O: TImgObject; Buf: TRaster16; Prep: TLayerFxPass;
   Mode: TBlendMode; Gamma: Single);
 var
   FX: TLayerFxPass;
+  Snap: TRaster16; (* comp13 *)
 begin
+  Snap := nil; (* comp13 *)
+  if OuterAdditive(O, Mode) then Snap := Buf.Clone; (* comp13 *)
   FX := LayerFxApply16(Prep, Buf, C.CR);
   try
+    if (Snap <> nil) and OuterAdd16(C, O, Buf, Snap, FX, Mode, Gamma) then (* comp13 *)
+    else
+    begin
     if FX.Styled16 <> nil then
       BlendLayer(C, Buf, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
     LayerFxEnd16(FX, Buf, C.CR);
+    end; (* comp13 *)
   finally
     FX.Free;
+    Snap.Free; (* comp13 *)
   end;
 end;
 (* ---- end hifx16 ---- *)
@@ -1227,6 +1283,7 @@ procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster16; SrcL, S
 var
   FX: TLayerFxPass;
   Locked: Boolean; (* hifx16 *)
+  Snap: TRaster16; (* comp13 *)
 begin
   (* ---- hifx16 ---- preparing O: its effects from this content, no more *)
   if FxCapturing(C, O) then
@@ -1245,13 +1302,20 @@ begin
   end;
   try
   (* ---- end hifx16 ---- *)
+  Snap := nil; (* comp13 *)
+  if OuterAdditive(O, Mode) then Snap := Buf.Clone; (* comp13 *)
   FX := LayerFxBegin16(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
   try
+    if (Snap <> nil) and OuterAdd16(C, O, Buf, Snap, FX, Mode, Gamma) then (* comp13 *)
+    else
+    begin
     if FX.Styled16 <> nil then
       BlendLayer(C, Buf, BufSrc(FX.Styled16, FX.OutL, FX.OutT), Mode, O.Opacity, MaskOn(O), Gamma);
     LayerFxEnd16(FX, Buf, C.CR);
+    end; (* comp13 *)
   finally
     FX.Free;
+    Snap.Free; (* comp13 *)
   end;
   (* ---- hifx16 ---- *)
   finally
@@ -1293,6 +1357,65 @@ begin
 end;
 (* ---- end fxpsd ---- *)
 
+(* ---- comp13 ---- as ImgLayers.DrawPassOuter8 *)
+function PassOuterOnly(const C: TCtx; K: Integer): Boolean;
+var
+  O: TImgObject;
+begin
+  O := C.Doc[K];
+  Result := (UnitMode(C, K) = bmPassThrough) and PassOuterGroup(C.Doc, K) and
+    not FxCapturing(C, O);
+end;
+
+procedure DrawPassOuter16(const C: TCtx; S, K: Integer; Buf: TRaster16);
+var
+  O: TImgObject;
+  GC: TCtx;
+  T: TRaster16;
+  Own: TRaster16;
+  FX: TLayerFxPass;
+  Locked: Boolean;
+begin
+  O := C.Doc[K];
+  if FxEntry(C, K) <> nil then
+    FX := LayerFxApply16(FxEntry(C, K), Buf, C.CR)
+  else
+  begin
+    Locked := (C.FxPre <> nil) and (C.FxCap < 0);
+    if Locked then
+    begin
+      GFxLock.BeginWrite;
+      Inc(HiFxMisses);
+    end;
+    try
+      GC := C;
+      GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+      T := NewBuf(GC);
+      GC := ChildCtx(GC, S, K, True, T, Own);
+      try
+        RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+        FX := LayerFxBegin16(C.Doc, O, T, GC.CR.Left, GC.CR.Top, MaskOn(O), bmNormal, O.Opacity, Buf, C.CR);
+      finally
+        T.Free;
+        Own.Free;
+      end;
+    finally
+      if Locked then GFxLock.EndWrite;
+    end;
+  end;
+  FX.Free;
+  T := Buf.Clone;
+  GC := ChildCtx(C, S, K, False, Buf, Own);
+  try
+    RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+    MixPassThrough(C, Buf, T, FillTimes(O, O.Opacity), MaskOn(O));
+  finally
+    T.Free;
+    Own.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure DrawUnitBody(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster16);
 var
@@ -1319,6 +1442,12 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- comp13 ---- a Pass Through group with only outer effects is
+         not isolated by them (ImgLayers.DrawPassOuter8) *)
+      if PassOuterOnly(C, K) then
+        DrawPassOuter16(C, S, K, Buf)
+      else
+      (* ---- end comp13 ---- *)
       (* ---- hifx16 ---- prepared before the bands *)
       if FxEntry(C, K) <> nil then
       begin

@@ -83,6 +83,7 @@
         <DCCReference Include="..\..\src\ImgBlend.pas"/>
         <DCCReference Include="..\..\src\ImgBlendOpts.pas"/>
         <DCCReference Include="..\..\src\ImgClipFill.pas"/>
+        <DCCReference Include="..\..\src\ImgComp13.pas"/>
         <DCCReference Include="..\..\src\ImgCmyk.pas"/>
         <DCCReference Include="..\..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\..\src\ImgCmykFill.pas"/>

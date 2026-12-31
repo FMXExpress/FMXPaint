@@ -95,6 +95,10 @@
           <UnitName Value="ImgClipFill"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgComp13.pas"/>
+          <UnitName Value="ImgComp13"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
         </Item>

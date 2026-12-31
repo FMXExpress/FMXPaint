@@ -176,6 +176,7 @@ uses
   ImgMaskFx,    (* maskfeather: mask density and feather *)
   ImgLayerFx,   (* fxpsd: layer effects *)
   ImgClipFill,  (* comp12 *)
+  ImgComp13,  (* comp13 *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
@@ -1376,19 +1377,79 @@ begin
   end;
 end;
 
+(* ---- comp13 ---- an object in a mode other than Normal and its outer
+   effects add up against the backdrop they both met (ImgComp13): Buf
+   holds Snap with the outer effects painted; the object is blended onto
+   Snap on its own and the two changes are summed where the backdrop is
+   opaque (elsewhere the object goes over the effects as before). False
+   (nothing done) when it does not apply. *)
+function OuterAdd8(const C: TCtx; O: TImgObject; Buf, Snap: TRaster; FX: TLayerFxPass;
+  Mode: TBlendMode; Gamma: Single): Boolean;
+var
+  L, Old: TRaster;
+  X, Y: Integer;
+  B, S, Q, D: PPixel;
+  K: Double;
+begin
+  Result := False;
+  if (FX.Styled = nil) or FX.Separate or not LayerFxHasOuter(FX) then Exit;
+  Result := True;
+  L := Snap.Clone;
+  Old := Buf.Clone;
+  try
+    BlendLayer(C, L, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
+    BlendLayer(C, Old, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
+    for Y := 0 to Buf.Height - 1 do
+    begin
+      B := Buf.PixelPtr(0, Y);
+      S := Snap.PixelPtr(0, Y);
+      Q := L.PixelPtr(0, Y);
+      D := Old.PixelPtr(0, Y);
+      for X := 0 to Buf.Width - 1 do
+      begin
+        if (S^.A = 255) and (B^.A = 255) and (Q^.A = 255) then
+        begin
+          K := LayerFxPaintShare(FX, X + C.CR.Left, Y + C.CR.Top);
+          B^.R := OuterAddChannel(S^.R, B^.R, Q^.R, K, 255);
+          B^.G := OuterAddChannel(S^.G, B^.G, Q^.G, K, 255);
+          B^.B := OuterAddChannel(S^.B, B^.B, Q^.B, K, 255);
+        end
+        else
+          B^ := D^;
+        Inc(B);
+        Inc(S);
+        Inc(Q);
+        Inc(D);
+      end;
+    end;
+  finally
+    L.Free;
+    Old.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
+
 (* an object with prepared effects, as BlendStyled *)
 procedure BlendFromPass(const C: TCtx; O: TImgObject; Buf: TRaster; Prep: TLayerFxPass;
   Mode: TBlendMode; Gamma: Single);
 var
   FX: TLayerFxPass;
+  Snap: TRaster; (* comp13 *)
 begin
+  Snap := nil; (* comp13 *)
+  if OuterAdditive(O, Mode) then Snap := Buf.Clone; (* comp13 *)
   FX := LayerFxApply8(Prep, Buf, C.CR);
   try
+    if (Snap <> nil) and OuterAdd8(C, O, Buf, Snap, FX, Mode, Gamma) then (* comp13 *)
+    else
+    begin
     if FX.Styled <> nil then
       BlendLayer(C, Buf, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
     LayerFxEnd8(FX, Buf, C.CR);
+    end; (* comp13 *)
   finally
     FX.Free;
+    Snap.Free; (* comp13 *)
   end;
 end;
 (* ---- end hifx16 ---- *)
@@ -1397,6 +1458,7 @@ procedure BlendStyled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, Src
   Mode: TBlendMode; Gamma: Single);
 var
   FX: TLayerFxPass;
+  Snap: TRaster; (* comp13 *)
   Locked: Boolean; (* hifx16 *)
 begin
   (* ---- hifx16 ---- preparing O: its effects from this content, no more *)
@@ -1409,13 +1471,20 @@ begin
   Locked := FxMiss(C);
   try
   (* ---- end hifx16 ---- *)
+  Snap := nil; (* comp13 *)
+  if OuterAdditive(O, Mode) then Snap := Buf.Clone; (* comp13 *)
   FX := LayerFxBegin8(C.Doc, O, Src, SrcL, SrcT, MaskOn(O), Mode, O.Opacity, Buf, C.CR);
   try
+    if (Snap <> nil) and OuterAdd8(C, O, Buf, Snap, FX, Mode, Gamma) then (* comp13 *)
+    else
+    begin
     if FX.Styled <> nil then
       BlendLayer(C, Buf, FX.Styled, FX.OutL, FX.OutT, Mode, O.Opacity, MaskOn(O), Gamma);
     LayerFxEnd8(FX, Buf, C.CR);
+    end; (* comp13 *)
   finally
     FX.Free;
+    Snap.Free; (* comp13 *)
   end;
   (* ---- hifx16 ---- *)
   finally
@@ -1469,6 +1538,69 @@ begin
 end;
 (* ---- end compose2 ---- *)
 
+(* ---- comp13 ---- Photoshop does not isolate a Pass Through group for
+   its layer effects: its layers keep blending with what is below the
+   group, its drop shadow and outer glow (from the group's merged
+   silhouette) go under them, knocked out by that silhouette as a layer's
+   are (Patchy's MIT docs/ps-compat.md, "Layer effects on GROUPS";
+   photoshop-group-fx-passthrough.psd / .bmp). Only groups whose active
+   effects are all outer ones take this path (PassGroupOuterOnly); while
+   the effects are prepared (FxCapturing) the group is drawn as before. *)
+function PassOuterOnly(const C: TCtx; K: Integer): Boolean;
+var
+  O: TImgObject;
+begin
+  O := C.Doc[K];
+  Result := (UnitMode(C, K) = bmPassThrough) and PassOuterGroup(C.Doc, K) and
+    not FxCapturing(C, O);
+end;
+
+procedure DrawPassOuter8(const C: TCtx; S, K: Integer; Buf: TRaster);
+var
+  O: TImgObject;
+  GC: TCtx;
+  T: TRaster;
+  Own: TRaster;
+  FX: TLayerFxPass;
+  Locked: Boolean;
+begin
+  O := C.Doc[K];
+  (* the outer effects, under the group *)
+  if FxEntry(C, K) <> nil then
+    FX := LayerFxApply8(FxEntry(C, K), Buf, C.CR)
+  else
+  begin
+    Locked := FxMiss(C);
+    try
+      GC := C;
+      GC.CR := LayerFxGroupArea(C.Doc, S, K - 1, C.CR);
+      T := NewBuf(GC);
+      GC := ChildCtx(GC, S, K, True, T, Own);
+      try
+        RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+        FX := LayerFxBegin8(C.Doc, O, T, GC.CR.Left, GC.CR.Top, MaskOn(O), bmNormal, O.Opacity, Buf, C.CR);
+      finally
+        T.Free;
+        Own.Free;
+      end;
+    finally
+      if Locked then GFxLock.EndWrite;
+    end;
+  end;
+  FX.Free;
+  (* the layers, passing through *)
+  T := Buf.Clone;
+  GC := ChildCtx(C, S, K, False, Buf, Own);
+  try
+    RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+    MixPassThrough(C, Buf, T, FillTimes(O, O.Opacity), MaskOn(O));
+  finally
+    T.Free;
+    Own.Free;
+  end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure DrawUnitBody(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster);
 var
@@ -1512,6 +1644,12 @@ begin
   begin
     if O.IsGroup then
     begin
+      (* ---- comp13 ---- a Pass Through group with only outer effects is
+         not isolated by them (DrawPassOuter8) *)
+      if PassOuterOnly(C, K) then
+        DrawPassOuter8(C, S, K, Buf)
+      else
+      (* ---- end comp13 ---- *)
       (* ---- hifx16 ---- prepared before the bands *)
       if FxEntry(C, K) <> nil then
       begin

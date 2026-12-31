@@ -352,6 +352,15 @@ function LayerFxApply8(Prep: TLayerFxPass; Buf: TRaster; const CR: TIntRect): TL
    layers (Photoshop; Patchy's docs/ps-compat.md, smart-complex-four-10.psd).
    Seed: the base with its other interior effects and the clipped layers on
    it, CR-sized; P prepared with SkipOver *)
+(* ---- comp13 ---- a layer and its outer effects add up against the
+   backdrop they both met (Photoshop; Patchy's MIT docs/ps-compat.md):
+   the share of the outer effects the object's shape takes back at
+   document (X, Y) (its shape, mask included, times its fill and opacity:
+   what an opaque Normal object would cover), and whether P paints any
+   outer effect. See ImgComp13. *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+(* ---- end comp13 ---- *)
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 procedure LayerFxOverClips16(P: TLayerFxPass; Seed: TRaster16; const CR: TIntRect);
 (* ---- end comp12 ---- *)
@@ -409,7 +418,8 @@ uses
   ImgFxGlow, (* fxglow: inner glows, gradient glows, contours *)
   ImgFxBevel, (* fxbevel *)
   ImgFxStroke, (* shapestroke *)
-  ImgWorkSpace, ImgLinear32; (* compose2: effects in linear light *)
+  ImgWorkSpace, ImgLinear32, (* compose2: effects in linear light *)
+  ImgComp13; (* comp13 *)
 
 const
   BigDist = 1e9;
@@ -1651,7 +1661,7 @@ procedure StopsAt(const G: TFxGradient; Space: Integer; BendK, Z: Double; out R,
 var
   I, N, K: Integer;
   U, X0, X1, L1, A1, B1, L2, A2, B2: Double;
-  C0, C1: TPixel;
+  C0, C1, CP, CN: TPixel; (* comp13: CP, CN *)
 begin
   N := Length(G.Stops);
   R := 0;
@@ -1676,6 +1686,21 @@ begin
   X0 := G.Stops[K].Loc / 4096;
   X1 := G.Stops[K + 1].Loc / 4096;
   if X1 - X0 > 1e-12 then U := (Z - X0) / (X1 - X0) else U := 1;
+  (* ---- comp13 ---- Classic with more than two stops: each channel on a
+     Catmull-Rom curve through the neighbouring stops (ImgComp13) *)
+  if (Space = 0) and (BendK > 0) and (N > 2) then
+  begin
+    U := Bend(U, G.Stops[K + 1].Mid, 0);
+    C0 := G.Stops[K].Color;
+    C1 := G.Stops[K + 1].Color;
+    if K > 0 then CP := G.Stops[K - 1].Color else CP := C0;
+    if K + 2 < N then CN := G.Stops[K + 2].Color else CN := C1;
+    R := EnsureRange(ClassicCrChannel(CP.R, C0.R, C1.R, CN.R, U, 2 * BendK) / 255, 0, 1);
+    Gr := EnsureRange(ClassicCrChannel(CP.G, C0.G, C1.G, CN.G, U, 2 * BendK) / 255, 0, 1);
+    B := EnsureRange(ClassicCrChannel(CP.B, C0.B, C1.B, CN.B, U, 2 * BendK) / 255, 0, 1);
+    Exit;
+  end;
+  (* ---- end comp13 ---- *)
   (* ---- shapestroke ---- *)
   if (Space = 0) and (BendK > 0) and (FxClassicTurn(G, K) or FxClassicTurn(G, K + 1)) then
     U := FxClassicBend(Bend(U, G.Stops[K + 1].Mid, 0), BendK, FxClassicTurn(G, K), FxClassicTurn(G, K + 1))
@@ -3347,7 +3372,8 @@ begin
     begin
       E := Fx[J];
       if (E.Kind <> K) or not E.Enabled then Continue;
-      if (E.Opacity <= 0) and not (K = fxBevel) then Continue;
+      if (E.Opacity <= 0) and not (K = fxBevel) and
+        not ((K = fxStroke) and (E.Position in [1, 2])) (* comp13: a 0 % inside stroke still cuts *) then Continue;
       case K of
         fxDropShadow, fxOuterGlow, fxInnerShadow, fxInnerGlow, fxSatin:
           begin
@@ -4581,6 +4607,35 @@ begin
 end;
 
 (* ---- comp12 ---- the effects that paint over the clipped layers *)
+(* ---- comp13 ---- *)
+function LayerFxPaintShare(P: TLayerFxPass; X, Y: Integer): Double;
+var
+  Rd: TFxRender;
+begin
+  Result := 0;
+  if (P = nil) or (P.Render = nil) then Exit;
+  Rd := TFxRender(P.Render);
+  if (X < Rd.WR.Left) or (X >= Rd.WR.Right) or (Y < Rd.WR.Top) or (Y >= Rd.WR.Bottom) then Exit;
+  Result := Rd.Shape[(Y - Rd.WR.Top) * RectWidth(Rd.WR) + (X - Rd.WR.Left)] * Rd.Paint;
+end;
+
+function LayerFxHasOuter(P: TLayerFxPass): Boolean;
+var
+  Rd: TFxRender;
+  K: Integer;
+begin
+  Result := False;
+  if (P = nil) or (P.Render = nil) or RectIsEmpty(P.TB) then Exit;
+  Rd := TFxRender(P.Render);
+  for K := 0 to Rd.Layers.Count - 1 do
+    if TFxLayer(Rd.Layers[K]).Outer and not TFxLayer(Rd.Layers[K]).Band then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+(* ---- end comp13 ---- *)
+
 procedure LayerFxOverClips8(P: TLayerFxPass; Seed: TRaster; const CR: TIntRect);
 var
   Rd: TFxRender;
