@@ -393,6 +393,14 @@ var
   Se, V, DD: Double;
 begin
   if Style in [2, 3] then Se := Size / 2 else Se := Size;
+  (* ---- stroke15 ---- emboss and pillow chisels reach as far as the
+     smooth ones: half the size rounded half up (psd-tools
+     effects/effect-enums.psd, "bevel-pillow-precise", Chisel Hard size 7:
+     the outer half's shading below the layer ends where a reach of 4
+     ends it, not 3.5; 0.56 % -> 0.01 % over 8 levels. Even sizes, all
+     the PhotoCraft and Patchy files, are unchanged) *)
+  if Style in [2, 3] then Se := FxEmbossReach(Size);
+  (* ---- end stroke15 ---- *)
   if Se < 0.5 then Se := 0.5;
   K := Se * Depth / 100;
   (* the ramp is a pixel longer (half a pixel for emboss and pillow

@@ -696,7 +696,6 @@ var
   F: TFxSpecs;
   X, Y, NS, NB, NOther, NSame: Integer;
   Bk, St: TPixel;
-  Mix: TWsVec;
 begin
   Tag := Format(' (%d bits)', [Depth]);
   WriteLn('effects in Dissolve on the inks' + Tag);
@@ -730,19 +729,11 @@ begin
         else Inc(NOther);
         if ((Diff(A[X, Y], St) <= 1) = (Diff(B[X, Y], St) < Diff(B[X, Y], Bk))) then Inc(NSame);
       end;
-    if Depth = 8 then
-    begin
-      Check(NOther = 0, Format('the stroke: its inks or the backdrop''s (%d other)', [NOther]));
-      Check((NS > 10) and (NB > 10), Format('about half of each (%d, %d)', [NS, NB]));
-      Check(NSame = 51, Format('the general compositor''s pattern (%d of 51)', [NSame]));
-    end
-    else
-    begin
-      (* at 16 bits ImgLayerFx draws an outer Dissolve as Normal: half of
-         each, mixed on the inks *)
-      Mix := Vec4(10, 55, 30, 0);
-      Check(Diff(A[20, 4], VRgb(Mix)) <= 2, 'at 16 bits: blended as Normal, on the inks');
-    end;
+    (* cmyk15: at 16 bits too (ImgLayerFx used to draw an outer Dissolve
+       as Normal at 16 bits) *)
+    Check(NOther = 0, Format('the stroke: its inks or the backdrop''s (%d other)%s', [NOther, Tag]));
+    Check((NS > 10) and (NB > 10), Format('about half of each (%d, %d)%s', [NS, NB, Tag]));
+    Check(NSame = 51, Format('the general compositor''s pattern (%d of 51)%s', [NSame, Tag]));
     (* the general compositor: the same pixels, the colour rebuilt from RGB *)
     Check(MaxDiff(A, B) <= 130, Format('near the general compositor%s (%d)', [Tag, MaxDiff(A, B)]));
   finally
@@ -1021,8 +1012,9 @@ begin
     D.Free;
     D2.Free;
   end;
-  (* a clipping base with a stroke; a layer clipped to it knocks out to
-     the Background with fill 0 *)
+  (* a clipping base with a stroke; a layer clipped to it knocks out with
+     fill 0 (cmyk15: to the base, Photoshop's rule as Patchy pins it,
+     not to the Background) *)
   SetLength(Sp, 4);
   Sp[0] := Layer('Background', 'norm', 0, 0, 30, 20, 20, 10, 60, 0, Depth);
   Sp[1] := Layer('Mid', 'norm', 0, 0, 30, 20, 0, 90, 90, 0, Depth);
@@ -1041,10 +1033,10 @@ begin
     Check(CmykCompositeSupported(D), 'a clipped knockout under a base with effects: on the inks' + Tag);
     A := CompBy(D, True);
     B := CompBy(D, False);
-    Check(Diff(A[12, 10], VRgb(Vec4(20, 10, 60, 0))) <= 3, 'the clipped layer: a hole to the Background' + Tag);
+    Check(Diff(A[12, 10], VRgb(Vec4(70, 20, 0, 10))) <= 3, 'the clipped layer: a hole to the base' + Tag);
     Check(Diff(A[7, 10], VRgb(Vec4(70, 20, 0, 10))) <= 3, 'the base beside it' + Tag);
     Check(Diff(A[12, 0], VRgb(Vec4(0, 90, 90, 0))) <= 3, 'outside the base: the layer between' + Tag);
-    Check(Diff(A[12, 10], B[12, 10]) <= 2, 'as the general compositor there' + Tag);
+    Check(Diff(A[7, 10], B[7, 10]) <= 2, 'as the general compositor beside it' + Tag);
     (* the base knocks out itself *)
     D[2].Name := 'Base';
     SetKo(D[2], KnockDeep);
@@ -1074,15 +1066,21 @@ begin
   Sp[4] := Folder('Pass', 'pass', Depth);
   Sp[5] := Layer('Top', 'norm', 0, 18, 30, 2, 10, 10, 10, 10, Depth);
   D := LoadBytes(MakeCmykPsd(Sp, 30, 20, Depth));
+  A := nil;
   try
-    Check(not CmykCompositeSupported(D), 'shallow inside a Pass Through group: the general compositor' + Tag);
+    (* cmyk15: the clipped layer reveals the base wherever the group is *)
+    Check(CmykCompositeSupported(D), 'shallow inside a Pass Through group: on the inks' + Tag);
+    A := CompBy(D, True);
+    Check(Diff(A[12, 10], VRgb(Vec4(70, 20, 0, 10))) <= 3, 'in a Pass Through group: the base' + Tag);
+    FreeAndNil(A);
     Check(D[3].IsGroup, 'the group' + Tag);
     D[3].BlendMode := bmNormal;
     D.Changed;
-    (* inside an isolated group: to transparency, where the base's alpha
-       would come back: the general compositor *)
-    Check(not CmykCompositeSupported(D), 'shallow inside an isolated group: the general compositor' + Tag);
+    Check(CmykCompositeSupported(D), 'shallow inside an isolated group: on the inks' + Tag);
+    A := CompBy(D, True);
+    Check(Diff(A[12, 10], VRgb(Vec4(70, 20, 0, 10))) <= 3, 'in an isolated group: the base' + Tag);
   finally
+    A.Free;
     D.Free;
   end;
 end;

@@ -421,7 +421,7 @@ try:
                                   '/BitsPerComponent': 8, '/Filter': Name.FlateDecode}, zlib.compress(raw))
     rgb.save(os.path.join(out, 'pk_calrgb.ref.png'))
     add('pk_calrgb', 'page', 0)
-    # unsupported CCITT: must fail gracefully
+    # damaged CCITT data: must fail gracefully
     make_pdf('pk_ccitt', W, H, {'/ColorSpace': Name.DeviceGray, '/BitsPerComponent': 1,
                                  '/Filter': Name.CCITTFaxDecode,
                                  '/DecodeParms': Dictionary(K=-1, Columns=W, Rows=H)},

@@ -26,6 +26,15 @@ unit ImgLevelsPs;
   those four gamma values above 1 were seen; s between them is the same
   straight line, not measured. Photoshop's actual construction is not
   published.
+  (cmyk15) Replaced by the toe Patchy (MIT) fitted on Photoshop 2026
+  ramps at gammas 1.2 to 9.99 (within 3/65535 up to gamma 3): below
+  t = 2 ^ (-g - 1 / (g - 1)) a cubic Hermite segment from black with
+  slope 2 ^ g that meets the power curve in value and slope at t. CMYK
+  Levels run on the stored values, where saturated inks sit in the toe:
+  Patchy's adjustment-records cmyk.psd (eleven stacked Levels) max 25 ->
+  23, mean 7.89 -> 6.51 (with the adjustments' vector masks of the lab15
+  workstream: max 8 -> 3, mean 2.33 -> 0.58); psd-tools' levels_cmyk max
+  12 -> 10, levels_grayscale 3 -> 2, levels_rgb mean 0.61 -> 0.59.
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -40,20 +49,33 @@ uses
 
 (* the midtone curve at T (0..1, clamped) for gamma G (> 0) *)
 function PsLevelsGamma(T, G: Double): Double;
-(* the slope of the straight part near black (0 = none: G <= 1) *)
+(* cmyk15: the curve's slope at black, and where its toe meets the power
+   curve (0 = no toe: G <= 1) *)
 function PsLevelsToeSlope(G: Double): Double;
+function PsLevelsToeEnd(G: Double): Double;
 
 implementation
+
+(* ---- cmyk15 ---- the toe as Patchy (MIT, SethRobinson/Patchy,
+   src/core/adjustment_layer.cpp photoshop_levels_gamma) fits it on
+   Photoshop 2026 ramps: below t = 2^(-g - 1/(g - 1)) a cubic Hermite
+   segment leaves black at slope 2^g and meets the power curve in value
+   and slope at t *)
+function PsLevelsToeEnd(G: Double): Double;
+begin
+  if G <= 1 then Result := 0
+  else Result := Power(2, -G - 1 / (G - 1));
+end;
 
 function PsLevelsToeSlope(G: Double): Double;
 begin
   if G <= 1 then Result := 0
-  else Result := 2 * G - 0.5;
+  else Result := Power(2, G);
 end;
 
 function PsLevelsGamma(T, G: Double): Double;
 var
-  P, S, C: Double;
+  P, TE, EV, ES, SS, U, U2, U3: Double;
 begin
   if T <= 0 then Exit(0);
   if T >= 1 then Exit(1);
@@ -61,14 +83,21 @@ begin
   P := 1 / G;
   if G > 1 then
   begin
-    S := PsLevelsToeSlope(G);
-    if S > 1 then
+    TE := PsLevelsToeEnd(G);
+    if T < TE then
     begin
-      C := Power(S, 1 / (P - 1));
-      if T < C then Exit(S * T);
+      EV := Power(TE, P);
+      ES := P * EV / TE;
+      SS := PsLevelsToeSlope(G);
+      U := T / TE;
+      U2 := U * U;
+      U3 := U2 * U;
+      Result := (U3 - 2 * U2 + U) * TE * SS + (3 * U2 - 2 * U3) * EV + (U3 - U2) * TE * ES;
+      Exit;
     end;
   end;
   Result := Power(T, P);
 end;
+(* ---- end cmyk15 ---- *)
 
 end.

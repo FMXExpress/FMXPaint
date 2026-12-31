@@ -130,7 +130,9 @@ begin
     Check((P.R = 10) and (P.G = 100) and (P.B = 250), Format('8-bit: G left out keeps the backdrop''s G (%d,%d,%d)', [P.R, P.G, P.B]));
     HiSetDocumentDepth(D, 16);
     Q := Comp16(D);
-    Check((Q.R = 10 * 257) and (Q.G = 100 * 257) and (Q.B = 250 * 257), '16-bit: the same');
+    (* comp15: a 16-bit composite lies on Photoshop's 15-bit grid (250 x
+       257 = 64250 -> 64251) *)
+    Check(Near(Q.R, 10 * 257, 1) and Near(Q.G, 100 * 257, 1) and Near(Q.B, 250 * 257, 1), '16-bit: the same');
   finally
     D.Free;
   end;

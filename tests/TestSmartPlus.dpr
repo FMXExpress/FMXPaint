@@ -154,7 +154,7 @@ begin
     sfZigZag: PsZigZag(R, V[0], V[1], Round(V[2]));
     sfPolar: PsPolar(R, V[0] >= 0.5);
     sfOffset: PsOffset(R, Round(V[0]), Round(V[1]), Round(V[2]));
-    sfLensBlur: PsLensBlur(R, V[0], V[1], V[2], V[3]);
+    sfLensBlur: PsLensBlurEx(R, V[0], V[1], V[2], V[3], Round(V[4]), V[5], V[6], V[7] >= 0.5, V[8] >= 0.5); (* smart15 *)
     sfSurfaceBlur: PsSurfaceBlur(R, V[0], V[1]);
     sfSmartSharpen: PsSmartSharpen(R, V[0], V[1], V[2]);
     sfReduceNoise: PsReduceNoise(R, V[0], V[1], V[2], V[3]);

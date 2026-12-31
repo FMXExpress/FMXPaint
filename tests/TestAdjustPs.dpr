@@ -323,7 +323,8 @@ begin
     P.Contrast := 57;
     D := Doc16(P, A);
     HiLayersRender(D, R1, IntRect(0, 0, 64, 4));
-    Check(Abs(R1[25, 0].R - PsBCLegacyF(20, 57, 100) * 257) <= 1,
+    (* comp15: <= 2 - the composite lies on Photoshop's 15-bit grid *)
+    Check(Abs(R1[25, 0].R - PsBCLegacyF(20, 57, 100) * 257) <= 2,
       '16-bit B/C layer = the legacy formula at the 16-bit value');
     D.Free;
   finally

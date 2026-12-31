@@ -85,6 +85,7 @@
         <DCCReference Include="..\..\src\ImgClipFill.pas"/>
         <DCCReference Include="..\..\src\ImgComp13.pas"/>
         <DCCReference Include="..\..\src\ImgPrec14.pas"/>
+        <DCCReference Include="..\..\src\ImgComp15.pas"/>
         <DCCReference Include="..\..\src\ImgCmyk.pas"/>
         <DCCReference Include="..\..\src\ImgCmykComp.pas"/>
         <DCCReference Include="..\..\src\ImgCmykFill.pas"/>
@@ -142,6 +143,11 @@
         <DCCReference Include="..\..\src\ImgPdfText.pas"/>
         <DCCReference Include="..\..\src\ImgFontFiles.pas"/>
         <!-- end pdf14 -->
+        <!-- pdf15 -->
+        <DCCReference Include="..\..\src\ImgPdfCcitt.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfJbig2.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfCMaps.pas"/>
+        <!-- end pdf15 -->
         <DCCReference Include="..\..\src\ImgPdfCrypt.pas"/>
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\..\src\ImgPhotoFilter.pas"/>
@@ -163,6 +169,7 @@
         <DCCReference Include="..\..\src\ImgSmartFx2.pas"/>
         <DCCReference Include="..\..\src\ImgSmartObj.pas"/>
         <DCCReference Include="..\..\src\ImgSmartPlace.pas"/>
+        <DCCReference Include="..\..\src\ImgSmartResample.pas"/>
         <DCCReference Include="..\..\src\ImgSmartSh.pas"/>
         <DCCReference Include="..\..\src\ImgSmartWarp.pas"/>
         <DCCReference Include="..\..\src\ImgSvg.pas"/>
@@ -173,6 +180,7 @@
         <DCCReference Include="..\..\src\ImgUniCompose.pas"/>
         <DCCReference Include="..\..\src\ImgOtGsub.pas"/>
         <DCCReference Include="..\..\src\ImgGlyphOutline.pas"/>
+        <DCCReference Include="..\..\src\ImgTextShape.pas"/>
         <DCCReference Include="..\..\src\ImgTxGrapheme.pas"/>
         <DCCReference Include="..\..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\..\src\ImgTextWarp.pas"/>
@@ -196,6 +204,8 @@
         <DCCReference Include="..\..\src\ImgLabFx.pas"/>
         <DCCReference Include="..\..\src\ImgLabFillX.pas"/>
         <DCCReference Include="..\..\src\ImgLabAdj.pas"/>
+        <DCCReference Include="..\..\src\ImgLabAdjX.pas"/>
+        <DCCReference Include="..\..\src\ImgAdjVecMask.pas"/>
         <DCCReference Include="..\..\src\ImgLinear32.pas"/>
         <DCCReference Include="..\..\src\ImgChanBlend.pas"/>
         <DCCReference Include="..\..\src\ImgZlib.pas"/>

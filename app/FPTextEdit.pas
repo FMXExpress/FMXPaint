@@ -172,6 +172,7 @@ type
     FAlign: TComboBox;
     FTrack: TSpinBox;
     FKern: TComboBox;   (* textplus: Metrics / Optical / 0 *)
+    FLiga: TSpeedButton; (* text15: the font's ligatures *)
     FLead: TSpinBox;
     FHScale, FVScale: TSpinBox; (* text3: horizontal / vertical scale, % *)
     FAA: TComboBox;
@@ -183,6 +184,7 @@ type
     procedure AlignChange(Sender: TObject);
     procedure TrackChange(Sender: TObject);
     procedure KernChange(Sender: TObject);
+    procedure LigaClick(Sender: TObject); (* text15 *)
     procedure LeadChange(Sender: TObject);
     procedure ScaleChange(Sender: TObject);
     procedure AAChange(Sender: TObject);
@@ -916,6 +918,7 @@ begin
       if sfColor in F then Prm.SetColor('color', S.Color);
       if sfTracking in F then Prm.SetInt('tracking', S.Tracking);
       if sfKernMode in F then Prm.SetStr('kerning', TxKernNames[S.KernMode]); (* textplus *)
+      if sfLigatures in F then Prm.SetBool('ligatures', S.Ligatures); (* text15 *)
       if sfHScale in F then Prm.SetFloat('hscale', S.HScale); (* text3 *)
       if sfVScale in F then Prm.SetFloat('vscale', S.VScale);
       if sfLeading in F then
@@ -1359,6 +1362,7 @@ begin
     FAlign.ItemIndex := Ord(P.Align);
     FTrack.Value := S.Tracking;
     FKern.ItemIndex := Ord(S.KernMode);
+    FLiga.IsPressed := S.Ligatures; (* text15 *)
     if S.AutoLeading then FLead.Value := 0 else FLead.Value := S.Leading;
     FHScale.Value := Round(S.HScale * 1000) / 10;
     FVScale.Value := Round(S.VScale * 1000) / 10;
@@ -1449,6 +1453,20 @@ begin
   S := DefaultTxStyle;
   S.KernMode := TTxKernMode(FKern.ItemIndex);
   Editor.ApplyStyle(S, [sfKernMode]);
+  Refocus;
+end;
+
+(* text15: ligatures on or off (the discretionary ligatures kept) *)
+procedure TTextOptionsBar.LigaClick(Sender: TObject);
+var
+  S: TTxStyle;
+  P: TTxPara;
+  AA: TTxAntiAlias;
+begin
+  if FFilling then Exit;
+  Editor.CurrentStyle(S, P, AA);
+  S.Ligatures := FLiga.IsPressed;
+  Editor.ApplyStyle(S, [sfLigatures]);
   Refocus;
 end;
 
@@ -1624,6 +1642,8 @@ begin
   B.FKern.ShowHint := True;
   B.FKern.OnChange := B.KernChange;
   CX := CX + 80;
+  B.FLiga := Toggle('fi', 'Ligatures', B.LigaClick); (* text15 *)
+  CX := CX + 4;
   Lbl('Leading', 48);
   B.FLead := Spin(0, 10000, 1, 1, 76, B.LeadChange);
   B.FLead.Hint := '0 = auto';

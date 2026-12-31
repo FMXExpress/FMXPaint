@@ -64,6 +64,11 @@ function WsAdjustKernelNew(Doc: TImgDocument; O: TImgObject): Pointer;
 procedure WsAdjustKernelRun(K: Pointer; var C, M, Y, Bk: Double; R, G, B: Double);
 procedure WsAdjustKernelFree(K: Pointer);
 (* ---- end cmykdata ---- *)
+(* ---- lab15 ---- the PSD block kept with A (Space: 1 Lab, 2 CMYK), while
+   A's parameters are still those it was read with *)
+function WsKeptPsdBlock(A: TImgObject; out Space: Integer; out Key: string;
+  out Data: TBytes): Boolean;
+(* ---- end lab15 ---- *)
 (* ---- lab14 ---- the factor that takes the kernel's a and b output to
    8-bit codes / 255 (a Gradient Map writes a / 256 + 0.5, ImgWorkSpace's
    encoding; the other kinds keep the scale they were given) *)
@@ -173,6 +178,18 @@ begin
   Data := Copy(W, 17, N);
   Result := True;
 end;
+
+(* ---- lab15 ---- *)
+function WsKeptPsdBlock(A: TImgObject; out Space: Integer; out Key: string;
+  out Data: TBytes): Boolean;
+begin
+  Result := False;
+  Space := 0;
+  Key := '';
+  Data := nil;
+  if A is TAdjustmentObject then Result := KeptBlock(TAdjustmentObject(A), Space, Key, Data);
+end;
+(* ---- end lab15 ---- *)
 
 (* ---------- PSD per-channel records ---------- *)
 
@@ -352,6 +369,10 @@ begin
         Exit;
       end;
     (* ---- end lab14 ---- *)
+    (* ---- lab15 ---- Lab: the Photo Filter's colour as Lab (ImgLabAdjX;
+       still named: no Photoshop reference) *)
+    akPhotoFilter: Keep := (Space = 1) and (Key = 'phfl');
+    (* ---- end lab15 ---- *)
     akInvert, akPosterize, akThreshold:
       begin
         A.WsAdjust := nil;
@@ -382,6 +403,7 @@ begin
   Put32(W, 13, Length(Data));
   if Length(Data) > 0 then Move(Data[0], W[17], Length(Data));
   A.WsAdjust := W;
+  if A.Kind = akPhotoFilter then Result := Own; (* lab15 *)
 end;
 
 (* ---------- the kernel on space values ---------- *)

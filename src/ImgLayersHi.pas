@@ -92,6 +92,7 @@ uses
   ImgArtboard, (* shapemask: artboards *)
   ImgFrameHook, (* frame12 *)
   ImgLabStore, (* lab12: Lab pixel storage *)
+  ImgLabAdjX, (* lab15 *)
   ImgLabPlane, (* lab13: the layers' own Lab values *)
   ImgLabFx; (* lab14: layer effects in Lab *)
 
@@ -281,6 +282,103 @@ begin
   Dst.A := ClampD65535(WO * 65535);
 end;
 
+(* ---- comp15 ---- Photoshop's "16-bit" values are 15-bit, 0..32768
+   (v16 = round(v15 * 65535 / 32768)): every merged value of the 16-bit
+   psd-tools files lies on that grid *)
+
+type
+  T15Lut = array[0..65535] of Word;
+
+var
+  G15: T15Lut; (* built at initialization: read-only while rendering *)
+
+procedure Build15;
+var
+  V: Integer;
+begin
+  for V := 0 to 65535 do G15[V] := (V * 65536 + 65535) div 131070;
+end;
+
+function To15(V: Integer): Integer; inline;
+begin
+  To15 := G15[V];
+end;
+
+function From15(V: Integer): Word; inline;
+begin
+  From15 := (V * 65535 + 16384) shr 15;
+end;
+
+function Snap15(V: Integer): Word;
+begin
+  Snap15 := From15(G15[V]);
+end;
+
+(* V / 32768 rounded half away from zero *)
+function RShift15(V: Int64): Integer; inline;
+begin
+  if V >= 0 then RShift15 := (V + 16384) shr 15
+  else RShift15 := -((-V + 16384) shr 15);
+end;
+
+(* the mix in 15-bit integers: alpha SA + round(DA * (1 - SA)),
+   premultiplied colour rounded once per step (as the 8-bit rule in
+   ImgComp15), the blend function computed at 16 bits and taken to 15 *)
+procedure Mix15(var D: TPixel16; const S: TPixel16; Mode: TBlendMode; Cov: Integer);
+var
+  SA, DA, OA, I, T: Integer;
+  K: TPixel16;
+  SC, DC: array[0..2] of Integer;
+  P: Integer;
+begin
+  SA := (To15(S.A) * To15(Cov) + 16384) shr 15;
+  if SA = 0 then Exit;
+  DA := To15(D.A);
+  if DA = 0 then
+  begin
+    D.R := From15(To15(S.R)); D.G := From15(To15(S.G)); D.B := From15(To15(S.B)); D.A := From15(SA);
+    Exit;
+  end;
+  if (Mode = bmNormal) or (Mode = bmPassThrough) then
+  begin
+    SC[0] := To15(S.R); SC[1] := To15(S.G); SC[2] := To15(S.B);
+  end
+  else
+  begin
+    (* the kernel at 16 bits, as an opaque pair *)
+    K := D; K.A := 65535;
+    BlendPixel16(K, MakePixel16(S.R, S.G, S.B, 65535), Mode, 65535);
+    SC[0] := To15(K.R); SC[1] := To15(K.G); SC[2] := To15(K.B);
+    if DA < 32768 then
+    begin
+      (* the kernel only where there is a backdrop: rounded half away *)
+      T := To15(S.R); SC[0] := T + RShift15(Int64(SC[0] - T) * DA);
+      T := To15(S.G); SC[1] := T + RShift15(Int64(SC[1] - T) * DA);
+      T := To15(S.B); SC[2] := T + RShift15(Int64(SC[2] - T) * DA);
+    end;
+  end;
+  DC[0] := To15(D.R); DC[1] := To15(D.G); DC[2] := To15(D.B);
+  if DA = 32768 then
+  begin
+    D.R := From15((SC[0] * SA + DC[0] * (32768 - SA) + 16384) shr 15);
+    D.G := From15((SC[1] * SA + DC[1] * (32768 - SA) + 16384) shr 15);
+    D.B := From15((SC[2] * SA + DC[2] * (32768 - SA) + 16384) shr 15);
+    D.A := 65535;
+    Exit;
+  end;
+  OA := SA + (DA * (32768 - SA) + 16384) shr 15;
+  for I := 0 to 2 do
+  begin
+    P := (DC[I] * DA + 16384) shr 15;
+    P := (SC[I] * SA + P * (32768 - SA) + 16384) shr 15;
+    P := (Cardinal(P) shl 16 + Cardinal(OA)) div Cardinal(2 * OA);
+    if P > 32768 then P := 32768;
+    DC[I] := P;
+  end;
+  D.R := From15(DC[0]); D.G := From15(DC[1]); D.B := From15(DC[2]); D.A := From15(OA);
+end;
+(* ---- end comp15 ---- *)
+
 procedure MixAt(const C: TCtx; var D: TPixel16; const S: TPixel16; Mode: TBlendMode;
   Cov, X, Y, Special: Integer; Gamma: Single; Ws: TWsBlender = nil);
 var
@@ -301,7 +399,12 @@ begin
       BlendPixel16(D, P, bmNormal, 65535);
     end
     else
-      BlendPixel16(D, S, Mode, Cov);
+    begin
+      (* ---- comp15 ---- Photoshop's 16-bit mixes are 15-bit (0..32768) *)
+      if C.Doc.LinearBlend then BlendPixel16(D, S, Mode, Cov)
+      else Mix15(D, S, Mode, Cov);
+      (* ---- end comp15 ---- *)
+    end;
   end;
 end;
 
@@ -1845,7 +1948,7 @@ begin
   O := C.Doc[K];
   Mode := UnitMode(C, K);
   Result := O.Visible and not O.IsAdjustment and LayerFxActive(O) and LabFxSupported(O) and
-    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    ((ObjKnockout(O) = KnockNone) or (NClips = 0)) (* lab15 *) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
     (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode)) and not OuterAdditive(O, Mode);
   if not Result then Exit;
@@ -2021,7 +2124,46 @@ begin
   LabFxWalk16(CC, Result, First, Last, Depth, C.CR);
 end;
 
-function LabFxDrawn16(const C: TCtx; K: Integer; Buf: TRaster16): Boolean;
+procedure LabKnockBackdrop16(const C: TCtx; X: TRaster16; Ko: TRaster16; KL, KT: Integer; Obj: TImgObject); forward; (* lab15 *)
+(* ---- lab15 ---- a layer or group with effects that knocks out (as
+   ImgCmykComp.FxKnockout, fitted there on a Photoshop-made CMYK file; NO
+   PHOTOSHOP REFERENCE in Lab): once what goes below it is painted, its
+   shape takes the knockout backdrop back by its opacity and mask, its
+   styled pixels then go over that *)
+procedure LabFxKnock16(const C: TCtx; S, K: Integer; Buf: TRaster16);
+var
+  O: TImgObject;
+  X, T: TRaster16;
+  SL, ST: Integer;
+begin
+  O := C.Doc[K];
+  if ObjKnockout(O) = KnockNone then Exit;
+  if O.IsGroup then
+  begin
+    T := NewBuf(C);
+    LabGroupIso16(C, S, K, T);
+    SL := C.CR.Left;
+    ST := C.CR.Top;
+  end
+  else
+  begin
+    T := LabObjCodes16(C, O);
+    SL := O.Left;
+    ST := O.Top;
+  end;
+  X := NewBuf(C);
+  try
+    if ObjKnockout(O) = KnockShallow then LabKnockBackdrop16(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else LabKnockBackdrop16(C, X, nil, 0, 0, C.KoDeepObj);
+    MixShape16(Buf, X, C.CR, T, SL, ST, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    T.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
+
+function LabFxDrawn16(const C: TCtx; S, K: Integer; Buf: TRaster16): Boolean; (* lab15: S *)
 var
   O: TImgObject;
   E: TLabFxEntry;
@@ -2039,6 +2181,7 @@ begin
   begin
     FA := LayerFxApply16(E.P0, Buf, C.CR);
     try
+      LabFxKnock16(C, S, K, Buf); (* lab15 *)
       if FA.Styled16 <> nil then
         LabBlend16(C, Buf, BufSrc(FA.Styled16, FA.OutL, FA.OutT), True, Mode, O.Opacity, MaskOn(O));
       LayerFxEnd16(FA, Buf, C.CR);
@@ -2055,6 +2198,7 @@ begin
     FA := LayerFxApply16(E.P0, A, C.CR);
     FB := LayerFxApply16(E.P1, B, C.CR);
     LabFxMerge16(Buf, A, B);
+    LabFxKnock16(C, S, K, Buf); (* lab15 *)
     if (FA.Styled16 <> nil) and (FB.Styled16 <> nil) then
     begin
       St := LabFxStyled16(FA.Styled16, FB.Styled16);
@@ -2123,19 +2267,55 @@ begin
   end;
 end;
 
-function LabKnockDrawn16(const C: TCtx; S, K, NClips: Integer; Buf: TRaster16): Boolean;
+function LabKnockDrawn16(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr; (* lab15: clips *)
+  NClips: Integer; Buf: TRaster16): Boolean;
 var
   O: TImgObject;
   Mode: TBlendMode;
   T: TRaster16;
+  Seed, Own: TRaster16; (* lab15 *)
+  I: Integer; (* lab15 *)
+  NoClips: TIntArr; (* lab15 *)
 begin
+  NoClips := nil; (* lab15 *)
   O := C.Doc[K];
   Mode := UnitMode(C, K);
-  Result := (NClips = 0) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
+  (* lab15: with clipped layers blended as a group too *)
+  Result := ((NClips = 0) or not (ObjClipsSeparate(O) or (O.VecShape <> nil) or
+    (O.IsGroup and (Mode = bmPassThrough)))) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
     (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
     (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode));
   if not Result then Exit;
+  (* ---- lab15 ---- clipped layers: the clipping group's composite
+     (the base's alpha) knocks out, as DrawUnitBody's Seed in RGB *)
+  if NClips > 0 then
+  begin
+    T := NewBuf(C);
+    Seed := nil;
+    try
+      if O.IsGroup then LabGroupIso16(C, S, K, T)
+      else
+      begin
+        Own := LabObjCodes16(C, O);
+        try
+          T.CopyRect(Own, Own.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+        finally
+          Own.Free;
+        end;
+      end;
+      Seed := T.Clone;
+      SetAlpha16(Seed, nil);
+      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SetAlpha16(Seed, T);
+      LabKnockout16(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode);
+    finally
+      T.Free;
+      Seed.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.IsGroup then
   begin
     T := NewBuf(C);
@@ -2203,8 +2383,8 @@ begin
   end;
   Mode := UnitMode(C, K);
   (* ---- lab14 ---- effects and knockouts in Lab *)
-  if LabFxDrawn16(C, K, Buf) then Exit;
-  if LabKnockDrawn16(C, S, K, NClips, Buf) then Exit;
+  if LabFxDrawn16(C, S, K, Buf) then Exit; (* lab15: S *)
+  if LabKnockDrawn16(C, S, K, ClipS, ClipK, NClips, Buf) then Exit; (* lab15: clips *)
   (* ---- end lab14 ---- *)
   if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
     (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
@@ -2578,6 +2758,20 @@ begin
     C.LabBuf := LabStoreFor(C.Doc); (* lab12 *)
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
     if C.LabBuf then LabRasterToRgb16(Buf); (* lab12 *)
+    (* ---- comp15 ---- Photoshop's 16-bit document is 15-bit: the
+       composite (adjustments included) lands on that grid; not for CMYK or
+       Lab blending, or linear (32-bit) documents *)
+    if not C.Doc.LinearBlend and not C.Doc.CmykBlend and not C.LabBuf then
+      for Y := 0 to Buf.Height - 1 do
+      begin
+        S := Buf.PixelPtr(0, Y);
+        for X := 0 to Buf.Width - 1 do
+        begin
+          S^.R := Snap15(S^.R); S^.G := Snap15(S^.G); S^.B := Snap15(S^.B); S^.A := Snap15(S^.A);
+          Inc(S);
+        end;
+      end;
+    (* ---- end comp15 ---- *)
     if (J^.Dest8 <> nil) and (J^.Show <> nil) then (* compose2: HDR, clipped *)
       for Y := 0 to Buf.Height - 1 do
       begin
@@ -2770,9 +2964,20 @@ begin
   GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 end;
 
+(* ---- cmyk15 ---- the adjustment kernel for ImgCmykComp (adjustments
+   through RGB at 16 bits) *)
+procedure CmykKernel16(A: TImgObject; R: TRaster16);
+begin
+  if A is TAdjustmentObject then AdjustKernel(TAdjustmentObject(A), R);
+end;
+(* ---- end cmyk15 ---- *)
+
 initialization
   InitHiperf; (* hiperf *)
+  Build15; (* comp15 *)
   HiLayerCompositeProc := HiLayersCompositeHi;
+  LabRgbKernel16 := AdjustKernel; (* lab15: ImgLabAdjX's 16-bit RGB kernel *)
+  CmykAdjKernel16 := CmykKernel16; (* cmyk15 *)
 
 finalization
   FreeAndNil(GLutLock); (* hiperf *)

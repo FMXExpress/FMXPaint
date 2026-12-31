@@ -21,7 +21,8 @@ program TestLayers;
 
 uses
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgUndo, ImgFile, ImgAdjust,
-  ImgPaint, ImgMacro, ImgHiBit, ImgLayersHi, ImgPsd, ImgPsdLayers;
+  ImgPaint, ImgMacro, ImgHiBit, ImgLayersHi, ImgPsd, ImgPsdLayers,
+  ImgComp15; (* comp15 *)
 
 var
   Passed, Failed: Integer;
@@ -266,8 +267,10 @@ begin
       for X := 0 to 11 do
       begin
         P := T[X, Y];
-        if Base.Raster[X, Y].A = 255 then BlendPixelLayer(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255)
-        else BlendPixelTrunc(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255);
+        (* ---- comp15 ---- Overlay over a half-transparent base: the rounded
+           straight mix as over an opaque one (ImgComp15) *)
+        BlendPixelLayer(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255);
+        (* ---- end comp15 ---- *)
         T[X, Y] := P;
       end;
     for Y := 0 to 11 do
@@ -496,6 +499,13 @@ end;
    channel difference, the mean and the share of channel differences above
    2, over pixels with alpha >= MinA in either (at lower alpha an 8-bit
    colour is too coarse to compare) *)
+(* ---- comp15 ---- how Diff16To8 compares: 0 as stored, 1 the 16-bit
+   colour taken to the straight colour of its premultiplied 8-bit value
+   (as the 8-bit compositor stores it), 2 premultiplied *)
+var
+  DiffMode: Integer = 1;
+(* ---- end comp15 ---- *)
+
 function Diff16To8(A: TRaster; B: TRaster16; MinA: Integer; out Mean, Over2: Double; out At: string): Integer;
 var
   X, Y, D, N, Big: Integer;
@@ -520,6 +530,28 @@ begin
     begin
       P := A[X, Y];
       Q := Px16To8(B.PixelPtr(X, Y)^);
+      (* ---- comp15 ---- the 8-bit composite stores the straight colour its
+         premultiplied value stands for (ImgComp15.CanonStraight8): the
+         16-bit one rounded to 8 bits likewise *)
+      if (DiffMode >= 1) and (Q.A > 0) and (Q.A < 255) then
+      begin
+        Q.R := CanonC(Q.R, Q.A);
+        Q.G := CanonC(Q.G, Q.A);
+        Q.B := CanonC(Q.B, Q.A);
+      end;
+      (* DiffMode 2: the colours compared premultiplied (what shows over
+         any backdrop; a straight colour at alpha a moves by 255 / a per
+         premultiplied step) *)
+      if DiffMode = 2 then
+      begin
+        P.R := (P.R * P.A + 127) div 255;
+        P.G := (P.G * P.A + 127) div 255;
+        P.B := (P.B * P.A + 127) div 255;
+        Q.R := (Q.R * Q.A + 127) div 255;
+        Q.G := (Q.G * Q.A + 127) div 255;
+        Q.B := (Q.B * Q.A + 127) div 255;
+      end;
+      (* ---- end comp15 ---- *)
       if (P.A < MinA) and (Q.A < MinA) then Continue;
       if (P.A = 0) and (Q.A = 0) then Continue;
       Add(Abs(P.R - Q.R));
@@ -819,6 +851,7 @@ begin
   MaxMean := 0;
   MaxOver := 0;
   WorstAt := '';
+  DiffMode := 2; (* comp15 *)
   for I := 1 to 60 do
   begin
     D := RandomStructDoc(1000 + I, I mod 3 <> 0);
@@ -834,6 +867,7 @@ begin
     '(worst mean %.2f, worst share above 2: %.2f%% %s)', [MaxMean, MaxOver, WorstAt]));
 
   (* the display of a 16-bit document is its 16-bit composite, rounded *)
+  DiffMode := 0; (* comp15 *)
   E := 0;
   for I := 1 to 10 do
   begin
@@ -872,8 +906,12 @@ begin
     H := TRaster16.Create(0, 0);
     try
       HiComposite(D, H);
-      Ok := (H.PixelPtr(1, 0)^.R = 0) and (H.PixelPtr(1, 0)^.G = 21845) and (H.PixelPtr(1, 0)^.B = 21845) and
-        (H.PixelPtr(2, 0)^.R = 43690) and (H.PixelPtr(2, 0)^.G = 43690) and (H.PixelPtr(2, 0)^.B = 65535);
+      (* ---- comp15 ---- the composite lands on Photoshop's 15-bit grid:
+         21845 -> 21846, 43690 -> 43689 (the corpus' posterize_16bits files
+         hold 21844 and 43689) *)
+      Ok := (H.PixelPtr(1, 0)^.R = 0) and (H.PixelPtr(1, 0)^.G = 21846) and (H.PixelPtr(1, 0)^.B = 21846) and
+        (H.PixelPtr(2, 0)^.R = 43689) and (H.PixelPtr(2, 0)^.G = 43689) and (H.PixelPtr(2, 0)^.B = 65535);
+      (* ---- end comp15 ---- *)
       Check(Ok, Format('16-bit posterize (4 levels) as Photoshop: %d %d %d / %d %d %d',
         [H.PixelPtr(1, 0)^.R, H.PixelPtr(1, 0)^.G, H.PixelPtr(1, 0)^.B,
          H.PixelPtr(2, 0)^.R, H.PixelPtr(2, 0)^.G, H.PixelPtr(2, 0)^.B]));

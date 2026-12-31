@@ -17,8 +17,10 @@ program TestPrec14;
     compositors (a Pass Through group), and with the document's
     truncating mixes (BlendTrunc8);
   - a Darken layer and an adjustment layer's 50 % mask in the same way;
-  - clipped layers over a half-transparent base keep the truncating mix,
-    over an opaque one they round;
+  - clipped layers over an opaque base round;
+  (round 15, comp15: the other modes, non-opaque backdrops and clips over
+  a half-transparent base now follow ImgComp15's rules - checked here
+  against those formulas, in detail in TestComp15)
   - PsdTruncWriter: 1005 + 1024 without 1057 only.
   Exit code 1 when a check fails.
 *)
@@ -29,7 +31,8 @@ program TestPrec14;
 
 uses
   {$IFDEF FPC}{$IFDEF UNIX}cthreads,{$ENDIF}{$ENDIF}
-  SysUtils, Classes, Math, ImgCore, ImgLayers, ImgAdjust, ImgPrec14;
+  SysUtils, Classes, Math, ImgCore, ImgLayers, ImgAdjust, ImgPrec14,
+  ImgComp15; (* comp15 *)
 
 var
   Passed, Failed: Integer;
@@ -52,6 +55,7 @@ end;
 procedure TestBlendPixel;
 var
   A, S, D, Want, WantT, Bad, BadT, BadM, BadMT: Integer;
+  SR, SG, SB: Integer; (* comp15 *)
   P, Q, Src: TPixel;
   M: TBlendMode;
   R, R2: TRaster;
@@ -115,21 +119,26 @@ begin
   P := Grey(40);
   BlendPixelLayer(P, Grey(60, 255), bmScreen, 255);
   Check(P.R = 255 - (215 * 195 + 127) div 255, 'a layer''s Screen rounds');
-  (* modes that keep truncation, and a backdrop that is not opaque *)
+  (* ---- comp15 ---- the other modes round the mix of Photoshop's 8-bit
+     kernel (ImgComp15.PsBlendRGB8); a backdrop that is not opaque mixes
+     premultiplied *)
   for M := Low(TBlendMode) to High(TBlendMode) do
     if not (M in [bmNormal, bmDissolve, bmPassThrough, bmDarken, bmLighten, bmMultiply, bmScreen, bmOverlay]) then
     begin
       P := MakePixel(90, 140, 200, 255);
-      Q := P;
       BlendPixelLayer(P, MakePixel(200, 30, 120, 77), M, 200);
-      BlendPixelTrunc(Q, MakePixel(200, 30, 120, 77), M, 200);
-      Check((P.R = Q.R) and (P.G = Q.G) and (P.B = Q.B), BlendModeName(M) + ' keeps the truncating mix');
+      PsBlendRGB8(M, 90, 140, 200, 200, 30, 120, SR, SG, SB);
+      A := (77 * 200 + 127) div 255;
+      Check((P.R = (SR * A + 90 * (255 - A) + 127) div 255) and (P.G = (SG * A + 140 * (255 - A) + 127) div 255) and
+        (P.B = (SB * A + 200 * (255 - A) + 127) div 255), BlendModeName(M) + ' rounds the mix of its kernel');
     end;
   P := MakePixel(90, 140, 200, 180);
-  Q := P;
   BlendPixelLayer(P, MakePixel(200, 30, 120, 77), bmNormal, 255);
-  BlendPixelTrunc(Q, MakePixel(200, 30, 120, 77), bmNormal, 255);
-  Check((P.R = Q.R) and (P.G = Q.G) and (P.B = Q.B) and (P.A = Q.A), 'a backdrop that is not opaque: unchanged');
+  (* alpha 77 + round(180 x 178 / 255) = 203; red round((200 x 77 +
+     round(90 x 180 / 255) x 178) / 255) = 105, straight round(105 x 255 /
+     203) = 132 *)
+  Check((P.A = 203) and (P.R = 132), Format('a backdrop that is not opaque mixes premultiplied (%d, %d)', [P.R, P.A]));
+  (* ---- end comp15 ---- *)
   R := TRaster.Create(2, 2);
   R2 := TRaster.Create(2, 2);
   try
@@ -282,7 +291,10 @@ begin
   D := ClipDoc(128);
   try
     P := CompAt(D, 1, 1);
-    Check((P.R = 61) and (P.A = 128), Format('a clip over a half-transparent base keeps the truncating mix (%d, %d)', [P.R, P.A]));
+    (* ---- comp15 ---- premultiplied by the base's alpha: round((round(61 x
+       128 / 255) x 254 + 128) / 255) = 31, straight round(31 x 255 / 128)
+       = 62 *)
+    Check((P.R = 62) and (P.A = 128), Format('a clip over a half-transparent base mixes premultiplied (%d, %d)', [P.R, P.A]));
   finally
     D.Free;
   end;

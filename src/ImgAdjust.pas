@@ -840,13 +840,14 @@ begin
         else if C = 255 then D^ := Res
         (* ---- prec14 ---- over an opaque pixel the mix rounds, as a layer's
            (ImgPrec14) *)
-        else if (D^.A = 255) and (Res.A = 255) and (BlendMode in [bmNormal, bmPassThrough,
-          bmDarken, bmLighten, bmMultiply, bmScreen, bmOverlay]) then
+        (* ---- comp15 ---- in every mode, as a layer's (ImgComp15) *)
+        else if (D^.A = 255) and (Res.A = 255) then
         begin
           D^.R := (Res.R * C + D^.R * (255 - C) + 127) div 255;
           D^.G := (Res.G * C + D^.G * (255 - C) + 127) div 255;
           D^.B := (Res.B * C + D^.B * (255 - C) + 127) div 255;
         end
+        (* ---- end comp15 ---- *)
         (* ---- end prec14 ---- *)
         else D^ := LerpPixel(D^, Res, C);
       end;

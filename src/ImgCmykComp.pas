@@ -77,11 +77,28 @@ unit ImgCmykComp;
   clipped layers that knock out to an object's inks (the Background, as
   the bands give it; not inside a Pass Through group, nor to the
   transparency of an isolated one); a clipping base with effects and
-  "Blend interior effects as group" ('clips over', as ImgLayers). Not:
-  a 'clips over' base that knocks out, text gamma, adjustments with
-  clipped layers, Pass Through groups as a clipping
-  base, clipping bases with their own vector stroke, filter adjustments
-  (and, at 16 bits, the adjustments that go through RGB).
+  "Blend interior effects as group" ('clips over', as ImgLayers).
+  (cmyk15) Layers clipped to a base whose clipped layers blend as a group
+  knock out to the base (shallow and deep, at the top level, in a Pass
+  Through group, in an isolated group), the base's transparency not
+  widened: Photoshop's rule as Patchy (MIT; docs/blend-modes-groups.md,
+  "Knockout transparency", Photoshop COM captures) pins it; with the
+  option off they knock out to the real backdrop (TwelveMonkeys
+  fruit-cmyk-MeSa). A 'clips over' base that knocks out; a Pass Through
+  group as a clipping base (its colour over the backdrop, as ImgLayers);
+  layers clipped to an adjustment, an adjustment in Dissolve, and at 16
+  bits the adjustments that go through RGB (the 16-bit compositor's
+  kernel, ImgLayersHi; mixed in RGB as there); text mixed with a gamma
+  (TImgDocument.TextGamma, on the stored values); a shape's own vector
+  stroke over the layers clipped to it, in its colour's inks. No
+  Photoshop-made file was found for any of these but the TwelveMonkeys
+  one (the reference set's adjustment-records_cmyk, levels clipped to an
+  adjustment: max 167 -> 25, mean 56.55 -> 7.89). Still not
+  (CmykFallbackReason names them): effects the inks do not draw (a
+  shape's own stroke under overlays), filter adjustments that are not
+  per pixel, a Pass Through group with effects as a clipping base, and a
+  clipped shallow knockout to a Pass Through band whose base has effects
+  and blends its clipped layers separately.
   It is used only when at least one object has valid inks.
 
   The work is split into row bands (ImgHiPar), as the 16-bit compositor:
@@ -111,9 +128,18 @@ function CmykAdjustmentsOnInks(Doc: TImgDocument): Boolean;
 (* ImgPsd: Reasons (one per line) without the ones the inks answer *)
 function CmykInkReasons(Doc: TImgDocument; const Reasons: string): string;
 
+(* ---- cmyk15 ---- why Doc is not composited here ('' when it is) *)
+function CmykFallbackReason(Doc: TImgDocument): string;
+(* ---- end cmyk15 ---- *)
+
 var
   (* False (tests, timing): never composite from the inks *)
   CmykCompositeEnabled: Boolean = True;
+  (* ---- cmyk15 ---- the 16-bit compositor's adjustment kernel (A: a
+     TAdjustmentObject, R adjusted in place at full strength; set by
+     ImgLayersHi): pointwise adjustments that go through RGB at 16 bits *)
+  CmykAdjKernel16: procedure(A: TImgObject; R: TRaster16) = nil;
+  (* ---- end cmyk15 ---- *)
 
 implementation
 
@@ -191,6 +217,10 @@ type
     KoSh: TCBuf;
     KoShObj, KoDeepObj: Integer;
     (* ---- end cmyk13 ---- *)
+    (* ---- cmyk15 ---- deep = this buffer (the band's), before KoDeepObj:
+       the clipping base, for the layers clipped to it (ClipFloorJob) *)
+    KoDp: TCBuf;
+    (* ---- end cmyk15 ---- *)
   end;
   PJob = ^TJob;
 
@@ -503,6 +533,56 @@ begin
 end;
 
 (* O's own colour or composite Src with its fill opacity *)
+(* ---- cmyk15 ---- text gamma (TImgDocument.TextGamma): a text object's
+   coverage mixed in gamma space on the stored values (1 = no ink, as RGB's
+   1 = white), as ImgLayers.GammaMixPixel mixes R, G, B. No Photoshop-made
+   CMYK file with text and a merged image to fit or check it on (the one
+   found, Patchy's photoshop-cmyk-style-colors, stores no merged image) *)
+function TextGammaOf(const J: TJob; O: TImgObject): Double;
+begin
+  Result := 0;
+  if O.TextGammaBlend and (J.Doc.TextGamma > 0) and (Abs(J.Doc.TextGamma - 1) > 0.001) then
+    Result := J.Doc.TextGamma;
+end;
+
+procedure GammaBuf(const J: TJob; Dst, Src: TCBuf; Opacity: Byte; M: TLayerMask; G: Double);
+var
+  R: TIntRect;
+  X, Y, I: Integer;
+  S, D: PCPx;
+  WS, WD, WO: Double;
+begin
+  if Opacity = 0 then Exit;
+  R := IntersectIntRect(Dst.Rect, Src.Rect);
+  if RectIsEmpty(R) then Exit;
+  for Y := R.Top to R.Bottom - 1 do
+  begin
+    S := Src.At(R.Left, Y);
+    D := Dst.At(R.Left, Y);
+    for X := R.Left to R.Right - 1 do
+    begin
+      if S^.A > 0 then
+      begin
+        WS := S^.A * CovAt(J, Opacity, M, X, Y);
+        if (WS >= 1) or ((WS > 0) and (D^.A <= 0)) then BlendPx(J, D^, S^, bmNormal, CovAt(J, Opacity, M, X, Y), X, Y, NoFill)
+        else if WS > 0 then
+        begin
+          WD := D^.A * (1 - WS);
+          WO := WS + WD;
+          for I := 0 to 3 do
+            D^.V[I] := Power((Power(Clamp01(S^.V[I]), G) * WS + Power(Clamp01(D^.V[I]), G) * WD) / WO, 1 / G);
+          D^.A := WO;
+          D^.Ex := 0;
+          QzPx(J, D^);
+        end;
+      end;
+      Inc(S);
+      Inc(D);
+    end;
+  end;
+end;
+(* ---- end cmyk15 ---- *)
+
 procedure DrawFilled(const J: TJob; K: Integer; Buf, Src: TCBuf; Mode: TBlendMode; Opacity: Byte;
   M: TLayerMask);
 var
@@ -512,6 +592,13 @@ begin
   O := J.Doc[K];
   Fill := WsFillFor(J.Doc, O, Mode);
   if not Fill.Use then Opacity := FillTimes(O, Opacity);
+  (* ---- cmyk15 ---- *)
+  if not Fill.Use and ((Mode = bmNormal) or (Mode = bmPassThrough)) and (TextGammaOf(J, O) > 0) then
+  begin
+    GammaBuf(J, Buf, Src, Opacity, M, TextGammaOf(J, O));
+    Exit;
+  end;
+  (* ---- end cmyk15 ---- *)
   BlendBuf(J, Buf, Src, Mode, Opacity, M, Fill);
 end;
 
@@ -582,6 +669,7 @@ begin
     Result.KoSh := nil;
     Result.KoShObj := -1;
     Result.KoDeepObj := -1;
+    Result.KoDp := nil; (* cmyk15 *)
   end
   else
   begin
@@ -602,6 +690,13 @@ begin
     Result := J.KoSh.Clone;
     Exit;
   end;
+  (* ---- cmyk15 ---- *)
+  if not Shallow and (J.KoDp <> nil) then
+  begin
+    Result := J.KoDp.Clone;
+    Exit;
+  end;
+  (* ---- end cmyk15 ---- *)
   Result := TCBuf.CreateRect(J.CR);
   if Shallow then Idx := J.KoShObj else Idx := J.KoDeepObj;
   if Idx < 0 then Exit;
@@ -877,7 +972,331 @@ begin
   end;
 end;
 
-procedure ApplyAdjust(const J: TJob; K: Integer; Buf: TCBuf);
+(* ---- cmyk15 ---- (moved up: ApplyAdjust paints clipped layers) *)
+procedure DrawUnit(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf); forward; (* compose2 *)
+function ClipFloorJob(const J: TJob; const ClipS, ClipK: TIntArr; NClips: Integer; Seed: TCBuf;
+  out Floor: TCBuf): TJob; forward;
+
+(* ---- cmyk15 ---- an adjustment's colours at full strength (no mask,
+   opacity or mode), for layers clipped to it, Dissolve and the
+   adjustments that go through RGB at 16 bits *)
+type
+  PRasterRef = ^TRaster;
+
+procedure CaptureAdjusted(T: TRaster; Ctx: Pointer);
+begin
+  PRasterRef(Ctx)^ := T.Clone;
+end;
+
+function AdjustedInks(const J: TJob; K: Integer; Buf: TCBuf): TCBuf;
+var
+  O: TImgObject;
+  I: Integer;
+  Q: PCPx;
+  V: TWsVec;
+  Ras, Old, Cap: TRaster;
+  R16, Old16: TRaster16;
+  P, P0: PPixel;
+  H, H0: PPixel16;
+  R8, G8, B8: Byte;
+  RR, GG, BB: Double;
+begin
+  O := J.Doc[K];
+  Result := Buf.Clone;
+  if Length(Result.Px) = 0 then Exit;
+  if J.Adj[K].Way <> awRgb then
+  begin
+    for I := 0 to High(Result.Px) do
+    begin
+      Q := @Result.Px[I];
+      if Q^.A <= 0 then Continue;
+      ToVec(Q^, V);
+      ApplyKernel(J, J.Adj[K], V);
+      Q^.V[0] := V[0];
+      Q^.V[1] := V[1];
+      Q^.V[2] := V[2];
+      Q^.V[3] := V[3];
+      Q^.Ex := 0;
+      QzPx(J, Q^);
+    end;
+    Exit;
+  end;
+  if J.Q8 then
+  begin
+    (* the 8-bit adjustment's own kernel, through RGB (the colours that
+       change take their inks from the new RGB colour) *)
+    Ras := TRaster.Create(Buf.W, Buf.H);
+    Old := nil;
+    Cap := nil;
+    try
+      for I := 0 to High(Buf.Px) do
+      begin
+        Q := @Buf.Px[I];
+        if Q^.A > 0 then
+        begin
+          PxRgb8(J, Q^, R8, G8, B8);
+          Ras.Data[I] := MakePixel(R8, G8, B8, Max(1, Round(Q^.A * 255)));
+        end
+        else
+          Ras.Data[I] := clTransparentPx;
+      end;
+      Old := Ras.Clone;
+      TAdjustmentObject(O).ApplyAdjustmentClipped(Ras, Buf.L, Buf.T, CaptureAdjusted, @Cap);
+      if Cap = nil then Exit;
+      for I := 0 to High(Result.Px) do
+      begin
+        Q := @Result.Px[I];
+        if Q^.A <= 0 then Continue;
+        P := @Cap.Data[I];
+        P0 := @Old.Data[I];
+        if (P^.R = P0^.R) and (P^.G = P0^.G) and (P^.B = P0^.B) then Continue;
+        J.Ws.ToSpace8(P^.R, P^.G, P^.B, V);
+        Q^.V[0] := V[0];
+        Q^.V[1] := V[1];
+        Q^.V[2] := V[2];
+        Q^.V[3] := V[3];
+        QzPx(J, Q^);
+        Q^.Ex := 1;
+        Q^.R := P^.R * 257;
+        Q^.G := P^.G * 257;
+        Q^.B := P^.B * 257;
+      end;
+    finally
+      Ras.Free;
+      Old.Free;
+      Cap.Free;
+    end;
+    Exit;
+  end;
+  (* 16 bits: the 16-bit compositor's kernel *)
+  if not Assigned(CmykAdjKernel16) then Exit;
+  R16 := TRaster16.Create(Buf.W, Buf.H);
+  Old16 := nil;
+  try
+    for I := 0 to High(Buf.Px) do
+    begin
+      Q := @Buf.Px[I];
+      H := @R16.Data[I];
+      if Q^.A > 0 then
+      begin
+        if Q^.Ex <> 0 then
+        begin
+          H^.R := Q^.R;
+          H^.G := Q^.G;
+          H^.B := Q^.B;
+        end
+        else
+        begin
+          ToVec(Q^, V);
+          J.Ws.FromSpace(V, RR, GG, BB);
+          H^.R := Round(Clamp01(RR) * 65535);
+          H^.G := Round(Clamp01(GG) * 65535);
+          H^.B := Round(Clamp01(BB) * 65535);
+        end;
+        H^.A := Max(1, Round(Q^.A * 65535));
+      end
+      else
+      begin
+        H^.R := 0; H^.G := 0; H^.B := 0; H^.A := 0;
+      end;
+    end;
+    Old16 := R16.Clone;
+    CmykAdjKernel16(O, R16);
+    for I := 0 to High(Result.Px) do
+    begin
+      Q := @Result.Px[I];
+      if Q^.A <= 0 then Continue;
+      H := @R16.Data[I];
+      H0 := @Old16.Data[I];
+      if (H^.R = H0^.R) and (H^.G = H0^.G) and (H^.B = H0^.B) then Continue;
+      J.Ws.ToSpace(H^.R / 65535, H^.G / 65535, H^.B / 65535, V);
+      Q^.V[0] := V[0];
+      Q^.V[1] := V[1];
+      Q^.V[2] := V[2];
+      Q^.V[3] := V[3];
+      QzPx(J, Q^);
+      Q^.Ex := 1;
+      Q^.R := H^.R;
+      Q^.G := H^.G;
+      Q^.B := H^.B;
+    end;
+  finally
+    R16.Free;
+    Old16.Free;
+  end;
+end;
+
+(* Buf mixed with the adjusted colours T (same rectangle) by the
+   adjustment's mode, opacity and mask; Dissolve: whole pixels where the
+   position's threshold is below the coverage (ImgAdjust.BlendBack) *)
+(* a pixel's RGB colour at 16 bits a channel: its exact copy, or its
+   inks' *)
+procedure PxRgb16(const J: TJob; const Q: TCPx; out C: TPixel16);
+var
+  V: TWsVec;
+  R8, G8, B8: Byte;
+  RR, GG, BB: Double;
+begin
+  C.A := 65535;
+  if Q.Ex <> 0 then
+  begin
+    C.R := Q.R;
+    C.G := Q.G;
+    C.B := Q.B;
+  end
+  else if J.Q8 then
+  begin
+    PxRgb8(J, Q, R8, G8, B8);
+    C.R := R8 * 257;
+    C.G := G8 * 257;
+    C.B := B8 * 257;
+  end
+  else
+  begin
+    ToVec(Q, V);
+    J.Ws.FromSpace(V, RR, GG, BB);
+    C.R := Round(Clamp01(RR) * 65535);
+    C.G := Round(Clamp01(GG) * 65535);
+    C.B := Round(Clamp01(BB) * 65535);
+  end;
+end;
+
+(* an adjustment that works through RGB mixes in RGB too, by its mode
+   (ImgLayersHi.BlendBack, ImgAdjust); the inks come from the result *)
+procedure MixRgbPx(const J: TJob; var P: TCPx; const Q: TCPx; Mode: TBlendMode; Normal: Boolean; Cov: Double);
+var
+  D, S: TPixel16;
+  V: TWsVec;
+  R, G, B: Integer;
+begin
+  PxRgb16(J, P, D);
+  PxRgb16(J, Q, S);
+  if not Normal then
+  begin
+    BlendPixel16(D, S, Mode, 65535);
+    D.A := 65535;
+    S.R := D.R;
+    S.G := D.G;
+    S.B := D.B;
+    PxRgb16(J, P, D);
+  end;
+  R := Round(D.R + (S.R - D.R) * Cov);
+  G := Round(D.G + (S.G - D.G) * Cov);
+  B := Round(D.B + (S.B - D.B) * Cov);
+  if J.Q8 then
+  begin
+    R := ((R + 128) div 257) * 257;
+    G := ((G + 128) div 257) * 257;
+    B := ((B + 128) div 257) * 257;
+    J.Ws.ToSpace8(R div 257, G div 257, B div 257, V);
+  end
+  else
+    J.Ws.ToSpace(R / 65535, G / 65535, B / 65535, V);
+  P.V[0] := V[0];
+  P.V[1] := V[1];
+  P.V[2] := V[2];
+  P.V[3] := V[3];
+  P.A := P.A + (Q.A - P.A) * Cov;
+  QzPx(J, P);
+  P.Ex := 1;
+  P.R := R;
+  P.G := G;
+  P.B := B;
+end;
+
+procedure MixAdjusted(const J: TJob; K: Integer; Buf, T: TCBuf);
+var
+  A: TAdjustmentObject;
+  X, Y, I: Integer;
+  P, Q: PCPx;
+  V, Ad, Bl: TWsVec;
+  Cov: Double;
+  Mode: TBlendMode;
+  Normal, Keep, Rgb: Boolean;
+begin
+  Rgb := J.Adj[K].Way = awRgb;
+  A := TAdjustmentObject(J.Doc[K]);
+  Mode := A.BlendMode;
+  Normal := (Mode = bmNormal) or (Mode = bmPassThrough) or (Mode = bmDissolve);
+  for Y := Buf.T to Buf.T + Buf.H - 1 do
+  begin
+    P := Buf.At(Buf.L, Y);
+    Q := T.At(Buf.L, Y);
+    for X := Buf.L to Buf.L + Buf.W - 1 do
+    begin
+      if P^.A > 0 then
+      begin
+        if J.Q8 then Cov := ((A.EffMaskAt(X, Y) * A.Opacity + 127) div 255) / 255
+        else Cov := A.EffMaskAt(X, Y) / 255 * (A.Opacity / 255);
+        if Cov > 0 then
+        begin
+          if Mode = bmDissolve then
+          begin
+            if J.Q8 then Keep := DissolveKeep(X, Y, Round(Cov * 255))
+            else Keep := DissolveKeep16(X, Y, Round(Cov * 65535));
+            if Keep then P^ := Q^;
+          end
+          else if Normal and (Cov >= 1) then P^ := Q^
+          else if Rgb then MixRgbPx(J, P^, Q^, Mode, Normal, Cov)
+          else
+          begin
+            ToVec(P^, V);
+            ToVec(Q^, Ad);
+            if Normal then Bl := Ad
+            else J.Ws.BlendVec(V, Ad, Mode, Bl);
+            for I := 0 to 3 do P^.V[I] := V[I] + (Bl[I] - V[I]) * Cov;
+            P^.A := P^.A + (Q^.A - P^.A) * Cov;
+            P^.Ex := 0;
+            QzPx(J, P^);
+          end;
+        end;
+      end;
+      Inc(P);
+      Inc(Q);
+    end;
+  end;
+end;
+
+(* the adjustment with layers clipped to it: they paint onto its adjusted
+   colours taken as opaque (their knockouts reveal those), the backdrop's
+   alpha comes back, and the whole mixes in by the adjustment's mode,
+   opacity and mask (as ImgAdjust.ApplyAdjustmentClipped, ImgLayersHi) *)
+procedure ApplyAdjustFull(const J: TJob; K: Integer; Buf: TCBuf; const ClipS, ClipK: TIntArr;
+  NClips: Integer);
+var
+  T, Floor: TCBuf;
+  TA: array of Single;
+  I: Integer;
+  JC: TJob;
+  NoClips: TIntArr;
+begin
+  T := AdjustedInks(J, K, Buf);
+  Floor := nil;
+  NoClips := nil;
+  try
+    if NClips > 0 then
+    begin
+      SetLength(TA, Length(T.Px));
+      for I := 0 to High(T.Px) do
+      begin
+        TA[I] := Buf.Px[I].A;
+        T.Px[I].A := 1;
+      end;
+      JC := ClipFloorJob(J, ClipS, ClipK, NClips, T, Floor);
+      for I := 0 to NClips - 1 do DrawUnit(JC, ClipS[I], ClipK[I], NoClips, NoClips, 0, T);
+      for I := 0 to High(T.Px) do T.Px[I].A := Qz(J, TA[I] * T.Px[I].A);
+    end;
+    MixAdjusted(J, K, Buf, T);
+  finally
+    T.Free;
+    Floor.Free;
+  end;
+end;
+(* ---- end cmyk15 ---- *)
+
+procedure ApplyAdjust(const J: TJob; K: Integer; Buf: TCBuf; const ClipS, ClipK: TIntArr;
+  NClips: Integer); (* cmyk15: the clipped layers *)
 var
   O: TImgObject;
   A: TAdjustmentObject;
@@ -890,6 +1309,14 @@ begin
   O := J.Doc[K];
   if not (O is TAdjustmentObject) or (O.Opacity = 0) then Exit;
   A := TAdjustmentObject(O);
+  (* ---- cmyk15 ---- *)
+  if (J.Adj[K].Way <> awNone) and ((NClips > 0) or (A.BlendMode = bmDissolve) or
+    ((J.Adj[K].Way = awRgb) and not J.Q8)) then
+  begin
+    ApplyAdjustFull(J, K, Buf, ClipS, ClipK, NClips);
+    Exit;
+  end;
+  (* ---- end cmyk15 ---- *)
   if J.Adj[K].Way = awRgb then
   begin
     ApplyAdjustmentRgb(J, O, Buf);
@@ -1339,7 +1766,8 @@ begin
 end;
 
 (* ---- cmyk13 ---- *)
-function ClipComposite(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer): TCBuf; forward;
+function ClipComposite(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf): TCBuf; forward; (* cmyk15: Buf *)
 
 (* the unit of K (its first object S) and the units clipped to it *)
 procedure UnitOf(Doc: TImgDocument; K: Integer; out S: Integer; out ClipS, ClipK: TIntArr; out N: Integer);
@@ -1527,7 +1955,7 @@ var
         JJ.KoSh := nil;
       end;
       (* ---- end cmyk14 ---- *)
-      if NC > 0 then C := ClipComposite(JJ, S, K, ClipS, ClipK, NC)
+      if NC > 0 then C := ClipComposite(JJ, S, K, ClipS, ClipK, NC, nil) (* cmyk15: nil *)
       else
       begin
         C := TCBuf.CreateRect(Area);
@@ -1632,26 +2060,177 @@ begin
   end;
 end;
 
-procedure DrawUnit(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
-  Buf: TCBuf); forward; (* compose2 *)
+
+(* ---- cmyk15 ---- "Blend clipped layers as group" off (the base's
+   'clbl'; ImgBlendOpts.ObjClipsSeparate without its other conditions) *)
+function ClipsBlendOff(O: TImgObject): Boolean;
+begin
+  Result := (ObjFx(O) <> nil) and ObjFx(O).ClipsOver and not O.IsAdjustment;
+end;
+
+(* the job for the clipped units ClipS..ClipK of a clipping group whose
+   clipped layers blend as a group: their knockouts, shallow and deep,
+   reveal the clipping base (Floor: its colour taken as opaque, a copy to
+   free afterwards), never what is below the group, and do not widen the
+   base's transparency. Photoshop's rule as Patchy (MIT) pins it with
+   COM captures (docs/blend-modes-groups.md, "Knockout transparency";
+   test compositor_knockout_clipped_member_reveals_base); no Photoshop-
+   made file with a clipped knockout was found (searched: the CMYK
+   reference set, the psd-tools corpus, the psdhunt catalogue) *)
+function ClipFloorJob(const J: TJob; const ClipS, ClipK: TIntArr; NClips: Integer; Seed: TCBuf;
+  out Floor: TCBuf): TJob;
+begin
+  Result := J;
+  Floor := nil;
+  if (NClips = 0) or not RangeHasKnockout(J.Doc, ClipS[0], ClipK[NClips - 1]) then Exit;
+  Floor := Seed.Clone;
+  Result.KoSh := Floor;
+  Result.KoDp := Floor;
+  Result.KoShObj := -1;
+  Result.KoDeepObj := -1;
+end;
+
+type
+  TCmyk15Alpha = array of Double;
+
+(* a shape's own stroke over the layers clipped to it (ImgVecFill's
+   VecClipStroke hook, which mixes the stroke's RGB colour into the
+   clipping group's pixels by the stroke's share of the base's alpha):
+   the share and the colour read back from the hook run on a black and a
+   white 16-bit stand-in, the colour's inks rebuilt from RGB, mixed into
+   Seed's inks by that share. BaseA: the base's alpha, laid out as Seed.
+   No Photoshop-made CMYK file with a stroked shape as a clipping base *)
+procedure VecStrokeInks(const J: TJob; K: Integer; Seed: TCBuf; const BaseA: TCmyk15Alpha);
+var
+  Bl, Wh, Bs: TRaster16;
+  I, C: Integer;
+  PB, PW, PA: PPixel16;
+  Q: PCPx;
+  Sh: Double;
+  Col: array[0..2] of Byte;
+  V: TWsVec;
+  VS: TVecShape;
+begin
+  if not Assigned(VecClipStroke16Hook) or (Length(Seed.Px) = 0) then Exit;
+  VS := ObjVecShape(J.Doc[K]);
+  if (VS = nil) or VS.IsMask or (VS.StrokeCache = nil) then Exit;
+  Bl := TRaster16.Create(Seed.W, Seed.H);
+  Wh := TRaster16.Create(Seed.W, Seed.H);
+  Bs := TRaster16.Create(Seed.W, Seed.H);
+  try
+    for I := 0 to High(Seed.Px) do
+    begin
+      PB := @Bl.Data[I];
+      PB^.R := 0; PB^.G := 0; PB^.B := 0; PB^.A := 65535;
+      PW := @Wh.Data[I];
+      PW^.R := 65535; PW^.G := 65535; PW^.B := 65535; PW^.A := 65535;
+      PA := @Bs.Data[I];
+      PA^.R := 0; PA^.G := 0; PA^.B := 0; PA^.A := Round(Clamp01(BaseA[I]) * 65535);
+    end;
+    VecClipStroke16Hook(J.Doc[K], Bl, Bs, Seed.L, Seed.T);
+    VecClipStroke16Hook(J.Doc[K], Wh, Bs, Seed.L, Seed.T);
+    for I := 0 to High(Seed.Px) do
+    begin
+      PB := @Bl.Data[I];
+      PW := @Wh.Data[I];
+      if (PB^.R = 0) and (PB^.G = 0) and (PB^.B = 0) and (PW^.R = 65535) and (PW^.G = 65535) and
+        (PW^.B = 65535) then Continue;
+      (* black: round(s K), white: round(65535 + (s - 65535) K) *)
+      Sh := 1 - ((PW^.R - PB^.R) + (PW^.G - PB^.G) + (PW^.B - PB^.B)) / (3 * 65535);
+      if Sh <= 1e-6 then Continue;
+      if Sh > 1 then Sh := 1;
+      Col[0] := EnsureRange(Round(PB^.R / (257 * Sh)), 0, 255);
+      Col[1] := EnsureRange(Round(PB^.G / (257 * Sh)), 0, 255);
+      Col[2] := EnsureRange(Round(PB^.B / (257 * Sh)), 0, 255);
+      J.Ws.ToSpace8(Col[0], Col[1], Col[2], V);
+      Q := @Seed.Px[I];
+      for C := 0 to 3 do Q^.V[C] := Q^.V[C] + (V[C] - Q^.V[C]) * Sh;
+      Q^.Ex := 0;
+      QzPx(J, Q^);
+    end;
+  finally
+    Bl.Free;
+    Wh.Free;
+    Bs.Free;
+  end;
+end;
+
+(* a Pass Through group as the base: its colour is what its layers make of
+   the backdrop Buf, taken back out of the backdrop by the group's own
+   coverage (ImgLayers' rule, premultiplied: result = iso * a + backdrop *
+   (1 - a)); Seed: the isolated composite, recoloured here *)
+procedure PassBaseColour(const J: TJob; S, K: Integer; Buf, Seed: TCBuf);
+var
+  PT, Own: TCBuf;
+  I, C: Integer;
+  P, Q, B: PCPx;
+  A, V: Double;
+begin
+  PT := Buf.Clone;
+  Own := nil;
+  try
+    RenderLevel(ChildJob(J, S, K, False, PT, Own), S, K - 1, J.Doc[K].Depth + 1, PT);
+    for I := 0 to High(Seed.Px) do
+    begin
+      P := @Seed.Px[I];
+      A := P^.A;
+      if A <= 0 then Continue;
+      Q := PT.At(Seed.L + I mod Seed.W, Seed.T + I div Seed.W);
+      B := Buf.At(Seed.L + I mod Seed.W, Seed.T + I div Seed.W);
+      for C := 0 to 3 do
+      begin
+        V := (Q^.V[C] * Q^.A - B^.V[C] * B^.A * (1 - A)) / A;
+        P^.V[C] := Clamp01(V);
+      end;
+      P^.Ex := 0;
+      QzPx(J, P^);
+    end;
+  finally
+    PT.Free;
+    Own.Free;
+  end;
+end;
+(* ---- end cmyk15 ---- *)
 
 (* ---- cmyk13 ---- a clipping group's composite: the clips painted onto
    the base's colour taken as opaque, then the base's alpha back *)
-function ClipComposite(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer): TCBuf;
+(* cmyk15: the clipped layers' knockouts reveal the base (ClipFloorJob)
+   unless the clipped layers do not blend as a group; a knockout to
+   transparency there leaves its hole in the base's alpha; Buf (nil:
+   none): the backdrop, for a Pass Through group as the base *)
+function ClipComposite(const J: TJob; S, K: Integer; const ClipS, ClipK: TIntArr; NClips: Integer;
+  Buf: TCBuf): TCBuf;
 var
-  T: TCBuf;
+  T, Floor: TCBuf;
   I: Integer;
   NoClips: TIntArr;
+  JC: TJob;
+  O: TImgObject;
+  BA: TCmyk15Alpha;
 begin
   NoClips := nil;
+  O := J.Doc[K];
   T := UnitLayer(J, S, K);
   Result := T.Clone;
+  Floor := nil;
   try
+    (* ---- cmyk15 ---- *)
+    if (Buf <> nil) and O.IsGroup and (O.BlendMode = bmPassThrough) and not PassFillIsolated(J.Doc, K) then
+      PassBaseColour(J, S, K, Buf, Result);
+    (* ---- end cmyk15 ---- *)
     for I := 0 to High(Result.Px) do Result.Px[I].A := 1;
-    for I := 0 to NClips - 1 do DrawUnit(J, ClipS[I], ClipK[I], NoClips, NoClips, 0, Result);
-    for I := 0 to High(Result.Px) do Result.Px[I].A := T.Px[I].A;
+    (* ---- cmyk15 ---- *)
+    if ClipsBlendOff(O) then JC := J
+    else JC := ClipFloorJob(J, ClipS, ClipK, NClips, Result, Floor);
+    for I := 0 to NClips - 1 do DrawUnit(JC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Result);
+    SetLength(BA, Length(T.Px));
+    for I := 0 to High(T.Px) do BA[I] := T.Px[I].A;
+    VecStrokeInks(J, K, Result, BA); (* the base's own stroke over them *)
+    for I := 0 to High(Result.Px) do Result.Px[I].A := Qz(J, T.Px[I].A * Result.Px[I].A);
+    (* ---- end cmyk15 ---- *)
   finally
     T.Free;
+    Floor.Free;
   end;
 end;
 
@@ -1666,6 +2245,7 @@ var
   I: Integer;
   Mode: TBlendMode;
   NoClips: TIntArr;
+  BA: TCmyk15Alpha; (* cmyk15 *)
 begin
   NoClips := nil;
   O := J.Doc[K];
@@ -1685,6 +2265,11 @@ begin
     if Mode = bmPassThrough then Mode := bmNormal;
     DrawFilled(J, K, Seed, PT, Mode, 255, nil);
     for I := 0 to NClips - 1 do DrawUnit(J, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- cmyk15 ---- the base's own stroke over them *)
+    SetLength(BA, Length(T.Px));
+    for I := 0 to High(T.Px) do BA[I] := T.Px[I].A;
+    VecStrokeInks(J, K, Seed, BA);
+    (* ---- end cmyk15 ---- *)
     MixShapeInks(J, Buf, Seed, T, O.Opacity, J.Masks[K]);
   finally
     T.Free;
@@ -1791,10 +2376,13 @@ var
   Mode: TBlendMode;
   Mix: Boolean;
   NoClips: TIntArr;
-  TA: TCmyk14Alpha;
+  TA: TCmyk15Alpha; (* cmyk15: was TCmyk14Alpha *)
   I, C: Integer;
   F, Al, AS_: Double;
   P, Q: PCPx;
+  Band: TFxSingleArray; (* cmyk15 *)
+  BandW, BandL, BandT: Integer; (* cmyk15 *)
+  Sh: TCBuf; (* cmyk15 *)
 begin
   O := J.Doc[K];
   Mode := O.BlendMode;
@@ -1805,6 +2393,25 @@ begin
   PA := nil; PB := nil;
   Seed := nil;
   Mix := CmykMixNeeded(TLayerFxPass(J.FxA[K]));
+  (* ---- cmyk15 ---- a base that knocks out: as DrawWithFx, the outer
+     effects that share its edge give way to its shape *)
+  Band := nil;
+  BandW := 0; BandL := 0; BandT := 0;
+  if (ObjKnockout(O) <> KnockNone) and not O.IsGroup then
+  begin
+    Sh := ObjInks(J, K);
+    try
+      BandW := Sh.W;
+      BandL := Sh.L;
+      BandT := Sh.T;
+      SetLength(Band, Sh.W * Sh.H);
+      for I := 0 to High(Band) do Band[I] := Sh.Px[I].A;
+    finally
+      Sh.Free;
+    end;
+    Mix := True;
+  end;
+  (* ---- end cmyk15 ---- *)
   try
     (* the outer effects *)
     if not J.Q8 then
@@ -1815,7 +2422,7 @@ begin
       B16 := TRaster16(B016.CloneHi);
       if Mix then
         CmykMixApply16(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A16, B16, Buf.Rect, J.Ws, PA, PB,
-          nil, 0, 0, 0)
+          Band, BandW, BandL, BandT) (* cmyk15: Band *)
       else
       begin
         PA := LayerFxApply16(TLayerFxPass(J.FxA[K]), A16, Buf.Rect);
@@ -1834,7 +2441,7 @@ begin
       B.Assign(B0);
       if Mix then
         CmykMixApply8(TLayerFxPass(J.FxA[K]), TLayerFxPass(J.FxB[K]), A, B, Buf.Rect, J.Ws, PA, PB,
-          nil, 0, 0, 0)
+          Band, BandW, BandL, BandT) (* cmyk15: Band *)
       else
       begin
         PA := LayerFxApply8(TLayerFxPass(J.FxA[K]), A, Buf.Rect);
@@ -1843,6 +2450,12 @@ begin
       InkMerge8(J, Buf, A0, B0, A, B);
       FreeAndNil(A0); FreeAndNil(B0); FreeAndNil(A); FreeAndNil(B);
     end;
+    (* ---- cmyk15 ---- the base knocks out: the knockout backdrop replaces
+       the band by its shape, opacity and mask, under its styled pixels
+       and the clipped layers (as DrawWithFx / FxKnockout; no Photoshop
+       reference) *)
+    FxKnockout(J, K, Buf, nil);
+    (* ---- end cmyk15 ---- *)
     (* the base's styled pixels over the band *)
     Seed := TCBuf.CreateRect(J.CR);
     if (PA.Styled <> nil) and (PB.Styled <> nil) then T := StyledInks(J, PA.Styled, PB.Styled, PA.OutL, PA.OutT)
@@ -1916,7 +2529,11 @@ begin
         FreeAndNil(A0); FreeAndNil(B0); FreeAndNil(A); FreeAndNil(B);
       end;
     end;
-    for I := 0 to High(Seed.Px) do Seed.Px[I].A := TA[I];
+    VecStrokeInks(J, K, Seed, TA); (* cmyk15: the base's own stroke over them *)
+    (* cmyk15: a clipped knockout to transparency (the clipped layers do
+       not blend as a group here: they knock out to the real backdrop, as
+       DrawClipsSeparate) leaves its hole in the base's alpha *)
+    for I := 0 to High(Seed.Px) do Seed.Px[I].A := Qz(J, TA[I] * Seed.Px[I].A);
     BlendBuf(J, Buf, Seed, Mode, O.Opacity, J.Masks[K], NoFill);
     (* the interior effects over the backdrop on their own *)
     if PA.Separate then
@@ -1972,7 +2589,7 @@ begin
   if not O.Visible then Exit;
   if O.IsAdjustment and not O.IsGroup then
   begin
-    ApplyAdjust(J, K, Buf);
+    ApplyAdjust(J, K, Buf, ClipS, ClipK, NClips); (* cmyk15: ClipS..NClips *)
     Exit;
   end;
   (* ---- cmyk14 ---- 'clips over' *)
@@ -2003,7 +2620,8 @@ begin
         RenderLevel(ChildJob(J, S, K, False, Buf, Own), S, K - 1, O.Depth + 1, Buf); (* cmyk13 *)
         Own.Free;
       end
-      else if (O.BlendMode = bmPassThrough) and (ObjKnockout(O) = KnockNone) then
+      else if (O.BlendMode = bmPassThrough) and (ObjKnockout(O) = KnockNone) and
+        not PassFillIsolated(J.Doc, K) then (* cmyk15: as ImgLayers (compose32) *)
       begin
         T := Buf.Clone;
         Own := nil;
@@ -2053,7 +2671,7 @@ begin
   (* ---- end cmyk13 ---- *)
   (* a clipping group: the clips painted onto the base's colour taken as
      opaque, then the base's alpha back *)
-  Seed := ClipComposite(J, S, K, ClipS, ClipK, NClips); (* cmyk13 *)
+  Seed := ClipComposite(J, S, K, ClipS, ClipK, NClips, Buf); (* cmyk13; cmyk15: Buf *)
   try
     Mode := O.BlendMode;
     if Mode = bmPassThrough then Mode := bmNormal;
@@ -2143,7 +2761,7 @@ begin
   Result := False;
   if not (O is TAdjustmentObject) then Exit;
   A := TAdjustmentObject(O);
-  if A.BlendMode = bmDissolve then Exit;
+  (* cmyk15: Dissolve too (MixAdjusted) *)
   P := A.Params;
   case A.Kind of
     akInvert: Prep.Way := awInvert;
@@ -2174,7 +2792,7 @@ begin
   else
     Prep.Kernel := WsAdjustKernelNew(Doc, O);
     if Prep.Kernel <> nil then Prep.Way := awKernel
-    else if not Hi and A.Pointwise then Prep.Way := awRgb;
+    else if A.Pointwise and (not Hi or Assigned(CmykAdjKernel16)) then Prep.Way := awRgb; (* cmyk15: 16 bits *)
   end;
   Result := Prep.Way <> awNone;
 end;
@@ -2214,7 +2832,7 @@ end;
 
 (* fills J's per-object tables; False when the document is not composited
    here *)
-function Prepare(Doc: TImgDocument; var J: TJob): Boolean;
+function Prepare(Doc: TImgDocument; var J: TJob; out Why: string): Boolean; (* cmyk15: Why *)
 var
   I, N, NInk, Bi: Integer;
   KD, KS: Integer; (* cmyk14 *)
@@ -2234,10 +2852,15 @@ begin
   J.FxObjB := nil;
   (* ---- cmyk13 ---- *)
   J.KoSh := nil;
+  J.KoDp := nil; (* cmyk15 *)
   J.KoDeepObj := -1;
   if (Doc <> nil) and (Doc.Count > 0) and (KnockBackground(Doc) = Doc[0]) then J.KoDeepObj := 0;
   J.KoShObj := J.KoDeepObj; (* the top level: shallow = deep *)
   (* ---- end cmyk13 ---- *)
+  (* ---- cmyk15 ---- Why: the first thing that sends the document to the
+     general compositor *)
+  Why := 'not a CMYK document blended in CMYK';
+  (* ---- end cmyk15 ---- *)
   if not CmykCompositeEnabled or (Doc = nil) or not Doc.CmykBlend or Doc.LabBlend or Doc.MaskView then Exit;
   if DocWorkSpace(Doc) <> wsCmyk then Exit;
   N := Doc.Count;
@@ -2267,15 +2890,14 @@ begin
          are drawn here; not a group with effects that knocks out *)
       (* cmyk14: a group with effects that knocks out too (FxKnockout) *)
       (* ---- end cmyk13 ---- *)
+      Why := 'effects the inks do not draw: ' + O.Name; (* cmyk15 *)
       if LayerFxActive(O) and not CmykFxSupported(O) then Exit; (* cmyk12 *)
-      if O.TextGammaBlend and (Doc.TextGamma > 0) and (Abs(Doc.TextGamma - 1) > 0.001) then Exit;
+      (* cmyk15: text mixed with a gamma (GammaBuf) *)
       if O.IsAdjustment and not O.IsGroup then
       begin
+        Why := 'an adjustment not applied on the inks: ' + O.Name; (* cmyk15 *)
         if not AdjWayOf(Doc, O, Hi, J.Adj[I]) then Exit;
-        (* layers clipped to an adjustment: the unit right above it *)
-        Bi := I + 1;
-        while (Bi < N) and (Doc[Bi].Depth > O.Depth) do Inc(Bi);
-        if (Bi < N) and (Doc[Bi].Depth = O.Depth) and Doc[Bi].Clipped then Exit;
+        (* cmyk15: layers clipped to an adjustment are drawn (ApplyAdjust) *)
       end
       else if not O.IsGroup then
       begin
@@ -2300,35 +2922,44 @@ begin
         if B <> nil then
         begin
           (* ---- cmyk13 ---- a clipping base with effects: on the clipping
-             group's composite, prepared before the bands; not with the
-             clipped layers painted over its effects, nor with knockouts
-             in the clipping group (its composite would depend on the
-             backdrop), nor knocking out itself *)
+             group's composite, prepared before the bands *)
           (* ---- cmyk14 ---- a base that knocks out (FxKnockout), clipped
              layers that knock out to a backdrop known before the bands
              (KnockCtxOf), groups with knockouts clipped to it *)
-          if LayerFxActive(B) and LayerFxClipsOver(B) and (ObjKnockout(B) <> KnockNone) then Exit;
-          (* to an object's inks only: a hole to transparency would take
-             the base's alpha back (ClipComposite) *)
-          if LayerFxActive(B) and (ObjKnockout(O) <> KnockNone) then
+          (* ---- cmyk15 ---- a 'clips over' base that knocks out
+             (DrawClipsOverFx). Clipped layers that knock out: with "Blend
+             clipped layers as group" on they reveal the base
+             (ClipFloorJob), known before the bands; with it off (and the
+             base's effects on the clipping group's composite) they knock
+             out to the real backdrop, which a composite prepared before
+             the bands knows unless it is a copy of the band (shallow in a
+             Pass Through group) *)
+          Why := 'a clipped knockout to a Pass Through group''s backdrop under a base with effects ' +
+            'whose clipped layers do not blend as a group: ' + O.Name;
+          if LayerFxActive(B) and ClipsBlendOff(B) and not LayerFxClipsOver(B) and
+            (ObjKnockout(O) = KnockShallow) then
           begin
             KnockCtxOf(Doc, I, J.KoDeepObj, KD, KS, KB);
-            if (ObjKnockout(O) = KnockShallow) and (KB or (KS < 0)) then Exit;
-            if (ObjKnockout(O) = KnockDeep) and (KD < 0) then Exit;
+            if KB then Exit;
           end;
+          (* ---- end cmyk15 ---- *)
           (* ---- end cmyk14 ---- *)
           (* ---- end cmyk13 ---- *)
-          if B.IsGroup and (B.BlendMode = bmPassThrough) then Exit;
-          if (B.VecShape <> nil) and (ObjVecShape(B) <> nil) then Exit;
-          if B.IsAdjustment then Exit;
+          (* cmyk15: a Pass Through base without effects (ClipComposite) *)
+          Why := 'a Pass Through group with effects as a clipping base: ' + B.Name; (* cmyk15 *)
+          if B.IsGroup and (B.BlendMode = bmPassThrough) and LayerFxActive(B) then Exit;
+          (* cmyk15: a clipping base with its own vector stroke (VecStrokeInks) *)
+          (* cmyk15: an adjustment as the base (ApplyAdjust) *)
         end;
       end;
     end;
+    Why := 'no object holds inks'; (* cmyk15 *)
     if NInk = 0 then Exit;
     for I := 0 to N - 1 do
       if Shown[I] and not (Doc[I].IsAdjustment and not Doc[I].IsGroup) then
         J.Masks[I] := MaskOn(Doc[I]);
     Result := True;
+    Why := ''; (* cmyk15 *)
   finally
     if not Result then FreePreps(J.Adj);
   end;
@@ -2337,6 +2968,7 @@ end;
 function CmykCompositeSupported(Doc: TImgDocument): Boolean;
 var
   J: TJob;
+  Why: string; (* cmyk15 *)
 begin
   if (Doc = nil) or not Doc.CmykBlend then
   begin
@@ -2346,21 +2978,37 @@ begin
   Doc.SyncLayerMasks;
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
-  Result := Prepare(Doc, J);
+  Result := Prepare(Doc, J, Why);
   FreePreps(J.Adj);
 end;
+
+(* ---- cmyk15 ---- *)
+function CmykFallbackReason(Doc: TImgDocument): string;
+var
+  J: TJob;
+begin
+  Result := 'not a CMYK document blended in CMYK';
+  if (Doc = nil) or not Doc.CmykBlend then Exit;
+  Doc.SyncLayerMasks;
+  MaskFxPrepare(Doc);
+  VecMasksPrepare(Doc);
+  Prepare(Doc, J, Result);
+  FreePreps(J.Adj);
+end;
+(* ---- end cmyk15 ---- *)
 
 function CmykAdjustmentsOnInks(Doc: TImgDocument): Boolean;
 var
   J: TJob;
   I: Integer;
+  Why: string; (* cmyk15 *)
 begin
   Result := False;
   if (Doc = nil) or not Doc.CmykBlend then Exit;
   Doc.SyncLayerMasks;
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
-  if not Prepare(Doc, J) then Exit;
+  if not Prepare(Doc, J, Why) then Exit;
   try
     for I := 0 to High(J.Adj) do
       if J.Adj[I].Way = awRgb then Exit;
@@ -2516,13 +3164,14 @@ var
   BJ: TBandJob;
   R: TIntRect;
   I: Integer;
+  Why: string; (* cmyk15 *)
 begin
   Result := False;
   if (Doc = nil) or not Doc.CmykBlend or not CmykCompositeEnabled then Exit;
   Doc.SyncLayerMasks;
   MaskFxPrepare(Doc); (* maskfeather (before vecshape: the canvas) *)
   VecMasksPrepare(Doc);
-  if not Prepare(Doc, BJ.J) then Exit;
+  if not Prepare(Doc, BJ.J, Why) then Exit;
   try
     Result := True;
     R := IntersectIntRect(CR, IntRect(0, 0, Doc.Width, Doc.Height));

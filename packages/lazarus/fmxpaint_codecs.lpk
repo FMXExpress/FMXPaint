@@ -103,6 +103,10 @@
           <UnitName Value="ImgPrec14"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgComp15.pas"/>
+          <UnitName Value="ImgComp15"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgCmyk.pas"/>
           <UnitName Value="ImgCmyk"/>
         </Item>
@@ -245,6 +249,18 @@
         <Item>
           <Filename Value="../../src/ImgPdfText.pas"/>
           <UnitName Value="ImgPdfText"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfCcitt.pas"/>
+          <UnitName Value="ImgPdfCcitt"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfJbig2.pas"/>
+          <UnitName Value="ImgPdfJbig2"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfCMaps.pas"/>
+          <UnitName Value="ImgPdfCMaps"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgFontFiles.pas"/>
@@ -411,6 +427,14 @@
           <UnitName Value="ImgLabAdj"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgLabAdjX.pas"/>
+          <UnitName Value="ImgLabAdjX"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgAdjVecMask.pas"/>
+          <UnitName Value="ImgAdjVecMask"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgLinear32.pas"/>
           <UnitName Value="ImgLinear32"/>
         </Item>
@@ -533,6 +557,10 @@
           <UnitName Value="ImgGlyphOutline"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgTextShape.pas"/>
+          <UnitName Value="ImgTextShape"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgTxGrapheme.pas"/>
           <UnitName Value="ImgTxGrapheme"/>
         </Item>
@@ -543,6 +571,10 @@
         <Item>
           <Filename Value="../../src/ImgSmartPlace.pas"/>
           <UnitName Value="ImgSmartPlace"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgSmartResample.pas"/>
+          <UnitName Value="ImgSmartResample"/>
         </Item>
         <Item>
           <Filename Value="../../src/ImgSmartSh.pas"/>

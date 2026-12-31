@@ -177,6 +177,7 @@ uses
   ImgLayerFx,   (* fxpsd: layer effects *)
   ImgClipFill,  (* comp12 *)
   ImgComp13,  (* comp13 *)
+  ImgComp15,  (* comp15: 8-bit mixing rules, the BTR8 chunk *)
   ImgBlendOpts, (* blendopt: fill opacity, knockout, clipped layers *)
   ImgChanBlend, (* compose2: channels left out of the blend *)
   ImgCmykComp,  (* cmykdata: CMYK documents from their inks *)
@@ -1069,6 +1070,17 @@ type
        size); where that is below 255 BlendLayer keeps the truncating mix *)
     TruncBuf, TruncA: TRaster;
     (* ---- end prec14 ---- *)
+    (* ---- comp15 ---- a special-Fill source: FillOrig the layer's own
+       pixels (aligned with the neutralised source), FillB its fill byte,
+       FillShapes: "transparency shapes layer" (else the pixels' alpha
+       fades with the fill) *)
+    FillOrig: TRaster;
+    FillB: Integer;
+    FillShapes: Boolean;
+    (* ClipRule: how Normal clips store their premultiplied mix over the
+       base's half-transparent pixels (Comp15ClipRule) *)
+    ClipRule: Integer;
+    (* ---- end comp15 ---- *)
     LabFx: TLabFxSet; (* lab14: effects prepared in Lab (ImgLabFx), or nil *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
@@ -1125,6 +1137,7 @@ var
   Special: Integer; (* 0 plain, 1 text gamma, 2 Lab, 3 working space *)
   Ws: TWsBlender; (* labmix *)
   TA: PPixel; (* prec14 *)
+  S0: PPixel; (* comp15 *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -1151,6 +1164,7 @@ begin
     if (Buf = C.TruncBuf) and (C.TruncA <> nil) then TA := C.TruncA.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top)
     else TA := nil;
     (* ---- end prec14 ---- *)
+    if C.FillOrig <> nil then S0 := C.FillOrig.PixelPtr(R.Left - SrcL, Y - SrcT) else S0 := nil; (* comp15 *)
     for X := R.Left to R.Right - 1 do
     begin
       if S^.A <> 0 then
@@ -1165,9 +1179,28 @@ begin
                else Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
             (* ---- prec14 ---- *)
-            if C.Doc.BlendTrunc8 or ((TA <> nil) and (TA^.A < 255)) then
-              BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+            (* ---- comp15 ---- a clip over a base that is not opaque mixes
+               premultiplied by the base's alpha (ImgComp15) *)
+            if C.Doc.BlendTrunc8 then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+            else if (TA <> nil) and (TA^.A < 255) then
+            begin
+              if (TA^.A = 0) or (Mode = bmDissolve) then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+              (* a Normal clip with a layer mask truncates (fitted on
+                 clipping-order/smart-partial-both, the corpus's only
+                 such file; a smart-object base fits it as well) *)
+              else if (M <> nil) and (Mode = bmNormal) then BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+              else if (C.ClipRule = 1) and (Mode = bmNormal) and (S0 = nil) then BlendPixelLayerAt(D^, S^, Mode, Cov, X, Y)
+              else if S0 = nil then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, nil, 0, C.ClipRule = 2)
+              else if C.FillShapes then Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, C.FillB)
+              else Comp15BlendClip(D^, S^, Mode, Cov, TA^.A, S0, (C.FillB * S0^.A + 127) div 255);
+            end
+            else if S0 <> nil then
+            begin
+              if C.FillShapes then Comp15BlendFill(D^, S^, S0^, Mode, Cov, C.FillB)
+              else Comp15BlendFill(D^, S^, S0^, Mode, Cov, (C.FillB * S0^.A + 127) div 255);
+            end
             else
+            (* ---- end comp15 ---- *)
             (* ---- end prec14 ---- *)
             BlendPixelLayerAt(D^, S^, Mode, Cov, X, Y); (* prec14: was BlendPixelAt *)
           end;
@@ -1175,6 +1208,7 @@ begin
       Inc(S);
       Inc(D);
       if TA <> nil then Inc(TA); (* prec14 *)
+      if S0 <> nil then Inc(S0); (* comp15 *)
     end;
   end;
 end;
@@ -1273,6 +1307,8 @@ begin
   C.LabBuf := False; (* lab12 *)
   C.TruncBuf := nil; (* prec14 *)
   C.TruncA := nil; (* prec14 *)
+  C.FillOrig := nil; (* comp15 *)
+  C.ClipRule := 0; (* comp15 *)
   C.LabFx := nil; (* lab14 *)
 end;
 
@@ -1300,6 +1336,25 @@ begin
   end;
 end;
 
+(* ---- comp15 ---- O is drawn with a special Fill (ImgBlendOpts.FillSource8) *)
+function Comp15ClipRule(O: TImgObject; Mode: TBlendMode): Integer;
+var
+  Fx: TLayerFx;
+begin
+  (* 0: the straight colour nearest the straight mix among those that
+     stand for the premultiplied result (clipping-mask2; storing round(P
+     255 / a) there loses the clips' colour under the adjustment clip) *)
+  Result := 0;
+  Fx := ObjFx(O);
+  if (Fx = nil) or (Fx.FillOpacity >= 255) or O.IsAdjustment or not FillIsSpecial(Mode) then Exit;
+  (* a special-Fill base (fitted on the fill-scaled-blend baseclip files):
+     1 the straight mix; 2, with "Transparency shapes layer" off and a
+     black neutral colour (Linear / Color Dodge), round(P 255 / a) *)
+  if not Fx.TransShapes and (FillNeutral(Mode) = 0) then Result := 2
+  else Result := 1;
+end;
+(* ---- end comp15 ---- *)
+
 (* O's own colour Src blended with its fill opacity *)
 procedure DrawFilled(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, SrcT: Integer;
   Mode: TBlendMode; Opacity: Byte; M: TLayerMask; Gamma: Single);
@@ -1318,6 +1373,16 @@ begin
   Op := Opacity;
   F := FillSource8(O, Src, Mode, Op);
   try
+    (* ---- comp15 ---- the light modes and Burn / Dodge fade their own terms *)
+    if (F <> nil) and Comp15FillKernel(Mode) and (ObjFx(O) <> nil) then
+    begin
+      FC.FillOrig := Src;
+      FC.FillB := ObjFx(O).FillOpacity;
+      FC.FillShapes := ObjFx(O).TransShapes;
+      BlendLayer(FC, Buf, F, SrcL, SrcT, Mode, Op, M, Gamma);
+    end
+    else
+    (* ---- end comp15 ---- *)
     if F <> nil then BlendLayer(C, Buf, F, SrcL, SrcT, Mode, Op, M, Gamma)
     else BlendLayer(C, Buf, Src, SrcL, SrcT, Mode, Op, M, Gamma);
   finally
@@ -1332,6 +1397,7 @@ procedure DrawKnockout(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SrcL, Sr
 var
   X, F: TRaster;
   Op: Byte;
+  FC: TCtx; (* comp15 *)
 begin
   if Mode = bmPassThrough then Mode := bmNormal;
   X := NewBuf(C);
@@ -1341,9 +1407,29 @@ begin
     else KnockBackdrop8(X, C.CR, nil, 0, 0, C.KoDeepObj);
     Op := 255;
     F := FillSource8(O, Src, Mode, Op);
+    (* ---- comp15 ---- the light modes and Burn / Dodge fade their own
+       terms (the knocked-out layer counts as opaque) *)
+    if (F <> nil) and Comp15FillKernel(Mode) and (ObjFx(O) <> nil) then
+    begin
+      OpaqueRaster8(F);
+      FC := C;
+      FC.FillOrig := Src.Clone;
+      try
+        OpaqueRaster8(FC.FillOrig);
+        FC.FillB := ObjFx(O).FillOpacity;
+        FC.FillShapes := True;
+        BlendLayer(FC, X, F, SrcL, SrcT, Mode, Op, nil, Gamma);
+      finally
+        FC.FillOrig.Free;
+      end;
+    end
+    else
+    begin
+    (* ---- end comp15 ---- *)
     if F = nil then F := Src.Clone;
     OpaqueRaster8(F);
     BlendLayer(C, X, F, SrcL, SrcT, Mode, Op, nil, Gamma);
+    end; (* comp15 *)
     MixShape8(Buf, X, C.CR, Src, SrcL, SrcT, O.Opacity, MaskOn(O));
   finally
     X.Free;
@@ -1883,6 +1969,7 @@ begin
     SC := C;
     SC.TruncBuf := Seed;
     SC.TruncA := T;
+    SC.ClipRule := Comp15ClipRule(O, UnitMode(C, K)); (* comp15 *)
     for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
     (* ---- end prec14 ---- *)
     if FX <> nil then LayerFxOverClips8(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
@@ -2046,7 +2133,7 @@ begin
   O := C.Doc[K];
   Mode := UnitMode(C, K);
   Result := O.Visible and not O.IsAdjustment and LayerFxActive(O) and LabFxSupported(O) and
-    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    ((ObjKnockout(O) = KnockNone) or (NClips = 0)) (* lab15 *) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
     (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode)) and not OuterAdditive(O, Mode);
   if not Result then Exit;
@@ -2236,7 +2323,46 @@ begin
 end;
 
 (* Doc[K]'s prepared Lab effects drawn onto Buf (Lab) *)
-function LabFxDrawn8(const C: TCtx; K: Integer; Buf: TRaster): Boolean;
+procedure LabKnockBackdrop8(const C: TCtx; X: TRaster; Ko: TRaster; KL, KT: Integer; Obj: TImgObject); forward; (* lab15 *)
+(* ---- lab15 ---- a layer or group with effects that knocks out (as
+   ImgCmykComp.FxKnockout, fitted there on a Photoshop-made CMYK file; NO
+   PHOTOSHOP REFERENCE in Lab): once what goes below it is painted, its
+   shape takes the knockout backdrop back by its opacity and mask, its
+   styled pixels then go over that *)
+procedure LabFxKnock8(const C: TCtx; S, K: Integer; Buf: TRaster);
+var
+  O: TImgObject;
+  X, T: TRaster;
+  SL, ST: Integer;
+begin
+  O := C.Doc[K];
+  if ObjKnockout(O) = KnockNone then Exit;
+  if O.IsGroup then
+  begin
+    T := NewBuf(C);
+    LabGroupIso8(C, S, K, T);
+    SL := C.CR.Left;
+    ST := C.CR.Top;
+  end
+  else
+  begin
+    T := LabObjCodes8(C, O);
+    SL := O.Left;
+    ST := O.Top;
+  end;
+  X := NewBuf(C);
+  try
+    if ObjKnockout(O) = KnockShallow then LabKnockBackdrop8(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else LabKnockBackdrop8(C, X, nil, 0, 0, C.KoDeepObj);
+    MixShape8(Buf, X, C.CR, T, SL, ST, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    T.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
+
+function LabFxDrawn8(const C: TCtx; S, K: Integer; Buf: TRaster): Boolean; (* lab15: S *)
 var
   O: TImgObject;
   E: TLabFxEntry;
@@ -2254,6 +2380,7 @@ begin
   begin
     FA := LayerFxApply8(E.P0, Buf, C.CR);
     try
+      LabFxKnock8(C, S, K, Buf); (* lab15 *)
       if FA.Styled <> nil then
         LabBlendLayer8(Buf, C.CR, FA.Styled, FA.OutL, FA.OutT, True, Mode, O.Opacity, MaskOn(O));
       LayerFxEnd8(FA, Buf, C.CR);
@@ -2270,6 +2397,7 @@ begin
     FA := LayerFxApply8(E.P0, A, C.CR);
     FB := LayerFxApply8(E.P1, B, C.CR);
     LabFxMerge8(Buf, A, B);
+    LabFxKnock8(C, S, K, Buf); (* lab15 *)
     if (FA.Styled <> nil) and (FB.Styled <> nil) then
     begin
       St := LabFxStyled8(FA.Styled, FB.Styled);
@@ -2340,20 +2468,56 @@ begin
 end;
 
 (* a layer or a group that knocks out, drawn in Lab; False: not one *)
-function LabKnockDrawn8(const C: TCtx; S, K, NClips: Integer; Buf: TRaster): Boolean;
+function LabKnockDrawn8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr; (* lab15: clips *)
+  NClips: Integer; Buf: TRaster): Boolean;
 var
   O: TImgObject;
   Mode: TBlendMode;
   T, Own: TRaster;
   GC: TCtx;
+  Seed: TRaster; (* lab15 *)
+  I: Integer; (* lab15 *)
+  NoClips: TIntArr; (* lab15 *)
 begin
+  NoClips := nil; (* lab15 *)
   O := C.Doc[K];
   Mode := UnitMode(C, K);
-  Result := (NClips = 0) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
+  (* lab15: with clipped layers blended as a group too *)
+  Result := ((NClips = 0) or not (ObjClipsSeparate(O) or (O.VecShape <> nil) or
+    (O.IsGroup and (Mode = bmPassThrough)))) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
     (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
     (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
     ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode));
   if not Result then Exit;
+  (* ---- lab15 ---- clipped layers: the clipping group's composite
+     (the base's alpha) knocks out, as DrawUnitBody's Seed in RGB *)
+  if NClips > 0 then
+  begin
+    T := NewBuf(C);
+    Seed := nil;
+    try
+      if O.IsGroup then LabGroupIso8(C, S, K, T)
+      else
+      begin
+        Own := LabObjCodes8(C, O);
+        try
+          T.CopyRect(Own, Own.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top);
+        finally
+          Own.Free;
+        end;
+      end;
+      Seed := T.Clone;
+      SetAlpha8(Seed, nil);
+      for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SetAlpha8(Seed, T);
+      LabKnockout8(C, O, Buf, Seed, C.CR.Left, C.CR.Top, Mode);
+    finally
+      T.Free;
+      Seed.Free;
+    end;
+    Exit;
+  end;
+  (* ---- end lab15 ---- *)
   if O.IsGroup then
   begin
     T := NewBuf(C);
@@ -2424,8 +2588,8 @@ begin
   end;
   Mode := UnitMode(C, K);
   (* ---- lab14 ---- effects and knockouts in Lab *)
-  if LabFxDrawn8(C, K, Buf) then Exit;
-  if LabKnockDrawn8(C, S, K, NClips, Buf) then Exit;
+  if LabFxDrawn8(C, S, K, Buf) then Exit; (* lab15: S *)
+  if LabKnockDrawn8(C, S, K, ClipS, ClipK, NClips, Buf) then Exit; (* lab15: clips *)
   (* ---- end lab14 ---- *)
   if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
     (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
@@ -2629,7 +2793,11 @@ begin
   Buf := NewBuf(C);
   try
     RenderLevel(C, 0, C.Doc.Count - 1, 0, Buf);
-    if C.LabBuf then LabRasterToRgb8(Buf); (* lab12 *)
+    if C.LabBuf then LabRasterToRgb8(Buf) (* lab12 *)
+    (* ---- comp15 ---- the straight colour Photoshop's premultiplied value
+       stands for (ImgComp15) *)
+    else if not C.Doc.BlendTrunc8 then CanonStraight8(Buf, Buf.BoundsRect);
+    (* ---- end comp15 ---- *)
     J^.Dest.CopyRect(Buf, Buf.BoundsRect, C.CR.Left, C.CR.Top);
   finally
     Buf.Free;
@@ -3240,6 +3408,7 @@ initialization
   RegisterFxpChunk('LMDF', SaveMaskFxChunk, LoadMaskFxChunk); (* maskfeather: after LMSK *)
   RegisterFxpLateChunk('AMDF', SaveAdjMaskFxChunk, LoadAdjMaskFxChunk); (* shapemask: adjustment masks *)
   RegisterFxpChunk('LMIX', SaveMixChunk, LoadMixChunk);
+  RegisterFxpChunk(FxpChunkBlendTrunc, SaveBlendTruncChunk, LoadBlendTruncChunk); (* comp15 *)
   GFxLock := TMultiReadExclusiveWriteSynchronizer.Create; (* hifx16 *)
 
 finalization

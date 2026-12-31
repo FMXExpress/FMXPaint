@@ -49,6 +49,8 @@ uses
   ImgLabFx in '..\src\ImgLabFx.pas',
   ImgLabFillX in '..\src\ImgLabFillX.pas',  (* lab14: Lab fills *)  (* lab14: layer effects in Lab *)
   ImgLabAdj in '..\src\ImgLabAdj.pas',  (* lab14: adjustments in Lab *)
+  ImgLabAdjX in '..\src\ImgLabAdjX.pas',  (* lab15: more adjustments in Lab *)
+  ImgAdjVecMask in '..\src\ImgAdjVecMask.pas',  (* lab15: adjustment vector masks *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
@@ -79,6 +81,7 @@ uses
   ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgComp13 in '..\src\ImgComp13.pas', (* comp13 *)
   ImgPrec14 in '..\src\ImgPrec14.pas', (* prec14 *)
+  ImgComp15 in '..\src\ImgComp15.pas', (* comp15 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',
@@ -138,6 +141,11 @@ uses
   ImgPdfRender in '..\src\ImgPdfRender.pas',
   ImgPdfText in '..\src\ImgPdfText.pas',
   (* ---- end pdf14 ---- *)
+  (* ---- pdf15 ---- *)
+  ImgPdfCcitt in '..\src\ImgPdfCcitt.pas',
+  ImgPdfJbig2 in '..\src\ImgPdfJbig2.pas',
+  ImgPdfCMaps in '..\src\ImgPdfCMaps.pas',
+  (* ---- end pdf15 ---- *)
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
   (* ---- svgplus ---- *)
   ImgSvgFilter in '..\src\ImgSvgFilter.pas',
@@ -200,6 +208,7 @@ uses
   ImgUniCompose in '..\src\ImgUniCompose.pas',
   ImgOtGsub in '..\src\ImgOtGsub.pas', (* rtl14 *)
   ImgGlyphOutline in '..\src\ImgGlyphOutline.pas', (* rtl14 *)
+  ImgTextShape in '..\src\ImgTextShape.pas', (* text15 *)
   ImgTxGrapheme in '..\src\ImgTxGrapheme.pas', (* rtl14 *)
   ImgTextWarp in '..\src\ImgTextWarp.pas',
   ImgTextGeom in '..\src\ImgTextGeom.pas',
@@ -249,6 +258,7 @@ uses
   ImgFrame in '..\src\ImgFrame.pas',
   ImgFrameCmd in '..\src\ImgFrameCmd.pas',
   ImgSmartPlace in '..\src\ImgSmartPlace.pas', (* smart13 *)
+  ImgSmartResample in '..\src\ImgSmartResample.pas', (* smart15 *)
   ImgSmartSh in '..\src\ImgSmartSh.pas', (* smart13 *)
   ImgFrameSmart in '..\src\ImgFrameSmart.pas', (* smart13 *)
   ImgPsdGuides in '..\src\ImgPsdGuides.pas',

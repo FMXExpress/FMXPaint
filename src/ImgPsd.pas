@@ -118,6 +118,7 @@ uses
   ImgBlendOpts, (* blendopt: Advanced Blending *)
   ImgCmykPlane, ImgCmykComp, (* cmykdata: the file's own CMYK channels *)
   ImgLabPlane, (* lab13: the file's own Lab channels *)
+  ImgAdjVecMask, (* lab15 *)
   ImgCmykFill, (* cmyk12 *)
   ImgLinear32, (* compose32 *)
   ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
@@ -942,7 +943,8 @@ begin
   (* ---- shapemask ---- a shape's own path draws them (ImgVecFill;
      named when it cannot: PsdShapeMaskSetup) *)
   if ((Result.MParams and 12) <> 0) and not Result.VecMasked and
-    not (IsFill and HasVector and (Result.AdjKey = '') and (Result.Section = 0)) then
+    not (IsFill and HasVector and (Result.AdjKey = '') and (Result.Section = 0)) and
+    not (HasVector and (Result.AdjKey <> '')) (* lab15: ImgAdjVecMask draws it *) then
     PsdAddReason(Result.Reasons, 'vector mask density or feather of shape layers and adjustments');
   (* shapemask: an adjustment's mask has them (PsdAdjMaskSetup) *)
   (* ---- end maskfeather ---- *)
@@ -1158,6 +1160,46 @@ begin
   Result.OwnerLeft := L.Left;
   Result.OwnerTop := L.Top;
 end;
+
+(* ---- lab15 ---- an adjustment's vector mask drawn from its path *)
+function PsdAdjVecWanted(const L: TPsdLayer): Boolean;
+var
+  M: TLayerMask;
+begin
+  Result := PsdKeepHas(L.Keep, 'vmsk') or PsdKeepHas(L.Keep, 'vsms');
+  if not Result then Exit;
+  (* the density or feather; both masks (the real one beside the
+     rendering, or a user mask that is not a rendering: Photoshop's 16-bit
+     files); or no rendering of the path *)
+  if ((L.MParams and 12) <> 0) or L.HasReal or ((L.MFlags and 8) = 0) then Exit;
+  M := LayerMaskOf(L);
+  Result := M = nil;
+  M.Free;
+end;
+
+function PsdAdjVecDraw(A: TAdjustmentObject; var L: TPsdLayer; DocW, DocH: Integer): Boolean;
+var
+  U: TLayerMask;
+begin
+  U := nil;
+  (* the user mask: the real one beside Photoshop's rendering of the path *)
+  if L.HasReal or ((L.MFlags and 8) = 0) then U := LayerMaskOf(L);
+  try
+    if U <> nil then
+    begin
+      if (L.MParams and 1) <> 0 then U.Density := EnsureRange(L.UDens, 0, 255);
+      if ((L.MParams and 2) <> 0) and not IsNan(L.UFeat) and (L.UFeat > 0) then
+        U.Feather := Min(L.UFeat, 1000);
+    end;
+    if (L.MParams and 4) <> 0 then
+      Result := PsdAdjVecMaskBuild(A, L.Keep, U, L.VDens, L.VFeat, DocW, DocH)
+    else
+      Result := PsdAdjVecMaskBuild(A, L.Keep, U, 255, L.VFeat * Ord((L.MParams and 8) <> 0), DocW, DocH);
+  finally
+    U.Free;
+  end;
+end;
+(* ---- end lab15 ---- *)
 
 function LayerToObject(const L: TPsdLayer; IsRGB: Boolean; Index: Integer): TImgObject;
 var
@@ -2046,6 +2088,12 @@ begin
           if ((Layers[I].MParams and 3) <> 0) and (Obj is TAdjustmentObject) then
             PsdAdjMaskSetup(TAdjustmentObject(Obj), Layers[I].MParams, Layers[I].UDens, Layers[I].UFeat, W, H);
           (* ---- end shapemask ---- *)
+          (* ---- lab15 ---- a vector mask's density and feather, or a vector
+             mask beside a user mask: the path drawn (ImgAdjVecMask) *)
+          if (Obj is TAdjustmentObject) and PsdAdjVecWanted(Layers[I]) and
+            not PsdAdjVecDraw(TAdjustmentObject(Obj), Layers[I], W, H) then
+            PsdAddReason(Reasons, 'vector mask density or feather of shape layers and adjustments');
+          (* ---- end lab15 ---- *)
           (* ---- adjmore: Exposure in a 32-bit file works in linear light ---- *)
           if (Bps = 4) and (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akExposure) then
           begin
@@ -2813,6 +2861,7 @@ begin
   if CmykRes then ResLen := ResLen + 12 + 4 + Length(Doc.CmykBlendIcc) + (Length(Doc.CmykBlendIcc) and 1);
   ResLen := ResLen + Length(FxRes); (* fxpsd *)
   ResLen := ResLen + Length(GuideRes); (* frame12 *)
+  if Doc.BlendTrunc8 then ResLen := ResLen + 14; (* comp15: resource 1024 *)
   W32(S, ResLen);
   (* ---- end labmix ---- *)
   WKey(S, '8BIM');
@@ -2838,6 +2887,20 @@ begin
   end;
   WBuf(S, FxRes); (* fxpsd *)
   WBuf(S, GuideRes); (* frame12 *)
+  (* ---- comp15 ---- a document whose mixes truncate (BlendTrunc8) keeps
+     the signature it was recognised by (ImgPrec14.PsdTruncWriter):
+     resolution and layer state (1024: the target layer, 0) and no
+     version info. Photoshop adds 1057 when it saves the file again, and
+     its merged image then rounds. *)
+  if Doc.BlendTrunc8 then
+  begin
+    WKey(S, '8BIM');
+    W16(S, 1024);
+    W16(S, 0);
+    W32(S, 2);
+    W16(S, 0);
+  end;
+  (* ---- end comp15 ---- *)
   (* ---- labmix ---- the CMYK working space's profile *)
   if CmykRes then
   begin
