@@ -228,6 +228,8 @@ begin
   SetLength(In_, N);
   R8 := nil;
   R16 := nil;
+  P := nil;
+  Q := nil;
   try
     if Hi then
     begin
