@@ -90,6 +90,7 @@
         <DCCReference Include="..\..\src\ImgCmykFill.pas"/>
         <DCCReference Include="..\..\src\ImgCmykGrad.pas"/>
         <DCCReference Include="..\..\src\ImgCmykFx.pas"/>
+        <DCCReference Include="..\..\src\ImgCmykFxMix.pas"/>
         <DCCReference Include="..\..\src\ImgCmykPlane.pas"/>
         <DCCReference Include="..\..\src\ImgColorBalancePs.pas"/>
         <DCCReference Include="..\..\src\ImgCore.pas"/>

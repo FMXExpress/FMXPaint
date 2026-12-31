@@ -50,6 +50,7 @@ uses
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)
   ImgCmykGrad in '..\src\ImgCmykGrad.pas',  (* cmyk13: CMYK gradients and patterns in inks *)
   ImgCmykFx in '..\src\ImgCmykFx.pas',  (* cmyk12: layer effects on the inks *)
+  ImgCmykFxMix in '..\src\ImgCmykFxMix.pas',  (* cmyk14: Darker / Lighter Color effects on the inks *)
   ImgWorkSpaceCmd in '..\src\ImgWorkSpaceCmd.pas',  (* labmix: mode.working-space *)
   ImgLinear32 in '..\src\ImgLinear32.pas',  (* compose32: linear-light working space *)
   ImgChanBlend in '..\src\ImgChanBlend.pas',  (* compose2: per-channel blending, split special fill *)

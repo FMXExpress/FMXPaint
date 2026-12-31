@@ -55,6 +55,7 @@ program TestFxThreads;
   (cmyk12) A CMYK document whose layers keep their inks (ImgCmykPlane),
   with shadows, glows, an inner shadow, overlays, a stroke, a bevel and
   satin, composited on the inks (ImgCmykComp / ImgCmykFx), 8 and 16 bits.
+  (cmyk14) Effects in Darker / Lighter Color and Dissolve on the inks.
   (cmyk13) The same with effects on a group and a clipping base, a deep
   knockout with effects, overlays in Hue and Luminosity and a frame.
   (comp13) A Pass Through group with only outer effects (not isolated:
@@ -1903,6 +1904,106 @@ begin
   end;
 end;
 (* ---- end cmyk13 ---- *)
+(* ---- cmyk14 ---- a CMYK document's inks: effects in Darker / Lighter
+   Color (ImgCmykFxMix: both stand-ins painted together) and Dissolve, an
+   object in Darker Color with interior effects, a 'clips over' base with
+   a clipped knockout, a group with effects that knocks out *)
+procedure TestCmyk14Docs;
+var
+  D: TImgDocument;
+  A, B, C, P, Q, H, Kg, G: TImgObject;
+  Bo: TBlendOptions;
+  E: TLayerEffect;
+  I, SaveBits: Integer;
+begin
+  if Space <> wsCmyk then Exit;
+  SaveBits := Bits;
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Bits := 8 else Bits := 16;
+      D := NewDoc(160, 120);
+      try
+        A := Blob(D, 'A', 70, 50, 10, 12, MakePixel(200, 60, 40));
+        E := AddFx(A, fxDropShadow);
+        E.Distance := 9;
+        E.Size := 6;
+        E.Mode := bmDarkerColor;
+        E.Color := MakePixel(20, 10, 40);
+        E := AddFx(A, fxColorOverlay);
+        E.Mode := bmLighterColor;
+        E.Color := MakePixel(250, 230, 40);
+        E := AddFx(A, fxStroke);
+        E.Size := 4;
+        E.Mode := bmDissolve;
+        E.Opacity := 60;
+        B := Blob(D, 'B', 60, 60, 60, 40, MakePixel(40, 160, 90));
+        B.BlendMode := bmDarkerColor;
+        E := AddFx(B, fxInnerShadow);
+        E.Distance := 4;
+        E.Size := 5;
+        E := AddFx(B, fxInnerGlow);
+        E.Mode := bmLighterColor;
+        E.Size := 6;
+        E := AddFx(B, fxOuterGlow);
+        E.Mode := bmDarkerColor;
+        E.Size := 7;
+        C := Blob(D, 'C', 50, 40, 100, 70, MakePixel(90, 90, 220));
+        C.BlendMode := bmDissolve;
+        C.Opacity := 170;
+        E := AddFx(C, fxBevel);
+        E.Size := 6;
+        E.HiMode := bmLighterColor;
+        E.ShMode := bmDarkerColor;
+        (* a 'clips over' base, a layer clipped to it that knocks out to
+           the Background; a group with effects that knocks out *)
+        D[0].Name := 'Background';
+        P := Blob(D, 'P', 70, 50, 40, 60, MakePixel(60, 200, 120));
+        E := AddFx(P, fxInnerShadow);
+        E.Distance := 5;
+        E.Size := 4;
+        E := AddFx(P, fxStroke);
+        E.Size := 3;
+        Bo := GetBlendOptions(P);
+        Bo.BlendClips := False;
+        Bo.BlendInterior := True;
+        Bo.Fill := 180;
+        SetBlendOptions(P, Bo);
+        Q := Blob(D, 'Q', 30, 80, 60, 40, MakePixel(200, 200, 40));
+        Q.BlendMode := bmMultiply;
+        Q.Clipped := True;
+        H := Blob(D, 'H', 70, 20, 10, 100, MakePixel(20, 20, 200));
+        H.Clipped := True;
+        SetOpts(H, 0, KnockDeep);
+        Kg := Blob(D, 'Kg', 40, 40, 110, 70, MakePixel(220, 120, 20));
+        D.ActiveIndex := D.Count - 1;
+        GroupActive(D, 'KG');
+        G := D[D.Count - 1];
+        G.BlendMode := bmNormal;
+        E := AddFx(G, fxStroke);
+        E.Size := 2;
+        SetOpts(G, 120, KnockDeep);
+        Finish(D);
+        InkPlane(D, A, 9);
+        InkPlane(D, B, 10);
+        InkPlane(D, C, 11);
+        InkPlane(D, P, 12);
+        InkPlane(D, Q, 13);
+        InkPlane(D, H, 14);
+        InkPlane(D, Kg, 15);
+        D.Changed;
+        Check(LayerFxClipsOver(P), 'cmyk14: clips over' + Tag);
+        Check(CmykCompositeSupported(D), 'cmyk14 Darker / Lighter Color, Dissolve: composited on the inks' + Tag);
+        CheckDoc(D, 'cmyk14 Darker / Lighter Color, Dissolve');
+      finally
+        D.Free;
+      end;
+    end;
+  finally
+    Bits := SaveBits;
+  end;
+end;
+(* ---- end cmyk14 ---- *)
 
 
 procedure TestRandom;
@@ -1964,6 +2065,7 @@ begin
       TestPat13Docs; (* pat13 *)
       TestCmykInkFx; (* cmyk12 *)
       TestCmyk13Docs; (* cmyk13 *)
+      TestCmyk14Docs; (* cmyk14 *)
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
       TestComp13Docs; (* comp13 *)

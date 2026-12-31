@@ -62,6 +62,15 @@ procedure NoiseGradientTable(Seed: Cardinal; Roughness: Double; Model: Integer;
 function NoiseModelOf(const ClrS: string): Integer;
 function NoiseModelKey(Model: Integer): string;
 
+(* ---- cmyk14 ---- the same ramp in the model's own values before they
+   become RGB: R G B = the model's three channels (0..1: RGB; HSB as hue
+   / 360, saturation, brightness; Lab as L / 100, (a + 128) / 255,
+   (b + 128) / 255), A as NoiseGradientTable. A CMYK document separates
+   these itself (ImgCmykGrad) *)
+procedure NoiseGradientModelTable(Seed: Cardinal; Roughness: Double; Model: Integer;
+  Restrict, Transparency: Boolean; const MinC, MaxC: TNoiseRange; out T: TNoiseTable);
+(* ---- end cmyk14 ---- *)
+
 implementation
 
 const
@@ -146,8 +155,8 @@ begin
   B := LinToSrgbN(0.0719453 * X - 0.2289914 * Y + 1.4052427 * Z);
 end;
 
-procedure NoiseGradientTable(Seed: Cardinal; Roughness: Double; Model: Integer;
-  Restrict, Transparency: Boolean; const MinC, MaxC: TNoiseRange; out T: TNoiseTable);
+procedure NoiseTableCore(Seed: Cardinal; Roughness: Double; Model: Integer;
+  Restrict, Transparency: Boolean; const MinC, MaxC: TNoiseRange; Raw: Boolean; out T: TNoiseTable); (* cmyk14: Raw *)
 var
   Draws: array[0..Terms * 8 - 1] of Double;
   Sine: array[0..Steps - 1] of Double;
@@ -211,6 +220,16 @@ begin
       Hi := Max(EnsureRange(MaxC[C], 0, 1), Lo);
       V[C] := Lo + (Hi - Lo) * EnsureRange(V[C], 0, 255) / 255;
     end;
+    (* ---- cmyk14 ---- *)
+    if Raw then
+    begin
+      T[I * 4] := V[0];
+      T[I * 4 + 1] := V[1];
+      T[I * 4 + 2] := V[2];
+      if Transparency then T[I * 4 + 3] := Level(V[3]) else T[I * 4 + 3] := 1;
+      Continue;
+    end;
+    (* ---- end cmyk14 ---- *)
     case Model of
       NoiseModelHSB: HsbToRgbN(V[0] * 360, V[1], V[2], R, G, B);
       NoiseModelLab: LabToRgbN(V[0] * 100, V[1] * 255 - 128, V[2] * 255 - 128, R, G, B);
@@ -223,5 +242,19 @@ begin
     if Transparency then T[I * 4 + 3] := Level(V[3]) else T[I * 4 + 3] := 1;
   end;
 end;
+
+(* ---- cmyk14 ---- *)
+procedure NoiseGradientTable(Seed: Cardinal; Roughness: Double; Model: Integer;
+  Restrict, Transparency: Boolean; const MinC, MaxC: TNoiseRange; out T: TNoiseTable);
+begin
+  NoiseTableCore(Seed, Roughness, Model, Restrict, Transparency, MinC, MaxC, False, T);
+end;
+
+procedure NoiseGradientModelTable(Seed: Cardinal; Roughness: Double; Model: Integer;
+  Restrict, Transparency: Boolean; const MinC, MaxC: TNoiseRange; out T: TNoiseTable);
+begin
+  NoiseTableCore(Seed, Roughness, Model, Restrict, Transparency, MinC, MaxC, True, T);
+end;
+(* ---- end cmyk14 ---- *)
 
 end.
