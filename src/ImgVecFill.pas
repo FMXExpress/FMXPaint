@@ -1020,8 +1020,8 @@ begin
       end;
       (* ---- end shapemask ---- *)
     end;
-    if (Mode = 1) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then
-      PsdAddReason(Reasons, 'gradient fill layers in greyscale files: Photoshop mixes the colours between stops differently');
+    (* ---- pat13 ---- greyscale gradient fills: Classic's Catmull-Rom
+       tangents (ImgLayerFx) match Photoshop's 16 and 32-bit files *)
     (* ---- lab12 ---- a Lab file: Photoshop mixes the stops in Lab, this
        program in RGB (the stops are RGB colours) *)
     if (Mode = 9) and (Fill <> nil) and (Fill.Kind = fxGradientOverlay) then

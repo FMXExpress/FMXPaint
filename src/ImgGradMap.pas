@@ -196,6 +196,9 @@ function GmFromBytes(const B: TBytes; Ofs, Len: Integer; out X: TGradMapX): Bool
 
 implementation
 
+uses
+  ImgNoiseGrad; (* pat13 *)
+
 const
   GmBytesVersion = 1;
 
@@ -617,6 +620,37 @@ begin
   B := LinToSrgbD(0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z);
 end;
 
+(* ---- pat13 ---- *)
+const
+  GmPsNoise = True;
+
+procedure GmPsNoiseTable(const X: TGradMapX; N: Integer; var T: TGmTable);
+var
+  NT: TNoiseTable;
+  Lo, Hi: TNoiseRange;
+  I, C, K, Model: Integer;
+  P, F: Double;
+begin
+  for C := 0 to 3 do
+  begin
+    Lo[C] := X.MinC[C] / GmRangeMax;
+    Hi[C] := X.MaxC[C] / GmRangeMax;
+  end;
+  if X.Model = GmModelHSB then Model := NoiseModelHSB
+  else if X.Model = GmModelLab then Model := NoiseModelLab
+  else Model := NoiseModelRGB;
+  NoiseGradientTable(X.Seed, X.Roughness / 4096, Model, X.RestrictColors, False, Lo, Hi, NT);
+  for I := 0 to N do
+  begin
+    P := I / N * (NoiseEntries - 1);
+    K := Min(Floor(P), NoiseEntries - 2);
+    F := P - K;
+    for C := 0 to 2 do
+      T[I * 3 + C] := NT[K * 4 + C] + F * (NT[(K + 1) * 4 + C] - NT[K * 4 + C]);
+  end;
+end;
+(* ---- end pat13 ---- *)
+
 procedure GmNoiseTable(const X: TGradMapX; N: Integer; out T: TGmTable);
 var
   Rng: TRng;
@@ -628,6 +662,14 @@ var
 begin
   if N < 1 then N := 1;
   SetLength(T, (N + 1) * 3);
+  (* ---- pat13 ---- Photoshop's own generator (ImgNoiseGrad); the
+     knot model below is kept for nothing else *)
+  if GmPsNoise then
+  begin
+    GmPsNoiseTable(X, N, T);
+    Exit;
+  end;
+  (* ---- end pat13 ---- *)
   Rng.S := X.Seed;
   if Rng.S = 0 then Rng.S := $9E3779B9;
   for I := 0 to 3 do RngNext(Rng);

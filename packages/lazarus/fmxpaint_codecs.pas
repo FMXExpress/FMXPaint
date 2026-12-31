@@ -23,8 +23,8 @@ uses
   ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, 
   ImgWorkSpaceAdj, ImgLabStore, ImgLinear32, ImgChanBlend, ImgZlib, 
   ImgCmykComp, ImgCmykFill, ImgCmykFx, ImgCmykPlane, ImgHueSat, ImgMaskFx, 
-  ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgFxPrep, 
-  ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
+  ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgNoiseGrad, 
+  ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
   ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgTextWarp;
 
 implementation

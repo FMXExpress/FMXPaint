@@ -124,6 +124,46 @@ unit ImgFxStroke;
     and two stops at one location ("hard-edge": Photoshop holds about
     halfway between the outer and the inner colour on each side, 19 off).
 
+  Classic gradients (FxClassicValue; pat13)
+  - Each channel is a cubic Hermite curve between its stops whose
+    tangents are Catmull-Rom's, (previous chord + chord) / 2 (a missing
+    chord counts 0), pulled towards the chord by the smoothness, and the
+    result is held to the segment's two end values; the midpoint maps
+    each side of it linearly to half way. This is the model published by
+    Ilia Malanin, "Photoshop Algorithms Arcana: Classic gradient
+    interpolation" (pastila.org; Apache-2.0 companion code
+    github.com/mayakwd/photoshop-algorithms-arcana-rs), written anew
+    here. It gives the shapestroke turning-stop rule above for free (the
+    tangent is 0 where the chords are opposite) and fixes the greyscale
+    gradient fills: colormodes/4x4_16bit_grayscale and 4x4_32bit_grayscale
+    match exactly (10 and 18 levels off before; a three-stop ramp gives
+    50.0 and 172.4 half way along each segment, Photoshop 50.01 and
+    172.39). The linear midpoint took effect-stroke-gradient (opacity
+    midpoints 70 %, 20 %) from DIFFERS to MATCH and layer_comps from 17
+    to 16 levels, against the power curve. Tangents from slopes scaled
+    by the segments' lengths (same on evenly spaced stops) were worse on
+    layer_params. Opacity stops keep the old bend: Catmull-Rom made
+    effect-stroke-gradient and layer_params slightly worse there.
+
+  Smooth gradients' turning stops and hard edges (pat13)
+  - Each of the spline's colour components (OKLab L, a, b) is held to the
+    range of its segment's two ends: where a component turns back at a
+    stop (red / green / blue: L and b peak at green) the curve no longer
+    overshoots. gradient-overlay-smooth "three-colors": max 11 -> 1.
+  - Two stops at one location: the tangent at each of them is 2.5 times
+    the chord across the edge, with no run in position
+    (FxSmoothEdgeTangent); with the hold above, the colour rests near the
+    middle before the edge and steps across it. Fitted on "hard-edge"
+    (19 -> 5 levels; 0.75 to 0.85 in L all fit within 5): one layer, one
+    rule.
+
+  The box of an effect's gradient (FxHalfBounds; pat13)
+  - Aligned gradient overlays and strokes span the box of the layer's
+    pixels that are at least half covered, not of every pixel it touches:
+    the antialiased top and bottom rows of effect-stroke-gradient's text
+    (alpha 119) are outside it. Its noise stroke went from 49 to 2 levels
+    off; no other corpus or reference file changed.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -176,6 +216,18 @@ procedure FxSmoothAlphaTable(const G: TFxGradient; N: Integer; var T: TFxSingleA
    reference checks to match (see the notes above)? *)
 function FxPatternTurnChecked(Angle, Sc: Double): Boolean;
 (* ---- end pat12 ---- *)
+(* ---- pat13 ---- the Smooth spline's tangent (position, L, a, b) at a
+   stop with another stop at its location (see the notes above) *)
+procedure FxSmoothEdgeTangent(var TP, TL, TA, TB: Double);
+(* the Classic curve of one channel on a segment from V0 to V1 at U
+   (0..1, midpoint applied), Prev / Next the chords of the segments
+   before and after it (0 at the ends), S the smoothness 0..1 *)
+function FxClassicValue(V0, V1, Prev, Next, U, S: Double): Double;
+(* the box (in WR's coordinates) of the pixels of Shape (WR's size, 0..1)
+   at least half covered: the box a layer effect's gradient spans
+   (Def when there are none) *)
+function FxHalfBounds(const Shape: TFxSingleArray; const WR, Def: TIntRect): TIntRect;
+(* ---- end pat13 ---- *)
 (* the Stripes interpolation ('GIMs'): N + 1 entries R G B A 0..1 over
    0..1, each colour and opacity stop held from its location up to the
    next one's *)
@@ -190,6 +242,54 @@ const
      samples when the tile is scaled up for a half turn; fitted on
      pattern-rotated-scale "overlay-200-180" (0.05 .. 0.1 all fit) *)
   HalfTurnEdge = 0.075;
+  (* pat13: the Smooth spline's tangent at a hard edge, as a multiple of
+     the chord across the edge; fitted on gradient-overlay-smooth
+     "hard-edge" (0.75 .. 0.85 of the 0.32 chord in L fit within 3) *)
+  SmoothEdgeGain = 2.5;
+
+(* ---- pat13 ---- *)
+procedure FxSmoothEdgeTangent(var TP, TL, TA, TB: Double);
+begin
+  TP := 0;
+  TL := TL * SmoothEdgeGain;
+  TA := TA * SmoothEdgeGain;
+  TB := TB * SmoothEdgeGain;
+end;
+function FxHalfBounds(const Shape: TFxSingleArray; const WR, Def: TIntRect): TIntRect;
+var
+  X, Y, W: Integer;
+  L, T, R, B: Integer;
+begin
+  W := RectWidth(WR);
+  L := MaxInt;
+  T := MaxInt;
+  R := -MaxInt;
+  B := -MaxInt;
+  for Y := 0 to RectHeight(WR) - 1 do
+    for X := 0 to W - 1 do
+      if Shape[Y * W + X] >= 0.5 then
+      begin
+        if X < L then L := X;
+        if X > R then R := X;
+        if Y < T then T := Y;
+        if Y > B then B := Y;
+      end;
+  if R < L then Result := Def
+  else Result := IntRect(L + WR.Left, T + WR.Top, R + 1 + WR.Left, B + 1 + WR.Top);
+end;
+function FxClassicValue(V0, V1, Prev, Next, U, S: Double): Double;
+var
+  C, M0, M1, T2, T3: Double;
+begin
+  C := V1 - V0;
+  M0 := (1 - S) * C + S * (Prev + C) / 2;
+  M1 := (1 - S) * C + S * (C + Next) / 2;
+  T2 := U * U;
+  T3 := T2 * U;
+  Result := (2 * T3 - 3 * T2 + 1) * V0 + (T3 - 2 * T2 + U) * M0 + (3 * T2 - 2 * T3) * V1 + (T3 - T2) * M1;
+  Result := EnsureRange(Result, Min(V0, V1), Max(V0, V1));
+end;
+(* ---- end pat13 ---- *)
 
 function FxClassicTurn(const G: TFxGradient; I: Integer): Boolean;
 var

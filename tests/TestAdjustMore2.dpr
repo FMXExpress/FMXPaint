@@ -404,14 +404,13 @@ begin
   Y.RestrictColors := True;
   Y.Roughness := 4096;
   GmBuildTable(Y, False, 1024, T);
+  (* ---- pat13 ---- Photoshop's rule (ImgNoiseGrad): every colour within
+     127.5 levels of mid grey *)
   S := 0;
   for I := 0 to Length(T) div 3 - 1 do
-  begin
-    Mx := Max(T[I * 3], Max(T[I * 3 + 1], T[I * 3 + 2]));
-    Mn := Min(T[I * 3], Min(T[I * 3 + 1], T[I * 3 + 2]));
-    if Mx > 0 then S := Max(S, (Mx - Mn) / Mx);
-  end;
-  Check(S <= 0.86, Format('noise: restrict colours keeps saturation <= 85 %% (%.3f)', [S]));
+    S := Max(S, Sqrt(Sqr(T[I * 3] * 255 - 127.5) + Sqr(T[I * 3 + 1] * 255 - 127.5) + Sqr(T[I * 3 + 2] * 255 - 127.5)));
+  Check(S <= 128.5, Format('noise: restrict colours keeps colours within 127.5 of mid grey (%.1f)', [S]));
+  (* ---- end pat13 ---- *)
   (* the other models give gradients in range *)
   for I := 0 to 1 do
   begin
