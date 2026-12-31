@@ -277,6 +277,42 @@ begin
   end;
 end;
 
+(* TestPsdFidelity's white matte: over every 8-bit (A, M) pair of a merged
+   image stored over white (M = premultiplied colour + 255 - A), the
+   reader's straight colour C (ImgPsd.Unmatte's formula) matted again as
+   round(C A / 255) + 255 - A gives M back; round 15's truncating matte
+   (BlendPixelTrunc of C over white) does not *)
+procedure TestMatte;
+var
+  A, M, C, N, Tot, NewBad, OldBad, OldMax: Integer;
+  W, P: TPixel;
+begin
+  Tot := 0;
+  NewBad := 0;
+  OldBad := 0;
+  OldMax := 0;
+  for A := 1 to 255 do
+    for M := 255 - A to 255 do
+    begin
+      C := ((M - (255 - A)) * 255 + A div 2) div A;
+      if C > 255 then C := 255;
+      if C < 0 then C := 0;
+      Inc(Tot);
+      N := (C * A + 127) div 255 + 255 - A;
+      if N <> M then Inc(NewBad);
+      W := MakePixel(255, 255, 255, 255);
+      P := MakePixel(C, C, C, A);
+      BlendPixelTrunc(W, P, bmNormal, 255);
+      if W.R <> M then
+      begin
+        Inc(OldBad);
+        OldMax := Max(OldMax, Abs(W.R - M));
+      end;
+    end;
+  Check((Tot = 32895) and (NewBad = 0), Format('the exact white matte gives the stored merged value back (%d of %d off)', [NewBad, Tot]));
+  Check((OldBad = 15885) and (OldMax = 1), Format('the truncating matte does not (%d of %d off, max %d)', [OldBad, Tot, OldMax]));
+end;
+
 procedure TestSpecialFill;
 var
   D: TImgDocument;
@@ -466,6 +502,7 @@ begin
   TestKernels;
   TestClips;
   TestClipStore;
+  TestMatte;
   TestSpecialFill;
   Test16;
   TestBtr8;
