@@ -21,13 +21,14 @@ uses
   ImgPsdVector, ImgSmartObj, ImgSvg, ImgSvgFilter, ImgSvgRaster, ImgTextLayer, 
   ImgTiff, ImgTone, ImgTransform, ImgUndo, ImgVecFill, ImgVecMask, 
   ImgVibrance, ImgWarp, ImgWebP, ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, 
-  ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, ImgLabFill, ImgLinear32, 
-  ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykFill, ImgCmykGrad, ImgCmykFx, 
-  ImgCmykFxMix, ImgCmykPlane, ImgHueSat, ImgMaskFx, ImgExposure, ImgLevelsPs, 
-  ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgNoiseGrad, ImgFxPrep, ImgGradMap, 
-  ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, ImgLiquify, 
-  ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, ImgOtGsub, 
-  ImgGlyphOutline, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, ImgSmartSh;
+  ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, ImgLabFill, ImgLabGrad, ImgLabFx, 
+  ImgLabFillX, ImgLabAdj, ImgLinear32, ImgChanBlend, ImgZlib, ImgCmykComp, 
+  ImgCmykFill, ImgCmykGrad, ImgCmykFx, ImgCmykFxMix, ImgCmykPlane, ImgHueSat, 
+  ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, 
+  ImgNoiseGrad, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, 
+  ImgSmartFx, ImgSmartFx2, ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, 
+  ImgUniCompose, ImgOtGsub, ImgGlyphOutline, ImgTxGrapheme, ImgTextWarp, 
+  ImgSmartPlace, ImgSmartSh;
 
 implementation
 

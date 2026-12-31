@@ -45,6 +45,10 @@ uses
   ImgLabStore in '..\src\ImgLabStore.pas',  (* lab12: Lab pixel storage in the compositors *)
   ImgLabPlane in '..\src\ImgLabPlane.pas',  (* lab13: the layers' own Lab values *)
   ImgLabFill in '..\src\ImgLabFill.pas',  (* lab13: Lab fill layers *)
+  ImgLabGrad in '..\src\ImgLabGrad.pas',  (* lab14: Lab gradients *)
+  ImgLabFx in '..\src\ImgLabFx.pas',
+  ImgLabFillX in '..\src\ImgLabFillX.pas',  (* lab14: Lab fills *)  (* lab14: layer effects in Lab *)
+  ImgLabAdj in '..\src\ImgLabAdj.pas',  (* lab14: adjustments in Lab *)
   ImgCmykPlane in '..\src\ImgCmykPlane.pas',  (* cmykdata: each layer's own CMYK channels *)
   ImgCmykComp in '..\src\ImgCmykComp.pas',  (* cmykdata: CMYK compositing from the inks *)
   ImgCmykFill in '..\src\ImgCmykFill.pas',  (* cmyk12: CMYK fill layers in inks *)

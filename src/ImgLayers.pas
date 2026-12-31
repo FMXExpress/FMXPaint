@@ -185,7 +185,8 @@ uses
   ImgArtboard, (* shapemask: artboards *)
   ImgFrameHook, (* frame12 *)
   ImgLabStore, (* lab12: Lab pixel storage *)
-  ImgLabPlane; (* lab13: the layers' own Lab values *)
+  ImgLabPlane, (* lab13: the layers' own Lab values *)
+  ImgLabFx; (* lab14: layer effects in Lab *)
 
 type
   TIntArr = array of Integer;
@@ -1068,6 +1069,7 @@ type
        size); where that is below 255 BlendLayer keeps the truncating mix *)
     TruncBuf, TruncA: TRaster;
     (* ---- end prec14 ---- *)
+    LabFx: TLabFxSet; (* lab14: effects prepared in Lab (ImgLabFx), or nil *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
 
@@ -1271,6 +1273,7 @@ begin
   C.LabBuf := False; (* lab12 *)
   C.TruncBuf := nil; (* prec14 *)
   C.TruncA := nil; (* prec14 *)
+  C.LabFx := nil; (* lab14 *)
 end;
 
 (* the context for the children Doc[S..K - 1] of a group: where their
@@ -1967,19 +1970,30 @@ procedure LabDetour8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
 var
   R, B0: TRaster;
   C2: TCtx;
+  Ko: TRaster; (* lab14 *)
 begin
   R := Buf.Clone;
   B0 := nil;
+  Ko := nil; (* lab14 *)
   try
     LabRasterToRgb8(R);
     B0 := R.Clone;
     C2 := C;
     C2.LabBuf := False;
+    (* ---- lab14 ---- a shallow knockout's backdrop in RGB too *)
+    if C.KoSh <> nil then
+    begin
+      Ko := C.KoSh.Clone;
+      LabRasterToRgb8(Ko);
+      C2.KoSh := Ko;
+    end;
+    (* ---- end lab14 ---- *)
     DrawUnit(C2, S, K, ClipS, ClipK, NClips, R);
     LabWriteBack8(Buf, B0, R);
   finally
     R.Free;
     B0.Free;
+    Ko.Free; (* lab14 *)
   end;
 end;
 
@@ -2003,10 +2017,373 @@ begin
   end;
 end;
 
+(* ---- lab14 ---- layer effects and knockouts in Lab (ImgLabFx): the
+   effects drawn by ImgLayerFx on stand-ins whose R, G, B are the L, a, b
+   codes (one pass, or two when an effect is in Multiply / Screen: L from
+   pass 0, a and b from pass 1), prepared before the bands (LabFxPrepare8);
+   a knockout's backdrop and content taken in Lab *)
+
+function UnitTopFrom(Doc: TImgDocument; I, Last, Depth: Integer): Integer; forward;
+
+(* O's pixels as Lab codes (same size and place as its raster) *)
+function LabObjCodes8(const C: TCtx; O: TImgObject): TRaster;
+begin
+  if LabPlaneSrc8(C.Doc, O) <> nil then Result := LabPlaneSrc8(C.Doc, O).Clone
+  else
+  begin
+    Result := O.Raster.Clone;
+    LabRasterFromRgb8(Result);
+  end;
+end;
+
+(* the unit of Doc[K] (its first object S, its NClips clipped units) can
+   have its effects drawn in Lab *)
+function LabFxEligible(const C: TCtx; S, K, NClips: Integer): Boolean;
+var
+  O: TImgObject;
+  Mode: TBlendMode;
+begin
+  O := C.Doc[K];
+  Mode := UnitMode(C, K);
+  Result := O.Visible and not O.IsAdjustment and LayerFxActive(O) and LabFxSupported(O) and
+    (ObjKnockout(O) = KnockNone) and (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and
+    (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
+    ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode)) and not OuterAdditive(O, Mode);
+  if not Result then Exit;
+  if O.IsGroup and (Mode = bmPassThrough) and PassOuterGroup(C.Doc, K) then Result := False;
+  if (NClips > 0) and (ObjClipsSeparate(O) or LayerFxClipsOver(O) or (O.VecShape <> nil) or
+    (O.IsGroup and (Mode = bmPassThrough))) then Result := False;
+end;
+
+(* the content the effects of the unit are made from, Lab codes, at
+   document (L, T) *)
+(* the area the content of the unit of Doc[K] (first object S) is drawn
+   over: the document and, within the effects' reach, its layers (a group)
+   or itself *)
+function LabFxArea(const C: TCtx; S, K: Integer): TIntRect;
+var
+  O: TImgObject;
+  Whole: TIntRect;
+  I: Integer;
+begin
+  O := C.Doc[K];
+  Whole := IntRect(0, 0, C.Doc.Width, C.Doc.Height);
+  if O.IsGroup then Result := LayerFxGroupArea(C.Doc, S, K - 1, Whole)
+  else
+  begin
+    I := LayerFxReach(ObjFx(O));
+    Result := UnionIntRect(Whole, IntersectIntRect(O.DocRect,
+      IntRect(-I, -I, C.Doc.Width + I, C.Doc.Height + I)));
+  end;
+end;
+
+function LabFxContent8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
+  NClips: Integer; out L, T: Integer): TRaster;
+var
+  O: TImgObject;
+  GC, GC2: TCtx;
+  B, Own, Seed: TRaster;
+  I: Integer;
+  NoClips: TIntArr;
+begin
+  O := C.Doc[K];
+  NoClips := nil;
+  if (NClips = 0) and not O.IsGroup then
+  begin
+    Result := LabObjCodes8(C, O);
+    L := O.Left;
+    T := O.Top;
+    Exit;
+  end;
+  GC := C;
+  GC.LabBuf := True;
+  GC.FxPre := nil;
+  GC.FxCap := -1;
+  GC.CR := LabFxArea(C, S, K);
+  B := NewBuf(GC);
+  if O.IsGroup then
+  begin
+    GC2 := ChildCtx(GC, S, K, True, B, Own);
+    try
+      RenderLevel(GC2, S, K - 1, O.Depth + 1, B);
+    finally
+      Own.Free;
+    end;
+  end
+  else
+  begin
+    Seed := LabObjCodes8(C, O);
+    try
+      B.CopyRect(Seed, Seed.BoundsRect, O.Left - GC.CR.Left, O.Top - GC.CR.Top);
+    finally
+      Seed.Free;
+    end;
+  end;
+  if NClips > 0 then
+  begin
+    Seed := B.Clone;
+    try
+      SetAlpha8(Seed, nil);
+      for I := 0 to NClips - 1 do DrawUnit(GC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+      SetAlpha8(Seed, B);
+    except
+      Seed.Free;
+      B.Free;
+      raise;
+    end;
+    B.Free;
+    B := Seed;
+  end;
+  Result := B;
+  L := GC.CR.Left;
+  T := GC.CR.Top;
+end;
+
+(* before the bands: the passes of every unit of Doc[First..Last] (at
+   Depth) whose effects are drawn in Lab, the ones inside first *)
+(* Lim: the area the passes must cover (the band's, or the content area
+   of the unit with effects these are inside) *)
+procedure LabFxWalk8(const C: TCtx; Fs: TLabFxSet; First, Last, Depth: Integer; const Lim: TIntRect);
+var
+  I, K, J, K2, N, CL, CT: Integer;
+  ClipS, ClipK: TIntArr;
+  O: TImgObject;
+  Content: TRaster;
+  Mode: TBlendMode;
+  Ok: Boolean;
+  In_: TIntRect;
+begin
+  I := First;
+  while I <= Last do
+  begin
+    K := UnitTopFrom(C.Doc, I, Last, Depth);
+    N := 0;
+    ClipS := nil;
+    ClipK := nil;
+    J := K + 1;
+    while J <= Last do
+    begin
+      K2 := UnitTopFrom(C.Doc, J, Last, Depth);
+      if not C.Doc[K2].Clipped then Break;
+      SetLength(ClipS, N + 1);
+      SetLength(ClipK, N + 1);
+      ClipS[N] := J;
+      ClipK[N] := K2;
+      Inc(N);
+      J := K2 + 1;
+    end;
+    O := C.Doc[K];
+    Ok := LabFxEligible(C, I, K, N);
+    if Ok then In_ := UnionIntRect(Lim, LabFxArea(C, I, K)) else In_ := Lim;
+    if O.IsGroup and (I < K) then LabFxWalk8(C, Fs, I, K - 1, O.Depth + 1, In_);
+    for K2 := 0 to N - 1 do LabFxWalk8(C, Fs, ClipS[K2], ClipK[K2], C.Doc[ClipK[K2]].Depth, In_);
+    if Ok then
+    begin
+      Fs.Items[K].O0 := LabFxProxyObject(O, 0);
+      if LabFxTwoPass(ObjFx(O)) then Fs.Items[K].O1 := LabFxProxyObject(O, 1);
+      if Fs.Items[K].O0 <> nil then
+      begin
+        Mode := UnitMode(C, K);
+        if Mode = bmPassThrough then Mode := bmNormal;
+        Content := LabFxContent8(C, I, K, ClipS, ClipK, N, CL, CT);
+        try
+          Fs.Items[K].P0 := LayerFxPrepare8(C.Doc, Fs.Items[K].O0, Content, CL, CT, MaskOn(O), Mode,
+            O.Opacity, Lim);
+          if Fs.Items[K].O1 <> nil then
+            Fs.Items[K].P1 := LayerFxPrepare8(C.Doc, Fs.Items[K].O1, Content, CL, CT, MaskOn(O), Mode,
+              O.Opacity, Lim);
+        finally
+          Content.Free;
+        end;
+      end;
+    end;
+    I := J;
+  end;
+end;
+
+(* a group's isolated composite into T (its knockouts reach no further) *)
+procedure LabGroupIso8(const C: TCtx; S, K: Integer; T: TRaster);
+var
+  GC: TCtx;
+  Own: TRaster;
+begin
+  GC := ChildCtx(C, S, K, True, T, Own);
+  try
+    RenderLevel(GC, S, K - 1, C.Doc[K].Depth + 1, T);
+  finally
+    Own.Free;
+  end;
+end;
+
+(* the Lab effects of Doc[First..Last] (nil when none), for C.LabFx *)
+function LabFxPrepare8(const C: TCtx; First, Last, Depth: Integer): TLabFxSet;
+var
+  I: Integer;
+  Any: Boolean;
+  CC: TCtx;
+begin
+  Result := nil;
+  if not LabStoreFor(C.Doc) then Exit;
+  Any := False;
+  for I := First to Last do
+    if C.Doc[I].Visible and LayerFxActive(C.Doc[I]) and LabFxSupported(C.Doc[I]) then Any := True;
+  if not Any then Exit;
+  Result := TLabFxSet.Create(C.Doc.Count);
+  CC := C;
+  CC.LabBuf := True;
+  CC.LabFx := Result;
+  LabFxWalk8(CC, Result, First, Last, Depth, C.CR);
+end;
+
+(* Doc[K]'s prepared Lab effects drawn onto Buf (Lab) *)
+function LabFxDrawn8(const C: TCtx; K: Integer; Buf: TRaster): Boolean;
+var
+  O: TImgObject;
+  E: TLabFxEntry;
+  Mode: TBlendMode;
+  A, B, St: TRaster;
+  FA, FB: TLayerFxPass;
+begin
+  Result := (C.LabFx <> nil) and TLabFxSet(C.LabFx).Has(K);
+  if not Result then Exit;
+  O := C.Doc[K];
+  E := TLabFxSet(C.LabFx).Items[K];
+  Mode := UnitMode(C, K);
+  if Mode = bmPassThrough then Mode := bmNormal;
+  if E.P1 = nil then
+  begin
+    FA := LayerFxApply8(E.P0, Buf, C.CR);
+    try
+      if FA.Styled <> nil then
+        LabBlendLayer8(Buf, C.CR, FA.Styled, FA.OutL, FA.OutT, True, Mode, O.Opacity, MaskOn(O));
+      LayerFxEnd8(FA, Buf, C.CR);
+    finally
+      FA.Free;
+    end;
+    Exit;
+  end;
+  A := Buf.Clone;
+  B := Buf.Clone;
+  FA := nil;
+  FB := nil;
+  try
+    FA := LayerFxApply8(E.P0, A, C.CR);
+    FB := LayerFxApply8(E.P1, B, C.CR);
+    LabFxMerge8(Buf, A, B);
+    if (FA.Styled <> nil) and (FB.Styled <> nil) then
+    begin
+      St := LabFxStyled8(FA.Styled, FB.Styled);
+      try
+        LabBlendLayer8(Buf, C.CR, St, FA.OutL, FA.OutT, True, Mode, O.Opacity, MaskOn(O));
+      finally
+        St.Free;
+      end;
+    end;
+    if FA.Separate or FB.Separate then
+    begin
+      A.Assign(Buf);
+      B.Assign(Buf);
+      LayerFxEnd8(FA, A, C.CR);
+      LayerFxEnd8(FB, B, C.CR);
+      LabFxMerge8(Buf, A, B);
+    end;
+  finally
+    FA.Free;
+    FB.Free;
+    A.Free;
+    B.Free;
+  end;
+end;
+
+(* the knockout backdrop in Lab: Ko (Lab, pixel (0,0) at KL, KT) or else
+   Obj's pixels, transparent elsewhere *)
+procedure LabKnockBackdrop8(const C: TCtx; X: TRaster; Ko: TRaster; KL, KT: Integer; Obj: TImgObject);
+var
+  T: TRaster;
+begin
+  if Ko <> nil then
+  begin
+    KnockBackdrop8(X, C.CR, Ko, KL, KT, nil);
+    Exit;
+  end;
+  X.Clear(clTransparentPx);
+  if Obj = nil then Exit;
+  T := LabObjCodes8(C, Obj);
+  try
+    X.CopyRect(T, T.BoundsRect, Obj.Left - C.CR.Left, Obj.Top - C.CR.Top);
+  finally
+    T.Free;
+  end;
+end;
+
+(* O knocks out (ImgLayers.DrawKnockout in Lab): Src (Lab codes, at SL,
+   ST) as opaque onto the knockout backdrop, which then replaces Buf by
+   Src's alpha, O's opacity and mask *)
+procedure LabKnockout8(const C: TCtx; O: TImgObject; Buf, Src: TRaster; SL, ST: Integer; Mode: TBlendMode);
+var
+  X, F: TRaster;
+begin
+  if Mode = bmPassThrough then Mode := bmNormal;
+  X := NewBuf(C);
+  F := nil;
+  try
+    if ObjKnockout(O) = KnockShallow then LabKnockBackdrop8(C, X, C.KoSh, C.KoShL, C.KoShT, C.KoShObj)
+    else LabKnockBackdrop8(C, X, nil, 0, 0, C.KoDeepObj);
+    F := Src.Clone;
+    OpaqueRaster8(F);
+    LabBlendLayer8(X, C.CR, F, SL, ST, True, Mode, FillTimes(O, 255), nil);
+    MixShape8(Buf, X, C.CR, Src, SL, ST, O.Opacity, MaskOn(O));
+  finally
+    X.Free;
+    F.Free;
+  end;
+end;
+
+(* a layer or a group that knocks out, drawn in Lab; False: not one *)
+function LabKnockDrawn8(const C: TCtx; S, K, NClips: Integer; Buf: TRaster): Boolean;
+var
+  O: TImgObject;
+  Mode: TBlendMode;
+  T, Own: TRaster;
+  GC: TCtx;
+begin
+  O := C.Doc[K];
+  Mode := UnitMode(C, K);
+  Result := (NClips = 0) and (ObjKnockout(O) <> KnockNone) and not O.IsAdjustment and
+    (FxEntry(C, K) = nil) and not FxCapturing(C, O) and not LayerFxActive(O) and
+    (ObjChanOff(O) = 0) and not FillSplitNeeded(O) and (ObjGamma(C, O) = 0) and (O.Artboard = nil) and
+    ((ObjFillOpacity(O) >= 255) or not FillIsSpecial(Mode));
+  if not Result then Exit;
+  if O.IsGroup then
+  begin
+    T := NewBuf(C);
+    GC := ChildCtx(C, S, K, True, T, Own);
+    try
+      RenderLevel(GC, S, K - 1, O.Depth + 1, T);
+      LabKnockout8(C, O, Buf, T, C.CR.Left, C.CR.Top, Mode);
+    finally
+      T.Free;
+      Own.Free;
+    end;
+  end
+  else
+  begin
+    T := LabObjCodes8(C, O);
+    try
+      LabKnockout8(C, O, Buf, T, O.Left, O.Top, Mode);
+    finally
+      T.Free;
+    end;
+  end;
+end;
+(* ---- end lab14 ---- *)
+
 procedure LabDrawUnit8(const C: TCtx; S, K: Integer; const ClipS, ClipK: TIntArr;
   NClips: Integer; Buf: TRaster);
 var
   O: TImgObject;
+  GC: TCtx; (* lab14 *)
+  Own: TRaster; (* lab14 *)
   T, Seed: TRaster;
   Kn: Pointer;
   Mode: TBlendMode;
@@ -2046,6 +2423,10 @@ begin
     Exit;
   end;
   Mode := UnitMode(C, K);
+  (* ---- lab14 ---- effects and knockouts in Lab *)
+  if LabFxDrawn8(C, K, Buf) then Exit;
+  if LabKnockDrawn8(C, S, K, NClips, Buf) then Exit;
+  (* ---- end lab14 ---- *)
   if not LabPlainObj(C, K, O) or ((NClips > 0) and (ObjClipsSeparate(O) or
     (O.IsGroup and (Mode = bmPassThrough)) or (O.VecShape <> nil))) then
   begin
@@ -2064,21 +2445,25 @@ begin
     else if (Mode = bmPassThrough) and not PassFillIsolated(C.Doc, K) then
     begin
       T := Buf.Clone;
+      GC := ChildCtx(C, S, K, False, Buf, Own); (* lab14: knockouts inside *)
       try
-        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        RenderLevel(GC, S, K - 1, O.Depth + 1, T);
         LabMixPass8(Buf, T, C.CR, FillTimes(O, O.Opacity), MaskOn(O));
       finally
         T.Free;
+        Own.Free; (* lab14 *)
       end;
     end
     else
     begin
       T := NewBuf(C);
+      GC := ChildCtx(C, S, K, True, T, Own); (* lab14: knockouts inside *)
       try
-        RenderLevel(C, S, K - 1, O.Depth + 1, T);
+        RenderLevel(GC, S, K - 1, O.Depth + 1, T);
         LabBlendLayer8(Buf, C.CR, T, C.CR.Left, C.CR.Top, True, Mode, FillTimes(O, O.Opacity), MaskOn(O));
       finally
         T.Free;
+        Own.Free; (* lab14 *)
       end;
     end;
     Exit;
@@ -2089,7 +2474,7 @@ begin
   T := NewBuf(C);
   Seed := nil;
   try
-    if O.IsGroup then RenderLevel(C, S, K - 1, O.Depth + 1, T)
+    if O.IsGroup then LabGroupIso8(C, S, K, T) (* lab14: knockouts inside *)
     else if LabPlaneSrc8(C.Doc, O) <> nil then (* lab13 *)
       T.CopyRect(LabPlaneSrc8(C.Doc, O), O.Raster.BoundsRect, O.Left - C.CR.Left, O.Top - C.CR.Top)
     else
@@ -2297,9 +2682,11 @@ begin
     end;
     if J.Bands > 1 then WarmAdjustments(C.Doc);
     LabPlanesPrepare(C.Doc, False); (* lab13 *)
+    J.C.LabFx := LabFxPrepare8(J.C, 0, C.Doc.Count - 1, 0); (* lab14: before the bands *)
     HiRunBands(Render8Band, @J, J.Bands);
   finally
     FxJobsFree(FP);
+    J.C.LabFx.Free; (* lab14 *)
   end;
 end;
 (* ---- end hifx16 ---- *)
@@ -2348,7 +2735,12 @@ begin
   Result := NewBuf(C);
   C.LabBuf := LabStoreFor(Doc); (* lab12 *)
   if C.LabBuf then LabPlanesPrepare(Doc, False); (* lab13 *)
+  if C.LabBuf then C.LabFx := LabFxPrepare8(C, First, Last, Depth); (* lab14 *)
+  try
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+  finally
+    C.LabFx.Free; (* lab14 *)
+  end;
   if C.LabBuf then LabRasterToRgb8(Result); (* lab12 *)
 end;
 
@@ -2368,7 +2760,12 @@ begin
   C.LabBuf := True;
   LabPlanesPrepare(Doc, False); (* lab13 *)
   Result := NewBuf(C);
+  C.LabFx := LabFxPrepare8(C, First, Last, Depth); (* lab14 *)
+  try
   if not RectIsEmpty(R) then RenderLevel(C, First, Last, Depth, Result);
+  finally
+    C.LabFx.Free; (* lab14 *)
+  end;
 end;
 (* ---- end lab12 ---- *)
 

@@ -113,7 +113,8 @@ implementation
 uses
   ImgSvgRaster, ImgLayerFxPsd, ImgPsdLayers, ImgVecMask,
   ImgCmykFill, (* cmyk12 *)
-  ImgLabFill; (* lab13 *)
+  ImgLabFill, (* lab13 *)
+  ImgLabFillX; (* lab14 *)
 
 procedure VecContentPlane(E: TLayerEffect; const Box, WR: TIntRect; AX, AY: Double;
   out P: TVecFillPlane);
@@ -1019,6 +1020,15 @@ begin
     (* ---- lab13 ---- a Lab file: the content's own Lab values (ImgLabFill) *)
     LabDrawn := (Mode = 9) and LabFillPlane(O, V, OL, OT, Fill, Stroke, Dashes, DashOfs,
       IntRect(0, 0, DocW, DocH), GB, AX, AY, Hi, Keep);
+    (* ---- lab14 ---- the rest (strokes, patterns, other gradients) in Lab
+       too (ImgLabFillX) *)
+    if (Mode = 9) and not LabDrawn and LabFillPlaneAll(O, V, OL, OT, Fill, Stroke, Dashes, DashOfs,
+      IntRect(0, 0, DocW, DocH), GB, AX, AY, Hi, Keep) then
+      (* Perceptual, Linear, Smooth and Stripes fills keep their reason
+         (no Photoshop-made Lab file checks them) *)
+      LabDrawn := (Fill = nil) or (Fill.Kind <> fxGradientOverlay) or Fill.Gradient.Noise or
+        (Fill.Method = 'Gcls') or (Fill.Method = '');
+    (* ---- end lab14 ---- *)
     (* ---- end lab13 ---- *)
     (* the path again, at the object's new place and for its new pixels *)
     if V <> nil then
