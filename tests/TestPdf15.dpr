@@ -627,6 +627,173 @@ begin
 end;
 
 
+(* ------------------------------------------------------- vertical CJK *)
+
+function CidOf(const CMapName: string; const Bytes: array of Byte; out NB: Integer): Integer;
+var
+  M: TPdfCMap;
+  B: TBytes;
+  P, I: Integer;
+  Code: Cardinal;
+begin
+  M := TPdfCMap.Create;
+  try
+    M.LoadPredefined(CMapName);
+    SetLength(B, Length(Bytes));
+    for I := 0 to High(Bytes) do B[I] := Bytes[I];
+    P := 0;
+    M.NextCode(B, P, Code, NB);
+    Result := M.CodeToCID(Code, NB);
+  finally
+    M.Free;
+  end;
+end;
+
+function CMapVertical(const CMapName: string): Boolean;
+var
+  M: TPdfCMap;
+begin
+  M := TPdfCMap.Create;
+  try
+    M.LoadPredefined(CMapName);
+    Result := M.Vertical;
+  finally
+    M.Free;
+  end;
+end;
+
+procedure CheckCid(const CMapName: string; const Bytes: array of Byte; Want, WantNB: Integer);
+var
+  C, NB: Integer;
+begin
+  C := CidOf(CMapName, Bytes, NB);
+  Check((C = Want) and (NB = WantNB), Format('%s: CID %d (%d bytes), expected %d (%d)', [CMapName, C, NB, Want, WantNB]));
+end;
+
+(* a Type0 font without a font program; F1 of the page *)
+function CjkFontDoc(const Enc, CidExtra: string; const Content: string = ''): TBytes;
+var
+  B: TPdfBuilder;
+  D, C, F: Integer;
+begin
+  B := TPdfBuilder.Create;
+  try
+    D := B.Add('<< /Type /FontDescriptor /FontName /MS-Gothic /Flags 4 /FontBBox [0 -140 1000 880] ' +
+      '/ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>');
+    C := B.Add('<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MS-Gothic /CIDSystemInfo << /Registry (Adobe) ' +
+      '/Ordering (Japan1) /Supplement 6 >> /FontDescriptor ' + IntToStr(D) + ' 0 R ' + CidExtra + ' >>');
+    F := B.Add('<< /Type /Font /Subtype /Type0 /BaseFont /MS-Gothic /Encoding /' + Enc + ' /DescendantFonts [' +
+      IntToStr(C) + ' 0 R] >>');
+    Result := B.Build([Content], ['<< /Font << /F1 ' + IntToStr(F) + ' 0 R >> >>'], [''], 100, 200);
+  finally
+    B.Free;
+  end;
+end;
+
+function WithFont(const Doc: TBytes; out R: TPdfReader): TPdfFont;
+var
+  Res: TPdfObj;
+begin
+  R := TPdfReader.Create(Doc);
+  Res := R.PageResources(0);
+  Result := TPdfFont.Create(R.PdfFile, R.PdfFile.DictGet(R.PdfFile.DictGet(Res, 'Font'), 'F1'));
+end;
+
+(* the inked box of a raster (luminance below 128) *)
+procedure InkBox(Ras: TRaster; out X0, Y0, X1, Y1: Integer);
+var
+  X, Y: Integer;
+begin
+  X0 := MaxInt; Y0 := MaxInt; X1 := -1; Y1 := -1;
+  for Y := 0 to Ras.Height - 1 do
+    for X := 0 to Ras.Width - 1 do
+      if Lum(At(Ras, X, Y)) < 128 then
+      begin
+        if X < X0 then X0 := X;
+        if X > X1 then X1 := X;
+        if Y < Y0 then Y0 := Y;
+        if Y > Y1 then Y1 := Y;
+      end;
+end;
+
+procedure TestVertical;
+var
+  R: TPdfReader;
+  Fn: TPdfFont;
+  W1Y, VX, VY: Double;
+  Ras: TRaster;
+  X0, Y0, X1, Y1: Integer;
+begin
+  WriteLn('-- vertical CJK: bundled CMaps, W2, vertical forms');
+  CheckCid('90ms-RKSJ-H', [$88, $EA], 1200, 2);
+  CheckCid('90ms-RKSJ-H', [$41], 264, 1);
+  CheckCid('90ms-RKSJ-H', [$B1], 343, 1);
+  CheckCid('90ms-RKSJ-V', [$81, $5B], 7891, 2);
+  CheckCid('90ms-RKSJ-V', [$88, $EA], 1200, 2);
+  CheckCid('UniJIS-UCS2-H', [$4E, $9C], 1125, 2);
+  CheckCid('UniJIS-UCS2-H', [$30, $FC], 660, 2);
+  CheckCid('UniJIS-UCS2-V', [$30, $FC], 7891, 2);
+  CheckCid('UniJIS-UCS2-V', [$30, $01], 7887, 2);
+  CheckCid('UniJIS-UTF16-H', [$D8, $42, $DF, $B7], 13706, 4);
+  CheckCid('UniGB-UCS2-H', [$4E, $2D], 4559, 2);
+  CheckCid('KSCms-UHC-H', [$B0, $A1], 1086, 2);
+  CheckCid('ETenms-B5-V', [$A1, $40], 99, 2);
+  Check(CMapVertical('UniJIS-UCS2-V') and not CMapVertical('UniJIS-UCS2-H'), 'WMode of the bundled CMaps');
+  (* W2: per-CID vertical metrics; DW2 and half the width otherwise *)
+  Fn := WithFont(CjkFontDoc('Identity-V', '/DW 1000 /W [5 [600]] /W2 [5 [-500 250 900] 10 12 -1200 300 800] ' +
+    '/DW2 [870 -990]'), R);
+  try
+    Fn.CodeVertical(5, 2, W1Y, VX, VY);
+    Check(SameValue(W1Y, -0.5, 1E-9) and SameValue(VX, 0.25, 1E-9) and SameValue(VY, 0.9, 1E-9), 'W2 c [w1y vx vy]');
+    Fn.CodeVertical(11, 2, W1Y, VX, VY);
+    Check(SameValue(W1Y, -1.2, 1E-9) and SameValue(VX, 0.3, 1E-9) and SameValue(VY, 0.8, 1E-9), 'W2 cfirst clast');
+    Fn.CodeVertical(20, 2, W1Y, VX, VY);
+    Check(SameValue(W1Y, -0.99, 1E-9) and SameValue(VX, 0.5, 1E-9) and SameValue(VY, 0.87, 1E-9), 'DW2 and DW / 2');
+    Check(Fn.Vertical, 'Identity-V is vertical');
+  finally
+    Fn.Free;
+    R.Free;
+  end;
+  (* the long vowel mark in vertical writing with an installed font that
+     has vertical forms (GSUB vert): a vertical bar *)
+  Fn := WithFont(CjkFontDoc('UniJIS-UCS2-V', ''), R);
+  try
+    if Fn.Substituted and ((Pos('IPA', Fn.SubstName) > 0) or (Pos('Noto Sans CJK', Fn.SubstName) > 0)) then
+    begin
+      Ras := RenderOne(CjkFontDoc('UniJIS-UCS2-V', '', 'BT /F1 50 Tf 1 0 0 1 50 150 Tm <30FC> Tj ET'));
+      try
+        InkBox(Ras, X0, Y0, X1, Y1);
+        Check((X1 >= X0) and (Y1 - Y0 > 3 * (X1 - X0)), Format('vertical form of U+30FC (%s): %d x %d',
+          [Fn.SubstName, X1 - X0 + 1, Y1 - Y0 + 1]));
+      finally
+        Ras.Free;
+      end;
+      Ras := RenderOne(CjkFontDoc('UniJIS-UCS2-H', '', 'BT /F1 50 Tf 1 0 0 1 20 100 Tm <30FC> Tj ET'));
+      try
+        InkBox(Ras, X0, Y0, X1, Y1);
+        Check((X1 >= X0) and (X1 - X0 > 3 * (Y1 - Y0)), 'horizontal U+30FC');
+      finally
+        Ras.Free;
+      end;
+      (* 90ms-RKSJ-V: a vertical-form CID, its character from the bundled
+         CMaps, then the font's vertical form *)
+      Ras := RenderOne(CjkFontDoc('90ms-RKSJ-V', '', 'BT /F1 50 Tf 1 0 0 1 50 150 Tm <815B> Tj ET'));
+      try
+        InkBox(Ras, X0, Y0, X1, Y1);
+        Check((X1 >= X0) and (Y1 - Y0 > 3 * (X1 - X0)), 'RKSJ-V vertical-form CID');
+      finally
+        Ras.Free;
+      end;
+    end
+    else
+      WriteLn('   (no IPA / Noto CJK font installed: vertical forms not checked; substitute ', Fn.SubstName, ')');
+  finally
+    Fn.Free;
+    R.Free;
+  end;
+end;
+
+
 begin
   Passed := 0;
   Failed := 0;
@@ -640,6 +807,7 @@ begin
     TestOverprint;
     TestTransfer;
     TestStrokeAdjust;
+    TestVertical;
     TestFixtures;
   except
     on E: Exception do
