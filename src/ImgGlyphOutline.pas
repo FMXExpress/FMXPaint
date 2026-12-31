@@ -46,6 +46,11 @@ type
   public
     Edges: TGoEdgeArray;
     Count: Integer;
+    (* ---- pdf14 ---- *)
+    (* keep horizontal edges too, so the contours can be followed (the PDF
+       renderer strokes and clips by glyph outlines) *)
+    KeepFlat: Boolean;
+    (* ---- end pdf14 ---- *)
     procedure Clear;
     procedure AddLine(X0, Y0, X1, Y1: Double);
     procedure AddQuad(X0, Y0, CX, CY, X1, Y1: Double);
@@ -83,7 +88,7 @@ end;
 
 procedure TGlyphPath.AddLine(X0, Y0, X1, Y1: Double);
 begin
-  if Y0 = Y1 then Exit; (* no area *)
+  if (Y0 = Y1) and not KeepFlat then Exit; (* no area *)
   if Count >= Length(Edges) then SetLength(Edges, Max(64, 2 * Count));
   Edges[Count].X0 := X0;
   Edges[Count].Y0 := Y0;

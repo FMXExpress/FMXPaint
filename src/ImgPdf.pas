@@ -29,8 +29,12 @@ unit ImgPdf;
   - a page is put back together from its images at the native resolution
     of its largest image (scans come out pixel for pixel), or each image
     becomes an object at its position;
-  - full rendering of arbitrary pages is not done here: the app can install
-    PdfPageRenderer (Windows.Data.Pdf on Windows).
+  - pdf14: pages with text or drawings are rendered whole by ImgPdfRender
+    (pure Pascal: paths, text with embedded and substituted fonts,
+    images, shadings, patterns, transparency, annotations), or by the
+    system's renderer the app installs as PdfPageRenderer
+    (Windows.Data.Pdf on Windows), chosen by TPdfImportOptions.Engine;
+    the page's text can also become editable text layers (ImgPdfText).
 
   Compiles with Free Pascal ({$MODE DELPHI}) and Delphi 11+.
 *)
@@ -41,7 +45,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgGif, ImgZlib, ImgPdfParser,
-  ImgJpegEnc, ImgAnim;
+  ImgJpegEnc, ImgAnim, ImgPdfFunc;
 
 type
   TPdfCompression = (pcFlate, pcJpeg);
@@ -71,6 +75,28 @@ type
   TPdfMatrix = record
     A, B, C, D, E, F: Double;
   end;
+
+  (* ---- pdf14: colour spaces, shared with the page renderer ---- *)
+  TCsKind = (ckGray, ckRGB, ckCMYK, ckLab, ckIndexed, ckTint, ckUnknown);
+
+  TColorSpace = record
+    Kind: TCsKind;
+    N: Integer;           (* components per sample in the image data *)
+    BaseKind: TCsKind;    (* Indexed: base space *)
+    BaseN: Integer;
+    HiVal: Integer;
+    Lookup: TBytes;
+    WP: array[0..2] of Double;
+    LabRange: array[0..3] of Double;
+    (* pdf14: Separation / DeviceN: the tint transform (an IPdfFunctionRef
+       of ImgPdfFunc, nil = show the tint as darkness), its alternate
+       space; NoInk: a Separation of the colourant /None (paints nothing) *)
+    Tint: IInterface;
+    AltKind: TCsKind;
+    AltN: Integer;
+    NoInk: Boolean;
+  end;
+  (* ---- end pdf14 ---- *)
 
   TPdfPlacedImage = record
     Obj: TPdfObj;         (* image stream (cache- or file-owned) *)
@@ -125,16 +151,35 @@ type
     (* image number ImgIndex of the page at its own resolution *)
     function DecodePageImage(Index, ImgIndex: Integer): TRaster;
     function ImageDPI(Index: Integer): Double;
+    (* ---- pdf14 ---- *)
+    function PageDict(Index: Integer): TPdfObj;
+    function PageResources(Index: Integer): TPdfObj;
+    (* page user space -> device pixels at DPI (crop box, /Rotate) *)
+    function PageMatrix(Index: Integer; DPI: Double; out W, H: Integer): TPdfMatrix;
+    (* ---- end pdf14 ---- *)
     property PdfFile: TPdfFile read FFile;
     property Data: TBytes read FData;
   end;
 
   TPdfImportMode = (pmAuto, pmImages, pmRender);
 
+  (* ---- pdf14: which renderer draws whole pages: peAuto = the system's
+     (PdfPageRenderer) when installed, else the built-in one
+     (ImgPdfRender); a failing system renderer falls back to the built-in
+     one ---- *)
+  TPdfRenderEngine = (peAuto, peSystem, peBuiltin);
+  (* ---- end pdf14 ---- *)
+
   TPdfImportOptions = record
-    Mode: TPdfImportMode;     (* pmAuto: images for image pages, else render (if a renderer exists) *)
+    Mode: TPdfImportMode;     (* pmAuto: images for image pages, else render *)
     DPI: Double;              (* <= 0: native resolution of the images / 150 for rendering *)
     EachImage: Boolean;       (* pmImages: one object per image instead of one per page *)
+    (* ---- pdf14 ---- *)
+    Engine: TPdfRenderEngine;
+    TextLayers: Boolean;      (* rendered pages: the page's text also as editable text layers *)
+    KeepPageText: Boolean;    (* with TextLayers: the page raster keeps the text too *)
+    Annotations: Boolean;     (* draw annotation appearances (built-in renderer) *)
+    (* ---- end pdf14 ---- *)
   end;
 
 var
@@ -146,6 +191,11 @@ var
   PdfJpegCmykDecoder: function(const Data: TBytes; DecodeInverted: Boolean): TRaster = nil;
   PdfJpxDecoder: TPdfImageDecoder = nil;
   PdfPageRenderer: TPdfPageRenderer = nil;
+  (* ---- pdf14: CMYK bytes (0 = no ink) -> opaque pixels for vector
+     colours and uncompressed CMYK images; nil = the plain 1 - (c + k)
+     formula. ImgPdfRender installs a fit to US Web Coated (SWOP). ---- *)
+  PdfCmykConvert: procedure(Src: PByte; Dst: PPixel; Count: Integer) = nil;
+  (* ---- end pdf14 ---- *)
 
 function DefaultPdfExportOptions: TPdfExportOptions;
 procedure SavePdf(Doc: TImgDocument; S: TStream; const Opts: TPdfExportOptions);
@@ -171,10 +221,28 @@ procedure SavePdfDoc(Doc: TImgDocument; S: TStream);
 function PdfMatMul(const M1, M2: TPdfMatrix): TPdfMatrix;
 function PdfMatIdentity: TPdfMatrix;
 
+(* ---- pdf14: shared with ImgPdfRender ---- *)
+function PdfMatInvert(const M: TPdfMatrix; out R: TPdfMatrix): Boolean;
+procedure PdfMatApply(const M: TPdfMatrix; X, Y: Double; out OX, OY: Double);
+function ResolveColorSpace(F: TPdfFile; CSObj, Res: TPdfObj; Depth: Integer;
+  out CS: TColorSpace): Boolean;
+(* component values (0..1; Lab in CIE L, a, b units) of a space kind -> colour *)
+function ComponentsToPixel(const CS: TColorSpace; Kind: TCsKind; const V: array of Double): TPixel;
+(* the colour of operands as a content stream gives them (Indexed: the
+   index; Lab: CIE L, a, b) *)
+function ColorSpaceToPixel(const CS: TColorSpace; const V: array of Double): TPixel;
+function CmykToPixel(C, M, Y, K: Double): TPixel;
+(* an image XObject or inline image at its own resolution (straight alpha;
+   stencil masks painted with Fill) *)
+function DecodeImageStream(F: TPdfFile; S, Res: TPdfObj; const Fill: TPixel; Depth: Integer): TRaster;
+(* the page's content streams joined *)
+function ContentsData(F: TPdfFile; Page: TPdfObj): TBytes;
+(* ---- end pdf14 ---- *)
+
 implementation
 
 uses
-  ImgFile;
+  ImgFile, ImgPdfRender, ImgPdfText;   (* pdf14: ImgPdfRender, ImgPdfText *)
 
 const
   MmPerPt = 25.4 / 72;
@@ -710,23 +778,21 @@ begin
   OY := M.B * X + M.D * Y + M.F;
 end;
 
+(* ---- pdf14 ---- *)
+function PdfMatInvert(const M: TPdfMatrix; out R: TPdfMatrix): Boolean;
+begin
+  Result := MatInvert(M, R);
+end;
+
+procedure PdfMatApply(const M: TPdfMatrix; X, Y: Double; out OX, OY: Double);
+begin
+  MatApply(M, X, Y, OX, OY);
+end;
+(* ---- end pdf14 ---- *)
+
 (* ====================================================================== *)
 (* colour spaces and image decoding                                       *)
 (* ====================================================================== *)
-
-type
-  TCsKind = (ckGray, ckRGB, ckCMYK, ckLab, ckIndexed, ckTint, ckUnknown);
-
-  TColorSpace = record
-    Kind: TCsKind;
-    N: Integer;           (* components per sample in the image data *)
-    BaseKind: TCsKind;    (* Indexed: base space *)
-    BaseN: Integer;
-    HiVal: Integer;
-    Lookup: TBytes;
-    WP: array[0..2] of Double;
-    LabRange: array[0..3] of Double;
-  end;
 
 function DeviceKindN(K: TCsKind): Integer;
 begin
@@ -738,6 +804,32 @@ begin
     Result := 1;
   end;
 end;
+
+(* ---- pdf14 ---- *)
+(* the tint transform and alternate space of a Separation / DeviceN array *)
+function LoadTint(F: TPdfFile; CSObj, Res: TPdfObj; Depth: Integer; var CS: TColorSpace): Boolean;
+var
+  Alt: TColorSpace;
+  Fn: TPdfFunction;
+begin
+  Result := False;
+  if CSObj.Count < 4 then Exit;
+  if not ResolveColorSpace(F, CSObj.Item(2), Res, Depth + 1, Alt) then Exit;
+  if not (Alt.Kind in [ckGray, ckRGB, ckCMYK, ckLab]) then Exit;
+  Fn := PdfLoadFunction(F, CSObj.Item(3));
+  if Fn = nil then Exit;
+  if Fn.NOut < Alt.N then
+  begin
+    Fn.Free;
+    Exit;
+  end;
+  CS.Tint := TPdfFunctionRef.Create(Fn);
+  CS.AltKind := Alt.Kind;
+  CS.AltN := Alt.N;
+  CS.WP[0] := Alt.WP[0]; CS.WP[1] := Alt.WP[1]; CS.WP[2] := Alt.WP[2];
+  Result := True;
+end;
+(* ---- end pdf14 ---- *)
 
 function ResolveColorSpace(F: TPdfFile; CSObj, Res: TPdfObj; Depth: Integer;
   out CS: TColorSpace): Boolean;
@@ -854,19 +946,24 @@ begin
   end
   else if (Name = 'Separation') then
   begin
-    (* a single ink: show the tint as darkness (alternate-space tint
-       transforms are functions, not evaluated here) *)
+    (* a single ink: through its tint transform into the alternate space
+       (pdf14); without one, the tint shows as darkness *)
     CS.Kind := ckTint;
     CS.N := 1;
     Named := F.Resolve(CSObj.Item(1));
-    if (Named <> nil) and Named.IsName('None') then CS.Kind := ckTint;
+    if (Named <> nil) and Named.IsName('None') then CS.NoInk := True;
+    LoadTint(F, CSObj, Res, Depth, CS);
     Result := True;
   end
   else if Name = 'DeviceN' then
   begin
     Named := F.Resolve(CSObj.Item(1));
     NComp := Named.Count;
-    if NComp = 4 then
+    if LoadTint(F, CSObj, Res, Depth, CS) and (NComp >= 1) and (NComp <= 32) then
+    begin
+      CS.Kind := ckTint; CS.N := NComp;
+    end
+    else if NComp = 4 then
     begin
       CS.Kind := ckCMYK; CS.N := 4;
     end
@@ -917,18 +1014,58 @@ end;
 
 (* ISO 32000-1 10.3.5: red = 1 - min(1, cyan + black) and so on *)
 function CmykToPixel(C, M, Y, K: Double): TPixel;
+(* ---- pdf14: the colour-managed conversion when one is installed ---- *)
+var
+  B: array[0..3] of Byte;
 begin
+  if Assigned(PdfCmykConvert) then
+  begin
+    B[0] := ClampF255(C * 255);
+    B[1] := ClampF255(M * 255);
+    B[2] := ClampF255(Y * 255);
+    B[3] := ClampF255(K * 255);
+    PdfCmykConvert(@B[0], @Result, 1);
+    Result.A := 255;
+    Exit;
+  end;
+  (* ---- end pdf14 ---- *)
   Result := MakePixel(ClampF255(255 * (1 - Min(1, C + K))), ClampF255(255 * (1 - Min(1, M + K))),
     ClampF255(255 * (1 - Min(1, Y + K))));
 end;
+
+(* ---- pdf14 ---- *)
+function TintToPixel(const CS: TColorSpace; const V: array of Double): TPixel;
+var
+  Inp, Outp: TPdfFnValues;
+  I: Integer;
+  Fn: TPdfFunction;
+begin
+  Fn := (CS.Tint as IPdfFunctionRef).Fn;
+  for I := 0 to Min(High(V), PdfFnMaxIO - 1) do Inp[I] := V[I];
+  for I := High(V) + 1 to PdfFnMaxIO - 1 do Inp[I] := 0;
+  Fn.Eval(Inp, Outp);
+  case CS.AltKind of
+    ckGray: Result := MakePixel(ClampF255(Outp[0] * 255), ClampF255(Outp[0] * 255), ClampF255(Outp[0] * 255));
+    ckRGB: Result := MakePixel(ClampF255(Outp[0] * 255), ClampF255(Outp[1] * 255), ClampF255(Outp[2] * 255));
+    ckCMYK: Result := CmykToPixel(Outp[0], Outp[1], Outp[2], Outp[3]);
+    ckLab: Result := LabToPixel(CS, Outp[0], Outp[1], Outp[2]);
+  else
+    Result := clBlackPx;
+  end;
+end;
+(* ---- end pdf14 ---- *)
 
 (* component values 0..1 -> colour *)
 function ComponentsToPixel(const CS: TColorSpace; Kind: TCsKind; const V: array of Double): TPixel;
 begin
   case Kind of
     ckGray: Result := MakePixel(ClampF255(V[0] * 255), ClampF255(V[0] * 255), ClampF255(V[0] * 255));
-    ckTint: Result := MakePixel(ClampF255((1 - V[0]) * 255), ClampF255((1 - V[0]) * 255),
-      ClampF255((1 - V[0]) * 255));
+    ckTint:
+      if CS.Tint <> nil then
+        Result := TintToPixel(CS, V)
+      else
+        Result := MakePixel(ClampF255((1 - V[0]) * 255), ClampF255((1 - V[0]) * 255),
+          ClampF255((1 - V[0]) * 255));
     ckRGB: Result := MakePixel(ClampF255(V[0] * 255), ClampF255(V[1] * 255), ClampF255(V[2] * 255));
     ckCMYK: Result := CmykToPixel(V[0], V[1], V[2], V[3]);
     ckLab: Result := LabToPixel(CS, V[0], V[1], V[2]);
@@ -936,6 +1073,36 @@ begin
     Result := MakePixel(ClampF255(V[0] * 255), ClampF255(V[0] * 255), ClampF255(V[0] * 255));
   end;
 end;
+
+(* ---- pdf14 ---- *)
+function ColorSpaceToPixel(const CS: TColorSpace; const V: array of Double): TPixel;
+var
+  I, X: Integer;
+  B: array[0..31] of Double;
+begin
+  case CS.Kind of
+    ckIndexed:
+      begin
+        I := Round(V[0]);
+        if I < 0 then I := 0;
+        if I > CS.HiVal then I := CS.HiVal;
+        for X := 0 to CS.BaseN - 1 do
+          if I * CS.BaseN + X < Length(CS.Lookup) then B[X] := CS.Lookup[I * CS.BaseN + X] / 255
+          else B[X] := 0;
+        if CS.BaseKind = ckLab then
+        begin
+          B[0] := B[0] * 100;
+          B[1] := CS.LabRange[0] + B[1] * (CS.LabRange[1] - CS.LabRange[0]);
+          B[2] := CS.LabRange[2] + B[2] * (CS.LabRange[3] - CS.LabRange[2]);
+        end;
+        Result := ComponentsToPixel(CS, CS.BaseKind, B);
+      end;
+    ckUnknown: Result := clBlackPx;
+  else
+    Result := ComponentsToPixel(CS, CS.Kind, V);
+  end;
+end;
+(* ---- end pdf14 ---- *)
 
 type
   TSampleReader = record
@@ -1169,6 +1336,42 @@ begin
       end
       else
       begin
+        (* ---- pdf14: a one-ink Separation through its tint transform:
+           one evaluation per sample value ---- *)
+        if (CS.Kind = ckTint) and (N = 1) and (CS.Tint <> nil) and (Bpc <= 8) then
+        begin
+          SetLength(Lut, MaxV + 1);
+          for I := 0 to MaxV do
+          begin
+            V[0] := DMin[0] + I * (DMax[0] - DMin[0]) / MaxV;
+            Lut[I] := ComponentsToPixel(CS, CS.Kind, V);
+          end;
+          for Y := 0 to H - 1 do
+          begin
+            P := Result.PixelPtr(0, Y);
+            for X := 0 to W - 1 do
+            begin
+              P^ := Lut[GetSample(SR, Y, X)];
+              Inc(P);
+            end;
+          end;
+        end
+        else
+        (* ---- end pdf14 ---- *)
+        begin
+        (* ---- pdf14: 8-bit CMYK through the colour-managed conversion ---- *)
+        if (Bpc = 8) and not HasDecode and (CS.Kind = ckCMYK) and Assigned(PdfCmykConvert) then
+        begin
+          for Y := 0 to H - 1 do
+          begin
+            Idx := Y * SR.RowBytes;
+            if Idx + W * 4 <= Length(SR.Data) then
+              PdfCmykConvert(@SR.Data[Idx], Result.PixelPtr(0, Y), W);
+          end;
+        end
+        else
+        (* ---- end pdf14 ---- *)
+        begin
         FastGray8 := (Bpc = 8) and not HasDecode and (CS.Kind = ckGray);
         FastRGB8 := (Bpc = 8) and not HasDecode and (CS.Kind = ckRGB);
         for Y := 0 to H - 1 do
@@ -1216,6 +1419,8 @@ begin
             P^ := ComponentsToPixel(CS, CS.Kind, V);
             Inc(P);
           end;
+        end;
+        end;
         end;
       end;
     except
@@ -1853,6 +2058,23 @@ begin
 end;
 
 (* user space -> device pixels for the page at DPI *)
+(* ---- pdf14 ---- *)
+function TPdfReader.PageDict(Index: Integer): TPdfObj;
+begin
+  Result := FPages[Index].Dict;
+end;
+
+function TPdfReader.PageResources(Index: Integer): TPdfObj;
+begin
+  Result := FPages[Index].Resources;
+end;
+
+function TPdfReader.PageMatrix(Index: Integer; DPI: Double; out W, H: Integer): TPdfMatrix;
+begin
+  Result := PageToDevice(Index, DPI, W, H);
+end;
+(* ---- end pdf14 ---- *)
+
 function TPdfReader.PageToDevice(Index: Integer; DPI: Double; out W, H: Integer): TPdfMatrix;
 var
   Rec: TPdfPageRec;
@@ -2116,21 +2338,77 @@ begin
   Result.Mode := pmAuto;
   Result.DPI := 0;
   Result.EachImage := False;
+  (* ---- pdf14 ---- *)
+  Result.Engine := peAuto;
+  Result.TextLayers := False;
+  Result.KeepPageText := True;
+  Result.Annotations := True;
+  (* ---- end pdf14 ---- *)
 end;
 
-function PdfPageToRaster(R: TPdfReader; Index: Integer; const Opts: TPdfImportOptions;
-  out DPIUsed: Double): TRaster;
+(* ---- pdf14: a page through the system renderer or the built-in one;
+   Runs gets the page's text lines when Opts.TextLayers (built-in only) *)
+const
+  MaxBuiltinPixels = 120 * 1000 * 1000;
+
+function RenderWholePage(R: TPdfReader; Index: Integer; const Opts: TPdfImportOptions;
+  DPI: Double; out Runs: TPdfTextRunArray): TRaster;
+var
+  RO: TPdfRenderOptions;
+  Info: TPdfPageInfo;
+  UU, Px: Double;
+  UseSystem: Boolean;
+begin
+  Result := nil;
+  Runs := nil;
+  (* text layers need the built-in renderer's text *)
+  UseSystem := Assigned(PdfPageRenderer) and (Opts.Engine <> peBuiltin) and not Opts.TextLayers;
+  if UseSystem then
+  begin
+    try
+      Result := PdfPageRenderer(R.Data, Index, DPI);
+    except
+      on E: Exception do
+      begin
+        R.PdfFile.Warn('system PDF renderer: ' + E.Message);
+        Result := nil;
+      end;
+    end;
+    if Result <> nil then Exit;
+  end;
+  Info := R.PageInfo(Index);
+  UU := R.PdfFile.DictNum(R.PageDict(Index), 'UserUnit', 1);
+  if (UU <= 0) or (UU > 1000) then UU := 1;
+  Px := (Info.WidthPt * UU * DPI / 72) * (Info.HeightPt * UU * DPI / 72);
+  if Px > MaxBuiltinPixels then DPI := DPI * Sqrt(MaxBuiltinPixels / Px);
+  RO := DefaultPdfRenderOptions;
+  RO.DPI := DPI;
+  RO.Annotations := Opts.Annotations;
+  RO.CollectText := Opts.TextLayers;
+  RO.HideText := Opts.TextLayers and not Opts.KeepPageText;
+  Result := PdfRenderPage(R, Index, RO, Runs);
+end;
+
+(* the text runs of a page as text objects of Doc (above the page) *)
+procedure AddPageText(Doc: TImgDocument; const Runs: TPdfTextRunArray; OX, OY: Integer);
+begin
+  if Length(Runs) > 0 then PdfAddTextLayers(Doc, PdfMergeTextRuns(Runs), OX, OY);
+end;
+(* ---- end pdf14 ---- *)
+
+(* ---- pdf14: the raster of a page and, for rendered pages with
+   Opts.TextLayers, its text ---- *)
+function PdfPageToRasterEx(R: TPdfReader; Index: Integer; const Opts: TPdfImportOptions;
+  out DPIUsed: Double; out Runs: TPdfTextRunArray): TRaster;
 var
   Info: TPdfPageInfo;
   UseRender: Boolean;
 begin
+  Runs := nil;
   Info := R.PageInfo(Index);
-  UseRender := (Opts.Mode = pmRender) or ((Opts.Mode = pmAuto) and not Info.IsImagePage and
-    Assigned(PdfPageRenderer));
+  UseRender := (Opts.Mode = pmRender) or ((Opts.Mode = pmAuto) and not Info.IsImagePage);
   if UseRender then
   begin
-    if not Assigned(PdfPageRenderer) then
-      PdfFail('full page rendering is not available on this system');
     DPIUsed := Opts.DPI;
     if DPIUsed <= 0 then
     begin
@@ -2138,7 +2416,7 @@ begin
       if DPIUsed <= 0 then DPIUsed := 150;
     end;
     DPIUsed := ChooseDPI(Info, DPIUsed);
-    Result := PdfPageRenderer(R.Data, Index, DPIUsed);
+    Result := RenderWholePage(R, Index, Opts, DPIUsed, Runs);
     if Result = nil then PdfFail(Format('page %d could not be rendered', [Index + 1]));
     Exit;
   end;
@@ -2154,11 +2432,24 @@ begin
   Result := R.RenderPageImages(Index, DPIUsed, clWhitePx);
 end;
 
+function PdfPageToRaster(R: TPdfReader; Index: Integer; const Opts: TPdfImportOptions;
+  out DPIUsed: Double): TRaster;
+var
+  Runs: TPdfTextRunArray;
+  O: TPdfImportOptions;
+begin
+  O := Opts;
+  O.TextLayers := False;
+  Result := PdfPageToRasterEx(R, Index, O, DPIUsed, Runs);
+end;
+(* ---- end pdf14 ---- *)
+
 function PdfPageToDocument(R: TPdfReader; Index: Integer; const Opts: TPdfImportOptions): TImgDocument;
 var
   Ras: TRaster;
   D: Double;
   Info: TPdfPageInfo;
+  Runs: TPdfTextRunArray;
 begin
   Info := R.PageInfo(Index);
   if Opts.EachImage and (Opts.Mode <> pmRender) and (Info.ImageCount > 0) then
@@ -2166,12 +2457,21 @@ begin
     Result := R.PageImagesDocument(Index, Opts.DPI);
     if Result <> nil then Exit;
   end;
-  Ras := PdfPageToRaster(R, Index, Opts, D);
+  Ras := PdfPageToRasterEx(R, Index, Opts, D, Runs);
   try
     Result := TImgDocument.Create(Ras.Width, Ras.Height, clTransparentPx);
     Result[0].Raster.Assign(Ras);
     Result[0].Name := Format('Page %d', [Index + 1]);
     Result.DPI := Max(1, Round(D));
+    (* ---- pdf14 ---- *)
+    try
+      AddPageText(Result, Runs, 0, 0);
+      Result.ActiveIndex := 0;
+    except
+      Result.Free;
+      raise;
+    end;
+    (* ---- end pdf14 ---- *)
     Result.Modified := False;
   finally
     Ras.Free;
@@ -2186,16 +2486,18 @@ var
   DPIs: array of Double;
   D: Double;
   O: TImgObject;
+  Texts: array of TPdfTextRunArray;
 begin
   if Length(Pages) = 0 then PdfFail('no pages selected');
   SetLength(Rasters, Length(Pages));
   SetLength(DPIs, Length(Pages));
+  SetLength(Texts, Length(Pages));
   try
     MW := 1;
     MH := 1;
     for I := 0 to High(Pages) do
     begin
-      Rasters[I] := PdfPageToRaster(R, Pages[I], Opts, D);
+      Rasters[I] := PdfPageToRasterEx(R, Pages[I], Opts, D, Texts[I]);
       DPIs[I] := D;
       MW := Max(MW, Rasters[I].Width);
       MH := Max(MH, Rasters[I].Height);
@@ -2205,11 +2507,13 @@ begin
       Result.DPI := Max(1, Round(DPIs[0]));
       Result[0].Raster.Assign(Rasters[0]);
       Result[0].Name := Format('Page %d', [Pages[0] + 1]);
+      AddPageText(Result, Texts[0], 0, 0);   (* pdf14 *)
       for I := 1 to High(Pages) do
       begin
         O := TImgObject.Create(Format('Page %d', [Pages[I] + 1]), 1, 1);
         O.Raster.Assign(Rasters[I]);
         Result.AddObject(O);
+        AddPageText(Result, Texts[I], 0, 0);   (* pdf14 *)
       end;
       Result.ActiveIndex := 0;
       Result.Modified := False;

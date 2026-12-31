@@ -7,8 +7,11 @@ unit FPPdfSvg;
     images, FMX text for SVG <text>, and on Windows 10+ full page rendering
     of PDF files through the Windows.Data.Pdf WinRT API (declared here and
     loaded at run time, so older systems simply do without it).
+    pdf14: elsewhere, and on request on Windows, pages are rendered by the
+    built-in renderer (ImgPdfRender).
   - Import dialogs: PDF (page picker with thumbnails, render or extract
-    images, resolution, pages as objects or separate images) and SVG
+    images, resolution, renderer, text as editable text layers, pages as
+    objects or separate images) and SVG
     (output size / resolution).
   - Export dialogs: PDF (compression, paper, placement, margins, pages)
     and SVG (objects as images or flattened).
@@ -77,6 +80,7 @@ uses
   Winapi.Windows, Winapi.ActiveX,
 {$ENDIF}
   System.IOUtils,
+  ImgPdfRender, (* pdf14: the built-in page renderer *)
   ImgJpegCmyk; (* Pascal JPEG decoder, colour-managed CMYK *)
 
 function IsPdfSvgExt(const Ext: string): Boolean;
@@ -468,6 +472,11 @@ type
     FNative, FEach: TCheckBox;
     FInfo: TLabel;
     FCanRender: Boolean;
+    (* ---- pdf14 ---- *)
+    FHasSystem: Boolean;      (* Windows.Data.Pdf can render *)
+    FEngine: TComboBox;       (* nil without the system renderer *)
+    FTextLayers, FKeepText: TCheckBox;
+    (* ---- end pdf14 ---- *)
     procedure Build(const Title: string; const P: TPdfOpenParams);
     procedure ListChange(Sender: TObject);
     procedure AllClick(Sender: TObject);
@@ -478,6 +487,7 @@ type
 
 const
   MaxThumbPages = 200;
+  MaxBuiltinThumbPages = 60;   (* pdf14: thumbnails drawn by the built-in renderer *)
 
 function PageThumb(R: TPdfReader; Index: Integer; CanRender: Boolean): TRaster;
 var
@@ -492,6 +502,14 @@ begin
     Full := nil;
     if CanRender and not Info.IsImagePage and Assigned(PdfPageRenderer) then
       Full := PdfPageRenderer(R.Data, Index, DPI);
+    (* ---- pdf14: the built-in renderer ---- *)
+    if (Full = nil) and not Info.IsImagePage and (Index < MaxBuiltinThumbPages) then
+    try
+      Full := PdfRenderPage(R, Index, DPI);
+    except
+      on E: Exception do Full := nil;
+    end;
+    (* ---- end pdf14 ---- *)
     if Full = nil then Full := R.RenderPageImages(Index, DPI, clWhitePx);
     try
       if Full <> nil then Result := MakeThumbnail(Full, 96, 96);
@@ -512,11 +530,14 @@ var
   Img: TImage;
   S: string;
 begin
-  FCanRender := Assigned(PdfPageRenderer) and PdfPageRenderingAvailable;
+  (* ---- pdf14: the built-in renderer is always there ---- *)
+  FHasSystem := Assigned(PdfPageRenderer) and PdfPageRenderingAvailable;
+  FCanRender := True;
+  (* ---- end pdf14 ---- *)
   AddLabel('Pages of ' + Title, 10, 8, 300);
   FList := TListBox.Create(Self);
   FList.Parent := Self;
-  FList.SetBounds(10, 32, 300, 380);
+  FList.SetBounds(10, 32, 300, 460);
   FList.ShowCheckboxes := True;
   FList.ItemHeight := 104;
   for I := 0 to FReader.PageCount - 1 do
@@ -536,7 +557,7 @@ begin
       if P.Pages[K] = I then It.IsChecked := True;
     if I < MaxThumbPages then
     begin
-      Th := PageThumb(FReader, I, FCanRender);
+      Th := PageThumb(FReader, I, FHasSystem);   (* pdf14 *)
       if Th <> nil then
       try
         Img := TImage.Create(It);
@@ -552,8 +573,8 @@ begin
       end;
     end;
   end;
-  AddButton('All', 10, 418, 70).OnClick := AllClick;
-  AddButton('None', 86, 418, 70).OnClick := NoneClick;
+  AddButton('All', 10, 498, 70).OnClick := AllClick;
+  AddButton('None', 86, 498, 70).OnClick := NoneClick;
 
   AddLabel('Method', 325, 32, 200);
   if FCanRender then
@@ -571,10 +592,23 @@ begin
   if P.Import.DPI > 0 then FDPI := AddSpin(450, 118, 100, 10, 1200, P.Import.DPI)
   else FDPI := AddSpin(450, 118, 100, 10, 1200, 150);
   FEach := AddCheck('Each image as its own object', 325, 152, P.Import.EachImage, 285);
-  AddLabel('Several pages', 325, 186, 200);
-  FLayout := AddCombo(325, 208, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
-  FInfo := AddLabel('', 325, 250, 285);
+  (* ---- pdf14 ---- *)
+  AddLabel('Renderer', 325, 184, 90);
+  if FHasSystem then
+  begin
+    FEngine := AddCombo(420, 182, 190, ['Windows', 'Built-in'], Ord(P.Import.Engine = peBuiltin));
+    FEngine.OnChange := OptChange;
+  end
+  else
+    AddLabel('Built-in', 420, 184, 190);
+  FTextLayers := AddCheck('Text as editable text layers', 325, 214, P.Import.TextLayers, 285);
+  FTextLayers.OnChange := OptChange;
+  FKeepText := AddCheck('Keep the text in the page image too', 345, 240, P.Import.KeepPageText, 265);
+  AddLabel('Several pages', 325, 274, 200);
+  FLayout := AddCombo(325, 296, 285, ['Objects in one image', 'Separate images'], Ord(P.Separate));
+  FInfo := AddLabel('', 325, 334, 285);
   FInfo.Height := 150;
+  (* ---- end pdf14 ---- *)
   FInfo.WordWrap := True;
   FInfo.VertTextAlign := TTextAlign.Leading;
   AddOkCancel('Open');
@@ -603,6 +637,10 @@ begin
       if Info.HasVector then S := S + #10'Contains drawings';
       if not FCanRender and (Info.HasText or Info.HasVector) then
         S := S + #10'Only the images of this page can be imported: rendering whole pages needs Windows 10 or later.';
+      (* ---- pdf14 ---- *)
+      if FTextLayers.IsChecked and FHasSystem and (FEngine.ItemIndex = 0) then
+        S := S + #10'Text layers use the built-in renderer.';
+      (* ---- end pdf14 ---- *)
     end;
     if Info.Unsupported <> '' then S := S + #10'Skipped: ' + Info.Unsupported;
   except
@@ -634,6 +672,13 @@ begin
   if Render then FNative.IsChecked := False;
   FDPI.Enabled := not FNative.IsChecked;
   FEach.Enabled := not Render;
+  (* ---- pdf14 ---- *)
+  if FTextLayers <> nil then
+  begin
+    FTextLayers.Enabled := FMode.ItemIndex <> 2;
+    FKeepText.Enabled := FTextLayers.Enabled and FTextLayers.IsChecked;
+  end;
+  (* ---- end pdf14 ---- *)
 end;
 
 function TPdfOpenDlg.Params: TPdfOpenParams;
@@ -661,6 +706,12 @@ begin
   if FNative.IsChecked and FNative.Enabled then Result.Import.DPI := 0
   else Result.Import.DPI := FDPI.Value;
   Result.Import.EachImage := FEach.IsChecked and FEach.Enabled;
+  (* ---- pdf14 ---- *)
+  if FHasSystem and (FEngine.ItemIndex = 0) then Result.Import.Engine := peSystem
+  else Result.Import.Engine := peBuiltin;
+  Result.Import.TextLayers := FTextLayers.IsChecked and FTextLayers.Enabled;
+  Result.Import.KeepPageText := FKeepText.IsChecked;
+  (* ---- end pdf14 ---- *)
   Result.Separate := FLayout.ItemIndex = 1;
 end;
 
@@ -668,7 +719,7 @@ function DlgPdfOpen(R: TPdfReader; const Title: string; var P: TPdfOpenParams): 
 var
   D: TPdfOpenDlg;
 begin
-  D := TPdfOpenDlg.CreateDlg('Open PDF', 620, 460);
+  D := TPdfOpenDlg.CreateDlg('Open PDF', 620, 540);   (* pdf14: taller *)
   try
     D.FReader := R;
     D.Build(Title, P);

@@ -129,6 +129,17 @@
         <DCCReference Include="..\..\src\ImgMask.pas"/>
         <DCCReference Include="..\..\src\ImgMaskFx.pas"/>
         <DCCReference Include="..\..\src\ImgPdf.pas"/>
+        <!-- pdf14 -->
+        <DCCReference Include="..\..\src\ImgPdfFunc.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfGlyphs.pas"/>
+        <DCCReference Include="..\..\src\ImgCff.pas"/>
+        <DCCReference Include="..\..\src\ImgType1Font.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfFont.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfShade.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfRender.pas"/>
+        <DCCReference Include="..\..\src\ImgPdfText.pas"/>
+        <DCCReference Include="..\..\src\ImgFontFiles.pas"/>
+        <!-- end pdf14 -->
         <DCCReference Include="..\..\src\ImgPdfCrypt.pas"/>
         <DCCReference Include="..\..\src\ImgPdfParser.pas"/>
         <DCCReference Include="..\..\src\ImgPhotoFilter.pas"/>

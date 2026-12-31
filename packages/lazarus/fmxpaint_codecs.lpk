@@ -211,6 +211,42 @@
           <UnitName Value="ImgPdf"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPdfFunc.pas"/>
+          <UnitName Value="ImgPdfFunc"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfGlyphs.pas"/>
+          <UnitName Value="ImgPdfGlyphs"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgCff.pas"/>
+          <UnitName Value="ImgCff"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgType1Font.pas"/>
+          <UnitName Value="ImgType1Font"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfFont.pas"/>
+          <UnitName Value="ImgPdfFont"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfShade.pas"/>
+          <UnitName Value="ImgPdfShade"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfRender.pas"/>
+          <UnitName Value="ImgPdfRender"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgPdfText.pas"/>
+          <UnitName Value="ImgPdfText"/>
+        </Item>
+        <Item>
+          <Filename Value="../../src/ImgFontFiles.pas"/>
+          <UnitName Value="ImgFontFiles"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgPdfCrypt.pas"/>
           <UnitName Value="ImgPdfCrypt"/>
         </Item>
