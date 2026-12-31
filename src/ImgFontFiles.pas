@@ -57,6 +57,11 @@ function TxFindFontFile(const Family: string; Bold, Italic: Boolean; out Path: s
 procedure TxFontIndexClear;
 (* the number of faces found in the directories *)
 function TxFontFaceCount: Integer;
+(* ---- pdf14: an installed text face of any family (not a symbol or
+   picture font), regular upright preferred, for when no named family is
+   there; False when no face is installed at all ---- *)
+function TxAnyFontFile(Bold, Italic: Boolean; out Path: string; out Index: Integer): Boolean;
+(* ---- end pdf14 ---- *)
 
 implementation
 
@@ -387,6 +392,40 @@ begin
   BuildIndex;
   Result := GFaces.Count;
 end;
+
+(* ---- pdf14 ---- *)
+function TxAnyFontFile(Bold, Italic: Boolean; out Path: string; out Index: Integer): Boolean;
+var
+  I, Score, Best: Integer;
+  F: TTxFontFace;
+  N: string;
+begin
+  Path := '';
+  Index := 0;
+  Result := False;
+  BuildIndex;
+  Best := MaxInt;
+  for I := 0 to GFaces.Count - 1 do
+  begin
+    F := TTxFontFace(GFaces[I]);
+    N := LowerCase(F.Family + ' ' + F.FullName);
+    if (Pos('symbol', N) > 0) or (Pos('dings', N) > 0) or (Pos('marlett', N) > 0) or
+      (Pos('wingding', N) > 0) or (Pos('emoji', N) > 0) or (Pos('icons', N) > 0) then Continue;
+    Score := Abs(F.Weight - IfThen(Bold, 700, 400));
+    if F.Italic <> Italic then Inc(Score, 1000);
+    (* the usual text families first *)
+    if (Pos('sans', N) = 0) and (Pos('arial', N) = 0) and (Pos('tahoma', N) = 0) and
+      (Pos('segoe', N) = 0) then Inc(Score, 100);
+    if (Score < Best) or ((Score = Best) and (F.Path < Path)) then
+    begin
+      Best := Score;
+      Path := F.Path;
+      Index := F.Index;
+      Result := True;
+    end;
+  end;
+end;
+(* ---- end pdf14 ---- *)
 
 function TxFindFontFile(const Family: string; Bold, Italic: Boolean; out Path: string;
   out Index: Integer): Boolean;

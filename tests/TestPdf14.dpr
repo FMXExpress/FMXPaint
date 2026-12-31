@@ -21,6 +21,8 @@ program TestPdf14;
   6. Text: Type 3 fonts with ToUnicode, render modes (fill, invisible,
      clip), text extraction (PdfMergeTextRuns), standard 14 fonts through
      installed substitutes, editable text layers through ImgPdf.
+  6b. A font that is neither embedded nor installed: another installed
+     font, else boxes and a warning.
   7. The macro command pdf.place-page.
   8. Optional content (an OCG switched off), annotation appearances.
   9. Robustness: truncated and garbled content streams never raise
@@ -680,6 +682,77 @@ begin
   end;
 end;
 
+(* a font that is not embedded and whose family is not installed: drawn
+   with another installed font, and with no fonts at all as boxes, never
+   left out *)
+procedure TestMissingFont;
+var
+  D: TBytes;
+  Rd: TPdfReader;
+  R: TRaster;
+  X, Y, Ink, Ink2: Integer;
+  Dir: string;
+  W: string;
+begin
+  WriteLn('-- fonts that are not installed');
+  D := SimplePage('BT /F 24 Tf 5 40 Td 0 g (Missing family) Tj ET',
+    '<< /Font << /F << /Type /Font /Subtype /TrueType /BaseFont /Qwzxv-NoSuchFamily /FirstChar 32 /LastChar 126 ' +
+    '/FontDescriptor << /Type /FontDescriptor /FontName /Qwzxv-NoSuchFamily /Flags 32 /FontBBox [0 0 1000 1000] ' +
+    '/ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> >> >> >>');
+  Ink := 0;
+  if TxFontFaceCount > 0 then
+  begin
+    Rd := TPdfReader.Create(D);
+    try
+      R := PdfRenderPage(Rd, 0, 72);
+      try
+        for Y := 35 to 62 do
+          for X := 0 to 99 do
+            if At(R, X, Y).R < 128 then Inc(Ink);
+      finally
+        R.Free;
+      end;
+    finally
+      Rd.Free;
+    end;
+    Check(Ink > 60, 'drawn with an installed font (' + IntToStr(Ink) + ' dark pixels)');
+  end
+  else
+    WriteLn('   (no fonts installed: only the box fallback is checked)');
+  (* no font directories and no system hook: boxes, and a warning *)
+  Dir := GetTempDir + 'testpdf14_nofonts';
+  ForceDirectories(Dir);
+  TxFontIndexClear;
+  FreeAndNil(TxFontDirs);
+  TxFontDirs := TStringList.Create;
+  TxFontDirs.Add(Dir);
+  PdfFontCacheClear;
+  try
+    Rd := TPdfReader.Create(D);
+    try
+      R := PdfRenderPage(Rd, 0, 72);
+      try
+        Ink2 := 0;
+        for Y := 35 to 62 do
+          for X := 0 to 99 do
+            if At(R, X, Y).R < 128 then Inc(Ink2);
+        Check(Ink2 > 30, 'no font at all: boxes where the text is (' + IntToStr(Ink2) + ' dark pixels)');
+      finally
+        R.Free;
+      end;
+      W := Rd.PdfFile.Warnings.Text;
+      Check(Pos('boxes', W) > 0, 'the missing font is reported: ' + Trim(W));
+    finally
+      Rd.Free;
+    end;
+  finally
+    TxFontIndexClear;
+    FreeAndNil(TxFontDirs);
+    PdfFontCacheClear;
+    RemoveDir(Dir);
+  end;
+end;
+
 procedure TestOptionalAndAnnots;
 var
   B: TPdfBuilder;
@@ -833,6 +906,7 @@ begin
     TestTransparency;
     TestShadings;
     TestText;
+    TestMissingFont;
     TestOptionalAndAnnots;
     TestMacro;
     TestRobust;

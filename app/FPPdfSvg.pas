@@ -80,7 +80,7 @@ uses
   Winapi.Windows, Winapi.ActiveX,
 {$ENDIF}
   System.IOUtils,
-  ImgPdfRender, (* pdf14: the built-in page renderer *)
+  ImgPdfRender, ImgPdfFont, (* pdf14: the built-in page renderer *)
   ImgJpegCmyk; (* Pascal JPEG decoder, colour-managed CMYK *)
 
 function IsPdfSvgExt(const Ext: string): Boolean;
@@ -451,6 +451,88 @@ var
 begin
   Result := RtStatics(Statics);
 end;
+
+(* ---- pdf14: a font's file through GDI, for the built-in PDF renderer
+   when no file of the family is in the font folders (Wine serves its
+   own and the host's fonts this way). Only a face GDI has under exactly
+   that family name; a collection (.ttc) is returned whole with the
+   index of the face. ---- *)
+function GdiFontData(const Family: string; Bold, Italic: Boolean; out Data: TBytes;
+  out Index: Integer): Boolean;
+const
+  TagTtcf = $66637474;   (* 'ttcf' as GetFontData wants it *)
+var
+  DC: HDC;
+  F, Old: HFONT;
+  LF: TLogFont;
+  N, NT, Ofs, K: Cardinal;
+  Face: array[0..LF_FACESIZE] of Char;
+  Head: TBytes;
+  function U32(const B: TBytes; P: Cardinal): Cardinal;
+  begin
+    U32 := (Cardinal(B[P]) shl 24) or (Cardinal(B[P + 1]) shl 16) or (Cardinal(B[P + 2]) shl 8) or B[P + 3];
+  end;
+begin
+  Result := False;
+  Data := nil;
+  Index := 0;
+  if (Family = '') or (Length(Family) >= LF_FACESIZE) then Exit;
+  FillChar(LF, SizeOf(LF), 0);
+  LF.lfHeight := -64;
+  if Bold then LF.lfWeight := FW_BOLD else LF.lfWeight := FW_NORMAL;
+  LF.lfItalic := Ord(Italic);
+  LF.lfCharSet := DEFAULT_CHARSET;
+  LF.lfOutPrecision := OUT_TT_ONLY_PRECIS;
+  StrPLCopy(LF.lfFaceName, Family, LF_FACESIZE - 1);
+  F := CreateFontIndirect(LF);
+  if F = 0 then Exit;
+  DC := CreateCompatibleDC(0);
+  try
+    Old := SelectObject(DC, F);
+    try
+      FillChar(Face, SizeOf(Face), 0);
+      if GetTextFace(DC, LF_FACESIZE, @Face[0]) = 0 then Exit;
+      if not SameText(string(PChar(@Face[0])), Family) then Exit;
+      N := GetFontData(DC, TagTtcf, 0, nil, 0);
+      if (N <> GDI_ERROR) and (N > 12) and (N < 256 * 1024 * 1024) then
+      begin
+        (* a collection: the whole file, and the face whose table
+           directory is the one GDI selected *)
+        SetLength(Data, N);
+        if GetFontData(DC, TagTtcf, 0, @Data[0], N) <> N then Exit;
+        SetLength(Head, 12);
+        if GetFontData(DC, 0, 0, @Head[0], 12) <> 12 then Exit;
+        NT := (Cardinal(Head[4]) shl 8) or Head[5];
+        SetLength(Head, 12 + 16 * NT);
+        if GetFontData(DC, 0, 0, @Head[0], Length(Head)) <> Cardinal(Length(Head)) then Exit;
+        for K := 0 to U32(Data, 8) - 1 do
+        begin
+          if 16 + 4 * K > N then Break;
+          Ofs := U32(Data, 12 + 4 * K);
+          if (Ofs + Cardinal(Length(Head)) <= N) and CompareMem(@Data[Ofs], @Head[0], Length(Head)) then
+          begin
+            Index := K;
+            Result := True;
+            Exit;
+          end;
+        end;
+        Data := nil;
+        Exit;
+      end;
+      N := GetFontData(DC, 0, 0, nil, 0);
+      if (N = GDI_ERROR) or (N < 12) or (N > 256 * 1024 * 1024) then Exit;
+      SetLength(Data, N);
+      Result := GetFontData(DC, 0, 0, @Data[0], N) = N;
+      if not Result then Data := nil;
+    finally
+      SelectObject(DC, Old);
+    end;
+  finally
+    DeleteDC(DC);
+    DeleteObject(F);
+  end;
+end;
+(* ---- end pdf14 ---- *)
 {$ELSE}
 function PdfPageRenderingAvailable: Boolean;
 begin
@@ -941,6 +1023,25 @@ var
   LastSvgDPI: Integer = 96;
   LastSvgWhite: Boolean = False;
 
+(* ---- pdf14 ---- *)
+procedure ReportPdfFontWarnings(R: TPdfReader);
+var
+  I, N: Integer;
+  S: string;
+begin
+  S := '';
+  N := 0;
+  for I := 0 to R.PdfFile.Warnings.Count - 1 do
+    if Copy(R.PdfFile.Warnings[I], 1, 5) = 'font ' then
+    begin
+      Inc(N);
+      if N <= 8 then S := S + R.PdfFile.Warnings[I] + #10;
+    end;
+  if N > 8 then S := S + Format('(%d more)', [N - 8]) + #10;
+  if S <> '' then ShowMessage('Some fonts of the PDF are not installed:' + #10#10 + S);
+end;
+(* ---- end pdf14 ---- *)
+
 function ImportPdf(const FileName: string; out Docs: TDocumentArray; out Titles: TTitleArray): Boolean;
 var
   Data: TBytes;
@@ -988,6 +1089,9 @@ begin
       SetLength(Titles, 1);
       Titles[0] := Base;
     end;
+    (* ---- pdf14: fonts the renderer had to replace or could not draw ---- *)
+    ReportPdfFontWarnings(R);
+    (* ---- end pdf14 ---- *)
     Result := True;
   finally
     R.Free;
@@ -1100,6 +1204,7 @@ initialization
   SvgTextRenderer := FmxSvgText;
 {$IFDEF MSWINDOWS}
   PdfPageRenderer := WinRtRenderPdfPage;
+  PdfFontDataHook := GdiFontData;   (* pdf14 *)
 finalization
   CachedDoc := nil;
 {$ENDIF}

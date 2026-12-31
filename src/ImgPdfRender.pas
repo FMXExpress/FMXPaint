@@ -1974,8 +1974,8 @@ var
   Font: TPdfFont;
   P, N, Mode: Integer;
   Code: Cardinal;
-  TP, TRM, GM, StartTRM: TAffine;
-  W0, W1Y, VX, VY, TX, TY, PPEm, Adv: Double;
+  TP, TRM, GM, TB, StartTRM: TAffine;
+  W0, W1Y, VX, VY, TX, TY, PPEm, Adv, BoxW: Double;
   GPath: TCurvePath;
   FillPP, StrokePP, Tmp: TPolyPath;
   Txt: UnicodeString;
@@ -2035,11 +2035,30 @@ begin
           (* upright text: the baseline on a pixel boundary, as Poppler
              and Windows place glyphs (crisper, steadier lines) *)
           if (Abs(TRM.B) < 1E-9) and (Abs(TRM.C) < 1E-9) and not Vert then
-            GM := AffMul(Font.GlyphMatrix, Affine(TRM.A, 0, 0, TRM.D, TRM.E, Round(TRM.F)))
+            TB := Affine(TRM.A, 0, 0, TRM.D, TRM.E, Round(TRM.F))
           else
-            GM := AffMul(Font.GlyphMatrix, TRM);
+            TB := TRM;
+          GM := AffMul(Font.GlyphMatrix, TB);
           PPEm := Sqrt(Abs(TRM.A * TRM.D - TRM.B * TRM.C));
-          if Font.CodePath(Code, N, PPEm, GPath) then
+          (* no font at all to draw with (none embedded, none installed):
+             a hollow box per character, so the text is never lost *)
+          if (Font.Source = gsNone) and (DoFill or DoClip) and (Trim(Font.CodeText(Code, N)) <> '') then
+          begin
+            BoxW := Font.CodeWidth(Code, N);
+            if BoxW <= 0.05 then BoxW := 0.5;
+            GPath.MoveTo(0.08 * BoxW, 0); GPath.LineTo(0.92 * BoxW, 0); GPath.LineTo(0.92 * BoxW, 0.68);
+            GPath.LineTo(0.08 * BoxW, 0.68); GPath.Close;
+            GPath.MoveTo(0.08 * BoxW + 0.06, 0.06); GPath.LineTo(0.08 * BoxW + 0.06, 0.62);
+            GPath.LineTo(0.92 * BoxW - 0.06, 0.62); GPath.LineTo(0.92 * BoxW - 0.06, 0.06); GPath.Close;
+            Tmp := GPath.Flatten(TB, 0.15);
+            try
+              FillPP.Append(Tmp);
+            finally
+              Tmp.Free;
+            end;
+            GPath.Clear;
+          end
+          else if Font.CodePath(Code, N, PPEm, GPath) then
           begin
             if DoFill or DoClip then
             begin

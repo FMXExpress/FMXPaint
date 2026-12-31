@@ -232,6 +232,13 @@ var
   (* directories with predefined CMap files (searched recursively by
      name); the platform's usual ones by default *)
   PdfCMapDirs: TStringList = nil;
+  (* a font by family from the system when no font file of that family is
+     found (the app installs GDI's GetFontData on Windows, which also
+     reaches the fonts Wine serves): the whole font file and the face
+     in a collection; False when the system has no face of exactly that
+     family *)
+  PdfFontDataHook: function(const Family: string; Bold, Italic: Boolean; out Data: TBytes;
+    out Index: Integer): Boolean = nil;
 
 (* strips an "ABCDEF+" subset tag *)
 function PdfStripSubset(const Name: string): string;
@@ -1618,6 +1625,23 @@ var
   begin
     Result := TxFindFontFile(F, Bold, Italic, Path, Idx);
   end;
+  function UseData(const D: TBytes; Index: Integer; const Name: string): Boolean;
+  begin
+    Result := False;
+    if Length(D) = 0 then Exit;
+    FSfnt := TPdfSfnt.Create;
+    if FSfnt.Load(D, Index) then
+    begin
+      FSource := gsSfnt;
+      FSubstituted := True;
+      FSubstName := Name;
+      if FSfnt.IsCff then FSfnt.Cff.FontMatrix(FMatrix)
+      else FMatrix := Affine(1 / FSfnt.UnitsPerEm, 0, 0, 1 / FSfnt.UnitsPerEm, 0, 0);
+      Result := True;
+    end
+    else
+      FreeAndNil(FSfnt);
+  end;
 begin
   Base := PdfStripSubset(FBaseFont);
   if Base = '' then Base := PdfStripSubset(FFile.DictName(Desc, 'FontName'));
@@ -1711,6 +1735,8 @@ begin
       Cands.Add('Nimbus Mono PS');
       Cands.Add('DejaVu Sans Mono');
       Cands.Add('Consolas');
+      Cands.Add('Lucida Console');
+      Cands.Add('Courier');
     end
     else if Serif then
     begin
@@ -1719,39 +1745,51 @@ begin
       Cands.Add('Nimbus Roman');
       Cands.Add('DejaVu Serif');
       Cands.Add('Georgia');
+      Cands.Add('Cambria');
     end;
+    (* the sans fallbacks, the last ones on every Windows (Wine has
+       Tahoma) *)
     Cands.Add('Liberation Sans');
     Cands.Add('Arial');
     Cands.Add('Nimbus Sans');
     Cands.Add('DejaVu Sans');
     Cands.Add('Helvetica');
     Cands.Add('Segoe UI');
+    Cands.Add('Tahoma');
+    Cands.Add('Verdana');
+    Cands.Add('Microsoft Sans Serif');
+    Cands.Add('Noto Sans');
+    Cands.Add('Roboto');
     Cands.Add('Droid Sans Fallback');
     Cands.Add('Arial Unicode MS');
+    (* font files first, then the system's fonts by family *)
     for I := 0 to Cands.Count - 1 do
     begin
       if Cands[I] = '' then Continue;
       if TryFam(Cands[I]) then
-      begin
-        Data := PdfFontFileBytes(Path);
-        if Length(Data) = 0 then Continue;
-        FSfnt := TPdfSfnt.Create;
-        if FSfnt.Load(Data, Idx) then
-        begin
-          FSource := gsSfnt;
-          FSubstituted := True;
-          FSubstName := Cands[I];
-          if FSfnt.IsCff then FSfnt.Cff.FontMatrix(FMatrix)
-          else FMatrix := Affine(1 / FSfnt.UnitsPerEm, 0, 0, 1 / FSfnt.UnitsPerEm, 0, 0);
-          Exit;
-        end;
-        FreeAndNil(FSfnt);
-      end;
+        if UseData(PdfFontFileBytes(Path), Idx, Cands[I]) then Exit;
     end;
+    if Assigned(PdfFontDataHook) then
+      for I := 0 to Cands.Count - 1 do
+      begin
+        if (Cands[I] = '') or (Cands.IndexOf(Cands[I]) < I) then Continue;
+        try
+          if PdfFontDataHook(Cands[I], Bold, Italic, Data, Idx) and UseData(Data, Idx, Cands[I]) then Exit;
+        except
+          on Exception do ;
+        end;
+      end;
+    (* any installed text font *)
+    if TxAnyFontFile(Bold, Italic, Path, Idx) then
+      if UseData(PdfFontFileBytes(Path), Idx, '') then
+      begin
+        FFile.Warn('font ' + FBaseFont + ': drawn with ' + ExtractFileName(Path) + ' (no similar font installed)');
+        Exit;
+      end;
   finally
     Cands.Free;
   end;
-  FFile.Warn('font ' + FBaseFont + ': no installed font to draw it with');
+  FFile.Warn('font ' + FBaseFont + ': no font installed to draw it with; its text is shown as boxes');
 end;
 
 (* ---- codes ---- *)
