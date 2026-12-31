@@ -128,6 +128,16 @@ uses
   ImgPdfCrypt in '..\src\ImgPdfCrypt.pas',
   ImgPdfParser in '..\src\ImgPdfParser.pas',
   ImgPdf in '..\src\ImgPdf.pas',
+  (* ---- pdf14 ---- *)
+  ImgPdfFunc in '..\src\ImgPdfFunc.pas',
+  ImgPdfGlyphs in '..\src\ImgPdfGlyphs.pas',
+  ImgCff in '..\src\ImgCff.pas',
+  ImgType1Font in '..\src\ImgType1Font.pas',
+  ImgPdfFont in '..\src\ImgPdfFont.pas',
+  ImgPdfShade in '..\src\ImgPdfShade.pas',
+  ImgPdfRender in '..\src\ImgPdfRender.pas',
+  ImgPdfText in '..\src\ImgPdfText.pas',
+  (* ---- end pdf14 ---- *)
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
   (* ---- svgplus ---- *)
   ImgSvgFilter in '..\src\ImgSvgFilter.pas',
