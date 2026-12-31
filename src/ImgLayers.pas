@@ -1063,6 +1063,11 @@ type
     NormalK: Integer;
     (* ---- end compose2 ---- *)
     LabBuf: Boolean; (* lab12: the buffers hold Lab (ImgLabStore) *)
+    (* ---- prec14 ---- TruncBuf: a buffer taken as opaque for clipped
+       layers (a clipping group's seed), whose real alpha is TruncA's (same
+       size); where that is below 255 BlendLayer keeps the truncating mix *)
+    TruncBuf, TruncA: TRaster;
+    (* ---- end prec14 ---- *)
   end;
   PCtx = ^TCtx; (* hifx16 *)
 
@@ -1117,6 +1122,7 @@ var
   S, D: PPixel;
   Special: Integer; (* 0 plain, 1 text gamma, 2 Lab, 3 working space *)
   Ws: TWsBlender; (* labmix *)
+  TA: PPixel; (* prec14 *)
 begin
   if Opacity = 0 then Exit;
   Special := 0;
@@ -1139,6 +1145,10 @@ begin
   begin
     S := Src.PixelPtr(R.Left - SrcL, Y - SrcT);
     D := Buf.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top);
+    (* ---- prec14 ---- *)
+    if (Buf = C.TruncBuf) and (C.TruncA <> nil) then TA := C.TruncA.PixelPtr(R.Left - C.CR.Left, Y - C.CR.Top)
+    else TA := nil;
+    (* ---- end prec14 ---- *)
     for X := R.Left to R.Right - 1 do
     begin
       if S^.A <> 0 then
@@ -1152,11 +1162,17 @@ begin
             3: if C.WsFill.Use then WsFillBlend8(Ws, C.WsFill, D^, S^, Mode, Cov) (* blendopt *)
                else Ws.Blend8(D^, S^, Mode, Cov); (* labmix *)
           else
-            BlendPixelAt(D^, S^, Mode, Cov, X, Y);
+            (* ---- prec14 ---- *)
+            if C.Doc.BlendTrunc8 or ((TA <> nil) and (TA^.A < 255)) then
+              BlendPixelTruncAt(D^, S^, Mode, Cov, X, Y)
+            else
+            (* ---- end prec14 ---- *)
+            BlendPixelLayerAt(D^, S^, Mode, Cov, X, Y); (* prec14: was BlendPixelAt *)
           end;
       end;
       Inc(S);
       Inc(D);
+      if TA <> nil then Inc(TA); (* prec14 *)
     end;
   end;
 end;
@@ -1253,6 +1269,8 @@ begin
   C.FxCap := -1; (* hifx16 *)
   C.NormalK := -1; (* compose2 *)
   C.LabBuf := False; (* lab12 *)
+  C.TruncBuf := nil; (* prec14 *)
+  C.TruncA := nil; (* prec14 *)
 end;
 
 (* the context for the children Doc[S..K - 1] of a group: where their
@@ -1518,6 +1536,7 @@ type
     C: ^TCtx;
     ClipS, ClipK: TIntArr;
     N: Integer;
+    Base: TRaster; (* prec14: the buffer the adjustment applies to *)
   end;
   PAdjClipCtx = ^TAdjClipCtx;
 
@@ -1526,10 +1545,16 @@ var
   I: Integer;
   NoClips: TIntArr;
   A: PAdjClipCtx;
+  C2: TCtx; (* prec14 *)
 begin
   A := PAdjClipCtx(Ctx);
   NoClips := nil;
-  for I := 0 to A^.N - 1 do DrawUnit(A^.C^, A^.ClipS[I], A^.ClipK[I], NoClips, NoClips, 0, T);
+  (* ---- prec14 ---- T is the backdrop taken as opaque: its alpha is Base's *)
+  C2 := A^.C^;
+  C2.TruncBuf := T;
+  C2.TruncA := A^.Base;
+  (* ---- end prec14 ---- *)
+  for I := 0 to A^.N - 1 do DrawUnit(C2, A^.ClipS[I], A^.ClipK[I], NoClips, NoClips, 0, T);
 end;
 
 (* ---- compose2 ---- the blend mode Doc[K] is drawn with *)
@@ -1618,6 +1643,7 @@ var
   FX: TLayerFxPass; (* fxpsd *)
   GC: TCtx; (* fxpsd *)
   Own: TRaster; (* blendopt *)
+  SC: TCtx; (* prec14 *)
 begin
   O := C.Doc[K];
   if not O.Visible then Exit; (* a hidden base hides its clipping group *)
@@ -1632,6 +1658,7 @@ begin
       AC.ClipS := ClipS;
       AC.ClipK := ClipK;
       AC.N := NClips;
+      AC.Base := Buf; (* prec14 *)
       TAdjustmentObject(O).ApplyAdjustmentClipped(Buf, C.CR.Left, C.CR.Top, AdjClips, @AC);
     end
     (* ---- labmix ---- in the document's working space *)
@@ -1849,7 +1876,12 @@ begin
         Inc(P);
       end;
     end;
-    for I := 0 to NClips - 1 do DrawUnit(C, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- prec14 ---- Seed is T taken as opaque *)
+    SC := C;
+    SC.TruncBuf := Seed;
+    SC.TruncA := T;
+    for I := 0 to NClips - 1 do DrawUnit(SC, ClipS[I], ClipK[I], NoClips, NoClips, 0, Seed);
+    (* ---- end prec14 ---- *)
     if FX <> nil then LayerFxOverClips8(FX, Seed, C.CR); (* comp12: the Inner Shadow over the clipped layers *)
     (* ---- vecshape ---- the base's own stroke over its clipped layers *)
     if Assigned(VecClipStroke8Hook) then VecClipStroke8Hook(O, Seed, T, C.CR.Left, C.CR.Top);

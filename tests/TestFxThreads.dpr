@@ -61,6 +61,10 @@ program TestFxThreads;
   its Multiply layer blends with what is below the group), and layers in
   Multiply / Screen with a drop shadow and an outer glow (the layer and
   its outer effects added against the backdrop), with fill under 100 %.
+  (prec14) Half-transparent Normal, Darken and Multiply layers in nested
+  Pass Through groups under a steep curve (the rounded 8-bit mixes), a
+  clipping group on a half-transparent base, a clip on an adjustment, and
+  the same with the truncating mixes (BlendTrunc8).
   Exit code 1 when a check fails.
 *)
 
@@ -979,6 +983,7 @@ begin
 end;
 (* ---- end comp13 ---- *)
 
+
 procedure TestKnockout;
 var
   D: TImgDocument;
@@ -1686,6 +1691,54 @@ begin
 end;
 (* ---- end lab13 ---- *)
 
+(* ---- prec14 ---- rounded 8-bit mixes: half-transparent Normal, Darken
+   and Multiply layers over an opaque backdrop under a steep curve, nested
+   Pass Through groups, a clipping group on a half-transparent base (its
+   clips keep the truncating mix there), a clip on an adjustment, and the
+   same document with the truncating mixes (BlendTrunc8) *)
+procedure TestPrec14Docs;
+var
+  D: TImgDocument;
+  O: TImgObject;
+  N, Pass: Integer;
+begin
+  for Pass := 0 to 1 do
+  begin
+    D := NewDoc(260, 200);
+    try
+      D.BlendTrunc8 := Pass = 1;
+      O := Blob(D, 'Soft', 180, 120, 20, 30, MakePixel(250, 30, 20));
+      O.Opacity := 141;
+      O := Blob(D, 'Dark', 150, 110, 70, 60, MakePixel(20, 240, 250));
+      O.BlendMode := bmDarken;
+      O := Blob(D, 'Mul', 120, 90, 40, 90, MakePixel(240, 140, 60));
+      O.BlendMode := bmMultiply;
+      O.Opacity := 170;
+      N := D.Count - 1;
+      GroupRange(D, N - 1, N, 'PT inner');
+      D[D.Count - 1].BlendMode := bmPassThrough;
+      AddAdj(D, 'curves', '{"rgb":[[0,0],[90,10],[100,240],[255,255]]}');
+      N := D.Count - 1;
+      GroupRange(D, N - 1, N, 'PT outer');
+      D[D.Count - 1].BlendMode := bmPassThrough;
+      O := Blob(D, 'Base', 110, 90, 130, 20, MakePixel(90, 90, 200));
+      O.Opacity := 255;
+      O := Blob(D, 'Clip', 90, 140, 150, 10, MakePixel(10, 200, 40));
+      O.Opacity := 128;
+      SetClipped(D, D.Count - 1, True);
+      AddAdj(D, 'invert', '');
+      O := Blob(D, 'On adj', 60, 60, 20, 120, MakePixel(0, 0, 0));
+      O.Opacity := 120;
+      SetClipped(D, D.Count - 1, True);
+      Finish(D);
+      CheckDoc(D, Format('prec14 rounded mixes (truncating %d)', [Pass]));
+    finally
+      D.Free;
+    end;
+  end;
+end;
+(* ---- end prec14 ---- *)
+
 function RandomDoc: TImgDocument;
 const
   Kinds: array[0..5] of TAdjustKind = (akLevels, akCurves, akBrightContrast, akHueSat, akInvert,
@@ -1914,6 +1967,7 @@ begin
       TestComp12Docs; (* comp12 *)
       TestLab13Docs; (* lab13 *)
       TestComp13Docs; (* comp13 *)
+      TestPrec14Docs; (* prec14 *)
     end;
     TestRandom;
   except

@@ -331,7 +331,9 @@ begin
     (* ---- end adjustment layers ---- *)
     if not Obj.Raster.InBounds(X - Obj.Left, Y - Obj.Top) then Continue;
     S := Obj.Raster.PixelPtr(X - Obj.Left, Y - Obj.Top)^;
-    if S.A <> 0 then BlendPixel(Result, S, Obj.BlendMode, Obj.Opacity);
+    if S.A <> 0 then
+      if Doc.BlendTrunc8 then BlendPixelTruncAt(Result, S, Obj.BlendMode, Obj.Opacity, X, Y) (* prec14 *)
+      else BlendPixelLayerAt(Result, S, Obj.BlendMode, Obj.Opacity, X, Y); (* prec14: as the compositors *)
   end;
 end;
 

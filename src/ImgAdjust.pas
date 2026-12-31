@@ -827,7 +827,7 @@ begin
           Bo.A := 255;
           Bs := S^;
           Bs.A := 255;
-          BlendPixel(Bo, Bs, BlendMode, 255);
+          BlendPixelLayer(Bo, Bs, BlendMode, 255); (* prec14: was BlendPixel, as a layer's *)
           Res.R := Bo.R;
           Res.G := Bo.G;
           Res.B := Bo.B;
@@ -838,6 +838,16 @@ begin
           if DissolveKeep(X + DestLeft, Y + DestTop, C) then D^ := Res;
         end
         else if C = 255 then D^ := Res
+        (* ---- prec14 ---- over an opaque pixel the mix rounds, as a layer's
+           (ImgPrec14) *)
+        else if (D^.A = 255) and (Res.A = 255) and (BlendMode in [bmNormal, bmPassThrough,
+          bmDarken, bmLighten, bmMultiply, bmScreen, bmOverlay]) then
+        begin
+          D^.R := (Res.R * C + D^.R * (255 - C) + 127) div 255;
+          D^.G := (Res.G * C + D^.G * (255 - C) + 127) div 255;
+          D^.B := (Res.B * C + D^.B * (255 - C) + 127) div 255;
+        end
+        (* ---- end prec14 ---- *)
         else D^ := LerpPixel(D^, Res, C);
       end;
       Inc(D);
@@ -949,7 +959,7 @@ end;
 (* compositing                                                             *)
 (* ====================================================================== *)
 
-procedure DrawObjRect(Dest: TRaster; Obj: TImgObject; const R: TIntRect);
+procedure DrawObjRect(Dest: TRaster; Obj: TImgObject; const R: TIntRect; Trunc: Boolean = False);
 var
   OR_: TIntRect;
   X, Y: Integer;
@@ -964,7 +974,9 @@ begin
     S := Obj.Raster.PixelPtr(OR_.Left - Obj.Left, Y - Obj.Top);
     for X := OR_.Left to OR_.Right - 1 do
     begin
-      if S^.A <> 0 then BlendPixelAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y);
+      if S^.A <> 0 then
+        if Trunc then BlendPixelTruncAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y) (* prec14: BlendTrunc8 *)
+        else BlendPixelLayerAt(P^, S^, Obj.BlendMode, Obj.Opacity, X, Y); (* prec14: was BlendPixelAt *)
       Inc(P);
       Inc(S);
     end;
@@ -1045,7 +1057,7 @@ begin
     B.ApplyFromBelow(A.FBelow, D);
     First := J + 1;
   end;
-  for I := First to K - 1 do DrawObjRect(A.FBelow, Doc[I], D);
+  for I := First to K - 1 do DrawObjRect(A.FBelow, Doc[I], D, Doc.BlendTrunc8);
   Inc(A.FBelowGen);
 end;
 
@@ -1079,7 +1091,7 @@ begin
   if N = 0 then
   begin
     ClearRectPx(Dest, CR);
-    for I := 0 to Doc.Count - 1 do DrawObjRect(Dest, Doc[I], CR);
+    for I := 0 to Doc.Count - 1 do DrawObjRect(Dest, Doc[I], CR, Doc.BlendTrunc8);
   end
   else
   begin
@@ -1092,7 +1104,7 @@ begin
     T := TAdjustmentObject(Doc[Prev]);
     Dest.CopyRect(T.FBelow, CR, CR.Left, CR.Top);
     T.ApplyFromBelow(Dest, CR);
-    for I := Prev + 1 to Doc.Count - 1 do DrawObjRect(Dest, Doc[I], CR);
+    for I := Prev + 1 to Doc.Count - 1 do DrawObjRect(Dest, Doc[I], CR, Doc.BlendTrunc8);
   end;
   if Checker then
     for Y := CR.Top to CR.Bottom - 1 do
@@ -1129,12 +1141,12 @@ begin
     end;
   if Prev < 0 then
   begin
-    for I := 0 to Count - 1 do DrawObjRect(Dest, Doc[I], Full);
+    for I := 0 to Count - 1 do DrawObjRect(Dest, Doc[I], Full, Doc.BlendTrunc8);
     Exit;
   end;
   Dest.Assign(TAdjustmentObject(Doc[Prev]).FBelow);
   TAdjustmentObject(Doc[Prev]).ApplyFromBelow(Dest, Full);
-  for I := Prev + 1 to Count - 1 do DrawObjRect(Dest, Doc[I], Full);
+  for I := Prev + 1 to Count - 1 do DrawObjRect(Dest, Doc[I], Full, Doc.BlendTrunc8);
 end;
 
 (* ====================================================================== *)

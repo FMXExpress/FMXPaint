@@ -122,7 +122,8 @@ uses
   ImgLinear32, (* compose32 *)
   ImgShapeMask, ImgArtboard, (* shapemask: shape paths' density / feather, adjustment masks, artboards *)
   ImgGreyMode, (* greyadj: greyscale documents *)
-  ImgFrame, ImgPsdGuides; (* frame12: frames, guides *)
+  ImgFrame, ImgPsdGuides, (* frame12: frames, guides *)
+  ImgPrec14; (* prec14: rounding of the 8-bit mixes *)
 
 type
   TIntArray = array of Integer;
@@ -1651,6 +1652,7 @@ function LoadPsdBytesAt(const Data: TBytes): TImgDocument;
 var
   SoftText, Fitted, FileLab: Boolean;
   FileCmyk: Boolean;     (* labmix *)
+  Res1005, Res1024, Res1057: Boolean; (* prec14: resolution / layer state / version info resources seen *)
   FileLinear: Boolean;   (* compose32 *)
   MergedMarked: Boolean; (* compose32: an 'Mtrn' / 'Mt16' / 'Mt32' block *)
   FileCmykIcc: TBytes;   (* labmix *)
@@ -1798,6 +1800,9 @@ begin
   Merged := nil;
   FileLab := False;
   FileCmyk := False; (* labmix *)
+  Res1005 := False; (* prec14 *)
+  Res1024 := False; (* prec14 *)
+  Res1057 := False; (* prec14 *)
   FileLinear := False; (* compose32 *)
   MergedMarked := False; (* compose32 *)
   FileCmykIcc := nil; (* labmix *)
@@ -1849,6 +1854,8 @@ begin
     Sig := Key4(Sub);
     if Sig <> '8BIM' then Break;
     RId := U16(Sub);
+    if RId = 1005 then Res1005 := True else if RId = 1024 then Res1024 := True (* prec14 *)
+    else if RId = 1057 then Res1057 := True; (* prec14 *)
     RNameLen := U8(Sub);
     Skip(Sub, (RNameLen + 1 + 1) and not 1 - 1);
     RSize := Len32(Sub);
@@ -2054,11 +2061,8 @@ begin
             PsdGrayChannelToMaster(AdjP);
             TAdjustmentObject(Obj).Params := AdjP;
           end;
-          (* a curve this steep turns one level of rounding below it into
-             more than 8 levels *)
-          if (Obj is TAdjustmentObject) and (TAdjustmentObject(Obj).Kind = akCurves) and
-            (PsCurveSetMaxStep(TAdjustmentObject(Obj).Params.Curves) > 8) then
-            PsdAddReason(Reasons, 'a steep curve magnifies the rounding of the layers below it');
+          (* ---- prec14 ---- a steep curve no longer needs a reason: the
+             layers below it round their mixes as Photoshop does (ImgPrec14) *)
           (* ---- end curvesbc ---- *)
           (* ---- labmix ---- CMYK / Lab files: the file's own per-channel
              data, applied in its colour space (ImgWorkSpaceAdj) *)
@@ -2278,6 +2282,7 @@ begin
     begin
       (* a Lab file: Normal pixels mix in Lab, as in Photoshop *)
       Doc.LabBlend := (Mode = 9) or FileLab;
+      Doc.BlendTrunc8 := PsdTruncWriter(Res1005, Res1024, Res1057); (* prec14 *)
       (* ---- labmix ---- a CMYK file: blending and mixing in CMYK *)
       if (Mode = 4) and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, Icc)
       else if FileCmyk and not Doc.LabBlend then SetDocWorkSpace(Doc, wsCmyk, FileCmykIcc);

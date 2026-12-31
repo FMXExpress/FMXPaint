@@ -260,7 +260,16 @@ begin
         P.A := 255;
         T[X, Y] := P;
       end;
-    T.Draw(Clip.Raster, -5, -5, 255, bmOverlay);
+    (* prec14: the clip's mix rounds where the base is opaque and keeps the
+       truncating mix where it is not (ImgPrec14) *)
+    for Y := 0 to 11 do
+      for X := 0 to 11 do
+      begin
+        P := T[X, Y];
+        if Base.Raster[X, Y].A = 255 then BlendPixelLayer(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255)
+        else BlendPixelTrunc(P, Clip.Raster[X + 5, Y + 5], bmOverlay, 255);
+        T[X, Y] := P;
+      end;
     for Y := 0 to 11 do
       for X := 0 to 11 do
       begin

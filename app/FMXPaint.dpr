@@ -73,6 +73,7 @@ uses
   ImgColorBalancePs in '..\src\ImgColorBalancePs.pas', (* comp12 *)
   ImgClipFill in '..\src\ImgClipFill.pas', (* comp12 *)
   ImgComp13 in '..\src\ImgComp13.pas', (* comp13 *)
+  ImgPrec14 in '..\src\ImgPrec14.pas', (* prec14 *)
   ImgHueSat in '..\src\ImgHueSat.pas', (* huesat *)
   (* ---- adjmore ---- *)
   ImgGradMap in '..\src\ImgGradMap.pas',
