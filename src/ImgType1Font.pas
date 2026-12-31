@@ -21,6 +21,8 @@ unit ImgType1Font;
   FontMatrix (normally 0.001) maps them to text space.
 
   Compiles with Free Pascal ({$MODE DELPHI}) and Delphi 11+.
+  pdf16: charstrings and Subrs whose ND / NP is missing keep the next
+  entry.
 *)
 
 {$IFDEF FPC}{$MODE DELPHI}{$H+}{$ENDIF}
@@ -274,7 +276,7 @@ var
   L: TT1Lex;
   T, GName: string;
   V: Double;
-  N, I, Idx, Len: Integer;
+  N, I, Idx, Len, SaveP: Integer;
   CS: TBytes;
 
   (* after "n RD" (or -|) one space, then n bytes *)
@@ -324,7 +326,10 @@ begin
           Len := Round(V);
           CS := ReadBin(Len);
           if (Idx >= 0) and (Idx < N) then FSubrs[Idx] := CS;
-          NextTok(L); (* NP / | *)
+          (* NP / | (pdf16: may be missing) *)
+          SaveP := L.P;
+          T := NextTok(L);
+          if (T = 'dup') or (T = 'ND') or (T = '|-') or (T = 'def') or (T = '/CharStrings') then L.P := SaveP;
         end
         else if (T = 'def') or (T = 'ND') or (T = '|-') or (T = '/CharStrings') then
         begin
@@ -351,7 +356,10 @@ begin
           SetLength(FGlyphs, I + 1);
           FGlyphs[I] := CS;
           FGlyphNames.AddObject(GName, TObject(NativeInt(I)));
-          NextTok(L); (* ND / |- *)
+          (* ND / |- (pdf16: may be missing: keep the next glyph's name) *)
+          SaveP := L.P;
+          T := NextTok(L);
+          if (T = 'end') or ((Length(T) > 1) and (T[1] = '/')) then L.P := SaveP;
         end;
       until False;
     end;
