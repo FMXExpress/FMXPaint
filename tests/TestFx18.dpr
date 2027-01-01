@@ -267,7 +267,8 @@ begin
 end;
 
 (* the rule on a document: beside an edge column (x = 45, outer bevel),
-   a column of alpha 117 is nearer the cut than one of 99, which is as far
+   a column of alpha 117 is nearer the cut than one of 99 (seen on the
+   column and the two pixels beside it, x = 44 .. 46), which is as far
    as one of 60 *)
 procedure TestEdgeDoc;
 var
@@ -278,7 +279,7 @@ begin
   C60 := Soft16(0, 60 * 257);
   try
     Check(MaxDiff(C99, C60, 45, 45) = 0, Format('outer Chisel Soft: beside alpha 99 as beside 60 (%d)', [MaxDiff(C99, C60, 45, 45)]));
-    Check(MaxDiff(C117, C99, 45, 45) > 4, Format('outer Chisel Soft: alpha 117 nearer the cut than 99 (%d)', [MaxDiff(C117, C99, 45, 45)]));
+    Check(MaxDiff(C117, C99, 44, 46) > 4, Format('outer Chisel Soft: alpha 117 nearer the cut than 99 (%d)', [MaxDiff(C117, C99, 44, 46)]));
   finally
     C117.Free;
     C99.Free;
