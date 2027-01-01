@@ -10,7 +10,7 @@ unit ImgStartLog;
   /tmp). With the variable unset, StartMark only tests a Boolean.
 
   Timer: QueryPerformanceCounter on Windows (declared here, so the unit
-  needs no Windows unit), else SysUtils.GetTickCount64.
+  needs no Windows unit), else GetTickCount64 (TThread's in Delphi).
 
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
@@ -67,7 +67,11 @@ begin
 {$IFDEF MSWINDOWS}
   QueryPerformanceCounter(Result);
 {$ELSE}
+  {$IFDEF FPC}
   Result := Int64(GetTickCount64);
+  {$ELSE}
+  Result := Int64(TThread.GetTickCount64);
+  {$ENDIF}
 {$ENDIF}
 end;
 
