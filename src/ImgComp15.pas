@@ -126,6 +126,11 @@ type
 
 var
   GPs: array[TBlendMode] of PKLut;
+  (* start20: each table is built on first use (BuildPsMode) *)
+  GPsDone: array[TBlendMode] of Boolean;
+  GPsLock: TMultiReadExclusiveWriteSynchronizer = nil;
+
+function BuildPsMode(M: TBlendMode): PKLut; forward;
 
 function HalfUp(A, B: Integer): Integer; inline;
 begin
@@ -242,8 +247,12 @@ begin
 end;
 
 function PsKernel8(Mode: TBlendMode; D, S: Integer): Integer;
+var
+  L: PKLut;
 begin
-  if GPs[Mode] <> nil then Result := GPs[Mode]^[D shl 8 or S]
+  L := GPs[Mode];
+  if (L = nil) and not GPsDone[Mode] then L := BuildPsMode(Mode); (* start20 *)
+  if L <> nil then Result := L^[D shl 8 or S]
   else Result := S;
 end;
 
@@ -252,6 +261,7 @@ var
   L: PKLut;
 begin
   L := GPs[Mode];
+  if (L = nil) and not GPsDone[Mode] then L := BuildPsMode(Mode); (* start20 *)
   if L <> nil then
   begin
     R := L^[DR shl 8 or SR];
@@ -262,23 +272,30 @@ begin
   BlendRGB8(Mode, DR, DG, DB, SR, SG, SB, R, G, B);
 end;
 
-procedure BuildPs;
+(* start20: builds the table of one mode once, under a lock, and
+   publishes it after it is filled; nil for modes without one *)
+function BuildPsMode(M: TBlendMode): PKLut;
 var
-  M: TBlendMode;
   D, S: Integer;
   L: PKLut;
 begin
-  for M := Low(TBlendMode) to High(TBlendMode) do
-  begin
-    GPs[M] := nil;
-    if (M <> bmNormal) and (M <> bmDissolve) and (M <> bmPassThrough) and BlendIsSeparable(M) then
+  GPsLock.BeginWrite;
+  try
+    if not GPsDone[M] then
     begin
-      New(L);
-      for D := 0 to 255 do
-        for S := 0 to 255 do
-          L^[D shl 8 or S] := PsKernelCalc(M, D, S);
-      GPs[M] := L;
+      if (M <> bmNormal) and (M <> bmDissolve) and (M <> bmPassThrough) and BlendIsSeparable(M) then
+      begin
+        New(L);
+        for D := 0 to 255 do
+          for S := 0 to 255 do
+            L^[D shl 8 or S] := PsKernelCalc(M, D, S);
+        GPs[M] := L;
+      end;
+      GPsDone[M] := True;
     end;
+    Result := GPs[M];
+  finally
+    GPsLock.EndWrite;
   end;
 end;
 
@@ -625,9 +642,10 @@ begin
 end;
 
 initialization
-  BuildPs;
+  GPsLock := TMultiReadExclusiveWriteSynchronizer.Create; (* start20: tables on first use *)
 
 finalization
   FreePs;
+  FreeAndNil(GPsLock);
 
 end.

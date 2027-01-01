@@ -68,6 +68,7 @@
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
+        <DCCReference Include="..\src\ImgStartLog.pas"/>
         <DCCReference Include="..\src\ImgCore.pas"/>
         <DCCReference Include="..\src\ImgMask.pas"/>
         <DCCReference Include="..\src\ImgFilters.pas"/>

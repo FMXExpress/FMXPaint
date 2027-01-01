@@ -256,11 +256,17 @@ end;
 (* colour                                                                  *)
 (* ====================================================================== *)
 
+type
+  TSrgbLutTab = array of Word; (* start20: named, so a local table can be assigned *)
+
 var
   LabMat: array[0..2, 0..2] of Double;
   LabInv: array[0..2, 0..2] of Double;  (* linear sRGB -> XYZ (D50) *)
   SrgbDecLut: array[0..255] of Double;  (* 8-bit sRGB -> linear *)
-  SrgbLut: array of Word; (* linear 0..65535 -> sRGB 0..65535 *)
+  SrgbLut: TSrgbLutTab; (* linear 0..65535 -> sRGB 0..65535 *)
+  (* start20: SrgbLut is built on first use (EnsureSrgbLut) *)
+  SrgbLutDone: Boolean = False;
+  SrgbLutLock: TMultiReadExclusiveWriteSynchronizer = nil;
 
 function SrgbEncode(V: Double): Double;
 begin
@@ -323,8 +329,6 @@ begin
       for K := 0 to 2 do S := S + Sr[I, K] * Br[K, J];
       LabMat[I, J] := S;
     end;
-  SetLength(SrgbLut, 65536);
-  for I := 0 to 65535 do SrgbLut[I] := Round(SrgbEncode(I / 65535) * 65535);
   InvertLabMat;
   for I := 0 to 255 do SrgbDecLut[I] := SrgbDecode(I / 255);
 end;
@@ -550,10 +554,33 @@ begin
   DA := W16(WS + WD);
 end;
 
+(* ---- start20: the 16-bit linear -> sRGB table, built once on first use ---- *)
+procedure EnsureSrgbLut;
+var
+  I: Integer;
+  L: TSrgbLutTab;
+begin
+  if SrgbLutDone then Exit;
+  SrgbLutLock.BeginWrite;
+  try
+    if not SrgbLutDone then
+    begin
+      SetLength(L, 65536);
+      for I := 0 to 65535 do L[I] := Round(SrgbEncode(I / 65535) * 65535);
+      SrgbLut := L;
+      SrgbLutDone := True;
+    end;
+  finally
+    SrgbLutLock.EndWrite;
+  end;
+end;
+(* ---- end start20 ---- *)
+
 procedure PsdLinearPlaneToSrgb(var P16: TBytes; N: Integer);
 var
   I, V: Integer;
 begin
+  EnsureSrgbLut; (* start20 *)
   for I := 0 to N - 1 do
   begin
     V := SrgbLut[(Integer(P16[I * 2]) shl 8) or P16[I * 2 + 1]];
@@ -1670,6 +1697,7 @@ begin
 end;
 
 initialization
+  SrgbLutLock := TMultiReadExclusiveWriteSynchronizer.Create; (* start20 *)
   InitColour;
   SetLength(GLab8, 65536); (* hifx16 *)
   FillChar(GLab8[0], Length(GLab8) * SizeOf(TLab8Entry), 0); (* zero checks: none valid *)

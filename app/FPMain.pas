@@ -471,6 +471,7 @@ var
 implementation
 
 uses
+  ImgStartLog, (* start20: start-up timing log *)
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
@@ -603,7 +604,9 @@ end;
 
 constructor TMainForm.Create(AOwner: TComponent);
 begin
+  StartMark('TMainForm.Create: begin'); (* start20 *)
   inherited CreateNew(AOwner);
+  StartMark('TMainForm.Create: CreateNew'); (* start20 *)
   TDialogService.PreferredMode := TDialogService.TPreferredMode.Sync;
   Caption := AppTitle;
   Width := 1280;
@@ -641,15 +644,21 @@ begin
       SelectTool(ltText);
     end;
   (* ---- end livetext ---- *)
+  StartMark('TMainForm.Create: fields and hooks'); (* start20 *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
+  StartMark('TMainForm.Create: settings loaded'); (* start20 *)
   BuildMenu;
+  StartMark('TMainForm.Create: BuildMenu'); (* start20 *)
   BuildStatusBar;
   BuildRecIndicator;
   BuildPropBar;
+  StartMark('TMainForm.Create: status bar, prop bar'); (* start20 *)
   BuildToolbox;
+  StartMark('TMainForm.Create: BuildToolbox'); (* start20 *)
   BuildRightPanel;
+  StartMark('TMainForm.Create: BuildRightPanel'); (* start20 *)
   FTabs := TTabControl.Create(Self);
   FTabs.Parent := Self;
   FTabs.Align := TAlignLayout.Client;
@@ -660,9 +669,17 @@ begin
   FUiTimer.Enabled := True;
   SelectTool(ltPaint);
   RefreshSwatches;
+  StartMark('TMainForm.Create: tabs, tool, swatches'); (* start20 *)
   AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+  StartMark('TMainForm.Create: first document'); (* start20 *)
   OpenCommandLineFiles;
   UpdateCommandStates;
+  (* ---- start20: the palette, history and status refreshes the first
+     document asked for are done now, so the first paint of the window
+     already shows them; left to the first UiTick they changed the layout
+     just after that paint and the whole window was painted again ---- *)
+  UiTick(nil);
+  StartMark('TMainForm.Create: done'); (* start20 *)
 end;
 
 (* files passed on the command line (Explorer "Open with", drag onto the exe) *)
@@ -852,7 +869,11 @@ var
   It: TMenuItem;
 begin
   FMenu := TMainMenu.Create(Self);
-  FMenu.Parent := Self;
+  (* ---- start20: the menu gets its form only once it is complete. A
+     TMainMenu on a form rebuilds the whole native menu for every item
+     added or changed, which made start-up quadratic in the ~700 items
+     (about 6 s under Wine); off the form, the items are plain objects and
+     the native menu is built once. ---- *)
 
   M := AddMenu(FMenu, '&File', nil);
   AddMenu(M, '&New...', CmdNew, scCtrl or Ord('N'));
@@ -1090,6 +1111,7 @@ begin
   M := AddMenu(FMenu, '&Help', nil);
   AddMenu(M, '&About FMXPaint...', CmdAbout);
   AddPluginItems(M, 'Help');
+  FMenu.Parent := Self; (* start20: now the native menu is built, once *)
 end;
 
 procedure TMainForm.BuildStatusBar;
@@ -1302,7 +1324,8 @@ begin
   FBrushPanel.OnMessage := BrushPresetMsg;
   FBrushPanel.SetColor(FTools.Primary);
   FBrushPanel.LoadPresets;
-  FBrushPanel.Build;
+  (* start20: the Brushes tab builds its rows (a rendered preview per
+     preset) when it is first shown, in BottomTabsChange *)
   BuildPluginPanels;
   FBottomTabs.ActiveTab := FHistTab;
   FBottomTabs.OnChange := BottomTabsChange;
@@ -2135,7 +2158,7 @@ begin
       It := AddMenu(FRecentMenu, Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]), CmdRecent);
       It.TagString := FRecent[I];
     end;
-  if FMenu <> nil then FMenu.RecreateOSMenu;
+  if (FMenu <> nil) and (FMenu.Parent <> nil) then FMenu.RecreateOSMenu; (* start20: not while BuildMenu runs *)
 end;
 
 (* ---------- events ---------- *)
@@ -5209,6 +5232,7 @@ var
   P: TFPPanel;
 begin
   if FBottomTabs.ActiveTab = nil then Exit;
+  if FBottomTabs.ActiveTab = FBrushTab then FBrushPanel.Build; (* start20: built on first show *)
   for I := 0 to High(FPanelTabs) do
     if FPanelTabs[I] = FBottomTabs.ActiveTab then
     begin

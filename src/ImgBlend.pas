@@ -295,30 +295,42 @@ type
 
 var
   GLuts: array[TBlendMode] of PBlendLut;
+  (* start20: each table is built on first use, not at start-up; GLutDone
+     marks the modes looked at (those without a table stay nil) *)
+  GLutDone: array[TBlendMode] of Boolean;
+  GLutLock: TMultiReadExclusiveWriteSynchronizer = nil;
 
-procedure BuildLuts;
+(* start20: builds the table of one mode (once, under a lock) and returns
+   it, nil when the mode has none. The table is filled before its pointer
+   is published, so a thread that reads a non-nil GLuts[M] sees it whole. *)
+function BuildLut(M: TBlendMode): PBlendLut;
 var
-  M: TBlendMode;
   D, S: Integer;
   L: PBlendLut;
 begin
-  for M := Low(TBlendMode) to High(TBlendMode) do
-  begin
-    GLuts[M] := nil;
-    if BlendIsExtended(M) and BlendIsSeparable(M) then
+  GLutLock.BeginWrite;
+  try
+    if not GLutDone[M] then
     begin
-      New(L);
-      for D := 0 to 255 do
-        for S := 0 to 255 do
-          L^[D shl 8 or S] := Trunc(BlendSepF(M, D / 255, S / 255) * 255 + 0.5);
-      (* Hard Mix: the exact integer rule (no float ties) *)
-      if M = bmHardMix then
+      if BlendIsExtended(M) and BlendIsSeparable(M) then
+      begin
+        New(L);
         for D := 0 to 255 do
           for S := 0 to 255 do
-            if (D + S > 255) or ((D + S = 255) and (D >= 128)) then L^[D shl 8 or S] := 255
-            else L^[D shl 8 or S] := 0;
-      GLuts[M] := L;
+            L^[D shl 8 or S] := Trunc(BlendSepF(M, D / 255, S / 255) * 255 + 0.5);
+        (* Hard Mix: the exact integer rule (no float ties) *)
+        if M = bmHardMix then
+          for D := 0 to 255 do
+            for S := 0 to 255 do
+              if (D + S > 255) or ((D + S = 255) and (D >= 128)) then L^[D shl 8 or S] := 255
+              else L^[D shl 8 or S] := 0;
+        GLuts[M] := L;
+      end;
+      GLutDone[M] := True;
     end;
+    Result := GLuts[M];
+  finally
+    GLutLock.EndWrite;
   end;
 end;
 
@@ -340,6 +352,7 @@ var
   Cb, Cs, Res: TBlendRGB;
 begin
   L := GLuts[M];
+  if (L = nil) and not GLutDone[M] then L := BuildLut(M); (* start20 *)
   if L <> nil then
   begin
     R := L^[DR shl 8 or SR];
@@ -402,9 +415,10 @@ begin
 end;
 
 initialization
-  BuildLuts;
+  GLutLock := TMultiReadExclusiveWriteSynchronizer.Create; (* start20: tables on first use *)
 
 finalization
   FreeLuts;
+  FreeAndNil(GLutLock);
 
 end.
