@@ -208,6 +208,28 @@ unit ImgFxBevel;
     renders within a level (TestFx18). No Photoshop-made 16-bit file with
     a chisel bevel was found to check it.
 
+  fx19 (same references)
+  - Chisel Soft's outside distance starts at the partly covered pixels
+    outside the cut too, each at (0.465 - a) x 10, clamped to half a pixel
+    (FxChiselSoftOuter), not only at the pixels inside it: an alpha-124
+    pixel sits 0.21 px inside, so the pixels behind it come about 0.7 px
+    nearer than the binary cut put them. Found with a per-pixel inversion
+    of the distance through the renderer: the streaks in the ring's hole
+    followed the chamfer's paths from two such pixels. PhotoCraft Chisel
+    Soft pixels over 8 levels: emboss 0.10 -> 0.04 % (max 24 -> 15),
+    pillow 0.09 -> 0.03 % (24 -> 15), outer 0.04 -> 0.01 %, stroke 0.03
+    -> 0.01 %, stroke emboss over a centred stroke 0.12 -> 0.04 % (19 ->
+    14), inner unchanged. The PhotoCraft files share one shape, with only
+    eight alpha values between 110 and 146, so the two constants rest on
+    few pixels. Tried and not kept: an S-shaped (dead-zone) or fitted
+    piecewise curve for the partial pixels' own values (better on emboss
+    and pillow, worse on outer, inner and stroke), a slope that depends on
+    the edge's direction (a pixel or two either way), seeding the inside
+    distance the same way, seeds from the partial pixels above the cut,
+    extra chamfer sweeps (no change) and clamping the distance at the size.
+  - The two chamfer sweeps are one routine (FxChamferSweep), shared by
+    FxChamferChisel and FxChiselSoftOuter.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -243,6 +265,20 @@ procedure FxChiselSoftEdge(const Shape: TFxSingleArray; N: Integer; var D: TFxSi
 const
   FxChiselSoftK = 4.5;
 (* ---- end fx18 ---- *)
+
+(* ---- fx19 ---- Chisel Soft's outside distance: the same chamfer, but a
+   partly covered pixel outside the cut (0 < a < 0.5) seeds it at
+   (FxChiselSoftSeedT - a) x FxChiselSoftSeedK, at most half a pixel
+   either way, instead of only reaching it from the pixels inside; the
+   pixels inside the cut (a >= 0.5) seed it at -0.5 as before. Replaces D
+   where a < 0.5 (W x H values; the partial pixels' own values are set
+   afterwards by FxChiselSoftEdge) *)
+procedure FxChiselSoftOuter(const Shape: TFxSingleArray; W, H: Integer; var D: TFxSingleArray);
+
+const
+  FxChiselSoftSeedT = 0.465;
+  FxChiselSoftSeedK = 10;
+(* ---- end fx19 ---- *)
 
 (* two passes of a (2 R + 1) square box over a W x H plane, zero outside *)
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
@@ -351,22 +387,60 @@ begin
 end;
 
 (* ---- fx17 ---- *)
-procedure FxChamferChisel(const A: TFxSingleArray; W, H: Integer; Outside, Inside: Boolean;
-  var D: TFxSingleArray);
+(* fx19: the two raster sweeps of the 5 x 5 chamfer, shared by
+   FxChamferChisel and FxChiselSoftOuter; C holds the seeds (1e9 elsewhere) *)
+procedure FxChamferSweep(var C: TFxSingleArray; W, H: Integer);
 const
   NB = 8;
   FX: array[0..NB - 1] of Integer = (-1, -1, 0, 1, -2, -1, 1, 2);
   FY: array[0..NB - 1] of Integer = (0, -1, -1, -1, -1, -2, -2, -1);
 var
-  C: TFxSingleArray;
   Cost: array[0..NB - 1] of Double;
-  Side, I, J, X, Y, K, NX, NY, N: Integer;
+  I, X, Y, K, NX, NY: Integer;
   V, T: Double;
+begin
+  for K := 0 to NB - 1 do Cost[K] := Sqrt(Sqr(FX[K]) + Sqr(FY[K]));
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      I := Y * W + X;
+      V := C[I];
+      for K := 0 to NB - 1 do
+      begin
+        NX := X + FX[K];
+        NY := Y + FY[K];
+        if (NX < 0) or (NY < 0) or (NX >= W) then Continue;
+        T := C[NY * W + NX] + Cost[K];
+        if T < V then V := T;
+      end;
+      C[I] := V;
+    end;
+  for Y := H - 1 downto 0 do
+    for X := W - 1 downto 0 do
+    begin
+      I := Y * W + X;
+      V := C[I];
+      for K := 0 to NB - 1 do
+      begin
+        NX := X - FX[K];
+        NY := Y - FY[K];
+        if (NX >= W) or (NY >= H) or (NX < 0) then Continue;
+        T := C[NY * W + NX] + Cost[K];
+        if T < V then V := T;
+      end;
+      C[I] := V;
+    end;
+end;
+
+procedure FxChamferChisel(const A: TFxSingleArray; W, H: Integer; Outside, Inside: Boolean;
+  var D: TFxSingleArray);
+var
+  C: TFxSingleArray;
+  Side, I, J, N: Integer;
   In_: Boolean;
 begin
   N := W * H;
   if (W <= 0) or (H <= 0) or (Length(A) < N) or (Length(D) < N) then Exit;
-  for K := 0 to NB - 1 do Cost[K] := Sqrt(Sqr(FX[K]) + Sqr(FY[K]));
   SetLength(C, N);
   for Side := 0 to 1 do
   begin
@@ -377,36 +451,7 @@ begin
       if not In_ and (A[I] > 0) then C[I] := 0.5 - A[I]
       else if In_ and (A[I] < 1) then C[I] := A[I] - 0.5
       else C[I] := 1e9;
-    for Y := 0 to H - 1 do
-      for X := 0 to W - 1 do
-      begin
-        I := Y * W + X;
-        V := C[I];
-        for K := 0 to NB - 1 do
-        begin
-          NX := X + FX[K];
-          NY := Y + FY[K];
-          if (NX < 0) or (NY < 0) or (NX >= W) then Continue;
-          T := C[NY * W + NX] + Cost[K];
-          if T < V then V := T;
-        end;
-        C[I] := V;
-      end;
-    for Y := H - 1 downto 0 do
-      for X := W - 1 downto 0 do
-      begin
-        I := Y * W + X;
-        V := C[I];
-        for K := 0 to NB - 1 do
-        begin
-          NX := X - FX[K];
-          NY := Y - FY[K];
-          if (NX >= W) or (NY >= H) or (NX < 0) then Continue;
-          T := C[NY * W + NX] + Cost[K];
-          if T < V then V := T;
-        end;
-        C[I] := V;
-      end;
+    FxChamferSweep(C, W, H); (* fx19 *)
     for J := 0 to N - 1 do
       if In_ and (A[J] >= 1) then D[J] := -C[J]
       else if not In_ and (A[J] <= 0) then D[J] := C[J];
@@ -428,6 +473,29 @@ begin
   end;
 end;
 (* ---- end fx18 ---- *)
+
+(* ---- fx19 ---- *)
+procedure FxChiselSoftOuter(const Shape: TFxSingleArray; W, H: Integer; var D: TFxSingleArray);
+var
+  C: TFxSingleArray;
+  I, N: Integer;
+  A: Double;
+begin
+  N := W * H;
+  if (W <= 0) or (H <= 0) or (Length(Shape) < N) or (Length(D) < N) then Exit;
+  SetLength(C, N);
+  for I := 0 to N - 1 do
+  begin
+    A := Shape[I];
+    if A >= 0.5 then C[I] := -0.5
+    else if A > 0 then C[I] := EnsureRange((FxChiselSoftSeedT - A) * FxChiselSoftSeedK, -0.5, 0.5)
+    else C[I] := 1e9;
+  end;
+  FxChamferSweep(C, W, H);
+  for I := 0 to N - 1 do
+    if Shape[I] < 0.5 then D[I] := C[I];
+end;
+(* ---- end fx19 ---- *)
 
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
 var

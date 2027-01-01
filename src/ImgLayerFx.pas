@@ -3268,6 +3268,12 @@ begin
          from the cut, at most half a pixel (PhotoCraft chisel soft files:
          emboss 0.24 -> 0.10 % over 8 levels, pillow 0.21 -> 0.09 %, stroke
          emboss over a centred stroke 0.31 -> 0.12 %) *)
+      (* ---- fx19 ---- outside the cut, the partly covered pixels seed the
+         distance themselves, (0.465 - a) x 10 (ImgFxBevel.FxChiselSoftOuter;
+         PhotoCraft chisel soft files: emboss 0.10 -> 0.04 % over 8 levels,
+         max 24 -> 15) *)
+      FxChiselSoftOuter(Shape, W, H, D);
+      (* ---- end fx19 ---- *)
       FxChiselSoftEdge(Shape, W * H, D);
       (* ---- end fx18 ---- *)
     end
