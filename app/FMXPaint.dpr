@@ -159,6 +159,7 @@ uses
   ImgAi in '..\src\ImgAi.pas',
   ImgAiReplicate in '..\src\ImgAiReplicate.pas',
   ImgAgent in '..\src\ImgAgent.pas',
+  ImgMarkdown in '..\src\ImgMarkdown.pas', (* ui20 *)
   ImgOnnx in '..\src\ImgOnnx.pas',
   FPBridge in 'FPBridge.pas',
   FPCanvas in 'FPCanvas.pas',
@@ -197,6 +198,7 @@ uses
   FPAiNet in 'FPAiNet.pas',
   FPAi in 'FPAi.pas',
   FPAgent in 'FPAgent.pas',
+  FPMarkdown in 'FPMarkdown.pas', (* ui20 *)
   (* ---- livetext ---- *)
   ImgEngineData in '..\src\ImgEngineData.pas',
   ImgTextLayer in '..\src\ImgTextLayer.pas',
