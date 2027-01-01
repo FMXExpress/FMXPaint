@@ -17,6 +17,7 @@ uses
   FMX.ListBox, FMX.Layouts, FMX.Edit, FMX.SpinBox, FMX.Colors, FMX.Objects,
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
+  System.Generics.Defaults, FMX.TextLayout, (* ui20: thumbnail cache comparer, tab header width *)
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
   ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
   ImgMacro, FPMacro,
@@ -36,6 +37,33 @@ type
     KnownW, KnownH: Integer; (* size the view last fitted; a feature module may resize the doc *)
     destructor Destroy; override;
   end;
+
+  (* ---- ui20 ---- an image tab's header with a close button at its right
+     end: a click on the x (or a middle click anywhere on the header) asks
+     OnCloseRequest to close the tab, without activating it first *)
+  TDocTabItem = class(TTabItem)
+  private
+    FHot, FDown: Boolean;
+    FTextObj: TControl;
+    FOnCloseRequest: TNotifyEvent;
+    function CloseRect: TRectF;
+    procedure RequestClose;
+    procedure FitWidth;
+  protected
+    function GetDefaultStyleLookupName: string; override;
+    procedure ApplyStyle; override;
+    procedure FreeStyle; override;
+    procedure DoTextChanged; override;
+    procedure AfterPaint; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Single); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure DoMouseLeave; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    property OnCloseRequest: TNotifyEvent read FOnCloseRequest write FOnCloseRequest;
+  end;
+  (* ---- end ui20 ---- *)
 
   (* what a command needs before its menu item / button is enabled *)
   TCmdNeed = (cnDoc, cnSelection, cnMergeDown, cnTwoObjects, cnForward, cnBackward,
@@ -272,6 +300,8 @@ type
     procedure BrushPresetMsg(Sender: TObject; const S: string);
     (* events *)
     procedure TabsChange(Sender: TObject);
+    procedure TabCloseRequest(Sender: TObject); (* ui20 *)
+    procedure ForgetDocThumbs(D: TImgDocument); (* ui20 *)
     procedure DocChanged(Sender: TObject);
     procedure UndoChanged(Sender: TObject);
     procedure UiTick(Sender: TObject);
@@ -585,6 +615,186 @@ begin
   inherited;
 end;
 
+(* ---- ui20 ---------- TDocTabItem ---------- *)
+
+const
+  TabCloseSize = 16;     (* the x's hover box *)
+  TabCloseGap = 5;       (* from the header's right edge *)
+  TabTextPad = 9;        (* around the title *)
+  TabHeaderHeight = 24;
+
+constructor TDocTabItem.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  (* sized here: the title's width plus the x; the style's own auto size
+     leaves the header 0 px tall once AutoSize is off *)
+  AutoSize := False;
+  Height := TabHeaderHeight;
+end;
+
+function TDocTabItem.GetDefaultStyleLookupName: string;
+begin
+  Result := 'tabitemstyle';
+end;
+
+procedure TDocTabItem.ApplyStyle;
+var
+  O: TFmxObject;
+begin
+  inherited;
+  FTextObj := nil;
+  O := FindStyleResource('text');
+  if O is TControl then
+  begin
+    FTextObj := TControl(O);
+    (* the style's wide margins give way to a fixed pad; the title stays
+       clear of the x *)
+    FTextObj.Margins.Left := TabTextPad;
+    FTextObj.Margins.Right := TabTextPad + TabCloseSize + TabCloseGap - 4;
+  end;
+  FitWidth;
+end;
+
+procedure TDocTabItem.FreeStyle;
+begin
+  FTextObj := nil;
+  inherited;
+end;
+
+procedure TDocTabItem.DoTextChanged;
+begin
+  inherited;
+  FitWidth;
+end;
+
+procedure TDocTabItem.FitWidth;
+var
+  TL: TTextLayout;
+  W: Single;
+begin
+  TL := TTextLayoutManager.DefaultTextLayout.Create;
+  try
+    TL.BeginUpdate;
+    TL.Font.Assign(ResultingTextSettings.Font);
+    TL.WordWrap := False;
+    TL.MaxSize := PointF(10000, 1000);
+    TL.Text := Text;
+    TL.EndUpdate;
+    W := TL.TextWidth;
+  finally
+    TL.Free;
+  end;
+  (* the style's own padding around its text object, about 12 px a side *)
+  W := Ceil(W) + 2 * TabTextPad + TabCloseSize + TabCloseGap - 4 + 24;
+  if Abs(Width - W) > 0.5 then Width := W;
+  if Abs(Height - TabHeaderHeight) > 0.5 then Height := TabHeaderHeight;
+end;
+
+function TDocTabItem.CloseRect: TRectF;
+var
+  Y: Single;
+begin
+  Y := (Height - TabCloseSize) / 2;
+  Result := RectF(Width - TabCloseGap - TabCloseSize, Y, Width - TabCloseGap, Y + TabCloseSize);
+end;
+
+procedure TDocTabItem.AfterPaint;
+var
+  R: TRectF;
+  C: TPointF;
+  D: Single;
+begin
+  inherited;
+  R := CloseRect;
+  if FHot then
+  begin
+    Canvas.Fill.Kind := TBrushKind.Solid;
+    if FDown then Canvas.Fill.Color := $FFB8B8B8 else Canvas.Fill.Color := $FFD6D6D6;
+    Canvas.FillRect(R, 3, 3, AllCorners, AbsoluteOpacity);
+  end;
+  C := R.CenterPoint;
+  D := 3.5;
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Thickness := 1.4;
+  Canvas.Stroke.Cap := TStrokeCap.Round;
+  if FHot then Canvas.Stroke.Color := $FF202020 else Canvas.Stroke.Color := $FF707070;
+  Canvas.DrawLine(PointF(C.X - D, C.Y - D), PointF(C.X + D, C.Y + D), AbsoluteOpacity);
+  Canvas.DrawLine(PointF(C.X + D, C.Y - D), PointF(C.X - D, C.Y + D), AbsoluteOpacity);
+end;
+
+procedure TDocTabItem.RequestClose;
+var
+  Me: TDocTabItem;
+begin
+  (* closing frees this header: do it once the mouse event has returned *)
+  Me := Self;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if Assigned(Me.FOnCloseRequest) then Me.FOnCloseRequest(Me);
+    end);
+end;
+
+procedure TDocTabItem.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if Button = TMouseButton.mbMiddle then
+  begin
+    RequestClose;
+    Exit;
+  end;
+  if (Button = TMouseButton.mbLeft) and CloseRect.Contains(PointF(X, Y)) then
+  begin
+    (* not inherited: the x does not switch tabs *)
+    FDown := True;
+    FHot := True;
+    Capture;
+    Repaint;
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TDocTabItem.MouseMove(Shift: TShiftState; X, Y: Single);
+var
+  H: Boolean;
+begin
+  inherited;
+  H := CloseRect.Contains(PointF(X, Y));
+  if H <> FHot then
+  begin
+    FHot := H;
+    (* the hint belongs to the x, not the whole header *)
+    if H then Hint := 'Close (Ctrl+W); middle-click closes too' else Hint := '';
+    ShowHint := H;
+    Repaint;
+  end;
+end;
+
+procedure TDocTabItem.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if FDown then
+  begin
+    FDown := False;
+    ReleaseCapture;
+    Repaint;
+    if (Button = TMouseButton.mbLeft) and CloseRect.Contains(PointF(X, Y)) then RequestClose;
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TDocTabItem.DoMouseLeave;
+begin
+  inherited;
+  if FHot and not FDown then
+  begin
+    FHot := False;
+    Repaint;
+  end;
+end;
+
+(* ---- end ui20 ---- *)
+
 (* ---------- TThumbCache ---------- *)
 
 constructor TThumbCache.Create;
@@ -622,7 +832,23 @@ begin
   FLastColor := MakePixel(255, 200, 0);
   FBgKind := 0; FNewW := 800; FNewH := 600;
   FXformQuality := rqBicubic;
-  FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues]);
+  (* ---- ui20 ---- keyed by identity: a key may be an object that undo or a
+     closed image has freed, and the default comparer would call its virtual
+     GetHashCode (the access violation when closing images) *)
+  FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues],
+    TEqualityComparer<TImgObject>.Construct(
+      function(const L, R: TImgObject): Boolean
+      begin
+        Result := Pointer(L) = Pointer(R);
+      end,
+      function(const V: TImgObject): Integer
+      var
+        U: NativeUInt;
+      begin
+        U := NativeUInt(Pointer(V));
+        Result := Integer(Cardinal(U shr 4) xor Cardinal(U shr 36));
+      end));
+  (* ---- end ui20 ---- *)
   FThumbSize := 48;
   FRowPress := -1;
   FRowGap := -1;
@@ -1787,7 +2013,10 @@ begin
   Result.Undo := TUndoStack.Create(D);
   Result.Undo.OnChange := UndoChanged;
   D.OnChange := DocChanged;
-  Result.Tab := TTabItem.Create(FTabs);
+  (* ---- ui20 ---- a header with a close button *)
+  Result.Tab := TDocTabItem.Create(FTabs);
+  TDocTabItem(Result.Tab).OnCloseRequest := TabCloseRequest;
+  (* ---- end ui20 ---- *)
   Result.Tab.Parent := FTabs;
   Result.Tab.Text := Result.Title;
   Result.Tab.TagObject := Result;
@@ -1853,30 +2082,75 @@ begin
   end;
 end;
 
+(* ---- ui20 ---- closes any tab, the active one or not. T leaves FDocs
+   and the neighbour is made active BEFORE the header is freed, so the tab
+   control's OnChange (and the RefreshAll it runs) never sees a half-freed
+   tab, and the thumbnail cache forgets T's objects while they still exist. *)
 function TMainForm.CloseTab(T: TDocTab): Boolean;
 var
   Idx: Integer;
+  WasActive: Boolean;
+  Next: TDocTab;
 begin
   Result := False;
-  if T = nil then Exit;
-  FTabs.ActiveTab := T.Tab;
-  if not ConfirmSave(T) then Exit;
-  FTools.Detach;
-  Idx := FDocs.IndexOf(T);
-  T.Doc.OnChange := nil;
-  ReleaseDocChannels(T.Doc);
-  T.Tab.TagObject := nil;
-  T.Tab.Free;
-  FDocs.Delete(Idx); (* frees doc + undo *)
-  if FDocs.Count > 0 then
+  if (T = nil) or (FDocs.IndexOf(T) < 0) then Exit;
+  WasActive := Current = T;
+  if T.Doc.Modified and not WasActive then
   begin
-    FTabs.ActiveTab := FDocs[Min(Idx, FDocs.Count - 1)].Tab;
-    ActivateTab(Current);
+    (* show the image the save question is about *)
+    FTabs.ActiveTab := T.Tab;
+    WasActive := Current = T;
+  end;
+  if not ConfirmSave(T) then Exit;
+  Idx := FDocs.IndexOf(T);
+  if Idx < 0 then Exit;
+  if WasActive then
+  begin
+    if Idx + 1 < FDocs.Count then Next := FDocs[Idx + 1]
+    else if Idx > 0 then Next := FDocs[Idx - 1]
+    else Next := nil;
+    FTools.Detach;
+  end
+  else
+    Next := Current;
+  T.Doc.OnChange := nil;
+  ForgetDocThumbs(T.Doc);
+  ReleaseDocChannels(T.Doc);
+  FDocs.Extract(T);
+  T.Tab.TagObject := nil;
+  if (Next <> nil) and (FTabs.ActiveTab <> Next.Tab) then
+    FTabs.ActiveTab := Next.Tab; (* OnChange activates it *)
+  T.Tab.Free;
+  T.Free; (* frees doc + undo *)
+  if Next <> nil then
+  begin
+    if FTabs.ActiveTab <> Next.Tab then FTabs.ActiveTab := Next.Tab;
+    ActivateTab(Next);
   end
   else
     ActivateTab(nil);
   Result := True;
 end;
+
+procedure TMainForm.TabCloseRequest(Sender: TObject);
+var
+  T: TDocTab;
+begin
+  for T in FDocs do
+    if T.Tab = Sender then
+    begin
+      CloseTab(T);
+      Exit;
+    end;
+end;
+
+procedure TMainForm.ForgetDocThumbs(D: TImgDocument);
+var
+  I: Integer;
+begin
+  for I := 0 to D.Count - 1 do FThumbs.Remove(D[I]);
+end;
+(* ---- end ui20 ---- *)
 
 function TMainForm.SaveTab(T: TDocTab; SaveAs: Boolean): Boolean;
 var
