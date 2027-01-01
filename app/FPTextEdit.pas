@@ -1834,25 +1834,44 @@ end;
 class procedure TTextSpinFix.Painting(Sender: TObject; Canvas: TCanvas; const ARect: TRectF);
 var
   C, Mi, Pl: TFmxObject;
+  Changed: Boolean;
+  W: Single;
 begin
-  if not (Sender is TFmxObject) then Exit;
+  if not (Sender is TControl) then Exit;
   C := FindStyled(TFmxObject(Sender), 'content');
   Mi := FindStyled(TFmxObject(Sender), 'minusbutton');
   Pl := FindStyled(TFmxObject(Sender), 'plusbutton');
-  if Mi is TControl then
+  Changed := False;
+  if (Mi is TControl) and (TControl(Mi).Width > 18) then
   begin
-    if TControl(Mi).Width > 18 then TControl(Mi).Width := 18;
+    TControl(Mi).Width := 18;
+    Changed := True;
   end;
-  if Pl is TControl then
+  if (Pl is TControl) and (TControl(Pl).Width > 18) then
   begin
-    if TControl(Pl).Width > 18 then TControl(Pl).Width := 18;
+    TControl(Pl).Width := 18;
+    Changed := True;
   end;
   if C is TControl then
   begin
     if (Mi is TControl) and (TControl(Mi).Align = TAlignLayout.Left) and (TControl(C).Margins.Left > 2) then
+    begin
       TControl(C).Margins.Left := 2;
+      Changed := True;
+    end;
     if (Pl is TControl) and (TControl(Pl).Align = TAlignLayout.Right) and (TControl(C).Margins.Right > 2) then
+    begin
       TControl(C).Margins.Right := 2;
+      Changed := True;
+    end;
+  end;
+  (* the edit inside was placed by the style's first layout: a resize
+     places it again in the content as it is now *)
+  if Changed then
+  begin
+    W := TControl(Sender).Width;
+    TControl(Sender).Width := W + 1;
+    TControl(Sender).Width := W;
   end;
 end;
 {$ENDIF}
