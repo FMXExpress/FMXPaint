@@ -118,6 +118,7 @@ type
     function ApplyContext(const Lk: TOtLookup; LType, Sub, I, Depth: Integer; out Next: Integer): Boolean;
     (* text12: cursive and mark attachment *)
     procedure GetAnchor(P: Integer; out X, Y: Integer);
+    function CrossOffset(G: Integer): Integer; (* text17 *)
     function ApplyMarkArray(MarkArr, MarkIdx, AnchP, Rows, Row, ClassCount, Base, I: Integer): Boolean;
     function ApplyCursive(const Lk: TOtLookup; Sub, I: Integer): Boolean;
     function ApplyMark(const Lk: TOtLookup; LType, Sub, I: Integer): Boolean;
@@ -1046,6 +1047,25 @@ begin
   Y := S16(FGpos, P + 4);
 end;
 
+(* text17: the cross-direction (y) offset of glyph G, with those of the
+   glyphs its cursive chain attaches it to (HarfBuzz's
+   resolve_cross_offset) *)
+function TOtKern.CrossOffset(G: Integer): Integer;
+var
+  N, P: Integer;
+begin
+  Result := FP[G].YPlace;
+  N := 0;
+  while (N + 1 < FN) and (FAttType[G] = 2) and (FChain[G] <> 0) do
+  begin
+    P := G + FChain[G];
+    if (P < 0) or (P >= FN) then Break;
+    G := P;
+    Inc(Result, FP[G].YPlace);
+    Inc(N);
+  end;
+end;
+
 (* places mark I on glyph Base: the mark record MarkIdx of the mark array
    at MarkArr and the anchor Row of the anchor rows at AnchP (a base array
    / mark2 array, or a ligature attach: a count, then the rows of
@@ -1066,7 +1086,11 @@ begin
   GetAnchor(MarkArr + MO, MX, MY);
   GetAnchor(AnchP + Ofs, BX, BY);
   FP[I].XPlace := BX - MX;
-  FP[I].YPlace := BY - MY;
+  (* text17: the cross-direction offset of the glyph attached to, taken
+     now (HarfBuzz 15.0 and later, its issue 5514: a mark keeps the height its
+     base had when it attached, the base's later moves across the line do
+     not carry it; only the main direction propagates) *)
+  FP[I].YPlace := BY - MY + CrossOffset(Base);
   FAttType[I] := 1;
   FChain[I] := Base - I;
   Result := True;
@@ -1215,8 +1239,9 @@ begin
   if Typ = 2 then Inc(FP[I].YPlace, FP[J].YPlace)
   else
   begin
+    (* text17: only the main direction (the cross direction was taken
+       when the mark attached, CrossOffset) *)
     Inc(FP[I].XPlace, FP[J].XPlace);
-    Inc(FP[I].YPlace, FP[J].YPlace);
     if not FRtl then
       for K := J to I - 1 do
       begin

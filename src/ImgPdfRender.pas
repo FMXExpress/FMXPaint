@@ -74,15 +74,29 @@ unit ImgPdfRender;
   premultiplied) instead of joining by its RGB result; CMYK, Gray,
   Separation, DeviceN and Indexed-CMYK images (raw, flate-style or CMYK
   JPEG) paint their own colourant values; PdfRenderPageInks returns the
-  planes. Non-separable blend modes act on the colourants three at a time
-  (an approximation). Also pdf16: stencil masks painted with a pattern,
-  a shading pattern clipped to its shading's /BBox, a luminosity soft
-  mask without /BC backed by zero in its group's colour space.
+  planes. Also pdf16: stencil masks painted with a pattern, a shading
+  pattern clipped to its shading's /BBox, a luminosity soft mask without
+  /BC backed by zero in its group's colour space.
+
+  pdf17: blend modes in colourant space (ISO 32000-2 11.3.5, 11.7.4.2):
+  the separable modes per colourant on complemented values, the
+  non-separable ones on C, M, Y as 1 - R, G, B with K from the backdrop
+  (Hue, Saturation, Color) or the source (Luminosity), spot colourants
+  by the separable rule and painted as Normal by the non-separable modes
+  and by Difference and Exclusion (as Ghostscript); the compositing
+  formula of 11.3.6 with the backdrop's alpha in the colourant planes of
+  groups. Shadings of types 1 - 7 in DeviceCMYK, DeviceGray, Separation,
+  DeviceN, ICCBased (four components) and Indexed CMYK paint their own
+  colourants (TPdfCompInk; ImgPdfShade interpolates the components), and
+  JPEG 2000 images (ImgPdfJpx) theirs like other images. An image's
+  colourant planes are cached for the page (up to 64 MB; inline images
+  are not).
 
   Not done: halftone screens (read, not drawn, by design), more than 64
   spot colours at once (later ones are approximated through RGB), the
-  colourants of shadings and JPX images (derived from their RGB), text in
-  OCMD visibility expressions other than /AnyOn.
+  blend modes of non-isolated groups on their colourants (composited by
+  the group's alpha, as pdf16), text in OCMD visibility expressions other
+  than /AnyOn.
 
   Compiles with Free Pascal ({$MODE DELPHI}) and Delphi 11+.
 *)
@@ -272,6 +286,17 @@ type
     Map: TPdfInkMap;
   end;
 
+  (* pdf17: native colour components to colourants (overprint preview):
+     DeviceCMYK, DeviceGray (black), Separation / DeviceN with named
+     colourants (spot channels registered beforehand) *)
+  TPdfCompInk = class
+  public
+    Kind: TCsKind;           (* ckCMYK, ckGray or ckTint *)
+    N: Integer;
+    Map: TPdfInkMap;         (* ckTint: component -> channel, -1 none, -2 all *)
+    procedure Fill(const V: array of Double; NCh: Integer; OP: Boolean; var Ink: TPdfInk);
+  end;
+
   TPdfSampler = class
   public
     function Sample(X, Y: Integer; out P: TPixel): Boolean; virtual; abstract;
@@ -296,14 +321,24 @@ type
     Inv: TAffine;            (* device -> shading space *)
     UseBackground: Boolean;
     BoxClip: Boolean;        (* pdf16: clip to the shading's /BBox (patterns) *)
+    CompInk: TPdfCompInk;    (* pdf17: owned; nil = colourants from the RGB *)
+    destructor Destroy; override;
+    function InBox(U, V: Double): Boolean;
     function Sample(X, Y: Integer; out P: TPixel): Boolean; override;
+    function SampleInk(X, Y, NCh: Integer; OP: Boolean; var Ink: TPdfInk): Boolean; override;
   end;
 
   TBufSampler = class(TPdfSampler)
   public
     Buf: TRaster;
     OX, OY: Integer;
+    (* pdf17: a mesh's native components (NComp bytes a pixel of Buf) *)
+    Comps: TBytes;
+    NComp: Integer;
+    CompInk: TPdfCompInk;    (* owned *)
+    destructor Destroy; override;
     function Sample(X, Y: Integer; out P: TPixel): Boolean; override;
+    function SampleInk(X, Y, NCh: Integer; OP: Boolean; var Ink: TPdfInk): Boolean; override;
   end;
 
   TTileSampler = class(TPdfSampler)
@@ -333,6 +368,10 @@ type
     FImages: TList;          (* pairs: stream, TRaster *)
     FImageObjs: TObjectList;
     FImagePixels: Int64;
+    (* pdf17: decoded image colourants (pairs: stream, TPdfImageInk) *)
+    FInkImgs: TList;
+    FInkImgObjs: TObjectList;
+    FInkImgBytes: Int64;
     FAllClips: TObjectList;
     FAllMasks: TObjectList;
     (* pdf15 *)
@@ -389,10 +428,13 @@ type
     function NewInkBuf(X0, Y0, W, H: Integer; Premul: Boolean): TPdfInkBuf;
     procedure FreeInkBuf(B: TPdfInkBuf);
     procedure GrowInks(NewCh: Integer);
-    procedure ApplyInk(Sh: PByte; const Ink: TPdfInk; C: Integer; BM: TBlendMode);
-    procedure CompositeInk(PB, GB: PByte; GA, C: Integer; Premul: Boolean; BM: TBlendMode);
+    procedure ApplyInk(Sh: PByte; const Ink: TPdfInk; C, AB: Integer; Premul: Boolean; BM: TBlendMode);
+    procedure CompositeInk(PB, GB: PByte; GA, C, PA: Integer; Premul, PPremul: Boolean; BM: TBlendMode);
     function InkTargetPixel(Sh: PByte; const Cur: TPixel; Premul: Boolean): TPixel;
     function DecodeImageInk(Img, R: TPdfObj): TPdfImageInk;
+    function MakeCompInk(Sh: TPdfShading): TPdfCompInk;   (* pdf17 *)
+    function CachedImageInk(Img, R: TPdfObj; out Owned: Boolean): TPdfImageInk;   (* pdf17 *)
+    procedure ClearInkCache;
     procedure AdjustStroke(St: TPolyPath; Src: TPolyPath; HW: Double);
     procedure FillPoly(P: TPolyPath; EvenOdd: Boolean; const C: TPdfColorState; Alpha: Double);
     procedure FillPath(EvenOdd: Boolean);
@@ -565,6 +607,108 @@ begin
   Result := @Data[(Int64(Y - Y0) * W + (X - X0)) * NCh];
 end;
 
+(* ---- pdf17: colourants of shadings ---- *)
+
+procedure TPdfCompInk.Fill(const V: array of Double; NCh: Integer; OP: Boolean; var Ink: TPdfInk);
+var
+  K, Ch: Integer;
+  B: Byte;
+begin
+  for Ch := 0 to NCh - 1 do
+  begin
+    Ink.Val[Ch] := 0;
+    Ink.Painted[Ch] := not OP;
+  end;
+  case Kind of
+    ckCMYK:
+      for K := 0 to 3 do
+      begin
+        Ink.Val[K] := ClampF255(V[K] * 255);
+        Ink.Painted[K] := True;
+      end;
+    ckGray:
+      begin
+        Ink.Val[3] := ClampF255((1 - V[0]) * 255);
+        for K := 0 to 3 do Ink.Painted[K] := True;
+      end;
+  else
+    for K := 0 to N - 1 do
+    begin
+      Ch := Map[K];
+      B := ClampF255(V[K] * 255);
+      if Ch = -2 then
+        for Ch := 0 to NCh - 1 do
+        begin
+          Ink.Val[Ch] := B;
+          Ink.Painted[Ch] := True;
+        end
+      else if (Ch >= 0) and (Ch < NCh) then
+      begin
+        Ink.Val[Ch] := B;
+        Ink.Painted[Ch] := True;
+      end;
+    end;
+  end;
+end;
+
+destructor TShadeSampler.Destroy;
+begin
+  CompInk.Free;
+  inherited;
+end;
+
+function TShadeSampler.InBox(U, V: Double): Boolean;
+begin
+  Result := not (BoxClip and Sh.HasBBox and ((U < Min(Sh.BBox(0), Sh.BBox(2))) or (U > Max(Sh.BBox(0), Sh.BBox(2))) or
+    (V < Min(Sh.BBox(1), Sh.BBox(3))) or (V > Max(Sh.BBox(1), Sh.BBox(3)))));
+end;
+
+function TShadeSampler.SampleInk(X, Y, NCh: Integer; OP: Boolean; var Ink: TPdfInk): Boolean;
+var
+  U, V: Double;
+  C: array[0..31] of Double;
+begin
+  Result := False;
+  if CompInk = nil then Exit;
+  AffApply(Inv, X + 0.5, Y + 0.5, U, V);
+  if not InBox(U, V) then Exit;
+  if not Sh.CompsAt(U, V, C) then
+  begin
+    if not (UseBackground and Sh.HasBackground) then Exit;
+    Sh.BackgroundComps(C);
+  end;
+  CompInk.Fill(C, NCh, OP, Ink);
+  Result := True;
+end;
+
+destructor TBufSampler.Destroy;
+begin
+  CompInk.Free;
+  inherited;
+end;
+
+function TBufSampler.SampleInk(X, Y, NCh: Integer; OP: Boolean; var Ink: TPdfInk): Boolean;
+var
+  C: array[0..31] of Double;
+  K: Integer;
+  Q: PByte;
+begin
+  Result := False;
+  if (CompInk = nil) or (NComp < 1) or (NComp > 32) then Exit;
+  X := X - OX;
+  Y := Y - OY;
+  if (X < 0) or (Y < 0) or (X >= Buf.Width) or (Y >= Buf.Height) then Exit;
+  Q := @Comps[(Int64(Y) * Buf.Width + X) * NComp];
+  for K := 0 to NComp - 1 do
+  begin
+    C[K] := Q^ / 255;
+    Inc(Q);
+  end;
+  CompInk.Fill(C, NCh, OP, Ink);
+  Result := True;
+end;
+(* ---- end pdf17 ---- *)
+
 function TShadeSampler.Sample(X, Y: Integer; out P: TPixel): Boolean;
 var
   U, V: Double;
@@ -572,8 +716,7 @@ begin
   AffApply(Inv, X + 0.5, Y + 0.5, U, V);
   (* pdf16: the shading's /BBox clips it (background included) in
      shading patterns too *)
-  if BoxClip and Sh.HasBBox and ((U < Min(Sh.BBox(0), Sh.BBox(2))) or (U > Max(Sh.BBox(0), Sh.BBox(2))) or
-    (V < Min(Sh.BBox(1), Sh.BBox(3))) or (V > Max(Sh.BBox(1), Sh.BBox(3)))) then
+  if not InBox(U, V) then
   begin
     Result := False;
     Exit;
@@ -631,6 +774,8 @@ begin
   FFontObjs := TObjectList.Create(True);
   FImages := TList.Create;
   FImageObjs := TObjectList.Create(True);
+  FInkImgs := TList.Create;                  (* pdf17 *)
+  FInkImgObjs := TObjectList.Create(True);
   FAllClips := TObjectList.Create(True);
   FAllMasks := TObjectList.Create(True);
   FAllLuts := TObjectList.Create(True);
@@ -646,6 +791,8 @@ begin
   FFontObjs.Free;
   FImages.Free;
   FImageObjs.Free;
+  FInkImgs.Free;                             (* pdf17 *)
+  FInkImgObjs.Free;
   FAllClips.Free;
   FAllMasks.Free;
   FAllLuts.Free;
@@ -920,7 +1067,7 @@ begin
               KS := FKOBaseInk.Ptr(X, Y);
               Move(KS^, KV[0], NCh);
               CI := (A2 * Px.A + 127) div 255;
-              ApplyInk(@KV[0], Ink, CI, BM);
+              ApplyInk(@KV[0], Ink, CI, KB^.A, IB.Premul, BM);   (* pdf17 *)
               Sh := IB.Ptr(X, Y);
               for Ch := 0 to NCh - 1 do
               begin
@@ -951,7 +1098,7 @@ begin
             (* pdf16: the sample's own alpha (soft-masked images) and the
                blend mode in colourant space *)
             CI := (C * Px.A + 127) div 255;
-            ApplyInk(Sh, Ink, CI, BM);
+            ApplyInk(Sh, Ink, CI, P^.A, IB.Premul, BM);   (* pdf17 *)
             BlendPixel(P^, Px, BM, C);
             if Ink.OP then P^ := InkTargetPixel(Sh, P^, IB.Premul);
           end
@@ -1290,17 +1437,161 @@ begin
   FNCh := NewCh;
 end;
 
-(* a paint's colourants onto Sh with coverage C: the painted channels;
-   blend modes on the complements (11.3.5: subtractive colourants) *)
-procedure TPdfRenderer.ApplyInk(Sh: PByte; const Ink: TPdfInk; C: Integer; BM: TBlendMode);
+(* ---- pdf17: blend modes in colourant space ---- *)
+
+(* the separable blend functions of ISO 32000-2 11.3.5.2 on additive
+   values 0..1 *)
+function PdfSepBlend(B, S: Double; BM: TBlendMode): Double;
 var
-  Ch, K, N: Integer;
-  Dst, Src: TPixel;
+  D: Double;
+begin
+  case BM of
+    bmMultiply: Result := B * S;
+    bmScreen: Result := B + S - B * S;
+    bmOverlay:
+      if B <= 0.5 then Result := S * 2 * B
+      else Result := PdfSepBlend(S, 2 * B - 1, bmScreen);
+    bmDarken: Result := Min(B, S);
+    bmLighten: Result := Max(B, S);
+    bmColorDodge:
+      if B <= 0 then Result := 0
+      else if B >= 1 - S then Result := 1
+      else Result := B / (1 - S);
+    bmColorBurn:
+      if B >= 1 then Result := 1
+      else if 1 - B >= S then Result := 0
+      else Result := 1 - (1 - B) / S;
+    bmHardLight:
+      if S <= 0.5 then Result := B * 2 * S
+      else Result := PdfSepBlend(B, 2 * S - 1, bmScreen);
+    bmSoftLight:
+      if S <= 0.5 then Result := B - (1 - 2 * S) * B * (1 - B)
+      else
+      begin
+        if B <= 0.25 then D := ((16 * B - 12) * B + 4) * B else D := Sqrt(B);
+        Result := B + (2 * S - 1) * (D - B);
+      end;
+    bmDifference: Result := Abs(B - S);
+    bmExclusion: Result := B + S - 2 * B * S;
+  else
+    Result := S;
+  end;
+end;
+
+type
+  TRgbD = array[0..2] of Double;
+
+function LumD(const C: TRgbD): Double;
+begin
+  Result := 0.3 * C[0] + 0.59 * C[1] + 0.11 * C[2];
+end;
+
+procedure ClipColorD(var C: TRgbD);
+var
+  L, N, X: Double;
+  I: Integer;
+begin
+  L := LumD(C);
+  N := Min(C[0], Min(C[1], C[2]));
+  X := Max(C[0], Max(C[1], C[2]));
+  if (N < 0) and (L - N > 1E-12) then
+    for I := 0 to 2 do C[I] := L + (C[I] - L) * L / (L - N);
+  if (X > 1) and (X - L > 1E-12) then
+    for I := 0 to 2 do C[I] := L + (C[I] - L) * (1 - L) / (X - L);
+end;
+
+procedure SetLumD(var C: TRgbD; L: Double);
+var
+  D: Double;
+  I: Integer;
+begin
+  D := L - LumD(C);
+  for I := 0 to 2 do C[I] := C[I] + D;
+  ClipColorD(C);
+end;
+
+function SatD(const C: TRgbD): Double;
+begin
+  Result := Max(C[0], Max(C[1], C[2])) - Min(C[0], Min(C[1], C[2]));
+end;
+
+procedure SetSatD(var C: TRgbD; S: Double);
+var
+  Mn, Md, Mx, T: Integer;
+begin
+  Mn := 0; Md := 1; Mx := 2;
+  if C[Mn] > C[Md] then begin T := Mn; Mn := Md; Md := T; end;
+  if C[Md] > C[Mx] then begin T := Md; Md := Mx; Mx := T; end;
+  if C[Mn] > C[Md] then begin T := Mn; Mn := Md; Md := T; end;
+  if C[Mx] > C[Mn] then
+  begin
+    C[Md] := (C[Md] - C[Mn]) * S / (C[Mx] - C[Mn]);
+    C[Mx] := S;
+  end
+  else
+  begin
+    C[Md] := 0;
+    C[Mx] := 0;
+  end;
+  C[Mn] := 0;
+end;
+
+(* the non-separable blend functions of 11.3.5.3 on additive RGB *)
+procedure PdfNonSepBlend(const B, S: TRgbD; BM: TBlendMode; out R: TRgbD);
+begin
+  case BM of
+    bmHue:
+      begin
+        R := S;
+        SetSatD(R, SatD(B));
+        SetLumD(R, LumD(B));
+      end;
+    bmSaturation:
+      begin
+        R := B;
+        SetSatD(R, SatD(S));
+        SetLumD(R, LumD(B));
+      end;
+    bmColor:
+      begin
+        R := S;
+        SetLumD(R, LumD(B));
+      end;
+  else
+    begin
+      R := B;
+      SetLumD(R, LumD(S));
+    end;
+  end;
+end;
+
+function IsNonSep(BM: TBlendMode): Boolean;
+begin
+  Result := BM in [bmHue, bmSaturation, bmColor, bmLuminosity];
+end;
+
+(* a paint's colourants onto Sh with coverage C (the source alpha). Normal:
+   the painted channels move towards the paint. Other blend modes (pdf17):
+   ISO 32000-2 11.3.5 and 11.3.6 in a subtractive space: separable modes on
+   the complemented amounts of every colourant; the non-separable ones on
+   C, M, Y as the complements of R, G, B, with K the backdrop's (Hue,
+   Saturation, Color) or the source's (Luminosity); spot colourants take
+   the separable modes except Difference and Exclusion, which (with the
+   non-separable modes) paint them as Normal (as Ghostscript). With Premul
+   (an isolated group) Sh holds amounts times the backdrop alpha AB, and
+   the result is the general compositing formula; channels the paint
+   does not touch (overprint) keep their amount *)
+procedure TPdfRenderer.ApplyInk(Sh: PByte; const Ink: TPdfInk; C, AB: Integer; Premul: Boolean;
+  BM: TBlendMode);
+var
+  Ch, NC: Integer;
   Q: PByte;
-  Idx: array[0..2] of Integer;
+  Ab1, As1, Ar, F, Cb, Cs, Bl, R: Double;
+  CB3, CS3, R3: TRgbD;
+  CbA, BlA: array[0..MaxInkCh - 1] of Double;
 begin
   if C <= 0 then Exit;
-  if BM = bmNormal then
+  if (BM = bmNormal) and (not Premul or (AB >= 255)) then
   begin
     for Ch := 0 to FNCh - 1 do
     begin
@@ -1310,52 +1601,69 @@ begin
     end;
     Exit;
   end;
-  (* three channels at a time through the RGB blend *)
-  Ch := 0;
-  while Ch < FNCh do
+  NC := FNCh;
+  As1 := C / 255;
+  if Premul then Ab1 := AB / 255 else Ab1 := 1;
+  Ar := Ab1 + As1 - Ab1 * As1;
+  if Ar <= 0 then Exit;
+  (* the backdrop's straight amounts and the blended ones *)
+  Q := Sh;
+  for Ch := 0 to NC - 1 do
   begin
-    N := 0;
-    while (Ch < FNCh) and (N < 3) do
+    if Premul then
     begin
-      if Ink.Painted[Ch] then
-      begin
-        Idx[N] := Ch;
-        Inc(N);
-      end;
-      Inc(Ch);
-    end;
-    if N = 0 then Continue;
-    Dst := MakePixel(255, 255, 255);
-    Src := Dst;
-    for K := 0 to N - 1 do
+      if Ab1 > 0 then CbA[Ch] := Min(1, Q^ / (255 * Ab1)) else CbA[Ch] := 0;
+    end
+    else
+      CbA[Ch] := Q^ / 255;
+    Inc(Q);
+  end;
+  for Ch := 0 to NC - 1 do
+  begin
+    Cb := CbA[Ch];
+    if Ink.Painted[Ch] then Cs := Ink.Val[Ch] / 255 else Cs := Cb;
+    if (BM = bmNormal) or ((Ch >= 4) and (IsNonSep(BM) or (BM in [bmDifference, bmExclusion]))) then
+      BlA[Ch] := Cs
+    else if IsNonSep(BM) and (Ch < 4) then
+      BlA[Ch] := Cs   (* below *)
+    else
+      BlA[Ch] := 1 - PdfSepBlend(1 - Cb, 1 - Cs, BM);
+  end;
+  if IsNonSep(BM) and (NC >= 4) then
+  begin
+    for Ch := 0 to 2 do
     begin
-      Q := Sh;
-      Inc(Q, Idx[K]);
-      case K of
-        0: begin Dst.R := 255 - Q^; Src.R := 255 - Ink.Val[Idx[K]]; end;
-        1: begin Dst.G := 255 - Q^; Src.G := 255 - Ink.Val[Idx[K]]; end;
-      else
-        begin Dst.B := 255 - Q^; Src.B := 255 - Ink.Val[Idx[K]]; end;
-      end;
+      CB3[Ch] := 1 - CbA[Ch];
+      CS3[Ch] := 1 - BlA[Ch];
     end;
-    BlendPixel(Dst, Src, BM, C);
-    for K := 0 to N - 1 do
+    PdfNonSepBlend(CB3, CS3, BM, R3);
+    for Ch := 0 to 2 do BlA[Ch] := 1 - R3[Ch];
+    if BM <> bmLuminosity then BlA[3] := CbA[3];
+  end;
+  (* 11.3.6: the result, times its alpha for an isolated group *)
+  Q := Sh;
+  for Ch := 0 to NC - 1 do
+  begin
+    Cb := CbA[Ch];
+    if Ink.Painted[Ch] then
     begin
-      Q := Sh;
-      Inc(Q, Idx[K]);
-      case K of
-        0: Q^ := 255 - Dst.R;
-        1: Q^ := 255 - Dst.G;
-      else
-        Q^ := 255 - Dst.B;
-      end;
-    end;
+      Cs := Ink.Val[Ch] / 255;
+      Bl := BlA[Ch];
+      R := (Ar - As1) * Cb + As1 * ((1 - Ab1) * Cs + Ab1 * Bl);
+    end
+    else
+      R := Ar * Cb;
+    if not Premul then F := R / Ar else F := R;
+    Q^ := ClampF255(F * 255);
+    Inc(Q);
   end;
 end;
 
-(* a group's colourants GB (its alpha GA) onto the backdrop's PB with
-   coverage C (the group's opacity, soft mask and clip) *)
-procedure TPdfRenderer.CompositeInk(PB, GB: PByte; GA, C: Integer; Premul: Boolean; BM: TBlendMode);
+(* a group's colourants GB (its alpha GA) onto the backdrop's PB (its
+   alpha PA when PPremul) with coverage C (the group's opacity, soft mask
+   and clip) *)
+procedure TPdfRenderer.CompositeInk(PB, GB: PByte; GA, C, PA: Integer; Premul, PPremul: Boolean;
+  BM: TBlendMode);
 var
   Ch, A: Integer;
   Ink: TPdfInk;
@@ -1373,7 +1681,7 @@ begin
   end;
   if GA <= 0 then Exit;
   A := (GA * C + 127) div 255;
-  if BM = bmNormal then
+  if (BM = bmNormal) and not PPremul then
   begin
     for Ch := 0 to FNCh - 1 do
     begin
@@ -1383,15 +1691,16 @@ begin
     end;
     Exit;
   end;
-  (* other blend modes: the group's straight amounts, every channel *)
+  (* the group's straight amounts, every channel *)
   for Ch := 0 to FNCh - 1 do
   begin
     Ink.Val[Ch] := Clamp255((GB^ * 255 + GA div 2) div GA);
     Ink.Painted[Ch] := True;
     Inc(GB);
   end;
-  ApplyInk(PB, Ink, A, BM);
+  ApplyInk(PB, Ink, A, PA, PPremul, BM);
 end;
+(* ---- end pdf17 ---- *)
 
 (* the colour a target pixel shows after an overprinting paint: its
    colourants (an isolated group's divided by its alpha, Cur's alpha kept) *)
@@ -1785,6 +2094,62 @@ end;
 
 (* ---- patterns and shadings ---- *)
 
+(* pdf17: how a shading's native components paint the colourants; nil
+   when they come from its RGB (RGB, Lab, unnamed DeviceN, too many spot
+   colours) *)
+function TPdfRenderer.MakeCompInk(Sh: TPdfShading): TPdfCompInk;
+var
+  CS: TColorSpace;
+  Kind: TCsKind;
+  Names: TStringList;
+  K, Ch: Integer;
+begin
+  Result := nil;
+  CS := Sh.ColorSpace;
+  Kind := CS.Kind;
+  if Kind = ckIndexed then Kind := CS.BaseKind;
+  if not (Kind in [ckCMYK, ckGray, ckTint]) then Exit;
+  if (Kind = ckCMYK) and (Sh.ComponentCount < 4) then Exit;
+  Result := TPdfCompInk.Create;
+  Result.Kind := Kind;
+  Result.N := Sh.ComponentCount;
+  if Kind <> ckTint then Exit;
+  Names := TStringList.Create;
+  try
+    Names.Delimiter := '|';
+    Names.StrictDelimiter := True;
+    Names.DelimitedText := CS.Colorants;
+    if (CS.Colorants = '') or (Names.Count <> Result.N) then
+    begin
+      FreeAndNil(Result);
+      Exit;
+    end;
+    SetLength(Result.Map, Result.N);
+    for K := 0 to Result.N - 1 do
+    begin
+      if Names[K] = 'Cyan' then Ch := 0
+      else if Names[K] = 'Magenta' then Ch := 1
+      else if Names[K] = 'Yellow' then Ch := 2
+      else if Names[K] = 'Black' then Ch := 3
+      else if Names[K] = 'None' then Ch := -1
+      else if Names[K] = 'All' then Ch := -2
+      else
+      begin
+        Ch := SpotIndex(Names[K], CS, K);
+        if Ch < 0 then
+        begin
+          FreeAndNil(Result);
+          Exit;
+        end;
+        Inc(Ch, 4);
+      end;
+      Result.Map[K] := Ch;
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
 function TPdfRenderer.MakeShadingSampler(ShObj, Res0: TPdfObj; const ToDevice: TAffine; UseBg: Boolean;
   const Bounds: TAlphaMask; out Smp: TPdfSampler): Boolean;
 var
@@ -1815,6 +2180,18 @@ begin
       BS.Buf := Buf;
       BS.OX := Bounds.X0;
       BS.OY := Bounds.Y0;
+      (* pdf17: the overprint preview takes the mesh's own components *)
+      if FTarget.Ink <> nil then
+      begin
+        BS.CompInk := MakeCompInk(Sh);
+        if BS.CompInk <> nil then
+        begin
+          BS.NComp := Sh.ComponentCount;
+          SetLength(BS.Comps, Int64(Bounds.W) * Bounds.H * BS.NComp);
+          FillChar(BS.Comps[0], Length(BS.Comps), 0);
+          Sh.RenderMeshComps(BS.Comps, Bounds.W, Bounds.H, M);
+        end;
+      end;
       Smp := BS;
       Result := True;
     finally
@@ -1831,6 +2208,7 @@ begin
   SS.Sh := Sh;
   SS.Inv := Inv;
   SS.UseBackground := UseBg;
+  if FTarget.Ink <> nil then SS.CompInk := MakeCompInk(Sh);   (* pdf17 *)
   Smp := SS;
   Result := True;
 end;
@@ -2164,6 +2542,40 @@ begin
   FImageObjs.Add(Result);
 end;
 
+(* ---- pdf17: decoded image colourants are kept for the page (an image
+   drawn again is not decoded again), up to 64 MB ---- *)
+procedure TPdfRenderer.ClearInkCache;
+begin
+  FInkImgs.Clear;
+  FInkImgObjs.Clear;
+  FInkImgBytes := 0;
+end;
+
+function TPdfRenderer.CachedImageInk(Img, R: TPdfObj; out Owned: Boolean): TPdfImageInk;
+var
+  I: Integer;
+begin
+  Owned := False;
+  for I := 0 to FInkImgs.Count div 2 - 1 do
+    if FInkImgs[2 * I] = Pointer(Img) then
+    begin
+      Result := TPdfImageInk(FInkImgs[2 * I + 1]);
+      Exit;
+    end;
+  Result := DecodeImageInk(Img, R);
+  if Result = nil then Exit;
+  if Img.HasOwnData or (FInkImgBytes + Length(Result.Data) > 64 * 1000 * 1000) then
+  begin
+    Owned := True;
+    Exit;
+  end;
+  FInkImgBytes := FInkImgBytes + Length(Result.Data);
+  FInkImgs.Add(Img);
+  FInkImgs.Add(Result);
+  FInkImgObjs.Add(Result);
+end;
+(* ---- end pdf17 ---- *)
+
 (* pdf16: an image's samples as colourant values for the overprint
    preview: DeviceCMYK (and 4-component ICC), DeviceGray (black), Indexed
    over DeviceCMYK, Separation / DeviceN with named colourants; raw or
@@ -2181,6 +2593,10 @@ var
   Smp: TBytes;
   Src: PByte;
   Lut: TBytes;
+  IsJpx: Boolean;        (* pdf17 *)
+  JW, JH: Integer;
+  JAlpha: TBytes;
+  JErr: string;
   function Sample(Row, Index: Integer): Integer;
   var
     BP: Int64;
@@ -2211,6 +2627,27 @@ begin
   if (W <= 0) or (H <= 0) or (Int64(W) * H > 64 * 1000 * 1000) then Exit;
   CSObj := FFile.DictGet(Img, 'ColorSpace');
   if CSObj = nil then CSObj := FFile.DictGet(Img, 'CS');
+  (* ---- pdf17: JPEG 2000 with no /ColorSpace: the data's own ---- *)
+  O := FFile.DictGet(Img, 'Filter');
+  if O = nil then O := FFile.DictGet(Img, 'F');
+  if (O <> nil) and (O.Kind = pkArray) and (O.Count > 0) then O := FFile.Resolve(O.Item(O.Count - 1));
+  IsJpx := (O <> nil) and (O.Kind = pkName) and (O.Str = 'JPXDecode');
+  if (CSObj = nil) and IsJpx then
+  begin
+    try
+      Sd := FFile.DecodeStream(Img);
+    except
+      on E: EImgFormat do Exit;
+    end;
+    N := 0;
+    if not PdfJpxSamples(Sd.Data, N, False, JW, JH, Smp, JAlpha, JErr) then Exit;
+    if N = 4 then CS.Kind := ckCMYK
+    else if N = 1 then CS.Kind := ckGray
+    else Exit;
+    CS.N := N;
+  end
+  else
+  (* ---- end pdf17 ---- *)
   if (CSObj = nil) or not ResolveColorSpace(FFile, CSObj, R, 0, CS) then Exit;
   if not (CS.Kind in [ckCMYK, ckGray, ckTint, ckIndexed]) then Exit;
   if (CS.Kind = ckIndexed) and (CS.BaseKind <> ckCMYK) then Exit;
@@ -2229,11 +2666,27 @@ begin
       Names.DelimitedText := CS.Colorants;
       if (CS.Colorants = '') or (Names.Count <> N) or (Names.IndexOf('All') >= 0) then Exit;
     end;
+    if Smp = nil then
     try
       Sd := FFile.DecodeStream(Img);
     except
       on E: EImgFormat do Exit;
     end;
+    (* ---- pdf17: JPEG 2000 samples (ImgPdfJpx) ---- *)
+    if (Sd.ImageFilter = 'JPXDecode') and (Smp = nil) then
+    begin
+      K := N;
+      if not PdfJpxSamples(Sd.Data, K, CS.Kind = ckIndexed, JW, JH, Smp, JAlpha, JErr) then Exit;
+    end;
+    if Sd.ImageFilter = 'JPXDecode' then
+    begin
+      if (JW <> W) or (JH <> H) or (Length(Smp) < Int64(W) * H * N) then Exit;
+      Sd.Data := Smp;
+      Sd.ImageFilter := '';
+      Bpc := 8;
+    end
+    else
+    (* ---- end pdf17 ---- *)
     if Sd.ImageFilter = 'DCTDecode' then
     begin
       if CS.Kind <> ckCMYK then Exit;
@@ -2353,10 +2806,12 @@ var
   M: TAlphaMask;
   O: TPdfObj;
   ImgInk: TPdfImageInk;
+  InkOwned: Boolean;
   PatSmp: TPdfSampler;
 begin
   if FHiddenDepth > 0 then Exit;
   ImgInk := nil;
+  InkOwned := False;
   PatSmp := nil;
   Stencil := False;
   O := FFile.DictGet(Img, 'ImageMask');
@@ -2425,7 +2880,7 @@ begin
         else
         begin
           try
-            ImgInk := DecodeImageInk(Img, R);
+            ImgInk := CachedImageInk(Img, R, InkOwned);   (* pdf17 *)
           except
             on E: Exception do ImgInk := nil;
           end;
@@ -2461,7 +2916,7 @@ begin
       PaintMask(M, Smp, clBlackPx, FGS.FillAlpha, FGS.Blend);
     finally
       Smp.Free;
-      ImgInk.Free;
+      if InkOwned then ImgInk.Free;
     end;
   finally
     PatSmp.Free;
@@ -2609,7 +3064,7 @@ var
   DA, SA, OA: Integer;
   SavedKOT, SavedKOB: TRaster;
   GInk, SavedKOInk: TPdfInkBuf;   (* pdf16: the group's own colourant planes *)
-  YY: Integer;
+  YY, PA: Integer;
 begin
   BB := FFile.DictGet(XObj, 'BBox');
   X0 := 0; Y0 := 0; X1 := FW; Y1 := FH;
@@ -2651,7 +3106,9 @@ begin
   GInk := nil;
   if FTarget.Ink <> nil then
   begin
-    GInk := NewInkBuf(X0, Y0, X1 - X0, Y1 - Y0, Isolated);
+    (* pdf17: a non-isolated group inside an isolated one keeps its
+       premultiplied amounts *)
+    GInk := NewInkBuf(X0, Y0, X1 - X0, Y1 - Y0, Isolated or FTarget.Ink.Premul);
     if not Isolated then
       for YY := Y0 to Y1 - 1 do
         Move(FTarget.Ink.Ptr(X0, YY)^, GInk.Ptr(X0, YY)^, (X1 - X0) * FNCh);
@@ -2675,7 +3132,7 @@ begin
     FKOBaseInk := nil;
     if GInk <> nil then
     begin
-      FKOBaseInk := NewInkBuf(X0, Y0, X1 - X0, Y1 - Y0, Isolated);
+      FKOBaseInk := NewInkBuf(X0, Y0, X1 - X0, Y1 - Y0, GInk.Premul);   (* pdf17 *)
       Move(GInk.Data[0], FKOBaseInk.Data[0], Length(GInk.Data));
     end;
   end;
@@ -2739,6 +3196,7 @@ begin
         if (C > 0) and (Mask <> nil) then C := (C * Mask.At(X, Y) + 127) div 255;
         if C > 0 then
         begin
+          PA := P^.A;   (* pdf17: the backdrop's alpha for the colourants *)
           if Isolated then
             BlendPixel(P^, Q^, BM, C)
           else
@@ -2760,7 +3218,8 @@ begin
           end;
           (* pdf16: the group's own colourants *)
           if (GInk <> nil) and (FTarget.Ink <> nil) then
-            CompositeInk(FTarget.Ink.Ptr(X, Y), GInk.Ptr(X, Y), Q^.A, C, Isolated, BM);
+            CompositeInk(FTarget.Ink.Ptr(X, Y), GInk.Ptr(X, Y), Q^.A, C, PA, Isolated,
+              FTarget.Ink.Premul, BM);
         end;
         Inc(P);
         Inc(Q);
@@ -4043,6 +4502,7 @@ begin
     FKOBaseInk := nil;
     FNCh := 4 + InkGrowth;
     FSpots.Clear;
+    ClearInkCache;   (* pdf17: their channels name this page's spots *)
     FKOTarget := nil;
     FKOBase := nil;
     FInk.Valid := False;

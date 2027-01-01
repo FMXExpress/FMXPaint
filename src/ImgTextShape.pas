@@ -116,6 +116,15 @@ function TxsShape(Gsub: TOtGsub; Ot: TOtKern; const Codes: TOtCardArray; Before,
 function TxsOtLangTag(const Lang: string): string;
 function TxsPsdLangTag(Index: Integer): string;
 function TxsPsdLangIndex(const Tag: string): Integer;
+(* text17: the languages a picker lists (those Photoshop's text engine
+   stores and those with an OpenType tag only), by English name in
+   alphabetical order: TxsLangCount of them, TxsLangName(I) and
+   TxsLangTag(I) (4 characters, 'SRB '); TxsLangFind: the index of a
+   language (a BCP 47 code or a tag), -1 for none or one not listed *)
+function TxsLangCount: Integer;
+function TxsLangName(I: Integer): string;
+function TxsLangTag(I: Integer): string;
+function TxsLangFind(const Lang: string): Integer;
 
 const
   (* Indic syllabic categories (HarfBuzz's) *)
@@ -2461,19 +2470,44 @@ const
     'crh=CRT', 'ba=BSH', 'cv=CHU', 'mr=MAR', 'ne=NEP', 'sa=SAN', 'hi=HIN', 'bn=BEN',
     'as=ASM', 'pa=PAN', 'gu=GUJ', 'or=ORI', 'ta=TAM', 'te=TEL', 'kn=KAN', 'ml=MAL',
     'si=SNH', 'ar=ARA', 'fa=FAR', 'ur=URD', 'ko=KOR', 'th=THA', 'vi=VIT', 'ga=IRI');
-  (* Photoshop's text engine languages by number, as the quotation marks
-     its engine data stores for each confirm: 0 English (USA), 1 Finnish,
-     2 French, 3 Canadian French, 4 German, 5 German (1901), 6 Swiss German,
-     7 Italian, 8 Norwegian Bokmal, 9 Nynorsk, 10 Portuguese, 11 Brazilian
-     Portuguese, 12 Spanish, 13 Swedish, 14 English (UK), 15 Dutch,
-     16 Danish, 17 Catalan, 18 Russian, 19 Ukrainian, 20 Bulgarian,
+  (* text17: Photoshop's text engine languages by number (the TySh
+     engine data's style sheet Language), from Photoshop 2026's own files:
+     Patchy's docs/txt2.md, "Languages" (MIT; 48 languages set through
+     the Action Manager's textLanguage and read back), agreeing with
+     Krita's psdLanguageMap (libs/psdutils/cos/psd_text_data_converter.cpp,
+     read only) where it has an entry: 0 English (USA), 1 Finnish,
+     2 French, 3 Canadian French, 4 German, 5 German (1901), 6 Swiss
+     German, 7 Italian, 8 Norwegian Bokmal, 9 Nynorsk, 10 Portuguese,
+     11 Brazilian Portuguese, 12 Spanish, 13 Swedish, 14 English (UK and
+     Canada), 15 Dutch, 16 Danish, 17 Catalan, 18 Russian, 20 Bulgarian,
      21 Serbian, 22 Czech, 23 Polish, 24 Romanian, 25 Greek, 26 Turkish,
-     27 Icelandic, 28 Hungarian, 29 Chinese, 30 Japanese, 31 Croatian,
-     32 Hebrew, 33 Slovenian *)
-  TxsPsdLangs: array[0..33] of string = (
+     27 Icelandic, 28 Hungarian, 29 Croatian, 30 Hebrew, 31 Slovenian,
+     34 Lithuanian, 35 Latvian, 36 Slovak, 37 Arabic (Farsi writes 37
+     too). 19 Ukrainian is inferred (the quotation marks of its sheets;
+     Photoshop 2026 did not take Ukrainian over its scripting); 32 and 33
+     unknown. Chinese, Japanese, Estonian, Thai, Vietnamese, Hindi,
+     Bengali, Indonesian and Korean have no number here (Photoshop keeps
+     them in the Txt2 data only). Round 16 had 29 to 33 as Chinese,
+     Japanese, Croatian, Hebrew, Slovenian: wrong *)
+  TxsPsdLangs: array[0..37] of string = (
     'ENG', 'FIN', 'FRA', 'FRA', 'DEU', 'DEU', 'DEU', 'ITA', 'NOR', 'NYN', 'PTG', 'PTG',
     'ESP', 'SVE', 'ENG', 'NLD', 'DAN', 'CAT', 'RUS', 'UKR', 'BGR', 'SRB', 'CSY', 'PLK',
-    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'ZHS', 'JAN', 'HRV', 'IWR', 'SLV');
+    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'HRV', 'IWR', 'SLV', '', '', 'LTH', 'LVI',
+    'SKY', 'ARA');
+  (* text17: the picker's languages, Name=TAG, by name *)
+  TxsLangNames: array[0..62] of string = (
+    'Arabic=ARA', 'Assamese=ASM', 'Azerbaijani=AZE', 'Bashkir=BSH', 'Belarusian=BEL',
+    'Bengali=BEN', 'Bulgarian=BGR', 'Catalan=CAT', 'Chinese=ZHS', 'Chuvash=CHU',
+    'Crimean Tatar=CRT', 'Croatian=HRV', 'Czech=CSY', 'Danish=DAN', 'Dutch=NLD',
+    'English=ENG', 'Estonian=ETI', 'Finnish=FIN', 'French=FRA', 'German=DEU', 'Greek=ELL',
+    'Gujarati=GUJ', 'Hebrew=IWR', 'Hindi=HIN', 'Hungarian=HUN', 'Icelandic=ISL', 'Irish=IRI',
+    'Italian=ITA', 'Japanese=JAN', 'Kannada=KAN', 'Kazakh=KAZ', 'Korean=KOR', 'Latvian=LVI',
+    'Lithuanian=LTH', 'Macedonian=MKD', 'Malayalam=MAL', 'Marathi=MAR', 'Moldavian=MOL',
+    'Nepali=NEP', 'Norwegian Bokmal=NOR', 'Norwegian Nynorsk=NYN', 'Odia=ORI', 'Persian=FAR',
+    'Polish=PLK', 'Portuguese=PTG', 'Punjabi=PAN', 'Romanian=ROM', 'Russian=RUS',
+    'Sanskrit=SAN', 'Serbian=SRB', 'Sinhala=SNH', 'Slovak=SKY', 'Slovenian=SLV',
+    'Spanish=ESP', 'Swedish=SVE', 'Tamil=TAM', 'Tatar=TAT', 'Telugu=TEL', 'Thai=THA',
+    'Turkish=TRK', 'Ukrainian=UKR', 'Urdu=URD', 'Vietnamese=VIT');
 
 function TxsOtLangTag(const Lang: string): string;
 var
@@ -2512,7 +2546,8 @@ function TxsPsdLangTag(Index: Integer): string;
 begin
   Result := '';
   (* English, the default, as none: fonts rarely have forms for it *)
-  if (Index > 0) and (Index <= High(TxsPsdLangs)) and (Index <> 14) then Result := TxsPsdLangs[Index] + ' ';
+  if (Index > 0) and (Index <= High(TxsPsdLangs)) and (Index <> 14) and (TxsPsdLangs[Index] <> '') then
+    Result := TxsPsdLangs[Index] + ' ';
 end;
 
 function TxsPsdLangIndex(const Tag: string): Integer;
@@ -2523,6 +2558,12 @@ begin
   Result := -1;
   T := TxsOtLangTag(Tag);
   if T = '' then Exit;
+  (* text17: Farsi as Photoshop writes it (Arabic's number) *)
+  if T = 'FAR ' then
+  begin
+    Result := 37;
+    Exit;
+  end;
   for I := 0 to High(TxsPsdLangs) do
     if TxsPsdLangs[I] + ' ' = T then
     begin
@@ -2530,7 +2571,42 @@ begin
       Exit;
     end;
 end;
-(* ---- end text16 ---- *)
+
+(* ---- text17: the picker's languages ---- *)
+function TxsLangCount: Integer;
+begin
+  Result := Length(TxsLangNames);
+end;
+
+function TxsLangName(I: Integer): string;
+begin
+  Result := '';
+  if (I >= 0) and (I <= High(TxsLangNames)) then Result := Copy(TxsLangNames[I], 1, Pos('=', TxsLangNames[I]) - 1);
+end;
+
+function TxsLangTag(I: Integer): string;
+begin
+  Result := '';
+  if (I >= 0) and (I <= High(TxsLangNames)) then
+    Result := Copy(Copy(TxsLangNames[I], Pos('=', TxsLangNames[I]) + 1, 4) + '    ', 1, 4);
+end;
+
+function TxsLangFind(const Lang: string): Integer;
+var
+  I: Integer;
+  T: string;
+begin
+  Result := -1;
+  T := TxsOtLangTag(Lang);
+  if T = '' then Exit;
+  for I := 0 to High(TxsLangNames) do
+    if TxsLangTag(I) = T then
+    begin
+      Result := I;
+      Exit;
+    end;
+end;
+(* ---- end text16 / text17 ---- *)
 
 function TxsShape(Gsub: TOtGsub; Ot: TOtKern; const Codes: TOtCardArray; Before, After: Cardinal;
   const Script, Lang: string; Flags: Integer; out Glyphs: TTxsGlyphArray): Boolean;

@@ -146,6 +146,7 @@ uses
   ImgPdfJbig2 in '..\src\ImgPdfJbig2.pas',
   ImgPdfCMaps in '..\src\ImgPdfCMaps.pas',
   (* ---- end pdf15 ---- *)
+  ImgPdfJpx in '..\src\ImgPdfJpx.pas',   (* pdf17 *)
   ImgSvgRaster in '..\src\ImgSvgRaster.pas',
   (* ---- svgplus ---- *)
   ImgSvgFilter in '..\src\ImgSvgFilter.pas',

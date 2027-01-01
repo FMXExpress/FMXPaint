@@ -378,8 +378,12 @@ Each `tests/Test*.dpr` builds the same way.
     on curves (its distance is measured on the layer cut at 50 % coverage).
     Stroke embosses (also over a centred stroke) and the outer half of a
     smooth pillow emboss follow Photoshop; the pillow's end is fitted on
-    the one corpus file with a bevel and a stroke together. Outer Chisel
-    Soft and Hard bevels on curves are a little darker at the rim, and the
+    the one corpus file with a bevel and a stroke together. Chisel
+    distances use Photoshop's 5x5 chamfer approximation (which is why its
+    ramps end slightly short on curves), and Chisel Soft treats a
+    half-covered pixel as the cut itself; emboss and pillow Chisel Soft
+    still differ by a pixel in a few streaks near the edge, and the
+    half-covered rule is unchecked in 16-bit documents. The
     ramp of a gradient glow is fitted on two files. Aligned gradients on
     vector shapes take their box from the path's own bounds; Photoshop
     CS5 and CC 2017 round one corpus file's box differently, so one of the
@@ -464,12 +468,16 @@ Each `tests/Test*.dpr` builds the same way.
     Kannada, Malayalam and Sinhala), Thai, Lao, Khmer, Myanmar, the Universal Shaping Engine
     scripts (Tibetan, Javanese, Balinese, Tai Tham, Sundanese, Buginese,
     Batak, Cham) and Mongolian; all checked word for word against HarfBuzz
-    (one Tibetan mark-on-mark combination still sits too high). A text
+    A text
     layer's language (macro `text.set lang=`, read from and written to PSD)
     picks the font's language forms; Photoshop's language numbers aren't
-    published, so the PSD table is inferred, and languages without a known
-    number (Macedonian, Marathi, Nepali) aren't written to PSD. There is no
-    language picker in the options bar yet. OpenType ligatures and
+    published by Adobe; the PSD table follows Patchy's Photoshop 2026
+    captures (Ukrainian is inferred, two numbers are unknown), and
+    languages without a Photoshop number (Macedonian, Marathi, Nepali,
+    Chinese, Japanese) aren't written to PSD. The options bar has a
+    Language picker (undoable, recorded as `text.set lang=`). Mark
+    positioning follows HarfBuzz 15 (marks take their base's vertical
+    offset). OpenType ligatures and
     discretionary ligatures ("fi" / "st" in the options bar) follow a
     per-run setting (read from and written to PSD), and
     CFF (.otf) glyphs are drawn by index. Runs with ligatures are drawn
@@ -488,9 +496,15 @@ Each `tests/Test*.dpr` builds the same way.
   Knockout groups, transfer functions, JBIG2 and CCITT fax images and
   vertical CJK text are drawn; overprinting can be simulated (an option
   of the page picker): every group keeps its own process and spot inks
-  (up to 64 spots), and CMYK, Separation and DeviceN images paint their
-  own ink values; shadings and JPX images get inks derived from RGB, and
-  blend modes other than Normal mix inks three at a time. Coloured JBIG2
+  (up to 64 spots); images, JPEG 2000 images and shadings paint their own
+  ink values (decoded image inks are cached per page); blend modes work
+  on the inks as the PDF standard defines for subtractive colour, with
+  spots always separable, as Ghostscript does. Non-isolated groups still
+  composite their inks by group alpha, and overprint mode 1 isn't applied
+  to shadings (as Ghostscript; pdftoppm applies it). JPEG 2000
+  (JPXDecode) images are decoded by FMXPaint's own decoder, adapted from
+  pdf.js (Apache-2.0); POC / PPM / RGN markers and Part 2 files aren't
+  supported, and it is about 3x slower than OpenJPEG. Coloured JBIG2
   regions can't occur in PDF and aren't decoded. Halftone screens are ignored, as in other screen
   renderers. Text is drawn without hinting, so small text differs
   slightly from other renderers. The ToUnicode handling is adapted from
