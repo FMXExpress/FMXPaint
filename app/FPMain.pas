@@ -3411,6 +3411,7 @@ var
   S: string;
 begin
   FNeedObj := False;
+  TextEditSyncBar; (* ---- text17: the text bar follows the active object ---- *)
   D := CurDoc;
   FFillingObj := True;
   try

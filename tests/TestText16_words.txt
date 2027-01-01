@@ -2948,7 +2948,7 @@
 - 0DB5.0DCA.0DC3.0DA3.0DF3
 - 0DA6.0DCA.0DC3.0DBA.0DCA.0DA2
 - 0DAA.0DDE.0DA4.0DCA.0DB8.0DDC.0DA9.0DCA.0DAC.0DD1.0D81
-# tibt 1 NotoSerifTibetan-Regular.ttf
+# tibt 0 NotoSerifTibetan-Regular.ttf
 - 0F40
 - 0F41
 - 0F42
