@@ -3264,6 +3264,12 @@ begin
       for I := 0 to W * H - 1 do
         if (Shape[I] >= 0.5) and (Shape[I] < FxChiselSoftIn) then D[I] := 0;
       (* ---- end fx17 ---- *)
+      (* ---- fx18 ---- the partial pixels themselves sit (0.5 - a) x 4.5
+         from the cut, at most half a pixel (PhotoCraft chisel soft files:
+         emboss 0.24 -> 0.10 % over 8 levels, pillow 0.21 -> 0.09 %, stroke
+         emboss over a centred stroke 0.31 -> 0.12 %) *)
+      FxChiselSoftEdge(Shape, W * H, D);
+      (* ---- end fx18 ---- *)
     end
     else
       ChiselDistance(Shape, W, H, D);

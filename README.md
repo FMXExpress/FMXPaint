@@ -381,9 +381,12 @@ Each `tests/Test*.dpr` builds the same way.
     the one corpus file with a bevel and a stroke together. Chisel
     distances use Photoshop's 5x5 chamfer approximation (which is why its
     ramps end slightly short on curves), and Chisel Soft treats a
-    half-covered pixel as the cut itself; emboss and pillow Chisel Soft
-    still differ by a pixel in a few streaks near the edge, and the
-    half-covered rule is unchecked in 16-bit documents. The
+    half-covered pixel as the cut itself, with partly covered edge pixels
+    placed by their coverage (fitted on PhotoCraft's emboss file); emboss
+    and pillow Chisel Soft still differ at a few isolated pixels. No
+    Photoshop-made 16-bit file with a chisel bevel was found, so 16-bit
+    documents use the 8-bit cut (alpha that rounds to 128 of 255), which
+    keeps an 8-bit document converted to 16 bits identical. The
     ramp of a gradient glow is fitted on two files. Aligned gradients on
     vector shapes take their box from the path's own bounds; Photoshop
     CS5 and CC 2017 round one corpus file's box differently, so one of the
@@ -471,10 +474,16 @@ Each `tests/Test*.dpr` builds the same way.
     A text
     layer's language (macro `text.set lang=`, read from and written to PSD)
     picks the font's language forms; Photoshop's language numbers aren't
-    published by Adobe; the PSD table follows Patchy's Photoshop 2026
-    captures (Ukrainian is inferred, two numbers are unknown), and
-    languages without a Photoshop number (Macedonian, Marathi, Nepali,
-    Chinese, Japanese) aren't written to PSD. The options bar has a
+    published for PSD; they follow the Adobe Text Engine language list
+    (Illustrator SDK), Patchy's Photoshop 2026 captures and Photoshop-made
+    files (Ukrainian confirmed; Belarusian and Albanian inferred from the
+    list's order). Both Photoshop language tables (TySh and the fuller
+    Txt2 one, which Photoshop prefers) are read and written; languages
+    with no TySh number (Farsi, Chinese, Japanese, Macedonian, ...) are
+    written as Photoshop writes them and kept exactly in FMXPaint's own
+    `fxLn` layer block. Text layers FMXPaint rewrites point Photoshop at
+    their own text data, so Photoshop may ask to update text layers on
+    open; none of this has been checked in Photoshop itself. The options bar has a
     Language picker (undoable, recorded as `text.set lang=`). Mark
     positioning follows HarfBuzz 15 (marks take their base's vertical
     offset). OpenType ligatures and
@@ -499,12 +508,14 @@ Each `tests/Test*.dpr` builds the same way.
   (up to 64 spots); images, JPEG 2000 images and shadings paint their own
   ink values (decoded image inks are cached per page); blend modes work
   on the inks as the PDF standard defines for subtractive colour, with
-  spots always separable, as Ghostscript does. Non-isolated groups still
-  composite their inks by group alpha, and overprint mode 1 isn't applied
-  to shadings (as Ghostscript; pdftoppm applies it). JPEG 2000
+  spots always separable, as Ghostscript does; non-isolated groups remove
+  their backdrop as ISO 32000-2 11.4.8 defines. Overprint mode 1 isn't
+  applied to shadings (as Ghostscript; pdftoppm applies it). JPEG 2000
   (JPXDecode) images are decoded by FMXPaint's own decoder, adapted from
-  pdf.js (Apache-2.0); POC / PPM / RGN markers and Part 2 files aren't
-  supported, and it is about 3x slower than OpenJPEG. Coloured JBIG2
+  pdf.js (Apache-2.0): all 57 ISO 15444-4 conformance files decode within
+  one level of OpenJPEG; Part 2 (JPX) extensions aren't supported. On one
+  thread it is about 1.7-2x slower than OpenJPEG; code-blocks decode in
+  parallel. Coloured JBIG2
   regions can't occur in PDF and aren't decoded. Halftone screens are ignored, as in other screen
   renderers. Text is drawn without hinting, so small text differs
   slightly from other renderers. The ToUnicode handling is adapted from

@@ -164,6 +164,7 @@
         <DCCReference Include="..\..\src\ImgPsdDesc.pas"/>
         <DCCReference Include="..\..\src\ImgPsdLayers.pas"/>
         <DCCReference Include="..\..\src\ImgPsdText.pas"/>
+        <DCCReference Include="..\..\src\ImgPsdTxt2.pas"/>
         <DCCReference Include="..\..\src\ImgPsdVector.pas"/>
         <DCCReference Include="..\..\src\ImgShadowHigh.pas"/>
         <DCCReference Include="..\..\src\ImgLiquify.pas"/>

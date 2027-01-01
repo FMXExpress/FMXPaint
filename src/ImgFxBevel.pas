@@ -186,6 +186,28 @@ unit ImgFxBevel;
   - Chisel Soft's cut takes a pixel of alpha 128 as the cut itself
     (FxChiselSoftIn).
 
+  fx18 (same references)
+  - Chisel Soft's edge pixels are not all half a pixel from the cut: a
+    pixel of partial alpha a sits (0.5 - a) x 4.5 from it, clamped to half
+    a pixel (FxChiselSoftEdge), while the binary cut (0.5, alpha 128 both
+    ways) still seeds the distance beyond. Fitted pixel by pixel through
+    the renderer on the PhotoCraft emboss file (alpha 117 - 124 wanted
+    about 0, 137 - 141 about -0.1, 99 and below and 153 and above the
+    binary half pixel); the PhotoCraft Chisel Soft pixels over 8 levels:
+    emboss 0.24 -> 0.10 % (max 35 -> 24), pillow 0.21 -> 0.09 % (28 ->
+    24), outer 0.07 -> 0.04 %, inner 0.02 -> 0.01 %, stroke 0.04 -> 0.03 %,
+    and the stroke emboss over a centred stroke, a shape not fitted,
+    0.31 -> 0.12 % (31 -> 19). A dead zone (0 for 118 - 136, then a ramp
+    of 10 levels) fits the emboss a little closer (0.09 %) and the outer
+    bevel less; seeding the distance from those pixels' own values, a
+    different threshold for either side, exact or vector-propagated
+    distances, integer chamfer steps and other slope stencils were worse.
+  - 16 bits: the cut is the 8-bit one, as a float test: an alpha is "128"
+    when it rounds to 128 of 255 (0.5 up to 128.5 / 255: 32768 .. 33023
+    of 65535), so an 8-bit document converted to 16 bits keeps its cut and
+    renders within a level (TestFx18). No Photoshop-made 16-bit file with
+    a chisel bevel was found to check it.
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -211,6 +233,16 @@ const
      is (ImgLayerFx.BevelCoverage) *)
   FxChiselSoftIn = 128.5 / 255;
 (* ---- end fx17 ---- *)
+
+(* ---- fx18 ---- Chisel Soft's edge pixels: a pixel of the layer's
+   partial alpha a (0 < a < 1) sits (0.5 - a) x FxChiselSoftK from the cut,
+   at most half a pixel either way, whatever the binary distance put there
+   (D: W x H = N values) *)
+procedure FxChiselSoftEdge(const Shape: TFxSingleArray; N: Integer; var D: TFxSingleArray);
+
+const
+  FxChiselSoftK = 4.5;
+(* ---- end fx18 ---- *)
 
 (* two passes of a (2 R + 1) square box over a W x H plane, zero outside *)
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
@@ -381,6 +413,21 @@ begin
   end;
 end;
 (* ---- end fx17 ---- *)
+
+(* ---- fx18 ---- *)
+procedure FxChiselSoftEdge(const Shape: TFxSingleArray; N: Integer; var D: TFxSingleArray);
+var
+  I: Integer;
+  A: Double;
+begin
+  if (Length(Shape) < N) or (Length(D) < N) then Exit;
+  for I := 0 to N - 1 do
+  begin
+    A := Shape[I];
+    if (A > 0) and (A < 1) then D[I] := EnsureRange((0.5 - A) * FxChiselSoftK, -0.5, 0.5);
+  end;
+end;
+(* ---- end fx18 ---- *)
 
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
 var

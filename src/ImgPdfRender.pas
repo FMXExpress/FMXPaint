@@ -92,11 +92,18 @@ unit ImgPdfRender;
   colourant planes are cached for the page (up to 64 MB; inline images
   are not).
 
+  pdf18: non-isolated groups with a blend mode stay non-isolated (they
+  were drawn as isolated ones): each such group keeps its own alpha (the
+  union of its elements', without the backdrop; knockout groups by
+  shape), takes the backdrop out of its result (ISO 32000-2 11.4.8: C =
+  Cn + (Cn - C0) (a0 / agn - a0)) and is composited with that alpha and
+  its blend mode, in RGB and in the colourant planes (the pdf17 rules);
+  premultiplied JPEG 2000 colour (/SMaskInData 2, or a JP2 cdef box) is
+  divided by its opacity.
+
   Not done: halftone screens (read, not drawn, by design), more than 64
-  spot colours at once (later ones are approximated through RGB), the
-  blend modes of non-isolated groups on their colourants (composited by
-  the group's alpha, as pdf16), text in OCMD visibility expressions other
-  than /AnyOn.
+  spot colours at once (later ones are approximated through RGB), text in
+  OCMD visibility expressions other than /AnyOn.
 
   Compiles with Free Pascal ({$MODE DELPHI}) and Delphi 11+.
 *)
@@ -250,6 +257,10 @@ type
     Ras: TRaster;
     OX, OY: Integer;         (* page position of Ras's (0, 0) *)
     Ink: TPdfInkBuf;         (* pdf16: its colourant planes (nil = none) *)
+    (* pdf18: a non-isolated group's own alpha (the union of its
+       elements', without the backdrop), a byte a pixel of Ras; nil for
+       other targets *)
+    GA: TBytes;
   end;
 
   TOperand = record
@@ -430,6 +441,7 @@ type
     procedure GrowInks(NewCh: Integer);
     procedure ApplyInk(Sh: PByte; const Ink: TPdfInk; C, AB: Integer; Premul: Boolean; BM: TBlendMode);
     procedure CompositeInk(PB, GB: PByte; GA, C, PA: Integer; Premul, PPremul: Boolean; BM: TBlendMode);
+    procedure NonIsoInk(PB, GB: PByte; AN, AG, C, PA: Integer; Premul: Boolean; BM: TBlendMode);   (* pdf18 *)
     function InkTargetPixel(Sh: PByte; const Cur: TPixel; Premul: Boolean): TPixel;
     function DecodeImageInk(Img, R: TPdfObj): TPdfImageInk;
     function MakeCompInk(Sh: TPdfShading): TPdfCompInk;   (* pdf17 *)
@@ -951,6 +963,7 @@ procedure TPdfRenderer.PaintMask(const M: TAlphaMask; Sampler: TPdfSampler; cons
   Alpha: Double; BM: TBlendMode);
 var
   X, Y, X0, Y0, X1, Y1, C, AI, Shape, A2, Ch, DA, SA, OA: Integer;
+  GA: PByte;   (* pdf18: the non-isolated group's own alpha *)
   P, KB: PPixel;
   Px, Sol, E: TPixel;
   Clip: TPdfClip;
@@ -1003,10 +1016,14 @@ begin
   begin
     P := FTarget.Ras.PixelPtr(X0 - FTarget.OX, Y - FTarget.OY);
     Src := @M.Data[(Y - M.Y0) * M.W + X0 - M.X0];
+    GA := nil;
+    if FTarget.GA <> nil then
+      GA := @FTarget.GA[(Y - FTarget.OY) * FTarget.Ras.Width + X0 - FTarget.OX - 1];
     for X := X0 to X1 - 1 do
     begin
       C := Src^;
       Inc(Src);
+      if GA <> nil then Inc(GA);
       if C > 0 then
       begin
         if Clip <> nil then C := (C * Clip.Data[(Y - Clip.Y0) * Clip.W + X - Clip.X0] + 127) div 255;
@@ -1049,6 +1066,8 @@ begin
               P^.B := Clamp255((P^.B * DA * (255 - Shape) + E.B * SA * Shape) div (255 * OA));
               P^.A := OA;
             end;
+            (* pdf18: the group's own alpha: the object's, by its shape *)
+            if GA <> nil then GA^ := LerpByte(GA^, (A2 * Px.A + 127) div 255, Shape);
             (* pdf16: the colourants knock out the same way: the object
                over the group's initial colourants, by its shape *)
             if Shadow and (FKOBaseInk <> nil) then
@@ -1104,6 +1123,12 @@ begin
           end
           else
             BlendPixel(P^, Px, BM, C);
+          (* pdf18: the union with the group's own alpha *)
+          if (GA <> nil) and not KO then
+          begin
+            CI := (C * Px.A + 127) div 255;
+            GA^ := GA^ + (CI * (255 - GA^) + 127) div 255;
+          end;
         end;
       end;
       Inc(P);
@@ -1701,6 +1726,56 @@ begin
   ApplyInk(PB, Ink, A, PA, PPremul, BM);
 end;
 (* ---- end pdf17 ---- *)
+
+(* ---- pdf18: non-isolated groups with a blend mode (ISO 32000-2 11.4.8):
+   the group's result Cn (over its backdrop C0, alpha A0) less the
+   backdrop's contribution, C = Cn + (Cn - C0) (A0 / AG - A0) with AG the
+   group's own alpha, is then composited with AG like an isolated group's
+   result ---- *)
+function NonIsoValue(Cn, C0, A0, AG: Double): Double;
+begin
+  Result := Cn + (Cn - C0) * (A0 / AG - A0);
+  if Result < 0 then Result := 0;
+  if Result > 1 then Result := 1;
+end;
+
+function NonIsoOut(Cn, C0, A0, AG: Integer): Byte;
+begin
+  Result := ClampF255(NonIsoValue(Cn / 255, C0 / 255, A0 / 255, AG / 255) * 255);
+end;
+
+(* the colourants: GB the group's (straight, or times its buffer's alpha
+   AN when Premul), PB the backdrop's (straight, or times PA) *)
+procedure TPdfRenderer.NonIsoInk(PB, GB: PByte; AN, AG, C, PA: Integer; Premul: Boolean; BM: TBlendMode);
+var
+  Ch: Integer;
+  Cn, C0, A0: Double;
+  Ink: TPdfInk;
+  Q: PByte;
+begin
+  if (AG <= 0) or (C <= 0) then Exit;
+  if Premul then A0 := PA / 255 else A0 := 1;
+  Q := PB;
+  for Ch := 0 to FNCh - 1 do
+  begin
+    if not Premul then
+    begin
+      Cn := GB^ / 255;
+      C0 := Q^ / 255;
+    end
+    else
+    begin
+      if AN > 0 then Cn := Min(1, GB^ / AN) else Cn := 0;
+      if PA > 0 then C0 := Min(1, Q^ / PA) else C0 := 0;
+    end;
+    Ink.Val[Ch] := ClampF255(NonIsoValue(Cn, C0, A0, AG / 255) * 255);
+    Ink.Painted[Ch] := True;
+    Inc(GB);
+    Inc(Q);
+  end;
+  ApplyInk(PB, Ink, (AG * C + 127) div 255, PA, Premul, BM);
+end;
+(* ---- end pdf18 ---- *)
 
 (* the colour a target pixel shows after an overprinting paint: its
    colourants (an isolated group's divided by its alpha, Cur's alpha kept) *)
@@ -2328,6 +2403,7 @@ begin
     FTarget.OX := 0;
     FTarget.OY := 0;
     FTarget.Ink := nil;   (* pdf16 *)
+    FTarget.GA := nil;    (* pdf18 *)
     FW := TW;
     FH := TH;
     if PaintType = 2 then Inc(FType3Uncolored);
@@ -2596,6 +2672,7 @@ var
   IsJpx: Boolean;        (* pdf17 *)
   JW, JH: Integer;
   JAlpha: TBytes;
+  JpxSmi: Integer;   (* pdf18 *)
   JErr: string;
   function Sample(Row, Index: Integer): Integer;
   var
@@ -2632,6 +2709,9 @@ begin
   if O = nil then O := FFile.DictGet(Img, 'F');
   if (O <> nil) and (O.Kind = pkArray) and (O.Count > 0) then O := FFile.Resolve(O.Item(O.Count - 1));
   IsJpx := (O <> nil) and (O.Kind = pkName) and (O.Str = 'JPXDecode');
+  (* pdf18: premultiplied JPEG 2000 colour is divided by its opacity *)
+  O := FFile.DictGet(Img, 'SMaskInData');
+  if O <> nil then JpxSmi := FFile.Resolve(O).AsInt else JpxSmi := 0;
   if (CSObj = nil) and IsJpx then
   begin
     try
@@ -2640,7 +2720,7 @@ begin
       on E: EImgFormat do Exit;
     end;
     N := 0;
-    if not PdfJpxSamples(Sd.Data, N, False, JW, JH, Smp, JAlpha, JErr) then Exit;
+    if not PdfJpxSamples(Sd.Data, N, False, JW, JH, Smp, JAlpha, JErr, JpxSmi) then Exit;
     if N = 4 then CS.Kind := ckCMYK
     else if N = 1 then CS.Kind := ckGray
     else Exit;
@@ -2676,7 +2756,7 @@ begin
     if (Sd.ImageFilter = 'JPXDecode') and (Smp = nil) then
     begin
       K := N;
-      if not PdfJpxSamples(Sd.Data, K, CS.Kind = ckIndexed, JW, JH, Smp, JAlpha, JErr) then Exit;
+      if not PdfJpxSamples(Sd.Data, K, CS.Kind = ckIndexed, JW, JH, Smp, JAlpha, JErr, JpxSmi) then Exit;
     end;
     if Sd.ImageFilter = 'JPXDecode' then
     begin
@@ -3010,7 +3090,8 @@ begin
   if R2 = nil then R2 := R;
   if NeedBuf then
   begin
-    RunGroup(XObj, R2, M, Isolated or (FGS.Blend <> bmNormal), Knockout, FGS.FillAlpha, FGS.Blend, FGS.SMask);
+    (* pdf18: a non-isolated group with a blend mode stays non-isolated *)
+    RunGroup(XObj, R2, M, Isolated, Knockout, FGS.FillAlpha, FGS.Blend, FGS.SMask);
     Exit;
   end;
   (* q, cm, clip to the box, the content, Q *)
@@ -3065,6 +3146,11 @@ var
   SavedKOT, SavedKOB: TRaster;
   GInk, SavedKOInk: TPdfInkBuf;   (* pdf16: the group's own colourant planes *)
   YY, PA: Integer;
+  (* pdf18: a non-isolated group's own alpha; the parent's *)
+  GGA: TBytes;
+  GAP: PByte;
+  AG, SrcA: Integer;
+  Gp: TPixel;
 begin
   BB := FFile.DictGet(XObj, 'BBox');
   X0 := 0; Y0 := 0; X1 := FW; Y1 := FH;
@@ -3113,6 +3199,14 @@ begin
       for YY := Y0 to Y1 - 1 do
         Move(FTarget.Ink.Ptr(X0, YY)^, GInk.Ptr(X0, YY)^, (X1 - X0) * FNCh);
   end;
+  (* pdf18: a non-isolated group keeps its own alpha, to take the
+     backdrop out of its result (11.4.8) *)
+  GGA := nil;
+  if not Isolated then
+  begin
+    SetLength(GGA, (X1 - X0) * (Y1 - Y0));
+    FillChar(GGA[0], Length(GGA), 0);
+  end;
   SavedTarget := FTarget;
   SavedGS := FGS;
   RetainState(SavedGS);
@@ -3142,6 +3236,7 @@ begin
     FTarget.OX := X0;
     FTarget.OY := Y0;
     FTarget.Ink := GInk;
+    FTarget.GA := GGA;   (* pdf18 *)
     ReleaseState(FGS);
     FGS.Clip := nil;
     FGS.SMask := nil;
@@ -3189,16 +3284,47 @@ begin
     begin
       P := FTarget.Ras.PixelPtr(X0 - FTarget.OX, Y - FTarget.OY);
       Q := Buf.PixelPtr(0, Y - Y0);
+      GAP := nil;
+      if FTarget.GA <> nil then
+        GAP := @FTarget.GA[(Y - FTarget.OY) * FTarget.Ras.Width + X0 - FTarget.OX - 1];
       for X := X0 to X1 - 1 do
       begin
+        if GAP <> nil then Inc(GAP);
         C := AI;
         if OuterClip <> nil then C := (C * OuterClip.At(X, Y) + 127) div 255;
         if (C > 0) and (Mask <> nil) then C := (C * Mask.At(X, Y) + 127) div 255;
         if C > 0 then
         begin
           PA := P^.A;   (* pdf17: the backdrop's alpha for the colourants *)
+          if Isolated then AG := Q^.A else AG := GGA[(Y - Y0) * (X1 - X0) + X - X0];
+          (* pdf18: the union with the parent group's own alpha *)
+          if GAP <> nil then
+          begin
+            SrcA := (AG * C + 127) div 255;
+            GAP^ := GAP^ + (SrcA * (255 - GAP^) + 127) div 255;
+          end;
           if Isolated then
             BlendPixel(P^, Q^, BM, C)
+          else if BM <> bmNormal then
+          begin
+            (* pdf18: a non-isolated group with a blend mode: the group's
+               colour without the backdrop, with the group's own alpha,
+               blended onto the backdrop (11.4.8) *)
+            if AG > 0 then
+            begin
+              Gp.R := NonIsoOut(Q^.R, P^.R, PA, AG);
+              Gp.G := NonIsoOut(Q^.G, P^.G, PA, AG);
+              Gp.B := NonIsoOut(Q^.B, P^.B, PA, AG);
+              Gp.A := AG;
+              if GInk <> nil then
+                if FTarget.Ink <> nil then
+                  NonIsoInk(FTarget.Ink.Ptr(X, Y), GInk.Ptr(X, Y), Q^.A, AG, C, PA, FTarget.Ink.Premul, BM);
+              BlendPixel(P^, Gp, BM, C);
+            end;
+            Inc(P);
+            Inc(Q);
+            Continue;
+          end
           else
           begin
             (* non-isolated: fade from the backdrop to the result
@@ -3299,6 +3425,7 @@ begin
     FTarget.OX := 0;
     FTarget.OY := 0;
     FTarget.Ink := nil;   (* pdf16 *)
+    FTarget.GA := nil;    (* pdf18 *)
     ReleaseState(FGS);
     FGS.Clip := nil;
     FGS.SMask := nil;
@@ -4511,6 +4638,7 @@ begin
     FTarget.OX := 0;
     FTarget.OY := 0;
     FTarget.Ink := FPageInk;
+    FTarget.GA := nil;   (* pdf18 *)
     FillChar(FGS, SizeOf(FGS), 0);
     FGS.CTM := ToAff(M);
     FBaseCTM := FGS.CTM;

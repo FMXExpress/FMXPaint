@@ -125,6 +125,18 @@ function TxsLangCount: Integer;
 function TxsLangName(I: Integer): string;
 function TxsLangTag(I: Integer): string;
 function TxsLangFind(const Lang: string): Integer;
+(* ---- text18: the Txt2 language numbers (the document-level Txt2 block's
+   style sheet key /38: the Adobe Text Engine's language enumeration,
+   which has numbers for every language Photoshop lists, Chinese and
+   Japanese included). TxsPsdTxt2LangTag: the tag of a number ('' for
+   English and unknown numbers); TxsPsdTxt2LangIndex: the number for a
+   tag as Photoshop writes it (German 42, Dutch 43; 0 for none), -1 for a
+   tag without one; TxsPsdTxt2MaxLang: the highest number known ---- *)
+const
+  TxsPsdTxt2MaxLang = 63;
+function TxsPsdTxt2LangTag(Index: Integer): string;
+function TxsPsdTxt2LangIndex(const Tag: string): Integer;
+(* ---- end text18 ---- *)
 
 const
   (* Indic syllabic categories (HarfBuzz's) *)
@@ -2461,7 +2473,7 @@ end;
 const
   (* BCP 47 primary language, OpenType tag (the OpenType language system
      registry; the first tag where HarfBuzz tries several) *)
-  TxsLangMap: array[0..63] of string = (
+  TxsLangMap: array[0..68] of string = (
     'en=ENG', 'fi=FIN', 'fr=FRA', 'de=DEU', 'it=ITA', 'nb=NOR', 'no=NOR', 'nn=NYN',
     'pt=PTG', 'es=ESP', 'sv=SVE', 'nl=NLD', 'da=DAN', 'ca=CAT', 'ru=RUS', 'uk=UKR',
     'bg=BGR', 'sr=SRB', 'cs=CSY', 'pl=PLK', 'ro=ROM', 'mo=MOL', 'el=ELL', 'tr=TRK',
@@ -2469,45 +2481,72 @@ const
     'lv=LVI', 'et=ETI', 'sk=SKY', 'mk=MKD', 'be=BEL', 'az=AZE', 'kk=KAZ', 'tt=TAT',
     'crh=CRT', 'ba=BSH', 'cv=CHU', 'mr=MAR', 'ne=NEP', 'sa=SAN', 'hi=HIN', 'bn=BEN',
     'as=ASM', 'pa=PAN', 'gu=GUJ', 'or=ORI', 'ta=TAM', 'te=TEL', 'kn=KAN', 'ml=MAL',
-    'si=SNH', 'ar=ARA', 'fa=FAR', 'ur=URD', 'ko=KOR', 'th=THA', 'vi=VIT', 'ga=IRI');
-  (* text17: Photoshop's text engine languages by number (the TySh
-     engine data's style sheet Language), from Photoshop 2026's own files:
-     Patchy's docs/txt2.md, "Languages" (MIT; 48 languages set through
-     the Action Manager's textLanguage and read back), agreeing with
-     Krita's psdLanguageMap (libs/psdutils/cos/psd_text_data_converter.cpp,
-     read only) where it has an entry: 0 English (USA), 1 Finnish,
-     2 French, 3 Canadian French, 4 German, 5 German (1901), 6 Swiss
-     German, 7 Italian, 8 Norwegian Bokmal, 9 Nynorsk, 10 Portuguese,
-     11 Brazilian Portuguese, 12 Spanish, 13 Swedish, 14 English (UK and
-     Canada), 15 Dutch, 16 Danish, 17 Catalan, 18 Russian, 20 Bulgarian,
-     21 Serbian, 22 Czech, 23 Polish, 24 Romanian, 25 Greek, 26 Turkish,
-     27 Icelandic, 28 Hungarian, 29 Croatian, 30 Hebrew, 31 Slovenian,
-     34 Lithuanian, 35 Latvian, 36 Slovak, 37 Arabic (Farsi writes 37
-     too). 19 Ukrainian is inferred (the quotation marks of its sheets;
-     Photoshop 2026 did not take Ukrainian over its scripting); 32 and 33
-     unknown. Chinese, Japanese, Estonian, Thai, Vietnamese, Hindi,
-     Bengali, Indonesian and Korean have no number here (Photoshop keeps
-     them in the Txt2 data only). Round 16 had 29 to 33 as Chinese,
-     Japanese, Croatian, Hebrew, Slovenian: wrong *)
+    'si=SNH', 'ar=ARA', 'fa=FAR', 'ur=URD', 'ko=KOR', 'th=THA', 'vi=VIT', 'ga=IRI',
+    (* text18: the Adobe Text Engine's other languages *)
+    'sq=SQI', 'lo=LAO', 'my=BRM', 'km=KHM', 'id=IND');
+  (* text17 / text18: Photoshop's text engine languages by number (the
+     TySh engine data's style sheet Language). The Txt2 block's /38 is the
+     Adobe Text Engine's own enumeration (ATE 'Language' in the Illustrator
+     SDK's ATETypes.h, Adobe: 0 English, 1 Finnish, 2 French, 3 Canadian
+     French, 4 German (1996 reform), 5 German (1901), 6 Swiss German (old),
+     7 Italian, 8 Bokmal, 9 Nynorsk, 10 Portuguese, 11 Brazilian
+     Portuguese, 12 Spanish, 13 Swedish, 14 UK English, 15 Dutch (old), 16
+     Danish, 17 Catalan, 18 Russian, 19 Ukrainian, 20 Bulgarian, 21
+     Serbian, 22 Czech, 23 Polish, 24 Romanian, 25 Greek, 26 Turkish, 27
+     Icelandic, 28 Hungarian, 29 Chinese, 30 Japanese, 31 Croatian, 32
+     Hebrew, 33 Slovenian, 34 Belarusian, 35 Albanian, 36 Lithuanian, 37
+     Latvian, 38 Slovak, 39 Arabic, 40 Estonian, 41 Farsi, 42 German
+     (2006), 43 Dutch (2005), 44 Swiss German (2006), 45 Canadian English,
+     46 Thai, 47 Vietnamese, 48 Lao, 49 Hindi, 50 Marathi, 51 Bengali, 52
+     Punjabi, 53 Gujarati, 54 Oriya, 55 Tamil, 56 Telugu, 57 Kannada, 58
+     Malayalam, 59 Burmese, 60 Sinhala, 61 Khmer, 62 Indonesian; 63 Korean
+     from Patchy's captures). The TySh numbers are the same enumeration
+     with Chinese and Japanese left out (29..37 = ATE 31..39) and nothing
+     after Arabic; German 2006, Dutch 2005 and Swiss German 2006 write 4,
+     15 and 6, Farsi 37 (Arabic's), the languages after it 0.
+     Evidence, TySh: Patchy's docs/txt2.md "Languages" (MIT; Photoshop
+     2026 captures) for 0..18, 20..31, 34..37; Krita's psdLanguageMap (GPL,
+     read only) agrees; 19 Ukrainian from a Photoshop 21.2 file made with a
+     Ukrainian user interface (Aspose.PSD's r-embedded-psd.psd: its style
+     sheets are named in Ukrainian, its runs TySh 19 and Txt2 19; Patchy's
+     capture failed because Photoshop's key is spelled ukranianLanguage,
+     PIStringTerminology.h); 32 Belarusian and 33 Albanian are inferred
+     from the order (no file seen). Txt2: the ATE enumeration; Patchy's
+     captures agree on 0..33, 36..47, 49, 51, 62, 63, Photoshop's files on
+     0, 2, 12, 14, 18, 19, 29 (a Chinese Photoshop CS6), 30 (a Japanese
+     Photoshop 26), and Photoshop's Txt2 quotation mark table (46 entries,
+     by the same numbers) fits every entry (19 and 34 guillemets, 29
+     Chinese and 30 Japanese corner quotes, 39 and 41 the Arabic pair).
+     Round 16 had 29 to 33 as Chinese, Japanese, Croatian, Hebrew,
+     Slovenian: those were the Txt2 numbers *)
   TxsPsdLangs: array[0..37] of string = (
     'ENG', 'FIN', 'FRA', 'FRA', 'DEU', 'DEU', 'DEU', 'ITA', 'NOR', 'NYN', 'PTG', 'PTG',
     'ESP', 'SVE', 'ENG', 'NLD', 'DAN', 'CAT', 'RUS', 'UKR', 'BGR', 'SRB', 'CSY', 'PLK',
-    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'HRV', 'IWR', 'SLV', '', '', 'LTH', 'LVI',
+    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'HRV', 'IWR', 'SLV', 'BEL', 'SQI', 'LTH', 'LVI',
     'SKY', 'ARA');
+  (* text18: the Txt2 numbers (above) *)
+  TxsPsdTxt2Langs: array[0..TxsPsdTxt2MaxLang] of string = (
+    'ENG', 'FIN', 'FRA', 'FRA', 'DEU', 'DEU', 'DEU', 'ITA', 'NOR', 'NYN', 'PTG', 'PTG',
+    'ESP', 'SVE', 'ENG', 'NLD', 'DAN', 'CAT', 'RUS', 'UKR', 'BGR', 'SRB', 'CSY', 'PLK',
+    'ROM', 'ELL', 'TRK', 'ISL', 'HUN', 'ZHS', 'JAN', 'HRV', 'IWR', 'SLV', 'BEL', 'SQI',
+    'LTH', 'LVI', 'SKY', 'ARA', 'ETI', 'FAR', 'DEU', 'NLD', 'DEU', 'ENG', 'THA', 'VIT',
+    'LAO', 'HIN', 'MAR', 'BEN', 'PAN', 'GUJ', 'ORI', 'TAM', 'TEL', 'KAN', 'MAL', 'BRM',
+    'SNH', 'KHM', 'IND', 'KOR');
   (* text17: the picker's languages, Name=TAG, by name *)
-  TxsLangNames: array[0..62] of string = (
-    'Arabic=ARA', 'Assamese=ASM', 'Azerbaijani=AZE', 'Bashkir=BSH', 'Belarusian=BEL',
-    'Bengali=BEN', 'Bulgarian=BGR', 'Catalan=CAT', 'Chinese=ZHS', 'Chuvash=CHU',
-    'Crimean Tatar=CRT', 'Croatian=HRV', 'Czech=CSY', 'Danish=DAN', 'Dutch=NLD',
-    'English=ENG', 'Estonian=ETI', 'Finnish=FIN', 'French=FRA', 'German=DEU', 'Greek=ELL',
-    'Gujarati=GUJ', 'Hebrew=IWR', 'Hindi=HIN', 'Hungarian=HUN', 'Icelandic=ISL', 'Irish=IRI',
-    'Italian=ITA', 'Japanese=JAN', 'Kannada=KAN', 'Kazakh=KAZ', 'Korean=KOR', 'Latvian=LVI',
+  TxsLangNames: array[0..67] of string = (
+    'Albanian=SQI', 'Arabic=ARA', 'Assamese=ASM', 'Azerbaijani=AZE', 'Bashkir=BSH',
+    'Belarusian=BEL', 'Bengali=BEN', 'Bulgarian=BGR', 'Burmese=BRM', 'Catalan=CAT',
+    'Chinese=ZHS', 'Chuvash=CHU', 'Crimean Tatar=CRT', 'Croatian=HRV', 'Czech=CSY',
+    'Danish=DAN', 'Dutch=NLD', 'English=ENG', 'Estonian=ETI', 'Finnish=FIN', 'French=FRA',
+    'German=DEU', 'Greek=ELL', 'Gujarati=GUJ', 'Hebrew=IWR', 'Hindi=HIN', 'Hungarian=HUN',
+    'Icelandic=ISL', 'Indonesian=IND', 'Irish=IRI', 'Italian=ITA', 'Japanese=JAN',
+    'Kannada=KAN', 'Kazakh=KAZ', 'Khmer=KHM', 'Korean=KOR', 'Lao=LAO', 'Latvian=LVI',
     'Lithuanian=LTH', 'Macedonian=MKD', 'Malayalam=MAL', 'Marathi=MAR', 'Moldavian=MOL',
     'Nepali=NEP', 'Norwegian Bokmal=NOR', 'Norwegian Nynorsk=NYN', 'Odia=ORI', 'Persian=FAR',
     'Polish=PLK', 'Portuguese=PTG', 'Punjabi=PAN', 'Romanian=ROM', 'Russian=RUS',
-    'Sanskrit=SAN', 'Serbian=SRB', 'Sinhala=SNH', 'Slovak=SKY', 'Slovenian=SLV',
-    'Spanish=ESP', 'Swedish=SVE', 'Tamil=TAM', 'Tatar=TAT', 'Telugu=TEL', 'Thai=THA',
-    'Turkish=TRK', 'Ukrainian=UKR', 'Urdu=URD', 'Vietnamese=VIT');
+    'Sanskrit=SAN', 'Serbian=SRB', 'Sinhala=SNH', 'Slovak=SKY', 'Slovenian=SLV', 'Spanish=ESP',
+    'Swedish=SVE', 'Tamil=TAM', 'Tatar=TAT', 'Telugu=TEL', 'Thai=THA', 'Turkish=TRK',
+    'Ukrainian=UKR', 'Urdu=URD', 'Vietnamese=VIT');
 
 function TxsOtLangTag(const Lang: string): string;
 var
@@ -2558,7 +2597,8 @@ begin
   Result := -1;
   T := TxsOtLangTag(Tag);
   if T = '' then Exit;
-  (* text17: Farsi as Photoshop writes it (Arabic's number) *)
+  (* text17: Farsi as Photoshop writes it (Arabic's number; text18: the
+     Txt2 block and FMXPaint's own 'fxLn' block keep it Farsi) *)
   if T = 'FAR ' then
   begin
     Result := 37;
@@ -2571,6 +2611,44 @@ begin
       Exit;
     end;
 end;
+
+(* ---- text18: the Txt2 numbers ---- *)
+function TxsPsdTxt2LangTag(Index: Integer): string;
+begin
+  Result := '';
+  (* English (USA, UK, Canada), the default, as none (as TxsPsdLangTag) *)
+  if (Index > 0) and (Index <= TxsPsdTxt2MaxLang) and (Index <> 14) and (Index <> 45) then
+    Result := TxsPsdTxt2Langs[Index] + ' ';
+end;
+
+function TxsPsdTxt2LangIndex(const Tag: string): Integer;
+var
+  I: Integer;
+  T: string;
+begin
+  Result := 0;
+  T := TxsOtLangTag(Tag);
+  if (T = '') or (T = 'ENG ') then Exit;
+  (* Photoshop 2026 writes the reformed German and Dutch (Patchy's captures) *)
+  if T = 'DEU ' then
+  begin
+    Result := 42;
+    Exit;
+  end;
+  if T = 'NLD ' then
+  begin
+    Result := 43;
+    Exit;
+  end;
+  for I := 0 to TxsPsdTxt2MaxLang do
+    if TxsPsdTxt2Langs[I] + ' ' = T then
+    begin
+      Result := I;
+      Exit;
+    end;
+  Result := -1;
+end;
+(* ---- end text18 ---- *)
 
 (* ---- text17: the picker's languages ---- *)
 function TxsLangCount: Integer;

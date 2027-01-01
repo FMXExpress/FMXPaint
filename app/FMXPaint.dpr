@@ -199,6 +199,7 @@ uses
   ImgEngineData in '..\src\ImgEngineData.pas',
   ImgTextLayer in '..\src\ImgTextLayer.pas',
   ImgPsdText in '..\src\ImgPsdText.pas',
+  ImgPsdTxt2 in '..\src\ImgPsdTxt2.pas', (* text18 *)
   ImgTextCmds in '..\src\ImgTextCmds.pas',
   FPTextRender in 'FPTextRender.pas',
   FPTextEdit in 'FPTextEdit.pas',
