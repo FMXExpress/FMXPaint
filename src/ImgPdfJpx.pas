@@ -2510,14 +2510,20 @@ type
     Right, Bottom, LW: Integer;
   end;
 
+  TJpxBandJobs = array of TJpxBandJob;
+  TJpxCbArr = array of TJpxCb;
+  TJpxIntArrays = array of TIntArray;
+  TJpxSingleArrays2 = array of TSingleArrays;
+  TJpxIntArrays2 = array of TJpxIntArrays;
+
   TJpxTileJob = record
     Src: TBytes;
-    Bands: array of TJpxBandJob;
+    Bands: TJpxBandJobs;
     JobBand: TIntArray;
-    JobCb: array of TJpxCb;
+    JobCb: TJpxCbArr;
     NJobs, NGroups: Integer;
-    CoefF: array of array of TSingleArray;   (* [component][resolution] *)
-    CoefI: array of array of TIntArray;
+    CoefF: TJpxSingleArrays2;   (* [component][resolution] *)
+    CoefI: TJpxIntArrays2;
   end;
   PJpxTileJob = ^TJpxTileJob;
 
@@ -2654,7 +2660,7 @@ type
     Tile: PJpxTileJob;
     Dec: TObject;
     T: TObject;
-    Planes: array of TSingleArray;
+    Planes: TSingleArrays;
     PW, PH: TIntArray;
   end;
   PJpxDwtJob = ^TJpxDwtJob;
