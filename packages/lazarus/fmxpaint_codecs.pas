@@ -17,7 +17,7 @@ uses
   ImgJpegEnc, ImgJson, ImgLayerFx, ImgFxBevel, ImgLayerFxPsd, ImgLayers, 
   ImgLayersHi, ImgMacro, ImgMask, ImgPdf, ImgPdfFunc, ImgPdfGlyphs, ImgCff, 
   ImgType1Font, ImgPdfFont, ImgPdfShade, ImgPdfRender, ImgPdfText, 
-  ImgPdfCcitt, ImgPdfJbig2, ImgPdfCMaps, ImgFontFiles, ImgPdfCrypt, 
+  ImgPdfCcitt, ImgPdfJbig2, ImgPdfCMaps, ImgPdfJpx, ImgFontFiles, ImgPdfCrypt, 
   ImgPdfParser, ImgPhotoFilter, ImgPng, ImgPsd, ImgArtboard, ImgShapeMask, 
   ImgFrameHook, ImgFrame, ImgPsdGuides, ImgPsdAdjMore, ImgPsdDesc, 
   ImgPsdLayers, ImgPsdText, ImgPsdVector, ImgSmartObj, ImgSvg, ImgSvgFilter, 

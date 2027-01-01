@@ -23,12 +23,13 @@ unit ImgPdf;
     filters with predictors, DeviceGray/RGB/CMYK, CalGray/CalRGB, Lab,
     ICCBased (by component count), Indexed, Separation (as a tint),
     1..16 bits per component, /Decode arrays, /ImageMask stencils,
-    /SMask soft masks, /Mask stencil and colour-key masks. DCTDecode (and
-    JPXDecode) go through PdfJpegDecoder / PdfJpxDecoder callbacks the app
-    installs; pdf15: CCITTFaxDecode (ImgPdfCcitt: T.4 1-D / 2-D, T.6,
-    every DecodeParms entry) and JBIG2Decode (ImgPdfJbig2: generic,
-    refinement, text, pattern / halftone regions, JBIG2Globals) are
-    decoded;
+    /SMask soft masks, /Mask stencil and colour-key masks. DCTDecode goes
+    through the PdfJpegDecoder callback the app installs; pdf15:
+    CCITTFaxDecode (ImgPdfCcitt: T.4 1-D / 2-D, T.6, every DecodeParms
+    entry) and JBIG2Decode (ImgPdfJbig2: generic, refinement, text,
+    pattern / halftone regions, JBIG2Globals) are decoded; pdf17:
+    JPXDecode (ImgPdfJpx; /SMaskInData, no /ColorSpace), the
+    PdfJpxDecoder callback only for data it cannot decode;
   - a page is put back together from its images at the native resolution
     of its largest image (scans come out pixel for pixel), or each image
     becomes an object at its position;
@@ -48,7 +49,7 @@ interface
 
 uses
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgGif, ImgZlib, ImgPdfParser,
-  ImgJpegEnc, ImgAnim, ImgPdfFunc, ImgPdfCcitt, ImgPdfJbig2;
+  ImgJpegEnc, ImgAnim, ImgPdfFunc, ImgPdfCcitt, ImgPdfJbig2, ImgPdfJpx;   (* pdf17: ImgPdfJpx *)
 
 type
   TPdfCompression = (pcFlate, pcJpeg);
@@ -251,6 +252,12 @@ function DecodeImageStream(F: TPdfFile; S, Res: TPdfObj; const Fill: TPixel; Dep
 (* the page's content streams joined *)
 function ContentsData(F: TPdfFile; Page: TPdfObj): TBytes;
 (* ---- end pdf14 ---- *)
+(* ---- pdf17: JPXDecode data (ImgPdfJpx) as 8-bit samples, N components
+   a pixel (N = 0: 1, 3 or 4 by the data's components and colour space;
+   returned in N); a component after them goes to Alpha (nil if none);
+   Indexed keeps a JP2 palette's indices. False with Err on bad data ---- *)
+function PdfJpxSamples(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
+  out Samples, Alpha: TBytes; out Err: string): Boolean;
 
 implementation
 
@@ -1320,6 +1327,68 @@ begin
   end;
 end;
 
+(* ---- pdf17 ---- *)
+function PdfJpxSamples(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
+  out Samples, Alpha: TBytes; out Err: string): Boolean;
+var
+  Img: TJpxImage;
+  I, K, NC: Integer;
+  PixN: Int64;
+begin
+  Result := False;
+  Samples := nil;
+  Alpha := nil;
+  W := 0;
+  H := 0;
+  Err := '';
+  try
+    Img := JpxDecodeEx(Data, not Indexed, not Indexed);
+  except
+    on E: Exception do
+    begin
+      Err := E.Message;
+      Exit;
+    end;
+  end;
+  try
+    NC := Img.NComp;
+    if N <= 0 then
+    begin
+      (* the JP2 colour space: 12 CMYK, 17 grey, 16 / 18 sRGB / sYCC *)
+      if (Img.ColorSpace = 12) and (NC >= 4) then N := 4
+      else if Img.ColorSpace = 17 then N := 1
+      else if (Img.ColorSpace = 16) or (Img.ColorSpace = 18) then N := Min(3, NC)
+      else if NC >= 4 then N := 4
+      else if NC = 2 then N := 1
+      else N := NC;
+    end;
+    if NC < N then
+    begin
+      Err := Format('JPEG 2000: %d components for a %d-component colour space', [NC, N]);
+      Exit;
+    end;
+    W := Img.Width;
+    H := Img.Height;
+    PixN := Int64(W) * H;
+    if NC = N then
+      Samples := Img.Data
+    else
+    begin
+      SetLength(Samples, PixN * N);
+      SetLength(Alpha, PixN);
+      for I := 0 to PixN - 1 do
+      begin
+        for K := 0 to N - 1 do Samples[I * N + K] := Img.Data[I * NC + K];
+        Alpha[I] := Img.Data[I * NC + N];
+      end;
+    end;
+    Result := True;
+  finally
+    Img.Free;
+  end;
+end;
+(* ---- end pdf17 ---- *)
+
 (* Decodes the samples of an image stream as a single-channel 0..255 mask
    (soft mask or stencil): Stencil=True means 1-bit with "1 = masked"
    (inverted by /Decode [1 0]) *)
@@ -1343,6 +1412,10 @@ var
   KeyMin, KeyMax: array[0..31] of Integer;
   Lut: array of TPixel;
   Filter: string;
+  JpxNoCS: Boolean;      (* pdf17 *)
+  JN, JW, JH: Integer;
+  JSmp, JpxAlpha: TBytes;
+  JErr: string;
   procedure ApplyDecodedJpeg;
   var
     XX, YY: Integer;
@@ -1374,6 +1447,8 @@ begin
   Sd := F.DecodeStream(S);
   Filter := Sd.ImageFilter;
   CSObj := DictAlt(F, S, 'ColorSpace', 'CS');
+  JpxNoCS := False;
+  JpxAlpha := nil;
   if not Stencil then
   begin
     if not ResolveColorSpace(F, CSObj, Res, 0, CS) then
@@ -1381,6 +1456,7 @@ begin
       if (Filter = 'DCTDecode') or (Filter = 'JPXDecode') then
       begin
         CS.Kind := ckRGB; CS.N := 3;
+        JpxNoCS := Filter = 'JPXDecode';
       end
       else
         PdfFail('unsupported colour space');
@@ -1393,6 +1469,36 @@ begin
   end;
   N := CS.N;
   if N > 32 then PdfFail('too many colour components');
+  (* ---- pdf17: JPEG 2000 decoded here (ImgPdfJpx), then the raw
+     samples' path; with no /ColorSpace the data's own (grey, RGB or
+     CMYK) ---- *)
+  if (Filter = 'JPXDecode') and not Stencil then
+  begin
+    if JpxNoCS then JN := 0 else JN := N;
+    if PdfJpxSamples(Sd.Data, JN, CS.Kind = ckIndexed, JW, JH, JSmp, JpxAlpha, JErr) then
+    begin
+      if JpxNoCS then
+      begin
+        case JN of
+          1: CS.Kind := ckGray;
+          4: CS.Kind := ckCMYK;
+        else
+          CS.Kind := ckRGB;
+        end;
+        CS.N := JN;
+        N := JN;
+      end;
+      Sd.Data := JSmp;
+      JSmp := nil;
+      W := JW;
+      H := JH;
+      Bpc := 8;
+      Filter := '';
+    end
+    else if not Assigned(PdfJpxDecoder) then
+      PdfFail(JErr);
+  end;
+  (* ---- end pdf17 ---- *)
   (* pdf15: CCITT fax and JBIG2 decode to 1-bit samples (0 = black) *)
   if (Filter = 'CCITTFaxDecode') or (Filter = 'JBIG2Decode') then
   begin
@@ -1588,6 +1694,22 @@ begin
       end;
       Exit;
     end;
+    (* ---- pdf17: /SMaskInData: the JPEG 2000 data's opacity ---- *)
+    if (JpxAlpha <> nil) and (F.DictGet(S, 'SMaskInData') <> nil) and
+      (F.Resolve(F.DictGet(S, 'SMaskInData')).AsInt > 0) and (Length(JpxAlpha) >= Int64(W) * H) then
+    begin
+      for Y := 0 to Result.Height - 1 do
+      begin
+        P := Result.PixelPtr(0, Y);
+        for X := 0 to Result.Width - 1 do
+        begin
+          P^.A := JpxAlpha[Int64(Y) * W + X];
+          Inc(P);
+        end;
+      end;
+      Exit;
+    end;
+    (* ---- end pdf17 ---- *)
     MaskObj := F.DictGet(S, 'Mask');
     if (MaskObj <> nil) and (MaskObj.Kind = pkStream) then
     begin
@@ -2094,8 +2216,6 @@ var
   I, K, IW, IH: Integer;
   Pt: array[0..3, 0..1] of Double;
   Rec: ^TPdfPageRec;
-  Fn: string;
-  FiltObj: TPdfObj;
 begin
   Rec := @FPages[Index];
   if Rec^.Analysed then Exit;
@@ -2156,22 +2276,8 @@ begin
       DpiY := IH / PY * 72;
       Rec^.Info.NativeDPI := Max(DpiX, DpiY);
     end;
-    (* filters we cannot decode *)
-    try
-      FiltObj := FFile.DictGet(Scan.Images[I].Obj, 'Filter');
-      if FiltObj = nil then FiltObj := FFile.DictGet(Scan.Images[I].Obj, 'F');
-      Fn := '';
-      if FiltObj <> nil then
-      begin
-        if FiltObj.Kind = pkName then Fn := FiltObj.Str
-        else if (FiltObj.Kind = pkArray) and (FiltObj.Count > 0) then
-          Fn := FFile.Resolve(FiltObj.Item(FiltObj.Count - 1)).Str;
-      end;
-      (* pdf15: CCITT fax and JBIG2 are decoded (ImgPdfCcitt, ImgPdfJbig2) *)
-      if (Fn = 'JPXDecode') and not Assigned(PdfJpxDecoder) then Rec^.Info.Unsupported := 'JPEG 2000';
-    except
-      on E: EImgFormat do ;
-    end;
+    (* pdf15 / pdf17: CCITT fax, JBIG2 and JPEG 2000 are decoded (ImgPdfCcitt,
+       ImgPdfJbig2, ImgPdfJpx): no filter is reported as unsupported *)
   end;
   Rec^.Info.ImageCoverage := Min(1, Cov / PageArea);
   (* round a DPI within 1% of a whole number *)

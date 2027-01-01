@@ -263,6 +263,10 @@
           <UnitName Value="ImgPdfCMaps"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPdfJpx.pas"/>
+          <UnitName Value="ImgPdfJpx"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgFontFiles.pas"/>
           <UnitName Value="ImgFontFiles"/>
         </Item>
