@@ -22,6 +22,7 @@ program TestHiPaint;
 {$IFNDEF FPC}{$APPTYPE CONSOLE}{$ENDIF}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgPaint, ImgUndo, ImgHiBit, ImgHiPaint, ImgHeal, ImgHiHeal;
 
 var

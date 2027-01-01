@@ -29,6 +29,24 @@ unit ImgPdfJpx;
   samples (colour channels first, then the opacity a cdef box names, in
   AlphaChannel); the caller applies the PDF colour space.
   Not done: Part 2 extensions (such files raise EJpx).
+  jpx19: JPX files (ISO 15444-2 Annex M): the 'jpx ' brand; the colour
+  specification of the highest precedence (the first in a JP2 file),
+  enumerated or an ICC profile (its header's grey / RGB / CMYK space),
+  from jp2h or else the first compositing layer (jplh / cgrp); the first
+  codestream header box (jpch) for codestream 0's palette and channels;
+  rreq, res, xml, uuid, asoc and unknown boxes skipped; only the first
+  codestream is decoded. EJpx for what Part 2 adds to the codestream:
+  the DCO, VMS, DFS, ADS, MCT, MCC, NLT, MCO, CBD and ATK markers, code-
+  block anchor points (Scod bits 3, 4), array-based component transforms
+  (SGcod MCT > 1), wavelet kernels other than 5-3 / 9-7, and fragmented
+  codestreams (ftbl); and for Part 15 (HTJ2K: Rsiz bit 14, CAP / CPF,
+  code-block style bits 6, 7). The colour data is not converted (the
+  YCC / Lab / ROMM spaces' samples are passed on as they are), as in
+  pdf.js.
+  jpx19: a faster tier 1 (the MQ registers in locals, branchless
+  exchange and renormalisation, the stripes unrolled), wavelet transform
+  (the levels in one sweep down the rows) and output: the same output,
+  checked on 163 files with 1 and 4 threads.
   pdf18: the tier-2 features above, and a faster tier 1 / wavelet
   transform (the same output). Where T.800 leaves the rounding open
   (ROI reconstruction, a single high-pass sample) the results follow
@@ -62,7 +80,10 @@ type
     NComp: Integer;             (* components in Data (after a palette) *)
     Data: TBytes;               (* Width x Height x NComp bytes *)
     ColorSpace: Integer;        (* the colr box's enumerated space: 16 sRGB,
-                                   17 grey, 18 sYCC, 12 CMYK, 0 unknown *)
+                                   17 grey, 18 sYCC, 12 CMYK, 0 unknown;
+                                   jpx19: the other values of ISO 15444-2
+                                   Table M.25 as they are, an ICC profile's
+                                   (methods 2, 3) as 17 / 16 / 12 *)
     HasPalette: Boolean;
     (* pdf18: from a JP2 cdef box: the opacity channel in Data (-1 none),
        whether the colour is premultiplied by it *)
@@ -638,6 +659,10 @@ begin
     C.Progression := FData[J]; Inc(J);
     C.Layers := U16(FData, J); Inc(J, 2);
     C.MCT := FData[J]; Inc(J);
+    (* jpx19: ISO 15444-2 extensions: code-block anchor points / partition
+       (Scod bits 3, 4), array-based component transforms (SGcod) *)
+    if (S and $18) <> 0 then JpxFail('unsupported Part 2 coding style (code-block anchors)');
+    if C.MCT > 1 then JpxFail('unsupported Part 2 multiple component transform');
   end;
   C.Levels := FData[J]; Inc(J);
   if C.Levels > 32 then JpxFail('too many decomposition levels');
@@ -651,6 +676,10 @@ begin
   C.VCausal := (Style and 8) <> 0;
   C.PredTerm := (Style and 16) <> 0;
   C.SegSym := (Style and 32) <> 0;
+  (* jpx19: Part 15 (HTJ2K) block coding, a Part 2 arbitrary wavelet
+     kernel (ATK) *)
+  if (Style and $C0) <> 0 then JpxFail('unsupported high-throughput (Part 15) block coding');
+  if FData[J] > 1 then JpxFail('unsupported Part 2 wavelet kernel');
   C.Reversible := FData[J] = 1; Inc(J);
   for I := 0 to 32 do
   begin
@@ -786,6 +815,10 @@ begin
           FXTOsiz := Siz(P + 28);
           FYTOsiz := Siz(P + 32);
           FNComp := U16(FData, P + 36);
+          (* jpx19: Rsiz bit 14, a Part 15 (HTJ2K) codestream; Part 2
+             (bit 15) fails only at its markers and parameters below *)
+          if (U16(FData, P + 2) and $C000) = $4000 then
+            JpxFail('unsupported high-throughput (Part 15) codestream');
           if (FNComp < 1) or (FNComp > 16384) then JpxFail('unsupported component count');
           if Len < 38 + 3 * FNComp then JpxFail('truncated SIZ marker');
           if FHaveSiz then JpxFail('a second SIZ marker');
@@ -988,6 +1021,12 @@ begin
     else
       begin
         if (Code and $FF00) <> $FF00 then JpxFail('invalid marker');
+        (* jpx19: ISO 15444-2 Table A.2 (DCO, VMS, DFS, ADS, MCT, MCC,
+           NLT, MCO, CBD, ATK) and the Part 15 CAP / CPF markers *)
+        if (Code >= $FF70) and (Code <= $FF79) then
+          JpxFail(Format('unsupported Part 2 marker %.4X', [Code]));
+        if (Code = $FF50) or (Code = $FF59) then
+          JpxFail('unsupported high-throughput (Part 15) codestream');
         if (Code >= $FF30) and (Code <= $FF3F) then Len := 0
         else Len := MarkerLen(2);
       end;
@@ -1682,22 +1721,27 @@ end;
    bit 16       coded in this bit-plane;
    bit 17       not refined yet;
    bit 18       negative.
-   The MQ code register is one 64-bit value: C = CHigh * 2^16 + CLow of
+   The MQ code register is one 32-bit value: C = CHigh * 2^16 + CLow of
    C.3 (the pdf17 decoder's two halves). *)
+
+(* ---- jpx19: the MQ decoder with its registers A, C and CT in local
+   variables of each coding pass and the decision written out in place,
+   with the exchanges as table lookups and masks (C.3.2); the
+   renormalisation shifts up to CT bits at once, the byte input (C.3.3,
+   C.3.4, MqRefill) reads segments followed by two $FF bytes, which read
+   as the end of the data does (C.3.5). The passes go down whole stripes
+   of four written out: the rows of a last, shorter stripe that lie
+   outside the code-block carry FOut (and $80), so no pass codes them.
+   The cleanup pass clears the coded bits of the plane as it goes. The
+   same decisions as the pdf17 / pdf18 decoder, bit for bit. ---- *)
 
 const
   FVisit = $10000;
   FFirst = $20000;
   FNeg = $40000;
+  FOut = $80000;
 
 type
-  TJpxMqS = record
-    D: TBytes;
-    Bp, E: Integer;
-    C: Int64;
-    Ct, A: Integer;
-  end;
-
   TJpxRawS = record
     D: TBytes;
     Pos, Last, C, Ct: Integer;
@@ -1714,13 +1758,32 @@ type
     procedure Need(N: Integer);
   end;
 
+  (* the state of a code-block's decoding *)
+  TJpxT1S = record
+    F, Mg: PJpxIntBuf;
+    St, BW, BH: Integer;          (* BH: rounded up to whole stripes *)
+    Labels: PByteArray;
+    VC: Boolean;
+    Bp: PByte;
+    A, C: Cardinal;
+    Ct: Integer;
+    Cx: array[0..18] of Byte;
+  end;
+
 var
   (* the sign context (bits 0..4) and the xor bit ($80) by the sign byte *)
   JpxSignLut: array[0..255] of Byte;
   (* by a context byte (state shl 1 or MPS): Qe, and the byte after an
-     MPS / LPS decision *)
-  JpxQeOf: array[0..255] of Integer;
-  JpxNextMps, JpxNextLps: array[0..255] of Byte;
+     MPS / LPS decision (JpxNextX: the MPS bytes, then the LPS bytes) *)
+  JpxQeOf: array[0..255] of Cardinal;
+  JpxNextX: array[0..511] of Byte;
+  (* the left shifts that set bit 7 of a byte (1..255) *)
+  JpxRenorm: array[0..255] of Byte;
+
+const
+  (* the refinement context by (first refinement) * 2 + (any significant
+     neighbour) *)
+  JpxMrCx: array[0..3] of Byte = (16, 16, 15, 14);
 
 procedure JpxInitTables;
 var
@@ -1744,9 +1807,16 @@ begin
     Mps := I and 1;
     if St > 46 then St := 46;
     JpxQeOf[I] := JpxQe[St].Qe;
-    JpxNextMps[I] := (JpxQe[St].NMps shl 1) or Mps;
-    if JpxQe[St].Sw = 1 then JpxNextLps[I] := (JpxQe[St].NLps shl 1) or (1 - Mps)
-    else JpxNextLps[I] := (JpxQe[St].NLps shl 1) or Mps;
+    JpxNextX[I] := (JpxQe[St].NMps shl 1) or Mps;
+    if JpxQe[St].Sw = 1 then JpxNextX[256 + I] := (JpxQe[St].NLps shl 1) or (1 - Mps)
+    else JpxNextX[256 + I] := (JpxQe[St].NLps shl 1) or Mps;
+  end;
+  JpxRenorm[0] := 8;
+  for I := 1 to 255 do
+  begin
+    R := 0;
+    while ((I shl R) and $80) = 0 do Inc(R);
+    JpxRenorm[I] := R;
   end;
 end;
 
@@ -1762,14 +1832,12 @@ begin
   FillChar(Mg[0], N * SizeOf(Integer), 0);
 end;
 
-procedure MqByteIn(var S: TJpxMqS);
-var
-  B1: Integer;
+(* C.3.4: the next byte into C *)
+procedure MqByteInS(var S: TJpxT1S); {$IFDEF FPC}inline;{$ENDIF}
 begin
-  if (S.Bp < S.E) and (S.D[S.Bp] = $FF) then
+  if S.Bp^ = $FF then
   begin
-    if S.Bp + 1 < S.E then B1 := S.D[S.Bp + 1] else B1 := -1;
-    if (B1 > $8F) or (B1 < 0) then
+    if PByte(PAnsiChar(S.Bp) + 1)^ > $8F then
     begin
       Inc(S.C, $FF00);
       S.Ct := 8;
@@ -1777,104 +1845,98 @@ begin
     else
     begin
       Inc(S.Bp);
-      Inc(S.C, B1 shl 9);
+      Inc(S.C, Cardinal(S.Bp^) shl 9);
       S.Ct := 7;
     end;
   end
   else
   begin
     Inc(S.Bp);
-    if S.Bp < S.E then Inc(S.C, S.D[S.Bp] shl 8) else Inc(S.C, $FF00);
+    Inc(S.C, Cardinal(S.Bp^) shl 8);
     S.Ct := 8;
   end;
 end;
 
-procedure MqInit(var S: TJpxMqS; const Data: TBytes; St, En: Integer);
+(* C.3.3: the rest of a renormalisation of N > CT shifts *)
+procedure MqRefill(var S: TJpxT1S; N: Integer);
+var
+  Sh: Integer;
 begin
-  S.D := Data;
-  if En > Length(Data) then En := Length(Data);
-  S.Bp := St;
-  S.E := En;
-  (* past the end: 0xFF (C.3.5) *)
-  if (St >= 0) and (St < En) then S.C := Int64(Data[St]) shl 16 else S.C := Int64($FF) shl 16;
-  MqByteIn(S);
-  S.C := (S.C shl 7) and $FFFFFFFF;
+  repeat
+    S.A := S.A shl S.Ct;
+    S.C := S.C shl S.Ct;
+    Dec(N, S.Ct);
+    MqByteInS(S);
+    if N < S.Ct then Sh := N else Sh := S.Ct;
+    S.A := S.A shl Sh;
+    S.C := S.C shl Sh;
+    Dec(S.Ct, Sh);
+    Dec(N, Sh);
+  until N = 0;
+end;
+
+(* C.3.5: the decoder at a segment (P: its first byte, the segment
+   followed by $FF $FF) *)
+procedure MqInitS(var S: TJpxT1S; P: PByte);
+begin
+  S.Bp := P;
+  S.C := Cardinal(P^) shl 16;
+  MqByteInS(S);
+  S.C := S.C shl 7;
   Dec(S.Ct, 7);
   S.A := $8000;
 end;
 
-(* the decision paths that exchange or renormalise (C.3.2) *)
-function MqSlow(var S: TJpxMqS; var Cx: Byte): Integer;
+(* the exchange and renormalisation of a decision (S.A already less Qe) *)
+function MqSlowS(var S: TJpxT1S; Cxp: PByte; Qe: Cardinal): Integer;
 var
-  Qe, A, D, X: Integer;
-  C: Int64;
+  X, N, Lw, Lps: Integer;
+  A, C, M: Cardinal;
 begin
-  X := Cx;
-  Qe := JpxQeOf[X];
-  A := S.A - Qe;
+  X := Cxp^;
+  A := S.A;
   C := S.C;
-  if C < (Int64(Qe) shl 16) then
+  Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; Result := (X and 1) xor Lps;
+  Cxp^ := JpxNextX[Lps * 256 + X];
+  M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+  if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+  if N <= S.Ct then
   begin
-    if A < Qe then
-    begin
-      D := X and 1;
-      X := JpxNextMps[X];
-    end
-    else
-    begin
-      D := 1 xor (X and 1);
-      X := JpxNextLps[X];
-    end;
-    A := Qe;
+    S.A := A shl N; S.C := C shl N; Dec(S.Ct, N);
   end
   else
   begin
-    Dec(C, Int64(Qe) shl 16);
-    if A < Qe then
-    begin
-      D := 1 xor (X and 1);
-      X := JpxNextLps[X];
-    end
-    else
-    begin
-      D := X and 1;
-      X := JpxNextMps[X];
-    end;
+    S.A := A; S.C := C; MqRefill(S, N);
   end;
-  repeat
-    if S.Ct = 0 then
-    begin
-      S.C := C;
-      MqByteIn(S);
-      C := S.C;
-    end;
-    A := A shl 1;
-    C := (C shl 1) and $FFFFFFFF;
-    Dec(S.Ct);
-  until (A and $8000) <> 0;
-  S.C := C;
+end;
+
+(* one decision with context Ci (the rare ones: segmentation symbols) *)
+function MqDecodeS(var S: TJpxT1S; Ci: Integer): Integer;
+var
+  D, X, Ct: Integer;
+  A, C, Qe: Cardinal;
+  Cxp: PByte;
+begin
+  A := S.A;
+  C := S.C;
+  Ct := S.Ct;
+  Cxp := @S.Cx[Ci]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+  if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+  begin
+    C := C - (Qe shl 16); D := X and 1;
+  end
+  else
+  begin
+    S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+  end;
   S.A := A;
-  Cx := X;
+  S.C := C;
+  S.Ct := Ct;
   Result := D;
 end;
 
-function MqBit(var S: TJpxMqS; var Cx: Byte): Integer; {$IFDEF FPC}inline;{$ENDIF}
-var
-  Qe, A: Integer;
-begin
-  Qe := JpxQeOf[Cx];
-  A := S.A - Qe;
-  if (S.C >= Int64(Qe) shl 16) and ((A and $8000) <> 0) then
-  begin
-    Dec(S.C, Int64(Qe) shl 16);
-    S.A := A;
-    Result := Cx and 1;
-  end
-  else
-    Result := MqSlow(S, Cx);
-end;
-
-(* raw bits of a bypass pass (D.6): bit stuffing after $FF *)
+(* the raw bits of a bypass segment (D.6; bit stuffing after $FF: see
+   T1SigRaw) *)
 procedure RawInit(var R: TJpxRawS; const Data: TBytes; S, E: Integer);
 begin
   R.D := Data;
@@ -1884,83 +1946,870 @@ begin
   R.Ct := 0;
 end;
 
-function RawBit(var R: TJpxRawS): Integer;
-var
-  Prev: Integer;
-begin
-  if R.Ct = 0 then
-  begin
-    Prev := R.C;
-    if R.Pos < R.Last then R.C := R.D[R.Pos] else R.C := $FF;
-    Inc(R.Pos);
-    if Prev = $FF then R.Ct := 7 else R.Ct := 8;
-    if Prev = $FF then R.C := R.C and $7F;
-  end;
-  Dec(R.Ct);
-  Result := (R.C shr R.Ct) and 1;
-end;
-
-(* the sample at Ix turns significant, negative when Neg; Up = the row
-   above sees it *)
-procedure JpxSetSig(F, Mg: PJpxIntBuf; Ix, St: Integer; Up, Neg: Boolean); {$IFDEF FPC}inline;{$ENDIF}
+(* the sample at Ix turns significant, negative when Neg = 1, with the
+   flag bits Vis; Up = the row above sees it *)
+procedure JpxSetSig(F, Mg: PJpxIntBuf; Ix, St: Integer; Up: Boolean; Neg, Vis: Integer); {$IFDEF FPC}inline;{$ENDIF}
 var
   U: Integer;
 begin
-  if Neg then
+  if Up then
   begin
-    if Up then
-    begin
-      U := Ix - St;
-      Inc(F^[U - 1], $10);
-      Inc(F^[U + 1], $10);
-      Inc(F^[U], $8004);
-    end;
-    U := Ix + St;
+    U := Ix - St;
     Inc(F^[U - 1], $10);
     Inc(F^[U + 1], $10);
-    Inc(F^[U], $2004);
-    Inc(F^[Ix - 1], $0801);
-    Inc(F^[Ix + 1], $0201);
-    F^[Ix] := F^[Ix] or ($80 or FVisit or FFirst or FNeg);
-  end
-  else
-  begin
-    if Up then
-    begin
-      U := Ix - St;
-      Inc(F^[U - 1], $10);
-      Inc(F^[U + 1], $10);
-      Inc(F^[U], $4004);
-    end;
-    U := Ix + St;
-    Inc(F^[U - 1], $10);
-    Inc(F^[U + 1], $10);
-    Inc(F^[U], $1004);
-    Inc(F^[Ix - 1], $0401);
-    Inc(F^[Ix + 1], $0101);
-    F^[Ix] := F^[Ix] or ($80 or FVisit or FFirst);
+    Inc(F^[U], $4004 + Neg * $4000);
   end;
+  U := Ix + St;
+  Inc(F^[U - 1], $10);
+  Inc(F^[U + 1], $10);
+  Inc(F^[U], $1004 + Neg * $1000);
+  Inc(F^[Ix - 1], $0401 + Neg * $0400);
+  Inc(F^[Ix + 1], $0101 + Neg * $0100);
+  F^[Ix] := F^[Ix] or ($80 or FFirst) or Vis or (Neg * FNeg);
   Mg^[Ix] := 1;
 end;
 
-procedure JpxOpenSeg(const Cod: TJpxCodingStyle; const Enc: TBytes; const SegLen: TIntArray; Seg, NSeg, P: Integer;
-  var Mq: TJpxMqS; var Raw: TJpxRawS; var UseRaw: Boolean);
+(* D.3.1: significance propagation *)
+procedure T1SigPass(var S: TJpxT1S);
+var
+  A, C, Qe: Cardinal;
+  Ct, X, D, V, Ix: Integer;
+  F: PJpxIntBuf;
+  Cxp, Cx: PByte;
+  Labels: PByteArray;
+  Idx, L, St: Integer;
+  Mg: PJpxIntBuf;
+  St2, St3, BW, BH, I0, J: Integer;
+  UpFirst: Boolean;
+begin
+  F := S.F;
+  Mg := S.Mg;
+  St := S.St;
+  St2 := 2 * St;
+  St3 := 3 * St;
+  BW := S.BW;
+  BH := S.BH;
+  Labels := S.Labels;
+  UpFirst := not S.VC;
+  Cx := @S.Cx[0];
+  A := S.A;
+  C := S.C;
+  Ct := S.Ct;
+  I0 := 0;
+  while I0 < BH do
+  begin
+    Idx := (I0 + 1) * St;
+    for J := 0 to BW - 1 do
+    begin
+      Inc(Idx);
+      (* nothing to code in a column of no significant samples with no
+         significant neighbours *)
+      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $FF) = 0 then Continue;
+      Ix := Idx;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, UpFirst, (D xor (L shr 7)) and 1, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St2;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St3;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+    end;
+    Inc(I0, 4);
+  end;
+  S.A := A;
+  S.C := C;
+  S.Ct := Ct;
+end;
+
+(* D.3.3: magnitude refinement *)
+procedure T1RefPass(var S: TJpxT1S);
+var
+  A, C, Qe: Cardinal;
+  Ct, X, D, V, Ix: Integer;
+  F: PJpxIntBuf;
+  Cxp, Cx: PByte;
+  Idx, L, St: Integer;
+  Mg: PJpxIntBuf;
+  St2, St3, BW, BH, I0, J: Integer;
+begin
+  F := S.F;
+  Mg := S.Mg;
+  St := S.St;
+  St2 := 2 * St;
+  St3 := 3 * St;
+  BW := S.BW;
+  BH := S.BH;
+  Cx := @S.Cx[0];
+  A := S.A;
+  C := S.C;
+  Ct := S.Ct;
+  I0 := 0;
+  while I0 < BH do
+  begin
+    Idx := (I0 + 1) * St;
+    for J := 0 to BW - 1 do
+    begin
+      Inc(Idx);
+      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $80) = 0 then Continue;
+      Ix := Idx;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
+        Cxp := @Cx[L]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
+        Cxp := @Cx[L]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St2;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
+        Cxp := @Cx[L]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St3;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
+        Cxp := @Cx[L]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+    end;
+    Inc(I0, 4);
+  end;
+  S.A := A;
+  S.C := C;
+  S.Ct := Ct;
+end;
+
+(* D.3.4: cleanup; the coded bits (FVisit) are cleared for the next
+   plane. After a run-length hit the column goes on at the sample after
+   the one found (the labels). *)
+procedure T1CleanPass(var S: TJpxT1S);
+label
+  Cl1, Cl2, Cl3;
+var
+  A, C, Qe: Cardinal;
+  Ct, X, D, V, Ix: Integer;
+  F: PJpxIntBuf;
+  Cxp, Cx: PByte;
+  Labels: PByteArray;
+  Idx, L, I1, St: Integer;
+  Mg: PJpxIntBuf;
+  St2, St3, BW, BH, I0, J: Integer;
+  UpFirst: Boolean;
+begin
+  F := S.F;
+  Mg := S.Mg;
+  St := S.St;
+  St2 := 2 * St;
+  St3 := 3 * St;
+  BW := S.BW;
+  BH := S.BH;
+  Labels := S.Labels;
+  UpFirst := not S.VC;
+  Cx := @S.Cx[0];
+  A := S.A;
+  C := S.C;
+  Ct := S.Ct;
+  I0 := 0;
+  while I0 < BH do
+  begin
+    Idx := (I0 + 1) * St;
+    for J := 0 to BW - 1 do
+    begin
+      Inc(Idx);
+      if (F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) = 0 then
+      begin
+        Cxp := @Cx[RunLengthCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D = 0 then Continue;
+        Cxp := @Cx[UniformCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); I1 := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; I1 := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        Cxp := @Cx[UniformCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        I1 := (I1 shl 1) or D;
+        Ix := Idx + I1 * St;
+        L := JpxSignLut[(F^[Ix] shr 8) and $FF];
+        Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        JpxSetSig(F, Mg, Ix, St, (I1 <> 0) or UpFirst, (D xor (L shr 7)) and 1, 0);
+        case I1 of
+          0: goto Cl1;
+          1: goto Cl2;
+          2: goto Cl3;
+        end;
+        Continue;
+      end;
+      Ix := Idx;
+      V := F^[Ix];
+      if (V and ($80 or FVisit)) = 0 then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, UpFirst, (D xor (L shr 7)) and 1, 0);
+        end;
+      end
+      else
+        F^[Ix] := V and not FVisit;
+    Cl1:
+      Ix := Idx + St;
+      V := F^[Ix];
+      if (V and ($80 or FVisit)) = 0 then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+        end;
+      end
+      else
+        F^[Ix] := V and not FVisit;
+    Cl2:
+      Ix := Idx + St2;
+      V := F^[Ix];
+      if (V and ($80 or FVisit)) = 0 then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+        end;
+      end
+      else
+        F^[Ix] := V and not FVisit;
+    Cl3:
+      Ix := Idx + St3;
+      V := F^[Ix];
+      if (V and ($80 or FVisit)) = 0 then
+      begin
+        Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+        if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+        begin
+          C := C - (Qe shl 16); D := X and 1;
+        end
+        else
+        begin
+          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+        end;
+        if D <> 0 then
+        begin
+          L := JpxSignLut[(V shr 8) and $FF];
+          Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
+          if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
+          begin
+            C := C - (Qe shl 16); D := X and 1;
+          end
+          else
+          begin
+            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          end;
+          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+        end;
+      end
+      else
+        F^[Ix] := V and not FVisit;
+    end;
+    Inc(I0, 4);
+  end;
+  S.A := A;
+  S.C := C;
+  S.Ct := Ct;
+end;
+
+(* D.6: the raw (bypass) significance and refinement passes *)
+procedure T1SigRaw(var S: TJpxT1S; var R: TJpxRawS);
+var
+  F, Mg: PJpxIntBuf;
+  St, St2, St3, BW, BH, I0, J, Idx, Ix, V, D, RPos, RLast, RC, RCt, Prev: Integer;
+  RD: PByteArray;
+  UpFirst: Boolean;
+begin
+  F := S.F;
+  Mg := S.Mg;
+  St := S.St;
+  St2 := 2 * St;
+  St3 := 3 * St;
+  BW := S.BW;
+  BH := S.BH;
+  UpFirst := not S.VC;
+  RD := PByteArray(@R.D[0]);
+  RPos := R.Pos;
+  RLast := R.Last;
+  RC := R.C;
+  RCt := R.Ct;
+  I0 := 0;
+  while I0 < BH do
+  begin
+    Idx := (I0 + 1) * St;
+    for J := 0 to BW - 1 do
+    begin
+      Inc(Idx);
+      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $FF) = 0 then Continue;
+      Ix := Idx;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        if D <> 0 then
+        begin
+          if RCt = 0 then
+          begin
+            Prev := RC;
+            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+            Inc(RPos);
+            if Prev = $FF then
+            begin
+              RCt := 7;
+              RC := RC and $7F;
+            end
+            else
+              RCt := 8;
+          end;
+          Dec(RCt);
+          D := (RC shr RCt) and 1;
+          JpxSetSig(F, Mg, Ix, St, UpFirst, D, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        if D <> 0 then
+        begin
+          if RCt = 0 then
+          begin
+            Prev := RC;
+            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+            Inc(RPos);
+            if Prev = $FF then
+            begin
+              RCt := 7;
+              RC := RC and $7F;
+            end
+            else
+              RCt := 8;
+          end;
+          Dec(RCt);
+          D := (RC shr RCt) and 1;
+          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St2;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        if D <> 0 then
+        begin
+          if RCt = 0 then
+          begin
+            Prev := RC;
+            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+            Inc(RPos);
+            if Prev = $FF then
+            begin
+              RCt := 7;
+              RC := RC and $7F;
+            end
+            else
+              RCt := 8;
+          end;
+          Dec(RCt);
+          D := (RC shr RCt) and 1;
+          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+      Ix := Idx + St3;
+      V := F^[Ix];
+      if Cardinal((V and $FF) - 1) < $7F then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        if D <> 0 then
+        begin
+          if RCt = 0 then
+          begin
+            Prev := RC;
+            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+            Inc(RPos);
+            if Prev = $FF then
+            begin
+              RCt := 7;
+              RC := RC and $7F;
+            end
+            else
+              RCt := 8;
+          end;
+          Dec(RCt);
+          D := (RC shr RCt) and 1;
+          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+        end
+        else
+          F^[Ix] := V or FVisit;
+      end;
+    end;
+    Inc(I0, 4);
+  end;
+  R.Pos := RPos;
+  R.C := RC;
+  R.Ct := RCt;
+end;
+
+procedure T1RefRaw(var S: TJpxT1S; var R: TJpxRawS);
+var
+  F, Mg: PJpxIntBuf;
+  St, St2, St3, BW, BH, I0, J, Idx, Ix, V, D, RPos, RLast, RC, RCt, Prev: Integer;
+  RD: PByteArray;
+begin
+  F := S.F;
+  Mg := S.Mg;
+  St := S.St;
+  St2 := 2 * St;
+  St3 := 3 * St;
+  BW := S.BW;
+  BH := S.BH;
+  RD := PByteArray(@R.D[0]);
+  RPos := R.Pos;
+  RLast := R.Last;
+  RC := R.C;
+  RCt := R.Ct;
+  I0 := 0;
+  while I0 < BH do
+  begin
+    Idx := (I0 + 1) * St;
+    for J := 0 to BW - 1 do
+    begin
+      Inc(Idx);
+      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $80) = 0 then Continue;
+      Ix := Idx;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St2;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+      Ix := Idx + St3;
+      V := F^[Ix];
+      if (V and ($80 or FVisit or FOut)) = $80 then
+      begin
+        if RCt = 0 then
+        begin
+          Prev := RC;
+          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
+          Inc(RPos);
+          if Prev = $FF then
+          begin
+            RCt := 7;
+            RC := RC and $7F;
+          end
+          else
+            RCt := 8;
+        end;
+        Dec(RCt);
+        D := (RC shr RCt) and 1;
+        F^[Ix] := (V and not FFirst) or FVisit;
+        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+      end;
+    end;
+    Inc(I0, 4);
+  end;
+  R.Pos := RPos;
+  R.C := RC;
+  R.Ct := RCt;
+end;
+
+(* the decoder at segment Seg (SegS / SegE: the segments in Enc, each
+   followed by $FF $FF; Seg >= NSeg: the two $FF bytes at Enc's end) *)
+procedure JpxOpenSeg(const Cod: TJpxCodingStyle; const Enc: TBytes; const SegS, SegE: TIntArray;
+  Seg, NSeg, P: Integer; var S: TJpxT1S; var Raw: TJpxRawS; var UseRaw: Boolean);
 var
   S0, S1: Integer;
 begin
   if Seg < NSeg then
   begin
-    S0 := SegLen[Seg];
-    S1 := SegLen[Seg + 1];
+    S0 := SegS[Seg];
+    S1 := SegE[Seg];
   end
   else
   begin
-    S0 := Length(Enc);
-    S1 := Length(Enc);
+    S0 := Length(Enc) - 2;
+    S1 := S0;
   end;
   UseRaw := Cod.Bypass and (P >= 10) and (P mod 3 <> 0);
   if UseRaw then RawInit(Raw, Enc, S0, S1)
-  else MqInit(Mq, Enc, S0, S1);
+  else MqInitS(S, @Enc[S0]);
+end;
+
+procedure JpxResetCx(var S: TJpxT1S);
+var
+  Q: Integer;
+begin
+  for Q := 0 to 18 do S.Cx[Q] := 0;
+  S.Cx[0] := 4 shl 1;
+  S.Cx[UniformCx] := 46 shl 1;
+  S.Cx[RunLengthCx] := 3 shl 1;
 end;
 
 (* decodes a code-block into W's padded arrays (stride BW + 2: Mg, and
@@ -1969,37 +2818,41 @@ end;
 procedure JpxDecodeBlock(const Src: TBytes; Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
   W: TJpxT1; var Nb: TByteArr; BW, BH: Integer);
 var
-  Cx: array[0..18] of Byte;
-  Labels: PByteArray;
+  S: TJpxT1S;
   F, Mg: PJpxIntBuf;
-  Mq: TJpxMqS;
   Raw: TJpxRawS;
-  St, Total, I, J, K, Pass, PassType, NPass, Seg, Idx, I0, I1, Rows, D, V, L, Ix, Plane, PLast,
-    LastType, Q, St2, St3: Integer;
+  St, Total, I, J, K, Pass, PassType, NPass, Seg, D, Idx, Plane, PLast,
+    LastType, BH4: Integer;
   Enc: TBytes;
   UseRaw, VC: Boolean;
-  SegLen: TIntArray;
+  SegS, SegE: TIntArray;
   NSeg: Integer;
 begin
   case Kind of
-    BandHH: Labels := @HHLabels[0];
-    BandHL: Labels := @HLLabels[0];
+    BandHH: S.Labels := @HHLabels[0];
+    BandHL: S.Labels := @HLLabels[0];
   else
-    Labels := @LLAndLHLabels[0];
+    S.Labels := @LLAndLHLabels[0];
   end;
   VC := Cod.VCausal;
   St := BW + 2;
-  St2 := 2 * St;
-  St3 := 3 * St;
-  W.Need(St * (BH + 2));
+  BH4 := (BH + 3) and not 3;
+  W.Need(St * (BH4 + 2));
   F := @W.F[0];
   Mg := @W.Mg[0];
-  for Q := 0 to 18 do Cx[Q] := 0;
-  Cx[0] := 4 shl 1;
-  Cx[UniformCx] := 46 shl 1;
-  Cx[RunLengthCx] := 3 shl 1;
+  (* the rows of the last stripe outside the block: never coded *)
+  for I := BH + 1 to BH4 do
+    for J := 1 to BW do F^[I * St + J] := $80 or FOut;
+  S.F := F;
+  S.Mg := Mg;
+  S.St := St;
+  S.BW := BW;
+  S.BH := BH4;
+  S.VC := VC;
+  JpxResetCx(S);
   (* the data, and the codeword segments: chunks are concatenated; a
-     segment closes after a chunk whose last pass ends one *)
+     segment closes after a chunk whose last pass ends one, and is
+     followed by $FF $FF *)
   Total := 0;
   NPass := 0;
   for I := 0 to Cb.NChunks - 1 do
@@ -2007,10 +2860,11 @@ begin
     Inc(Total, Cb.CEnd[I] - Cb.CStart[I]);
     Inc(NPass, Cb.CPasses[I]);
   end;
-  SetLength(Enc, Total);
-  SetLength(SegLen, Cb.NChunks + 2);
+  SetLength(Enc, Total + 2 * Cb.NChunks + 2);
+  SetLength(SegS, Cb.NChunks + 1);
+  SetLength(SegE, Cb.NChunks + 1);
   NSeg := 0;
-  SegLen[0] := 0;
+  SegS[0] := 0;
   K := 0;
   Pass := 0;
   for I := 0 to Cb.NChunks - 1 do
@@ -2021,17 +2875,23 @@ begin
     Inc(Pass, Cb.CPasses[I]);
     if SegmentEnds(Cod, Pass - 1) or (I = Cb.NChunks - 1) then
     begin
+      SegE[NSeg] := K;
+      Enc[K] := $FF;
+      Enc[K + 1] := $FF;
+      Inc(K, 2);
       Inc(NSeg);
-      SegLen[NSeg] := K;
+      SegS[NSeg] := K;
     end;
   end;
+  Enc[Length(Enc) - 2] := $FF;
+  Enc[Length(Enc) - 1] := $FF;
   (* at most 3 (Mb - zero bit-planes) - 2 passes carry data (corrupt
      counts would overflow the magnitudes) *)
   if NPass > 3 * (Mb - Cb.ZeroBP) - 2 then NPass := 3 * (Mb - Cb.ZeroBP) - 2;
   if NPass <= 0 then Exit;
   Seg := 0;
   UseRaw := False;
-  JpxOpenSeg(Cod, Enc, SegLen, Seg, NSeg, 0, Mq, Raw, UseRaw);
+  JpxOpenSeg(Cod, Enc, SegS, SegE, Seg, NSeg, 0, S, Raw, UseRaw);
   PassType := 2;   (* the first pass is a cleanup pass *)
   Plane := Mb - 1 - Cb.ZeroBP;
   PLast := Plane;
@@ -2042,159 +2902,31 @@ begin
     LastType := PassType;
     (* (the coded bits are clear at the start of each bit-plane) *)
     if (PassType = 0) and UseRaw then
-    begin
-      (* significance propagation, raw *)
-      I0 := 0;
-      while I0 < BH do
-      begin
-        Rows := Min(4, BH - I0);
-        for J := 0 to BW - 1 do
-        begin
-          Ix := (I0 + 1) * St + J + 1;
-          for I1 := 0 to Rows - 1 do
-          begin
-            V := F^[Ix];
-            if ((V and $FF) <> 0) and ((V and $80) = 0) then
-            begin
-              if RawBit(Raw) <> 0 then JpxSetSig(F, Mg, Ix, St, not (VC and (I1 = 0)), RawBit(Raw) <> 0)
-              else F^[Ix] := V or FVisit;
-            end;
-            Inc(Ix, St);
-          end;
-        end;
-        Inc(I0, 4);
-      end;
-    end
+      T1SigRaw(S, Raw)
     else if PassType = 0 then
-    begin
-      (* significance propagation *)
-      I0 := 0;
-      while I0 < BH do
-      begin
-        Rows := Min(4, BH - I0);
-        Idx := (I0 + 1) * St;
-        for J := 0 to BW - 1 do
-        begin
-          Inc(Idx);
-          (* nothing to code in a column of no significant samples with
-             no significant neighbours *)
-          if (Rows = 4) and (((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $FF) = 0) then
-            Continue;
-          Ix := Idx;
-          for I1 := 0 to Rows - 1 do
-          begin
-            V := F^[Ix];
-            if ((V and $FF) <> 0) and ((V and $80) = 0) then
-            begin
-              if MqBit(Mq, Cx[Labels^[V and $FF]]) <> 0 then
-              begin
-                L := JpxSignLut[(V shr 8) and $FF];
-                JpxSetSig(F, Mg, Ix, St, not (VC and (I1 = 0)), (MqBit(Mq, Cx[L and $1F]) xor (L shr 7)) <> 0);
-              end
-              else
-                F^[Ix] := V or FVisit;
-            end;
-            Inc(Ix, St);
-          end;
-        end;
-        Inc(I0, 4);
-      end;
-    end
+      T1SigPass(S)
+    else if (PassType = 1) and UseRaw then
+      T1RefRaw(S, Raw)
     else if PassType = 1 then
-    begin
-      (* magnitude refinement *)
-      I0 := 0;
-      while I0 < BH do
-      begin
-        Rows := Min(4, BH - I0);
-        Idx := (I0 + 1) * St;
-        for J := 0 to BW - 1 do
-        begin
-          Inc(Idx);
-          Ix := Idx;
-          for I1 := 0 to Rows - 1 do
-          begin
-            V := F^[Ix];
-            if (V and ($80 or FVisit)) = $80 then
-            begin
-              if UseRaw then D := RawBit(Raw)
-              else if (V and FFirst) <> 0 then
-              begin
-                if (V and $7F) = 0 then D := MqBit(Mq, Cx[15]) else D := MqBit(Mq, Cx[14]);
-              end
-              else
-                D := MqBit(Mq, Cx[16]);
-              F^[Ix] := (V and not FFirst) or FVisit;
-              Mg^[Ix] := (Mg^[Ix] shl 1) or D;
-            end;
-            Inc(Ix, St);
-          end;
-        end;
-        Inc(I0, 4);
-      end;
-    end
+      T1RefPass(S)
     else
     begin
-      (* cleanup *)
-      I0 := 0;
-      while I0 < BH do
-      begin
-        Rows := Min(4, BH - I0);
-        Idx := (I0 + 1) * St;
-        for J := 0 to BW - 1 do
-        begin
-          Inc(Idx);
-          I1 := 0;
-          if (Rows = 4) and ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) = 0) then
-          begin
-            if MqBit(Mq, Cx[RunLengthCx]) = 0 then Continue;
-            I1 := MqBit(Mq, Cx[UniformCx]) shl 1;
-            I1 := I1 or MqBit(Mq, Cx[UniformCx]);
-            Ix := Idx + I1 * St;
-            L := JpxSignLut[(F^[Ix] shr 8) and $FF];
-            JpxSetSig(F, Mg, Ix, St, not (VC and (I1 = 0)), (MqBit(Mq, Cx[L and $1F]) xor (L shr 7)) <> 0);
-            Inc(I1);
-          end;
-          Ix := Idx + I1 * St;
-          while I1 < Rows do
-          begin
-            V := F^[Ix];
-            if (V and ($80 or FVisit)) = 0 then
-              if MqBit(Mq, Cx[Labels^[V and $FF]]) = 1 then
-              begin
-                L := JpxSignLut[(V shr 8) and $FF];
-                JpxSetSig(F, Mg, Ix, St, not (VC and (I1 = 0)), (MqBit(Mq, Cx[L and $1F]) xor (L shr 7)) <> 0);
-              end;
-            Inc(Ix, St);
-            Inc(I1);
-          end;
-        end;
-        Inc(I0, 4);
-      end;
+      T1CleanPass(S);
       if Cod.SegSym then
       begin
-        D := MqBit(Mq, Cx[UniformCx]) shl 3;
-        D := D or (MqBit(Mq, Cx[UniformCx]) shl 2);
-        D := D or (MqBit(Mq, Cx[UniformCx]) shl 1);
-        D := D or MqBit(Mq, Cx[UniformCx]);
+        D := MqDecodeS(S, UniformCx) shl 3;
+        D := D or (MqDecodeS(S, UniformCx) shl 2);
+        D := D or (MqDecodeS(S, UniformCx) shl 1);
+        D := D or MqDecodeS(S, UniformCx);
         if D <> $A then JpxFail('invalid segmentation symbol');
       end;
-      (* the coded bits of the next bit-plane start clear *)
-      if Pass < NPass - 1 then
-        for I := 0 to St * (BH + 2) - 1 do F^[I] := F^[I] and not FVisit;
       Dec(Plane);
     end;
-    if Cod.ResetCx then
-    begin
-      for Q := 0 to 18 do Cx[Q] := 0;
-      Cx[0] := 4 shl 1;
-      Cx[UniformCx] := 46 shl 1;
-      Cx[RunLengthCx] := 3 shl 1;
-    end;
+    if Cod.ResetCx then JpxResetCx(S);
     if SegmentEnds(Cod, Pass) and (Pass < NPass - 1) then
     begin
       Inc(Seg);
-      JpxOpenSeg(Cod, Enc, SegLen, Seg, NSeg, Pass + 1, Mq, Raw, UseRaw);
+      JpxOpenSeg(Cod, Enc, SegS, SegE, Seg, NSeg, Pass + 1, S, Raw, UseRaw);
     end;
     PassType := (PassType + 1) mod 3;
   end;
@@ -2236,12 +2968,26 @@ type
 procedure Lift97Step(Q: PJpxSglBuf; Len, First: Integer; C: Double);
 var
   I: Integer;
+  T0, T1, T2, T3: Double;
 begin
   I := First;
   if I = 0 then
   begin
     Q^[0] := Q^[0] - C * (Q^[1] + Q^[1]);
     I := 2;
+  end;
+  (* jpx19: four at a time, as Step97Row *)
+  while I + 6 < Len - 1 do
+  begin
+    T0 := Q^[I];
+    T1 := Q^[I + 2];
+    T2 := Q^[I + 4];
+    T3 := Q^[I + 6];
+    Q^[I] := T0 - C * (Q^[I - 1] + Q^[I + 1]);
+    Q^[I + 2] := T1 - C * (Q^[I + 1] + Q^[I + 3]);
+    Q^[I + 4] := T2 - C * (Q^[I + 3] + Q^[I + 5]);
+    Q^[I + 6] := T3 - C * (Q^[I + 5] + Q^[I + 7]);
+    Inc(I, 8);
   end;
   while I < Len - 1 do
   begin
@@ -2278,73 +3024,23 @@ begin
   Lift97Step(Q, Len, 1 - L, Alpha97);
 end;
 
-(* the same on whole rows: R0 = the first row, Len rows of W samples *)
-procedure Lift97Rows(R0: PSingle; W, Len, P: Integer);
-var
-  L: Integer;
-  function Row(I: Integer): PSingle;
-  begin
-    if I < 0 then I := -I
-    else if I >= Len then I := 2 * (Len - 1) - I;
-    Row := PSingle(PAnsiChar(R0) + Int64(I) * W * SizeOf(Single));
-  end;
-  procedure Scale(First: Integer; C: Double);
-  var
-    I, X: Integer;
-    Q: PSingle;
-  begin
-    I := First;
-    while I < Len do
-    begin
-      Q := Row(I);
-      for X := 0 to W - 1 do
-      begin
-        Q^ := Q^ * C;
-        Inc(Q);
-      end;
-      Inc(I, 2);
-    end;
-  end;
-  procedure Step(First: Integer; C: Double);
-  var
-    I, X: Integer;
-    Q, A, B: PSingle;
-  begin
-    I := First;
-    while I < Len do
-    begin
-      Q := Row(I);
-      A := Row(I - 1);
-      B := Row(I + 1);
-      for X := 0 to W - 1 do
-      begin
-        Q^ := Q^ - C * (A^ + B^);
-        Inc(Q);
-        Inc(A);
-        Inc(B);
-      end;
-      Inc(I, 2);
-    end;
-  end;
-begin
-  L := P and 1;
-  Scale(1 - L, 1 / K97);
-  Scale(L, K97);
-  Step(L, Delta97);
-  Step(1 - L, Gamma97);
-  Step(L, Beta97);
-  Step(1 - L, Alpha97);
-end;
-
 (* floor(V / 4), floor(V / 2) of integers *)
 function FloorQ(V: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
 begin
+  {$IFDEF FPC}
+  Result := SarLongint(V, 2);   (* jpx19: the same for every V *)
+  {$ELSE}
   Result := (V - (V and 3)) div 4;
+  {$ENDIF}
 end;
 
 function FloorH(V: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
 begin
+  {$IFDEF FPC}
+  Result := SarLongint(V, 1);
+  {$ELSE}
   Result := (V - (V and 1)) div 2;
+  {$ENDIF}
 end;
 
 (* F.3.8: the 5-3 lifting in integers *)
@@ -2382,39 +3078,175 @@ begin
   if I = Len - 1 then Q^[I] := Q^[I] + FloorH(Q^[I - 1] + Q^[I - 1]);
 end;
 
-procedure Lift53Rows(R0: PInteger; W, Len, P: Integer);
+(* ---- jpx19: one whole level in one sweep down the rows. Row T is
+   filtered horizontally, scaled, and then each vertical lifting step k
+   runs on row T - k as soon as the rows it reads (T - k +- 1, mirrored)
+   hold step k - 1: the same operations on the same values as the passes
+   over the whole plane (Lift97Rows / Lift53Rows), in a cache-friendly
+   order (a few rows live at a time). H >= 2. ---- *)
+
+(* jpx19: four at a time, each sample read into its own Double first
+   (the same value the expression converts): the conversions then don't
+   wait on the previous sample's result in the register they reuse *)
+procedure Step97Row(Q, A, B: PSingle; W: Integer; C: Double);
 var
-  I, L, X: Integer;
-  Q, A, B: PInteger;
-  function Row(K: Integer): PInteger;
-  begin
-    if K < 0 then K := -K
-    else if K >= Len then K := 2 * (Len - 1) - K;
-    Row := PInteger(PAnsiChar(R0) + Int64(K) * W * SizeOf(Integer));
-  end;
+  X: Integer;
+  Qb, Ab, Bb: PJpxSglBuf;
+  T0, T1, T2, T3: Double;
 begin
-  L := P and 1;
-  I := L;
-  while I < Len do
+  Qb := PJpxSglBuf(Q);
+  Ab := PJpxSglBuf(A);
+  Bb := PJpxSglBuf(B);
+  X := 0;
+  while X + 3 < W do
   begin
-    Q := Row(I); A := Row(I - 1); B := Row(I + 1);
-    for X := 0 to W - 1 do
-    begin
-      Q^ := Q^ - FloorQ(A^ + B^ + 2);
-      Inc(Q); Inc(A); Inc(B);
-    end;
-    Inc(I, 2);
+    T0 := Qb^[X];
+    T1 := Qb^[X + 1];
+    T2 := Qb^[X + 2];
+    T3 := Qb^[X + 3];
+    Qb^[X] := T0 - C * (Ab^[X] + Bb^[X]);
+    Qb^[X + 1] := T1 - C * (Ab^[X + 1] + Bb^[X + 1]);
+    Qb^[X + 2] := T2 - C * (Ab^[X + 2] + Bb^[X + 2]);
+    Qb^[X + 3] := T3 - C * (Ab^[X + 3] + Bb^[X + 3]);
+    Inc(X, 4);
   end;
-  I := 1 - L;
-  while I < Len do
+  while X < W do
   begin
-    Q := Row(I); A := Row(I - 1); B := Row(I + 1);
-    for X := 0 to W - 1 do
+    Qb^[X] := Qb^[X] - C * (Ab^[X] + Bb^[X]);
+    Inc(X);
+  end;
+end;
+
+procedure Scale97Row(Q: PSingle; W: Integer; C: Double);
+var
+  X: Integer;
+  Qb: PJpxSglBuf;
+  T0, T1, T2, T3: Double;
+begin
+  Qb := PJpxSglBuf(Q);
+  X := 0;
+  while X + 3 < W do
+  begin
+    T0 := Qb^[X];
+    T1 := Qb^[X + 1];
+    T2 := Qb^[X + 2];
+    T3 := Qb^[X + 3];
+    Qb^[X] := T0 * C;
+    Qb^[X + 1] := T1 * C;
+    Qb^[X + 2] := T2 * C;
+    Qb^[X + 3] := T3 * C;
+    Inc(X, 4);
+  end;
+  while X < W do
+  begin
+    Qb^[X] := Qb^[X] * C;
+    Inc(X);
+  end;
+end;
+
+procedure Dwt97Level(R0: PSingle; W, H, PX, PY: Integer);
+var
+  L, T, K, R, RA, RB: Integer;
+  Q: PSingle;
+  Cs: array[1..4] of Double;
+  CInv, CK: Double;
+  RowB: Int64;
+begin
+  L := PY and 1;
+  CInv := 1 / K97;
+  CK := K97;
+  Cs[1] := Delta97;
+  Cs[2] := Gamma97;
+  Cs[3] := Beta97;
+  Cs[4] := Alpha97;
+  RowB := Int64(W) * SizeOf(Single);
+  for T := 0 to H + 3 do
+  begin
+    if T < H then
     begin
-      Q^ := Q^ + FloorH(A^ + B^);
-      Inc(Q); Inc(A); Inc(B);
+      Q := PSingle(PAnsiChar(R0) + T * RowB);
+      if W = 1 then
+      begin
+        if PX <> 0 then Q^ := Q^ * 0.5;
+      end
+      else
+        Lift97(Q, W, PX);
+      if (T and 1) = L then Scale97Row(Q, W, CK) else Scale97Row(Q, W, CInv);
     end;
-    Inc(I, 2);
+    for K := 1 to 4 do
+    begin
+      R := T - K;
+      if (R < 0) or (R >= H) then Continue;
+      (* steps 1, 3 on the low-pass rows (parity L), 2, 4 on the others *)
+      if ((R and 1) = L) <> ((K and 1) = 1) then Continue;
+      RA := R - 1;
+      if RA < 0 then RA := -RA;
+      RB := R + 1;
+      if RB >= H then RB := 2 * (H - 1) - RB;
+      Step97Row(PSingle(PAnsiChar(R0) + R * RowB), PSingle(PAnsiChar(R0) + RA * RowB),
+        PSingle(PAnsiChar(R0) + RB * RowB), W, Cs[K]);
+    end;
+  end;
+end;
+
+procedure Step53LowRow(Q, A, B: PInteger; W: Integer);
+var
+  X: Integer;
+begin
+  for X := 0 to W - 1 do
+  begin
+    Q^ := Q^ - FloorQ(A^ + B^ + 2);
+    Inc(Q); Inc(A); Inc(B);
+  end;
+end;
+
+procedure Step53HighRow(Q, A, B: PInteger; W: Integer);
+var
+  X: Integer;
+begin
+  for X := 0 to W - 1 do
+  begin
+    Q^ := Q^ + FloorH(A^ + B^);
+    Inc(Q); Inc(A); Inc(B);
+  end;
+end;
+
+procedure Dwt53Level(R0: PInteger; W, H, PX, PY: Integer);
+var
+  L, T, K, R, RA, RB: Integer;
+  Q: PInteger;
+  RowB: Int64;
+begin
+  L := PY and 1;
+  RowB := Int64(W) * SizeOf(Integer);
+  for T := 0 to H + 1 do
+  begin
+    if T < H then
+    begin
+      Q := PInteger(PAnsiChar(R0) + T * RowB);
+      if W = 1 then
+      begin
+        if PX <> 0 then Q^ := Q^ div 2;
+      end
+      else
+        Lift53(Q, W, PX);
+    end;
+    for K := 1 to 2 do
+    begin
+      R := T - K;
+      if (R < 0) or (R >= H) then Continue;
+      if ((R and 1) = L) <> (K = 1) then Continue;
+      RA := R - 1;
+      if RA < 0 then RA := -RA;
+      RB := R + 1;
+      if RB >= H then RB := 2 * (H - 1) - RB;
+      if K = 1 then
+        Step53LowRow(PInteger(PAnsiChar(R0) + R * RowB), PInteger(PAnsiChar(R0) + RA * RowB),
+          PInteger(PAnsiChar(R0) + RB * RowB), W)
+      else
+        Step53HighRow(PInteger(PAnsiChar(R0) + R * RowB), PInteger(PAnsiChar(R0) + RA * RowB),
+          PInteger(PAnsiChar(R0) + RB * RowB), W);
+    end;
   end;
 end;
 
@@ -2424,7 +3256,7 @@ end;
 procedure IterateDwtF(const LL: TSingleArray; LW, LHt: Integer; var Items: TSingleArray; W, H: Integer;
   U0, V0: Integer);
 var
-  I, J, K, L, U, V, PX, PY: Integer;
+  I, J, K, L, U, PX, PY: Integer;
 begin
   PX := U0 and 1;
   PY := V0 and 1;
@@ -2440,26 +3272,25 @@ begin
     end;
   end;
   if (W <= 0) or (H <= 0) then Exit;
-  if W = 1 then
-  begin
-    if PX <> 0 then
-      for V := 0 to H - 1 do Items[V] := Items[V] * 0.5;
-  end
-  else
-    for V := 0 to H - 1 do Lift97(@Items[V * W], W, PX);
   if H = 1 then
   begin
+    if W = 1 then
+    begin
+      if PX <> 0 then Items[0] := Items[0] * 0.5;
+    end
+    else
+      Lift97(@Items[0], W, PX);
     if PY <> 0 then
       for U := 0 to W - 1 do Items[U] := Items[U] * 0.5;
   end
   else
-    Lift97Rows(@Items[0], W, H, PY);
+    Dwt97Level(@Items[0], W, H, PX, PY);
 end;
 
 procedure IterateDwtI(const LL: TIntArray; LW, LHt: Integer; var Items: TIntArray; W, H: Integer;
   U0, V0: Integer);
 var
-  I, J, K, L, U, V, PX, PY: Integer;
+  I, J, K, L, U, PX, PY: Integer;
 begin
   PX := U0 and 1;
   PY := V0 and 1;
@@ -2476,20 +3307,19 @@ begin
   end;
   if (W <= 0) or (H <= 0) then Exit;
   (* a single high-pass sample is halved (F.3.7), as OpenJPEG does it *)
-  if W = 1 then
-  begin
-    if PX <> 0 then
-      for V := 0 to H - 1 do Items[V] := Items[V] div 2;
-  end
-  else
-    for V := 0 to H - 1 do Lift53(@Items[V * W], W, PX);
   if H = 1 then
   begin
+    if W = 1 then
+    begin
+      if PX <> 0 then Items[0] := Items[0] div 2;
+    end
+    else
+      Lift53(@Items[0], W, PX);
     if PY <> 0 then
       for U := 0 to W - 1 do Items[U] := Items[U] div 2;
   end
   else
-    Lift53Rows(@Items[0], W, H, PY);
+    Dwt53Level(@Items[0], W, H, PX, PY);
 end;
 
 (* ---- pdf18: a tile's code-blocks decoded in parallel (ImgHiPar row
@@ -2498,6 +3328,8 @@ end;
 
 const
   GainLog2: array[0..3] of Integer = (0, 1, 1, 2);
+  (* jpx19: by (significant) + 2 * (negative) *)
+  JpxSgnF: array[0..3] of Double = (0, 1, 0, -1);
 
 type
   TJpxBandJob = record
@@ -2540,6 +3372,9 @@ var
   N: Double;
   Mbt, Roi, Mb, BandW: Integer;
   Pow2: array[0..31] of Double;
+  Col0, Dst, Step, Lim, M, Sg: Integer;
+  Mgp, Fp: PJpxIntBuf;
+  Delta, Corr: Double;
   CF: TSingleArray;
   CI: TIntArray;
   Neg: Boolean;
@@ -2576,6 +3411,68 @@ begin
       begin
         CF := Jb^.CoefF[Bj^.C][Bj^.R];
         CI := nil;
+      end;
+      (* jpx19: the common case without a region of interest, for a
+         code-block inside its band and its resolution's array, in tight
+         loops (the same arithmetic) *)
+      if (Roi = 0) and (Cb.X0 >= B.X0) and (Cb.Y0 >= B.Y0) and (Cb.X1 <= B.X1) then
+      begin
+        Row := Cb.Y0 - B.Y0;
+        Col0 := Cb.X0 - B.X0;
+        if B.Kind = BandLL then
+        begin
+          Dst := (Row + BH - 1) * BandW + Col0 + BW - 1;
+          Step := 1;
+        end
+        else
+        begin
+          Dst := 2 * (Row + BH - 1) * Bj^.LW + 2 * (Col0 + BW - 1) + Bj^.Right + Bj^.Bottom;
+          Step := 2;
+        end;
+        if Bj^.Rev then Lim := Length(CI) else Lim := Length(CF);
+        if (Dst >= 0) and (Dst < Lim) then
+        begin
+          Mgp := PJpxIntBuf(@W.Mg[0]);
+          Fp := PJpxIntBuf(@W.F[0]);
+          Delta := Bj^.Delta;
+          Corr := Bj^.Corr;
+          for J := 0 to BH - 1 do
+          begin
+            if Step = 1 then Dst := (Row + J) * BandW + Col0
+            else Dst := 2 * (Row + J) * Bj^.LW + 2 * Col0 + Bj^.Right + Bj^.Bottom;
+            Idx := (J + 1) * St + 1;
+            Pos := J * BW;
+            (* every sample is written: those not significant (Mg 0)
+               as the 0 the array holds; the sign by a mask / a factor *)
+            if Bj^.Rev then
+              for K := 0 to BW - 1 do
+              begin
+                V := Mgp^[Idx];
+                N_ := Nb[Pos];
+                if (N_ < Mb) and (V <> 0) then V := V shl (Mb - N_);
+                if V > $3FFFFFFF then V := $3FFFFFFF;
+                Sg := -((Fp^[Idx] shr 18) and 1);
+                CI[Dst] := (Integer(V) xor Sg) - Sg;
+                Inc(Idx);
+                Inc(Pos);
+                Inc(Dst, Step);
+              end
+            else
+              for K := 0 to BW - 1 do
+              begin
+                M := Mgp^[Idx];
+                N := (M + Corr) * Delta;
+                if N > 1E12 then N := 1E12;
+                N_ := Nb[Pos];
+                if (N_ < Mb) and (M <> 0) then N := N * Pow2[Mb - N_];
+                CF[Dst] := N * JpxSgnF[Ord(M <> 0) + ((Fp^[Idx] shr 17) and 2)];
+                Inc(Idx);
+                Inc(Pos);
+                Inc(Dst, Step);
+              end;
+          end;
+          Continue;
+        end;
       end;
       Off := (Cb.X0 - B.X0) + (Cb.Y0 - B.Y0) * BandW;
       Pos := 0;
@@ -2881,8 +3778,8 @@ procedure JpxShiftComp(Ctx: Pointer; C: Integer);
 var
   Jb: PJpxOutJob;
   TC: TJpxTileComp;
-  Prec, Shift, MaxV, Half, X, Y, J, K, V, XA, XB, PWc: Integer;
-  F: Double;
+  Prec, Shift, MaxV, Half, X, Y, J, K, V, XA, XB, PWc, V1: Integer;
+  F, F1: Double;
   Src: PJpxSglBuf;
   D8: PByteArray;
   DW: ^Word;
@@ -2922,6 +3819,40 @@ begin
       Continue;
     end;
     D8 := PByteArray(@Jb^.Plane8[C][0]);
+    (* jpx19: the common 8-bit case two at a time (as below) *)
+    if Jb^.ScaleLow and (Shift = 0) then
+    begin
+      X := XA;
+      while X + 1 < XB do
+      begin
+        F := Src^[X];
+        F1 := Src^[X + 1];
+        if not (F > -1E6) then F := -1E6;
+        if F > 1E6 then F := 1E6;
+        if not (F1 > -1E6) then F1 := -1E6;
+        if F1 > 1E6 then F1 := 1E6;
+        V := Trunc(F + 1000000.5) - 1000000 + Half;
+        V1 := Trunc(F1 + 1000000.5) - 1000000 + Half;
+        if V < 0 then V := 0;
+        if V > MaxV then V := MaxV;
+        if V1 < 0 then V1 := 0;
+        if V1 > MaxV then V1 := MaxV;
+        D8^[K + X] := V;
+        D8^[K + X + 1] := V1;
+        Inc(X, 2);
+      end;
+      if X < XB then
+      begin
+        F := Src^[X];
+        if not (F > -1E6) then F := -1E6;
+        if F > 1E6 then F := 1E6;
+        V := Trunc(F + 1000000.5) - 1000000 + Half;
+        if V < 0 then V := 0;
+        if V > MaxV then V := MaxV;
+        D8^[K + X] := V;
+      end;
+      Continue;
+    end;
     for X := XA to XB - 1 do
     begin
       F := Src^[X];
@@ -2958,6 +3889,12 @@ var
   IsIdx: TJpxBoolArr;
   Oj: TJpxOutJob;
   ColIx: array of TIntArray;
+  ColId: TJpxBoolArr;
+  Sp: PByteArray;
+  Dp: PByte;
+  Cp: PJpxIntBuf;
+  PrevRow: TIntArray;
+  Same: Boolean;
   SrcRow: TIntArray;
   ChComp, ChPal, Order: TIntArray;
   Used: array of Boolean;
@@ -2970,6 +3907,11 @@ var
   (* pdf18: channel definitions *)
   NCdef: Integer;
   CdefCn, CdefTyp, CdefAsoc: TIntArray;
+  (* jpx19: the colour specification chosen (JPX: the highest
+     precedence; JP2: the first), the file's brand, the first
+     compositing layer / codestream header box seen *)
+  ColrPrec, ColrLevel: Integer;
+  IsJpxBrand, SeenJplh, SeenJpch, HasFtbl: Boolean;
   (* a palette entry of Bits bits (the top bit a sign), as 8 bits *)
   function PalEntry(Bp, Bits: Integer; Sg: Boolean): Integer;
   var
@@ -2994,7 +3936,38 @@ var
     else if Bits < 8 then R := (R * 255 + Mx div 2) div Mx;
     PalEntry := Integer(R);
   end;
-  procedure ParseBoxes(S, E: Integer);
+  (* jpx19: a colr box (I.5.3.3, and ISO 15444-2 M.11.7.2): the
+     enumerated space, or an ICC profile's (the colour space signature of
+     its header) as 17 grey, 16 sRGB, 12 CMYK; Level 0 for the jp2h box,
+     1 for a compositing layer's (used only without the former) *)
+  procedure ReadColr(Q, N, Level: Integer);
+  var
+    Meth, Prec, Cs, Nc: Integer;
+  begin
+    if N < 3 then Exit;
+    Meth := Data[Q];
+    Prec := ShortInt(Data[Q + 1]);
+    Cs := 0;
+    if (Meth = 1) and (N >= 7) then
+      Cs := Integer(U32(Data, Q + 3) and $FFFF)
+    else if ((Meth = 2) or (Meth = 3)) and (N >= 3 + 20) then
+    begin
+      (* the profile's data colour space, bytes 16..19 of its header *)
+      Nc := Integer(U32(Data, Q + 3 + 16));
+      if Nc = $47524159 then Cs := 17                (* 'GRAY' *)
+      else if Nc = $52474220 then Cs := 16           (* 'RGB ' *)
+      else if Nc = $434D594B then Cs := 12;          (* 'CMYK' *)
+    end;
+    if Cs = 0 then Exit;        (* vendor colour (method 4), other ICC *)
+    if (ColrLevel < 0) or (Level < ColrLevel) or
+      ((Level = ColrLevel) and IsJpxBrand and (Prec > ColrPrec)) then
+    begin
+      Img.ColorSpace := Cs;
+      ColrPrec := Prec;
+      ColrLevel := Level;
+    end;
+  end;
+  procedure ParseBoxes(S, E, Level: Integer);
   var
     Q, BL, BT, HS, KK, JJ, Bp: Integer;
   begin
@@ -3014,9 +3987,34 @@ var
       if BL < HS then JpxFail('invalid box');
       if BL > E - Q then BL := E - Q;
       case BT of
-        $6A703268: ParseBoxes(Q + HS, Min(E, Q + BL));      (* jp2h *)
+        $6A703268: ParseBoxes(Q + HS, Min(E, Q + BL), 0);   (* jp2h *)
+        (* ---- jpx19: JPX (ISO 15444-2 Annex M) files: the brand, the
+           first compositing layer's colour group and the first
+           codestream header (its palette / channels for codestream 0);
+           other boxes (rreq, res, xml, uuid, asoc, ...) are skipped ---- *)
+        $66747970:                                          (* ftyp *)
+          if (BL >= HS + 4) and (U32(Data, Q + HS) = $6A707820) then IsJpxBrand := True
+          else if BL >= HS + 8 then
+            for KK := 0 to (BL - HS - 8) div 4 - 1 do
+              if U32(Data, Q + HS + 8 + 4 * KK) = $6A707820 then IsJpxBrand := True;
+        $6A706C68:                                          (* jplh *)
+          if not SeenJplh then
+          begin
+            SeenJplh := True;
+            ParseBoxes(Q + HS, Min(E, Q + BL), 1);
+          end;
+        $63677270:                                          (* cgrp *)
+          if Level = 1 then ParseBoxes(Q + HS, Min(E, Q + BL), 1);
+        $6A706368:                                          (* jpch *)
+          if not SeenJpch then
+          begin
+            SeenJpch := True;
+            ParseBoxes(Q + HS, Min(E, Q + BL), 2);
+          end;
+        $6674626C: HasFtbl := True;                         (* ftbl *)
         $636F6C72:                                          (* colr *)
-          if (BL >= HS + 7) and (Data[Q + HS] = 1) then Img.ColorSpace := Integer(U32(Data, Q + HS + 3) and $FFFF);
+          if Level <> 2 then ReadColr(Q + HS, BL - HS, Level);
+        (* ---- end jpx19 ---- *)
         $70636C72:                                          (* pclr *)
           begin
             if BL < HS + 3 then JpxFail('invalid palette');
@@ -3064,7 +4062,7 @@ var
             end;
           end;
         $6A703263:                                          (* jp2c *)
-          if CodeS < 0 then
+          if (CodeS < 0) and (Level = 0) then
           begin
             CodeS := Q + HS;
             CodeE := Min(E, Q + BL);
@@ -3136,6 +4134,12 @@ begin
   CodeE := -1;
   Img.AlphaChannel := -1;
   Img.AlphaPremultiplied := False;
+  ColrPrec := 0;
+  ColrLevel := -1;
+  IsJpxBrand := False;
+  SeenJplh := False;
+  SeenJpch := False;
+  HasFtbl := False;
   if Length(Data) < 4 then JpxFail('no data');
   if U16(Data, 0) = $FF4F then
   begin
@@ -3143,7 +4147,9 @@ begin
     CodeE := Length(Data);
   end
   else
-    ParseBoxes(0, Length(Data));
+    ParseBoxes(0, Length(Data), 0);
+  (* jpx19: a codestream in fragments (ISO 15444-2 M.11.3, ftbl) *)
+  if (CodeS < 0) and HasFtbl then JpxFail('unsupported fragmented codestream (ftbl)');
   if CodeS < 0 then JpxFail('no codestream');
   ParseCodestream(CodeS, CodeE);
   if not FHaveSiz then JpxFail('no SIZ marker');
@@ -3246,18 +4252,36 @@ begin
   (* the reference grid: each point takes the sample of its component
      that covers it *)
   SetLength(ColIx, NC);
+  SetLength(ColId, NC);
   SetLength(SrcRow, NC);
   for C := 0 to NC - 1 do
   begin
     SetLength(ColIx[C], IW);
+    ColId[C] := (IW > 0) and (CW[C] >= IW);
     for X := 0 to IW - 1 do
+    begin
       ColIx[C][X] := Max(0, Min(CW[C] - 1, (CeilDiv(FXOsiz + X + 1, FComps[C].XR) - 1) - CX0[C]));
+      if ColIx[C][X] <> X then ColId[C] := False;
+    end;
   end;
   SetLength(Out_, Int64(IW) * IH * NChan);
+  SetLength(PrevRow, NC);
   for Y := 0 to IH - 1 do
   begin
+    Same := Y > 0;
     for C := 0 to NC - 1 do
+    begin
       SrcRow[C] := Max(0, Min(CH[C] - 1, (CeilDiv(FYOsiz + Y + 1, FComps[C].YR) - 1) - CY0[C])) * CW[C];
+      if SrcRow[C] <> PrevRow[C] then Same := False;
+      PrevRow[C] := SrcRow[C];
+    end;
+    (* jpx19: a row of the reference grid on the same component rows as
+       the one above (subsampled components): a copy of it *)
+    if Same then
+    begin
+      Move(Out_[(Int64(Y) - 1) * IW * NChan], Out_[Int64(Y) * IW * NChan], Int64(IW) * NChan);
+      Continue;
+    end;
     for O := 0 to NChan - 1 do
     begin
       I := Order[O];
@@ -3277,12 +4301,28 @@ begin
           Out_[K] := Min(255, PlaneIx[C][SrcRow[C] + ColIx[C][X]]);
           Inc(K, NChan);
         end
-      else
+      else if ColId[C] then
+      begin
+        (* jpx19: a component on the full grid, row by row *)
+        Sp := @Plane8[C][SrcRow[C]];
+        Dp := @Out_[K];
         for X := 0 to IW - 1 do
         begin
-          Out_[K] := Plane8[C][SrcRow[C] + ColIx[C][X]];
-          Inc(K, NChan);
+          Dp^ := Sp^[X];
+          Inc(Dp, NChan);
         end;
+      end
+      else
+      begin
+        Sp := @Plane8[C][SrcRow[C]];
+        Cp := @ColIx[C][0];
+        Dp := @Out_[K];
+        for X := 0 to IW - 1 do
+        begin
+          Dp^ := Sp^[Cp^[X]];
+          Inc(Dp, NChan);
+        end;
+      end;
     end;
   end;
   Img.NComp := NChan;

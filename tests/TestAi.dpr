@@ -17,6 +17,7 @@ program TestAi;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgJson, ImgMacro, ImgUndo, ImgHiBit,
   ImgIcc, ImgPng, ImgFile, ImgBatch, ImgAi, ImgAiReplicate, AiFakeTransport;
 

@@ -371,7 +371,7 @@ begin
   end;
   if ParamCount >= 3 then Th := StrToInt(ParamStr(3));
   HiParallelInstall(Th);
-  WriteLn(Format('BenchHiComposite: %d x %d, threads %d (%d CPUs)', [W, H, Th, TThread.ProcessorCount]));
+  WriteLn(Format('BenchHiComposite: %d x %d, threads %d (%d CPUs)', [W, H, Th, HiCpuCount])); (* ---- jpx19: HiCpuCount ---- *)
   T0 := Ticks;
   D := BigDoc(W, H);
   WriteLn(Format('  document: %d objects, built in %d ms', [D.Count, Ticks - T0]));

@@ -23,6 +23,7 @@ program TestSvg;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, DateUtils, StrUtils, ImgCore, ImgGif, ImgFile, ImgPng, ImgZlib,
   ImgSvgRaster, ImgSvg, FPImage, FPReadJPEG;
 

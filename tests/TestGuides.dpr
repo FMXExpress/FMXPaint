@@ -12,6 +12,7 @@ program TestGuides;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgUndo, ImgFile, ImgGuides;
 
 var

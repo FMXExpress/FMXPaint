@@ -24,6 +24,7 @@ program TestFxGlow;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Math, ImgCore, ImgHiBit, ImgLayers, ImgLayersHi, ImgLayerFx, ImgFxEdge, ImgFxGlow;
 
 var

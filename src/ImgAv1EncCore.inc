@@ -2625,7 +2625,7 @@ begin
 
   N := Av1EncodeThreads;
   if N <= 0 then
-    N := TThread.ProcessorCount;
+    N := HiCpuCount; (* ---- jpx19: FPC Unix CPU count ---- *)
   if N > NTiles then N := NTiles;
   if N > 64 then N := 64;
   if N < 1 then N := 1;

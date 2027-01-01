@@ -16,6 +16,7 @@ program TestAdjust;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgTone, ImgFilters, ImgUndo, ImgFile, ImgPsd,
   ImgTiff, ImgPng, ImgPaint, ImgAdjust,
   ImgAdjustMore, ImgHiBit, ImgPsdLayers; (* smartadj *)

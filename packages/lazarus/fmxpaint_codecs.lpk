@@ -22,7 +22,7 @@
         </CompilerMessages>
       </Other>
     </CompilerOptions>
-    <Description Value="FMXPaint codecs: AVIF, WebP, PSD/PSB, PNG 16, TIFF, JPEG, GIF, QOI, DDS, SVG, PDF ... in pure Object Pascal, with FPImage readers / writers."/>
+    <Description Value="FMXPaint codecs: AVIF, WebP, PSD/PSB, PNG 16, TIFF, JPEG, GIF, QOI, DDS, SVG, PDF ... in pure Object Pascal, with FPImage readers / writers. Threads (ImgHiPar, ImgHeal, ImgAv1Enc) on Unix need cthreads first in the program's uses (the UseCThreads define of a Lazarus project); without it they run on the calling thread."/>
     <License Value="MIT (see LICENSE in the FMXPaint repository)"/>
     <Version Major="1"/>
     <Files>

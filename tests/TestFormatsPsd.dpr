@@ -17,6 +17,7 @@ program TestFormatsPsd;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgZlib, ImgPng, ImgPsd, ImgIco, ImgLayers;
 
 var

@@ -27,6 +27,7 @@ program TestWebP;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, DateUtils, ImgCore, ImgGif, ImgFile, ImgWebPLossless,
   ImgWebPLossy, ImgWebP;
 
