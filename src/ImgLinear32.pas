@@ -134,6 +134,37 @@ begin
   else Result := 1.055 * Power(V, 1 / 2.4) - 0.055;
 end;
 
+(* ---- start20: publication of lazily built tables ----
+   The writer fills a table, then LazyFullBarrier, then stores the
+   pointer (release); a reader that loads a non-nil pointer calls
+   LazyAcquire before it reads through it (acquire). On x86 / x86-64 the
+   hardware keeps loads in order, so LazyAcquire is empty there (the load
+   of the table depends on the load of the pointer, so the compiler cannot
+   hoist it either); on ARM / AArch64 and other targets it is a full
+   barrier. FPC: ReadWriteBarrier; Delphi: an interlocked operation, which
+   is a full fence on every Delphi target. *)
+procedure LazyFullBarrier;
+{$IFNDEF FPC}
+var
+  Fence: Integer;
+{$ENDIF}
+begin
+{$IFDEF FPC}
+  ReadWriteBarrier;
+{$ELSE}
+  Fence := 0;
+  AtomicCmpExchange(Fence, 0, 0);
+{$ENDIF}
+end;
+
+procedure LazyAcquire; inline;
+begin
+{$IF not (defined(CPUX86) or defined(CPUX64) or defined(CPUI386) or defined(CPUX86_64))}
+  LazyFullBarrier;
+{$IFEND}
+end;
+(* ---- end start20 ---- *)
+
 (* start20: both tables, once, under a lock; each is filled before its
    pointer is published *)
 procedure BuildTables;
@@ -148,12 +179,14 @@ begin
     begin
       New(E);
       for I := 0 to EncN do E^[I] := Lin32EncodeExact(I / EncN);
+      LazyFullBarrier; (* release: the table before its pointer *)
       GEncP := E;
     end;
     if GDecP = nil then
     begin
       New(D);
       for I := 0 to 65535 do D^[I] := Lin32DecodeExact(I / 65535);
+      LazyFullBarrier; (* release *)
       GDecP := D;
     end;
   finally
@@ -166,9 +199,11 @@ begin
   Result := GDecP;
   if Result = nil then
   begin
-    BuildTables;
+    BuildTables; (* under the lock: its release is the acquire here *)
     Result := GDecP;
-  end;
+  end
+  else
+    LazyAcquire;
 end;
 
 function EncTab: PLin32EncTab;
@@ -178,7 +213,9 @@ begin
   begin
     BuildTables;
     Result := GEncP;
-  end;
+  end
+  else
+    LazyAcquire;
 end;
 
 function Lin32Dec16(V: Word): Double;

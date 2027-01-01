@@ -555,12 +555,34 @@ begin
 end;
 
 (* ---- start20: the 16-bit linear -> sRGB table, built once on first use ---- *)
+(* the flag is published behind a full barrier and read with one (this
+   runs once per plane, so the reader pays it every time, on every CPU).
+   FPC: ReadWriteBarrier; Delphi: an interlocked operation (a full fence
+   on every Delphi target). *)
+procedure SrgbLutBarrier;
+{$IFNDEF FPC}
+var
+  Fence: Integer;
+{$ENDIF}
+begin
+{$IFDEF FPC}
+  ReadWriteBarrier;
+{$ELSE}
+  Fence := 0;
+  AtomicCmpExchange(Fence, 0, 0);
+{$ENDIF}
+end;
+
 procedure EnsureSrgbLut;
 var
   I: Integer;
   L: TSrgbLutTab;
 begin
-  if SrgbLutDone then Exit;
+  if SrgbLutDone then
+  begin
+    SrgbLutBarrier; (* acquire: the flag before the table *)
+    Exit;
+  end;
   SrgbLutLock.BeginWrite;
   try
     if not SrgbLutDone then
@@ -568,6 +590,7 @@ begin
       SetLength(L, 65536);
       for I := 0 to 65535 do L[I] := Round(SrgbEncode(I / 65535) * 65535);
       SrgbLut := L;
+      SrgbLutBarrier; (* release: the table before the flag *)
       SrgbLutDone := True;
     end;
   finally

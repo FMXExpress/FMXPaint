@@ -300,9 +300,41 @@ var
   GLutDone: array[TBlendMode] of Boolean;
   GLutLock: TMultiReadExclusiveWriteSynchronizer = nil;
 
+(* ---- start20: publication of lazily built tables ----
+   The writer fills a table, then LazyFullBarrier, then stores the
+   pointer (release); a reader that loads a non-nil pointer calls
+   LazyAcquire before it reads through it (acquire). On x86 / x86-64 the
+   hardware keeps loads in order, so LazyAcquire is empty there (the load
+   of the table depends on the load of the pointer, so the compiler cannot
+   hoist it either); on ARM / AArch64 and other targets it is a full
+   barrier. FPC: ReadWriteBarrier; Delphi: an interlocked operation, which
+   is a full fence on every Delphi target. *)
+procedure LazyFullBarrier;
+{$IFNDEF FPC}
+var
+  Fence: Integer;
+{$ENDIF}
+begin
+{$IFDEF FPC}
+  ReadWriteBarrier;
+{$ELSE}
+  Fence := 0;
+  AtomicCmpExchange(Fence, 0, 0);
+{$ENDIF}
+end;
+
+procedure LazyAcquire; inline;
+begin
+{$IF not (defined(CPUX86) or defined(CPUX64) or defined(CPUI386) or defined(CPUX86_64))}
+  LazyFullBarrier;
+{$IFEND}
+end;
+(* ---- end start20 ---- *)
+
 (* start20: builds the table of one mode (once, under a lock) and returns
-   it, nil when the mode has none. The table is filled before its pointer
-   is published, so a thread that reads a non-nil GLuts[M] sees it whole. *)
+   it, nil when the mode has none. The table is filled, then published
+   with a release barrier (see LazyFullBarrier); GLutDone[M] is set after
+   the pointer, behind another barrier. *)
 function BuildLut(M: TBlendMode): PBlendLut;
 var
   D, S: Integer;
@@ -324,14 +356,29 @@ begin
             for S := 0 to 255 do
               if (D + S > 255) or ((D + S = 255) and (D >= 128)) then L^[D shl 8 or S] := 255
               else L^[D shl 8 or S] := 0;
+        LazyFullBarrier; (* release: the table before its pointer *)
         GLuts[M] := L;
       end;
+      LazyFullBarrier; (* the pointer before the flag *)
       GLutDone[M] := True;
     end;
     Result := GLuts[M];
   finally
     GLutLock.EndWrite;
   end;
+end;
+
+(* start20: the table of M when GLuts[M] was read as nil: after the flag
+   is seen (acquire), the pointer is read again; else it is built *)
+function LutSlow(M: TBlendMode): PBlendLut;
+begin
+  if GLutDone[M] then
+  begin
+    LazyAcquire; (* the flag before the pointer and the table *)
+    Result := GLuts[M];
+  end
+  else
+    Result := BuildLut(M);
 end;
 
 procedure FreeLuts;
@@ -351,8 +398,8 @@ var
   L: PBlendLut;
   Cb, Cs, Res: TBlendRGB;
 begin
-  L := GLuts[M];
-  if (L = nil) and not GLutDone[M] then L := BuildLut(M); (* start20 *)
+  L := GLuts[M]; (* start20: published table, see LazyFullBarrier *)
+  if L = nil then L := LutSlow(M) else LazyAcquire;
   if L <> nil then
   begin
     R := L^[DR shl 8 or SR];

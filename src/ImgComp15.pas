@@ -130,7 +130,51 @@ var
   GPsDone: array[TBlendMode] of Boolean;
   GPsLock: TMultiReadExclusiveWriteSynchronizer = nil;
 
+(* ---- start20: publication of lazily built tables ----
+   The writer fills a table, then LazyFullBarrier, then stores the
+   pointer (release); a reader that loads a non-nil pointer calls
+   LazyAcquire before it reads through it (acquire). On x86 / x86-64 the
+   hardware keeps loads in order, so LazyAcquire is empty there (the load
+   of the table depends on the load of the pointer, so the compiler cannot
+   hoist it either); on ARM / AArch64 and other targets it is a full
+   barrier. FPC: ReadWriteBarrier; Delphi: an interlocked operation, which
+   is a full fence on every Delphi target. *)
+procedure LazyFullBarrier;
+{$IFNDEF FPC}
+var
+  Fence: Integer;
+{$ENDIF}
+begin
+{$IFDEF FPC}
+  ReadWriteBarrier;
+{$ELSE}
+  Fence := 0;
+  AtomicCmpExchange(Fence, 0, 0);
+{$ENDIF}
+end;
+
+procedure LazyAcquire; inline;
+begin
+{$IF not (defined(CPUX86) or defined(CPUX64) or defined(CPUI386) or defined(CPUX86_64))}
+  LazyFullBarrier;
+{$IFEND}
+end;
+(* ---- end start20 ---- *)
+
 function BuildPsMode(M: TBlendMode): PKLut; forward;
+
+(* start20: the table of M when GPs[M] was read as nil: after the flag is
+   seen (acquire), the pointer is read again; else it is built *)
+function PsSlow(M: TBlendMode): PKLut;
+begin
+  if GPsDone[M] then
+  begin
+    LazyAcquire; (* the flag before the pointer and the table *)
+    Result := GPs[M];
+  end
+  else
+    Result := BuildPsMode(M);
+end;
 
 function HalfUp(A, B: Integer): Integer; inline;
 begin
@@ -250,8 +294,8 @@ function PsKernel8(Mode: TBlendMode; D, S: Integer): Integer;
 var
   L: PKLut;
 begin
-  L := GPs[Mode];
-  if (L = nil) and not GPsDone[Mode] then L := BuildPsMode(Mode); (* start20 *)
+  L := GPs[Mode]; (* start20: published table, see LazyFullBarrier *)
+  if L = nil then L := PsSlow(Mode) else LazyAcquire;
   if L <> nil then Result := L^[D shl 8 or S]
   else Result := S;
 end;
@@ -260,8 +304,8 @@ procedure PsBlendRGB8(Mode: TBlendMode; DR, DG, DB, SR, SG, SB: Integer; out R, 
 var
   L: PKLut;
 begin
-  L := GPs[Mode];
-  if (L = nil) and not GPsDone[Mode] then L := BuildPsMode(Mode); (* start20 *)
+  L := GPs[Mode]; (* start20: published table, see LazyFullBarrier *)
+  if L = nil then L := PsSlow(Mode) else LazyAcquire;
   if L <> nil then
   begin
     R := L^[DR shl 8 or SR];
@@ -289,8 +333,10 @@ begin
         for D := 0 to 255 do
           for S := 0 to 255 do
             L^[D shl 8 or S] := PsKernelCalc(M, D, S);
+        LazyFullBarrier; (* release: the table before its pointer *)
         GPs[M] := L;
       end;
+      LazyFullBarrier; (* the pointer before the flag *)
       GPsDone[M] := True;
     end;
     Result := GPs[M];
