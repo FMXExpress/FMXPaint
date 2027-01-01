@@ -116,6 +116,7 @@ contains
   ImgPdfJbig2 in '..\..\src\ImgPdfJbig2.pas',
   ImgPdfCMaps in '..\..\src\ImgPdfCMaps.pas',
   (* ---- end pdf15 ---- *)
+  ImgPdfJpx in '..\..\src\ImgPdfJpx.pas',   (* pdf17 *)
   ImgPdfCrypt in '..\..\src\ImgPdfCrypt.pas',
   ImgPdfParser in '..\..\src\ImgPdfParser.pas',
   ImgPhotoFilter in '..\..\src\ImgPhotoFilter.pas',

@@ -37,6 +37,7 @@ type
     X, Y: Double;
     T: Double;           (* function parameter (meshes with /Function) *)
     C: TPixel;           (* colour (meshes without) *)
+    CI: Integer;         (* pdf17: its components in FVComp (-1 = none) *)
   end;
   TShadeVertexArray = array of TShadeVertex;
   TShadeLut = array of TPixel;
@@ -62,6 +63,19 @@ type
     FHasBBox: Boolean;
     FBBox: array[0..3] of Double;
     FNComp: Integer;
+    (* pdf17: the native colour components (overprint preview): of the
+       function by parameter (LutSize x FNComp), of mesh vertices without
+       a function (FNComp a vertex), of /Background *)
+    FCompLut: array of Single;
+    FVComp: array of Single;
+    FNVComp: Integer;
+    FNOut: Integer;          (* components a vertex keeps: an Indexed space's base ones *)
+    FBgComps: array[0..31] of Double;
+    function AddComps(const V: array of Double): Integer;
+    function ParamAt(X, Y: Double; out T, U, V: Double): Boolean;
+    procedure DrawTriComps(var Buf: TBytes; W, H: Integer; const A, B, C: TShadeVertex;
+      const CA, CB, CC: array of Double; const M: TAffine);
+    procedure VertexComps(const A: TShadeVertex; var V: array of Double);
     function CompColor(const V: array of Double): TPixel;
     function LutColor(T: Double): TPixel;
     procedure BuildLut;
@@ -79,6 +93,15 @@ type
     (* meshes: draws the triangles into Buf (opaque where covered), M maps
        shading space to Buf's pixels *)
     procedure RenderMesh(Buf: TRaster; const M: TAffine);
+    (* pdf17: the shading's colour space and its native components:
+       types 1..3 at a point (False outside the extent), meshes drawn into
+       Buf (W x H pixels, ComponentCount bytes each: value x 255; meshes
+       in an Indexed space keep their base space's components) *)
+    function CompsAt(X, Y: Double; var V: array of Double): Boolean;
+    procedure RenderMeshComps(var Buf: TBytes; W, H: Integer; const M: TAffine);
+    procedure BackgroundComps(var V: array of Double);
+    property ColorSpace: TColorSpace read FCS;
+    property ComponentCount: Integer read FNOut;
     property ShadingType: Integer read FType;
     property HasBackground: Boolean read FHasBackground;
     property Background: TPixel read FBackground;
@@ -127,12 +150,25 @@ procedure TPdfShading.BuildLut;
 var
   I: Integer;
   V: array[0..0] of Double;
+  procedure CompsFromFn(Idx: Integer);
+  var
+    Inp, Outp: TPdfFnValues;
+    K: Integer;
+  begin
+    for K := 0 to PdfFnMaxIO - 1 do Inp[K] := 0;
+    Inp[0] := V[0];
+    FFn.Eval(Inp, Outp);
+    for K := 0 to FNComp - 1 do
+      if K < PdfFnMaxIO then FCompLut[Idx * FNComp + K] := Outp[K];
+  end;
 begin
   SetLength(FLut, LutSize);
+  SetLength(FCompLut, LutSize * FNComp);   (* pdf17 *)
   for I := 0 to LutSize - 1 do
   begin
     V[0] := FDomain[0] + (FDomain[1] - FDomain[0]) * I / (LutSize - 1);
     FLut[I] := CompColor(V);
+    CompsFromFn(I);
   end;
 end;
 
@@ -180,6 +216,8 @@ begin
   FNComp := FCS.N;
   O := F.DictGet(Obj, 'Function');
   if O <> nil then FFn := PdfLoadFunction(F, O);
+  (* pdf17 *)
+  if (FCS.Kind = ckIndexed) and (FFn = nil) then FNOut := Max(1, FCS.BaseN) else FNOut := FNComp;
   FDomain[0] := 0; FDomain[1] := 1; FDomain[2] := 0; FDomain[3] := 1;
   NumArr(F, F.DictGet(Obj, 'Domain'), FDomain);
   FExtend[0] := False;
@@ -195,6 +233,7 @@ begin
   begin
     FHasBackground := True;
     FBackground := ColorSpaceToPixel(FCS, BG);
+    for I := 0 to Min(31, FCS.N - 1) do FBgComps[I] := BG[I];   (* pdf17 *)
   end;
   FHasBBox := NumArr(F, F.DictGet(Obj, 'BBox'), FBBox) >= 4;
   case FType of
@@ -229,10 +268,11 @@ begin
   Result := True;
 end;
 
-function TPdfShading.ColorAt(X, Y: Double; out Px: TPixel): Boolean;
+(* pdf17: the position in the shading's parameter space: T for types 2
+   and 3, (U, V) for type 1; False outside its extent *)
+function TPdfShading.ParamAt(X, Y: Double; out T, U, V: Double): Boolean;
 var
-  U, V, DX, DY, T, D2, A, B, C, Disc, S1, S2, R0, DR, CX, CY, S, SQ: Double;
-  In2: array[0..1] of Double;
+  DX, DY, D2, A, B, C, Disc, S1, S2, R0, DR, CX, CY, S, SQ: Double;
   function Accept(SS: Double): Boolean;
   begin
     Result := False;
@@ -243,16 +283,13 @@ var
   end;
 begin
   Result := False;
-  Px := clTransparentPx;
+  T := 0; U := 0; V := 0;
   case FType of
     1:
       begin
         AffApply(FInvMatrix, X, Y, U, V);
         if (U < Min(FDomain[0], FDomain[1])) or (U > Max(FDomain[0], FDomain[1])) or
           (V < Min(FDomain[2], FDomain[3])) or (V > Max(FDomain[2], FDomain[3])) then Exit;
-        In2[0] := U;
-        In2[1] := V;
-        Px := CompColor(In2);
         Result := True;
       end;
     2:
@@ -273,7 +310,6 @@ begin
           S := 1;
         end;
         T := FDomain[0] + S * (FDomain[1] - FDomain[0]);
-        Px := LutColor(T);
         Result := True;
       end;
     3:
@@ -311,10 +347,103 @@ begin
         if S < 0 then S := 0;
         if S > 1 then S := 1;
         T := FDomain[0] + S * (FDomain[1] - FDomain[0]);
-        Px := LutColor(T);
         Result := True;
       end;
   end;
+end;
+
+function TPdfShading.ColorAt(X, Y: Double; out Px: TPixel): Boolean;
+var
+  T, U, V: Double;
+  In2: array[0..1] of Double;
+begin
+  Px := clTransparentPx;
+  Result := ParamAt(X, Y, T, U, V);
+  if not Result then Exit;
+  if FType = 1 then
+  begin
+    In2[0] := U;
+    In2[1] := V;
+    Px := CompColor(In2);
+  end
+  else
+    Px := LutColor(T);
+end;
+
+(* ---- pdf17: native colour components ---- *)
+
+function TPdfShading.AddComps(const V: array of Double): Integer;
+var
+  K, I: Integer;
+begin
+  if (FNVComp + 1) * FNOut > Length(FVComp) then SetLength(FVComp, (FNVComp * 2 + 64) * FNOut);
+  if FCS.Kind = ckIndexed then
+  begin
+    I := EnsureRange(Round(V[0]), 0, FCS.HiVal);
+    for K := 0 to FNOut - 1 do
+      if I * FNOut + K < Length(FCS.Lookup) then FVComp[FNVComp * FNOut + K] := FCS.Lookup[I * FNOut + K] / 255
+      else FVComp[FNVComp * FNOut + K] := 0;
+  end
+  else
+    for K := 0 to FNOut - 1 do
+      if K <= High(V) then FVComp[FNVComp * FNOut + K] := V[K] else FVComp[FNVComp * FNOut + K] := 0;
+  Result := FNVComp;
+  Inc(FNVComp);
+end;
+
+procedure TPdfShading.BackgroundComps(var V: array of Double);
+var
+  K: Integer;
+begin
+  for K := 0 to Min(High(V), 31) do V[K] := FBgComps[K];
+end;
+
+function TPdfShading.CompsAt(X, Y: Double; var V: array of Double): Boolean;
+var
+  T, U, W: Double;
+  Inp, Outp: TPdfFnValues;
+  I, K: Integer;
+begin
+  Result := ParamAt(X, Y, T, U, W);
+  if not Result or (FFn = nil) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if FType = 1 then
+  begin
+    for K := 0 to PdfFnMaxIO - 1 do Inp[K] := 0;
+    Inp[0] := U;
+    Inp[1] := W;
+    FFn.Eval(Inp, Outp);
+    for K := 0 to Min(High(V), FNComp - 1) do V[K] := Outp[K];
+  end
+  else
+  begin
+    if FDomain[1] = FDomain[0] then I := 0
+    else I := Round((T - FDomain[0]) / (FDomain[1] - FDomain[0]) * (LutSize - 1));
+    if I < 0 then I := 0;
+    if I >= LutSize then I := LutSize - 1;
+    for K := 0 to Min(High(V), FNComp - 1) do V[K] := FCompLut[I * FNComp + K];
+  end;
+end;
+
+procedure TPdfShading.VertexComps(const A: TShadeVertex; var V: array of Double);
+var
+  I, K: Integer;
+begin
+  if FFn <> nil then
+  begin
+    if FDomain[1] = FDomain[0] then I := 0
+    else I := Round((A.T - FDomain[0]) / (FDomain[1] - FDomain[0]) * (LutSize - 1));
+    if I < 0 then I := 0;
+    if I >= LutSize then I := LutSize - 1;
+    for K := 0 to FNComp - 1 do V[K] := FCompLut[I * FNComp + K];
+  end
+  else if (A.CI >= 0) and (A.CI < FNVComp) then
+    for K := 0 to FNOut - 1 do V[K] := FVComp[A.CI * FNOut + K]
+  else
+    for K := 0 to FNOut - 1 do V[K] := 0;
 end;
 
 (* ---- meshes ---- *)
@@ -394,11 +523,13 @@ var
     begin
       VV.T := Comp[0];
       VV.C := LutColor(VV.T);
+      VV.CI := -1;
     end
     else
     begin
       VV.T := 0;
       VV.C := ColorSpaceToPixel(FCS, Comp);
+      VV.CI := AddComps(Comp);   (* pdf17 *)
     end;
     Result := True;
   end;
@@ -525,11 +656,13 @@ var
     begin
       Cols[K].T := Comp[0];
       Cols[K].C := LutColor(Comp[0]);
+      Cols[K].CI := -1;
     end
     else
     begin
       Cols[K].T := 0;
       Cols[K].C := ColorSpaceToPixel(FCS, Comp);
+      Cols[K].CI := AddComps(Comp);   (* pdf17 *)
     end;
   end;
 begin
@@ -786,6 +919,193 @@ begin
       begin
         DrawTri(Buf, G[I * (N + 1) + J], G[(I + 1) * (N + 1) + J], G[I * (N + 1) + J + 1], M);
         DrawTri(Buf, G[(I + 1) * (N + 1) + J], G[(I + 1) * (N + 1) + J + 1], G[I * (N + 1) + J + 1], M);
+      end;
+  end;
+end;
+
+(* ---- pdf17: meshes drawn as native components ---- *)
+
+procedure TPdfShading.DrawTriComps(var Buf: TBytes; W, H: Integer; const A, B, C: TShadeVertex;
+  const CA, CB, CC: array of Double; const M: TAffine);
+var
+  X0, Y0, X1, Y1, X2, Y2, Den, L0, L1, L2, PX, PY, T: Double;
+  MinX, MaxX, MinY, MaxY, X, Y, K, I, N: Integer;
+  P: PByte;
+  UseT: Boolean;
+begin
+  AffApply(M, A.X, A.Y, X0, Y0);
+  AffApply(M, B.X, B.Y, X1, Y1);
+  AffApply(M, C.X, C.Y, X2, Y2);
+  Den := (Y1 - Y2) * (X0 - X2) + (X2 - X1) * (Y0 - Y2);
+  if Abs(Den) < 1E-12 then Exit;
+  MinX := Max(0, Floor(Min(X0, Min(X1, X2))));
+  MaxX := Min(W - 1, Ceil(Max(X0, Max(X1, X2))));
+  MinY := Max(0, Floor(Min(Y0, Min(Y1, Y2))));
+  MaxY := Min(H - 1, Ceil(Max(Y0, Max(Y1, Y2))));
+  if (MinX > MaxX) or (MinY > MaxY) then Exit;
+  UseT := FFn <> nil;
+  N := FNOut;
+  for Y := MinY to MaxY do
+  begin
+    PY := Y + 0.5;
+    P := @Buf[(Int64(Y) * W + MinX) * N];
+    for X := MinX to MaxX do
+    begin
+      PX := X + 0.5;
+      L0 := ((Y1 - Y2) * (PX - X2) + (X2 - X1) * (PY - Y2)) / Den;
+      L1 := ((Y2 - Y0) * (PX - X2) + (X0 - X2) * (PY - Y2)) / Den;
+      L2 := 1 - L0 - L1;
+      if (L0 >= -1E-9) and (L1 >= -1E-9) and (L2 >= -1E-9) then
+      begin
+        if UseT then
+        begin
+          T := L0 * A.T + L1 * B.T + L2 * C.T;
+          if FDomain[1] = FDomain[0] then I := 0
+          else I := Round((T - FDomain[0]) / (FDomain[1] - FDomain[0]) * (LutSize - 1));
+          if I < 0 then I := 0;
+          if I >= LutSize then I := LutSize - 1;
+          for K := 0 to N - 1 do
+          begin
+            P^ := ClampF255(FCompLut[I * FNComp + K] * 255);
+            Inc(P);
+          end;
+        end
+        else
+          for K := 0 to N - 1 do
+          begin
+            P^ := ClampF255((L0 * CA[K] + L1 * CB[K] + L2 * CC[K]) * 255);
+            Inc(P);
+          end;
+      end
+      else
+        Inc(P, N);
+    end;
+  end;
+end;
+
+procedure TPdfShading.RenderMeshComps(var Buf: TBytes; W, H: Integer; const M: TAffine);
+var
+  I, J, K, A, B, N, Base, NO: Integer;
+  P: array[0..3, 0..3, 0..1] of Double;
+  G: TShadeVertexArray;
+  GC: array of Double;            (* the grid's components, NO a vertex *)
+  U, V, X, Y, MinX, MaxX, MinY, MaxY, Wt: Double;
+  BU, BV: array[0..3] of Double;
+  C00, C03, C33, C30: array[0..31] of Double;
+  CA, CB, CC: array[0..31] of Double;
+  Q: TShadeVertex;
+  IsTensor: Boolean;
+  procedure SetB(Idx, R, C: Integer);
+  begin
+    P[R, C, 0] := FPatches[Base + Idx].X;
+    P[R, C, 1] := FPatches[Base + Idx].Y;
+  end;
+  procedure Bern(T: Double; var Bb: array of Double);
+  var
+    S: Double;
+  begin
+    S := 1 - T;
+    Bb[0] := S * S * S;
+    Bb[1] := 3 * T * S * S;
+    Bb[2] := 3 * T * T * S;
+    Bb[3] := T * T * T;
+  end;
+  procedure GridComps(Idx: Integer; var Dst: array of Double);
+  var
+    KK: Integer;
+  begin
+    for KK := 0 to NO - 1 do Dst[KK] := GC[Idx * NO + KK];
+  end;
+begin
+  NO := FNOut;
+  if (NO < 1) or (NO > 32) or (Length(Buf) < Int64(W) * H * NO) then Exit;
+  for I := 0 to FNTris - 1 do
+  begin
+    VertexComps(FTris[3 * I], CA);
+    VertexComps(FTris[3 * I + 1], CB);
+    VertexComps(FTris[3 * I + 2], CC);
+    DrawTriComps(Buf, W, H, FTris[3 * I], FTris[3 * I + 1], FTris[3 * I + 2], CA, CB, CC, M);
+  end;
+  for K := 0 to FNPatches - 1 do
+  begin
+    Base := K * 20;
+    IsTensor := FPatches[Base + 15].T = 16;
+    SetB(0, 0, 0); SetB(1, 0, 1); SetB(2, 0, 2); SetB(3, 0, 3);
+    SetB(4, 1, 3); SetB(5, 2, 3); SetB(6, 3, 3); SetB(7, 3, 2);
+    SetB(8, 3, 1); SetB(9, 3, 0); SetB(10, 2, 0); SetB(11, 1, 0);
+    if IsTensor then
+    begin
+      SetB(12, 1, 1); SetB(13, 1, 2); SetB(14, 2, 2); SetB(15, 2, 1);
+    end
+    else
+      for J := 0 to 1 do
+      begin
+        P[1, 1, J] := (-4 * P[0, 0, J] + 6 * (P[0, 1, J] + P[1, 0, J]) - 2 * (P[0, 3, J] + P[3, 0, J]) +
+          3 * (P[3, 1, J] + P[1, 3, J]) - P[3, 3, J]) / 9;
+        P[1, 2, J] := (-4 * P[0, 3, J] + 6 * (P[0, 2, J] + P[1, 3, J]) - 2 * (P[0, 0, J] + P[3, 3, J]) +
+          3 * (P[3, 2, J] + P[1, 0, J]) - P[3, 0, J]) / 9;
+        P[2, 1, J] := (-4 * P[3, 0, J] + 6 * (P[3, 1, J] + P[2, 0, J]) - 2 * (P[3, 3, J] + P[0, 0, J]) +
+          3 * (P[0, 1, J] + P[2, 3, J]) - P[0, 3, J]) / 9;
+        P[2, 2, J] := (-4 * P[3, 3, J] + 6 * (P[3, 2, J] + P[2, 3, J]) - 2 * (P[3, 0, J] + P[0, 3, J]) +
+          3 * (P[0, 2, J] + P[2, 0, J]) - P[0, 0, J]) / 9;
+      end;
+    VertexComps(FPatches[Base + 16], C00);
+    VertexComps(FPatches[Base + 17], C03);
+    VertexComps(FPatches[Base + 18], C33);
+    VertexComps(FPatches[Base + 19], C30);
+    MinX := 0; MaxX := 0; MinY := 0; MaxY := 0;
+    for I := 0 to 3 do
+      for J := 0 to 3 do
+      begin
+        AffApply(M, P[I, J, 0], P[I, J, 1], X, Y);
+        if (I = 0) and (J = 0) then
+        begin
+          MinX := X; MaxX := X; MinY := Y; MaxY := Y;
+        end
+        else
+        begin
+          MinX := Min(MinX, X); MaxX := Max(MaxX, X); MinY := Min(MinY, Y); MaxY := Max(MaxY, Y);
+        end;
+      end;
+    (* the same grid as RenderMesh *)
+    N := EnsureRange(Ceil(Max(MaxX - MinX, MaxY - MinY) / 4), 2, 64);
+    SetLength(G, (N + 1) * (N + 1));
+    SetLength(GC, (N + 1) * (N + 1) * NO);
+    for I := 0 to N do
+      for J := 0 to N do
+      begin
+        U := I / N;
+        V := J / N;
+        Bern(U, BU);
+        Bern(V, BV);
+        Q.X := 0;
+        Q.Y := 0;
+        for A := 0 to 3 do
+          for B := 0 to 3 do
+          begin
+            Wt := BU[A] * BV[B];
+            Q.X := Q.X + Wt * P[A, B, 0];
+            Q.Y := Q.Y + Wt * P[A, B, 1];
+          end;
+        Q.T := (1 - U) * (1 - V) * FPatches[Base + 16].T + (1 - U) * V * FPatches[Base + 17].T +
+          U * V * FPatches[Base + 18].T + U * (1 - V) * FPatches[Base + 19].T;
+        Q.CI := -1;
+        for A := 0 to NO - 1 do
+          GC[(I * (N + 1) + J) * NO + A] := (1 - U) * (1 - V) * C00[A] + (1 - U) * V * C03[A] +
+            U * V * C33[A] + U * (1 - V) * C30[A];
+        G[I * (N + 1) + J] := Q;
+      end;
+    for I := 0 to N - 1 do
+      for J := 0 to N - 1 do
+      begin
+        GridComps(I * (N + 1) + J, CA);
+        GridComps((I + 1) * (N + 1) + J, CB);
+        GridComps(I * (N + 1) + J + 1, CC);
+        DrawTriComps(Buf, W, H, G[I * (N + 1) + J], G[(I + 1) * (N + 1) + J], G[I * (N + 1) + J + 1], CA, CB, CC, M);
+        GridComps((I + 1) * (N + 1) + J, CA);
+        GridComps((I + 1) * (N + 1) + J + 1, CB);
+        GridComps(I * (N + 1) + J + 1, CC);
+        DrawTriComps(Buf, W, H, G[(I + 1) * (N + 1) + J], G[(I + 1) * (N + 1) + J + 1], G[I * (N + 1) + J + 1], CA, CB, CC, M);
       end;
   end;
 end;

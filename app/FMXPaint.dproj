@@ -198,6 +198,8 @@
         <DCCReference Include="..\src\ImgPdfJbig2.pas"/>
         <DCCReference Include="..\src\ImgPdfCMaps.pas"/>
         <!-- end pdf15 -->
+        <!-- pdf17 -->
+        <DCCReference Include="..\src\ImgPdfJpx.pas"/>
         <DCCReference Include="..\src\ImgSvgRaster.pas"/>
         <!-- svgplus -->
         <DCCReference Include="..\src\ImgSvgFilter.pas"/>
