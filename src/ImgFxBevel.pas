@@ -169,6 +169,23 @@ unit ImgFxBevel;
     PhotoCraft bevel-stroke-chisel-hard / -soft / -smooth >8-level pixels
     0.53 / 0.61 / 0.42 % -> 0 / 0.06 / 0 %.
 
+  fx17 (references: the PhotoCraft corpus (MIT / Apache-2.0), Patchy
+  (MIT) and psd-zoo (CC0) Photoshop-made files; references only)
+  - The chisels measure their distance as a 5 x 5 chamfer with Euclidean
+    steps (1, sqrt 2, sqrt 5), one raster sweep each way from the edge
+    pixels' own offsets (FxChamferChisel), not exactly: on the PhotoCraft
+    circles Photoshop's ramps end up to 0.25 px nearer the layer where the
+    normal is 10 - 15 degrees off an axis, 0.07 px at 35 - 45, not at all
+    on the axes, as that chamfer's error does (fitted per distinct
+    distance on the binary Chisel Soft rim, every offset matched the
+    chamfer's within about 0.05 px). An outer bevel's rim: Chisel Hard
+    0.42 -> 0 % of pixels over 8 levels, Chisel Soft 0.69 -> 0.07 %.
+    Tried and worse: the exact distance to the alpha's 0.5 contour, an
+    anti-aliased (Gustavson) edge offset, a constant longer ramp, a matte
+    at the ramp's end, Sobel or weighted-centre slopes, a 3 x 3 chamfer.
+  - Chisel Soft's cut takes a pixel of alpha 128 as the cut itself
+    (FxChiselSoftIn).
+
   Pure Object Pascal: compiles with Free Pascal (Delphi mode) and Delphi.
 *)
 
@@ -179,6 +196,21 @@ interface
 
 uses
   SysUtils, Math, ImgCore, ImgLayerFx;
+
+(* ---- fx17 ---- the chisels' distance as Photoshop measures it: a 5 x 5
+   chamfer with Euclidean steps (1, sqrt 2, sqrt 5) carried by one raster
+   sweep each way from every edge pixel's own offset (0.5 - a seen from
+   outside, a - 0.5 from inside); Outside / Inside choose the sides it
+   replaces in D (> 0 outside, < 0 inside, partial pixels untouched) *)
+procedure FxChamferChisel(const A: TFxSingleArray; W, H: Integer; Outside, Inside: Boolean;
+  var D: TFxSingleArray);
+
+const
+  (* Chisel Soft's cut: alpha 128 of 255 (0.5 up to this) is the cut
+     itself, inside as the outside is measured and outside as the inside
+     is (ImgLayerFx.BevelCoverage) *)
+  FxChiselSoftIn = 128.5 / 255;
+(* ---- end fx17 ---- *)
 
 (* two passes of a (2 R + 1) square box over a W x H plane, zero outside *)
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
@@ -285,6 +317,70 @@ begin
     if I - R >= 0 then S := S - Tmp[I - R];
   end;
 end;
+
+(* ---- fx17 ---- *)
+procedure FxChamferChisel(const A: TFxSingleArray; W, H: Integer; Outside, Inside: Boolean;
+  var D: TFxSingleArray);
+const
+  NB = 8;
+  FX: array[0..NB - 1] of Integer = (-1, -1, 0, 1, -2, -1, 1, 2);
+  FY: array[0..NB - 1] of Integer = (0, -1, -1, -1, -1, -2, -2, -1);
+var
+  C: TFxSingleArray;
+  Cost: array[0..NB - 1] of Double;
+  Side, I, J, X, Y, K, NX, NY, N: Integer;
+  V, T: Double;
+  In_: Boolean;
+begin
+  N := W * H;
+  if (W <= 0) or (H <= 0) or (Length(A) < N) or (Length(D) < N) then Exit;
+  for K := 0 to NB - 1 do Cost[K] := Sqrt(Sqr(FX[K]) + Sqr(FY[K]));
+  SetLength(C, N);
+  for Side := 0 to 1 do
+  begin
+    In_ := Side = 1;
+    if In_ and not Inside then Continue;
+    if not In_ and not Outside then Continue;
+    for I := 0 to N - 1 do
+      if not In_ and (A[I] > 0) then C[I] := 0.5 - A[I]
+      else if In_ and (A[I] < 1) then C[I] := A[I] - 0.5
+      else C[I] := 1e9;
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+      begin
+        I := Y * W + X;
+        V := C[I];
+        for K := 0 to NB - 1 do
+        begin
+          NX := X + FX[K];
+          NY := Y + FY[K];
+          if (NX < 0) or (NY < 0) or (NX >= W) then Continue;
+          T := C[NY * W + NX] + Cost[K];
+          if T < V then V := T;
+        end;
+        C[I] := V;
+      end;
+    for Y := H - 1 downto 0 do
+      for X := W - 1 downto 0 do
+      begin
+        I := Y * W + X;
+        V := C[I];
+        for K := 0 to NB - 1 do
+        begin
+          NX := X - FX[K];
+          NY := Y - FY[K];
+          if (NX >= W) or (NY >= H) or (NX < 0) then Continue;
+          T := C[NY * W + NX] + Cost[K];
+          if T < V then V := T;
+        end;
+        C[I] := V;
+      end;
+    for J := 0 to N - 1 do
+      if In_ and (A[J] >= 1) then D[J] := -C[J]
+      else if not In_ and (A[J] <= 0) then D[J] := C[J];
+  end;
+end;
+(* ---- end fx17 ---- *)
 
 procedure FxBoxBlur2(var P: TFxSingleArray; W, H, R: Integer);
 var
