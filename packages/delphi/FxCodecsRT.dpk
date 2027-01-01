@@ -131,6 +131,7 @@ contains
   ImgPsdDesc in '..\..\src\ImgPsdDesc.pas',
   ImgPsdLayers in '..\..\src\ImgPsdLayers.pas',
   ImgPsdText in '..\..\src\ImgPsdText.pas',
+  ImgPsdTxt2 in '..\..\src\ImgPsdTxt2.pas',
   ImgPsdVector in '..\..\src\ImgPsdVector.pas',
   ImgShadowHigh in '..\..\src\ImgShadowHigh.pas',
   ImgLiquify in '..\..\src\ImgLiquify.pas',
