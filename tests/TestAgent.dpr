@@ -21,6 +21,7 @@ program TestAgent;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgJson, ImgMacro, ImgUndo, ImgAi, ImgAiReplicate,
   ImgAgent, AiFakeTransport, AgentHttpTransport;
 

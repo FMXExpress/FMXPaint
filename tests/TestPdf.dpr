@@ -31,6 +31,7 @@ program TestPdf;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, DateUtils, ImgCore, ImgGif, ImgFile, ImgPng, ImgZlib,
   ImgJpegEnc, ImgPdfCrypt, ImgPdfParser, ImgPdf, ImgAnim,
   FPImage, FPReadJPEG;

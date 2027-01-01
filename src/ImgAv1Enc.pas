@@ -102,7 +102,7 @@ procedure Av1FwdWht(const Res: array of Integer; ResOfs, ResStride: Integer;
 implementation
 
 uses
-  ImgAv1Post;
+  ImgAv1Post, ImgHiPar (* ---- jpx19: HiCpuCount ---- *);
 
 {$I ImgAv1EncSym.inc}
 {$I ImgAv1EncTx.inc}

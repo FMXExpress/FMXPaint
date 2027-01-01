@@ -18,6 +18,7 @@ program TestAv1Post;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, DateUtils, ImgGif, ImgAv1Image, ImgAv1Post, ImgAv1Dec;
 
 var

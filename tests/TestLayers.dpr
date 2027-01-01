@@ -20,6 +20,7 @@ program TestLayers;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgBlend, ImgLayers, ImgUndo, ImgFile, ImgAdjust,
   ImgPaint, ImgMacro, ImgHiBit, ImgLayersHi, ImgPsd, ImgPsdLayers,
   ImgComp15; (* comp15 *)

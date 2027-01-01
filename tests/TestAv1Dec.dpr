@@ -22,6 +22,7 @@ program TestAv1Dec;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgGif, ImgAv1Image, ImgAv1Dec;
 
 const

@@ -34,6 +34,7 @@ program TestHiBit;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFile, ImgUndo, ImgTone, ImgFilters, ImgTransform,
   ImgHiBit, ImgPng, ImgTiff, ImgPsd, ImgAvif, ImgAv1Image,
   ImgLayers, ImgLayersHi, (* layers at 16 bits *)

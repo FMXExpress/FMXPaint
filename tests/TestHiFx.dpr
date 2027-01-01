@@ -37,6 +37,7 @@ program TestHiFx;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFilters, ImgTransform, ImgWarp, ImgHiBit, ImgHiFx;
 
 var

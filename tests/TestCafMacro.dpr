@@ -11,6 +11,7 @@ program TestCafMacro;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFilters, ImgHeal, ImgHiBit, ImgHiHeal, ImgMacro,
   ImgHealMacro;
 

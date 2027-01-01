@@ -9,6 +9,7 @@ program TestPaint;
 {$IFNDEF FPC}{$APPTYPE CONSOLE}{$ENDIF}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, Contnrs, ImgCore, ImgPaint, ImgUndo;
 
 var

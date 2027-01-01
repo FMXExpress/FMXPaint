@@ -33,6 +33,7 @@ program TestPdf14;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgGif, ImgPdfParser, ImgPdf, ImgPdfFunc, ImgPdfFont,
   ImgPdfRender, ImgPdfShade, ImgSvgRaster, ImgTextLayer, ImgFontFiles, ImgMacro, ImgPdfText;
 

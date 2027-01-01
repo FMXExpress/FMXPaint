@@ -11,6 +11,7 @@ program TestMacro;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFilters, ImgTone, ImgFile, ImgMask, ImgMacro;
 
 var

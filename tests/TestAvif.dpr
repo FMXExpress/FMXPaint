@@ -40,6 +40,7 @@ program TestAvif;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, DateUtils, ImgCore, ImgGif, ImgFile, ImgAv1Image, ImgHeif, ImgAvif,
   ImgAv1Dec, ImgAv1Enc;
 
