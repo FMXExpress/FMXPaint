@@ -24,6 +24,7 @@ program TestPdf16;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgPdfParser, ImgPdf, ImgPdfRender, ImgPdfJbig2
   {$IFDEF FPC}, Process{$ENDIF};
 

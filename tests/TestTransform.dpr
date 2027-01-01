@@ -10,6 +10,7 @@ program TestTransform;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFilters, ImgTransform;
 
 var

@@ -136,6 +136,9 @@ function ContentAwareFillDoc(Doc: TImgDocument; const Opt: TContentFillOptions;
 
 implementation
 
+uses
+  ImgHiPar; (* ---- jpx19: HiCpuCount ---- *)
+
 (* ---------- threads ---------- *)
 
 type
@@ -165,7 +168,7 @@ end;
 function HealThreadCount: Integer;
 begin
   Result := HealThreads;
-  if Result <= 0 then Result := TThread.ProcessorCount;
+  if Result <= 0 then Result := HiCpuCount; (* ---- jpx19 ---- *)
   if Result > 64 then Result := 64;
   if Result < 1 then Result := 1;
 end;

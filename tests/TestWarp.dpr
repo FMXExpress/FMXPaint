@@ -10,6 +10,7 @@ program TestWarp;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgTransform, ImgWarp;
 
 var

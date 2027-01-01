@@ -11,6 +11,7 @@ program TestAv1Recon;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Math, ImgAv1Image, ImgAv1Recon;
 
 var

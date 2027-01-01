@@ -1360,9 +1360,12 @@ begin
     if N <= 0 then
     begin
       (* the JP2 colour space: 12 CMYK, 17 grey, 16 / 18 sRGB / sYCC *)
-      if (Img.ColorSpace = 12) and (NC >= 4) then N := 4
-      else if Img.ColorSpace = 17 then N := 1
-      else if (Img.ColorSpace = 16) or (Img.ColorSpace = 18) then N := Min(3, NC)
+      (* ---- jpx19: and the other enumerated spaces of ISO 15444-2
+         Table M.25 by their number of colour channels (the samples are
+         used as they are) ---- *)
+      if (Img.ColorSpace in [12, 13]) and (NC >= 4) then N := 4
+      else if Img.ColorSpace in [15, 17] then N := 1
+      else if Img.ColorSpace in [1, 3, 4, 9, 11, 14, 16, 18..24] then N := Min(3, NC)
       else if NC >= 4 then N := 4
       else if NC = 2 then N := 1
       else N := NC;

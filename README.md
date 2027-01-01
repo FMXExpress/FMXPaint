@@ -329,7 +329,11 @@ or Win64 (Release).
 ```bash
 mkdir -p build && fpc -Mdelphi -O2 -Fusrc -Fisrc -Futests -Fitests -FUbuild -FEbuild tests/TestFilters.dpr && build/TestFilters
 ```
-Each `tests/Test*.dpr` builds the same way.
+Each `tests/Test*.dpr` builds the same way. On Linux / macOS, Free Pascal
+programs need `cthreads` first in their uses for threads (the test
+programs have it); the engine then counts CPUs from the process affinity,
+online CPUs and cgroup quota, and `FMXPAINT_THREADS=N` (0 = one per CPU)
+installs the thread runner at start-up.
 
 ## Known limitations
 - **16-bit**: `.8bf` plug-ins that only support 8 bits run at 8 bits (the
@@ -382,8 +386,10 @@ Each `tests/Test*.dpr` builds the same way.
     distances use Photoshop's 5x5 chamfer approximation (which is why its
     ramps end slightly short on curves), and Chisel Soft treats a
     half-covered pixel as the cut itself, with partly covered edge pixels
-    placed by their coverage (fitted on PhotoCraft's emboss file); emboss
-    and pillow Chisel Soft still differ at a few isolated pixels. No
+    placed by their coverage and the partly covered pixels outside the cut
+    seeding the outside distance themselves (both fitted on PhotoCraft's
+    files, which share one shape); a few pixels at the tips of shallow
+    edges still differ. No
     Photoshop-made 16-bit file with a chisel bevel was found, so 16-bit
     documents use the 8-bit cut (alpha that rounds to 128 of 255), which
     keeps an 8-bit document converted to 16 bits identical. The
@@ -513,9 +519,14 @@ Each `tests/Test*.dpr` builds the same way.
   applied to shadings (as Ghostscript; pdftoppm applies it). JPEG 2000
   (JPXDecode) images are decoded by FMXPaint's own decoder, adapted from
   pdf.js (Apache-2.0): all 57 ISO 15444-4 conformance files decode within
-  one level of OpenJPEG; Part 2 (JPX) extensions aren't supported. On one
-  thread it is about 1.7-2x slower than OpenJPEG; code-blocks decode in
-  parallel. Coloured JBIG2
+  one level of OpenJPEG. On one thread it runs at about OpenJPEG's speed
+  (1.07x overall on large files), and code-blocks decode in parallel.
+  JPX file boxes (the 'jpx ' brand, rreq, colr precedence, ICC and
+  enumerated colour spaces, jplh / jpch) are read; Part 2 and Part 15
+  (HTJ2K) codestream features (MCT / MCC / MCO transforms, arbitrary
+  wavelets, DCO, NLT, code-block anchors) raise an error, sYCC isn't
+  converted, and only the first codestream of a multi-codestream file is
+  decoded. Coloured JBIG2
   regions can't occur in PDF and aren't decoded. Halftone screens are ignored, as in other screen
   renderers. Text is drawn without hinting, so small text differs
   slightly from other renderers. The ToUnicode handling is adapted from

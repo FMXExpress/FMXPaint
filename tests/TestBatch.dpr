@@ -12,6 +12,7 @@ program TestBatch;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgFilters, ImgFile, ImgTransform, ImgMacro, ImgBatch,
   ImgHiBit, ImgTiff, ImgBatchHi; (* hiperf: batch at 16 bits *)
 

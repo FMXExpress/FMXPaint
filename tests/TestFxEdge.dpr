@@ -16,6 +16,7 @@ program TestFxEdge;
 {$R-}{$Q-}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Math, ImgCore, ImgHiBit, ImgLayerFx, ImgFxEdge;
 
 var

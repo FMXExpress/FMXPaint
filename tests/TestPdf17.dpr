@@ -23,6 +23,7 @@ program TestPdf17;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgPdfParser, ImgPdf, ImgPdfRender, ImgPdfJpx
   {$IFDEF FPC}, Process{$ENDIF};
 

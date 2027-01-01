@@ -11,6 +11,7 @@ program TestWarp11;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Math, ImgCore, ImgTextWarp, ImgSmartWarp;
 
 var

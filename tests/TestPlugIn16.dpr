@@ -15,6 +15,7 @@ program TestPlugIn16;
 {$APPTYPE CONSOLE}
 
 uses
+  {$IFDEF FPC}{$IFDEF UNIX} cthreads, {$ENDIF}{$ENDIF}
   SysUtils, Classes, Math, ImgCore, ImgHiBit, Img8bfHi;
 
 var
