@@ -28,7 +28,8 @@ unit ImgPdf;
     CCITTFaxDecode (ImgPdfCcitt: T.4 1-D / 2-D, T.6, every DecodeParms
     entry) and JBIG2Decode (ImgPdfJbig2: generic, refinement, text,
     pattern / halftone regions, JBIG2Globals) are decoded; pdf17:
-    JPXDecode (ImgPdfJpx; /SMaskInData, no /ColorSpace), the
+    JPXDecode (ImgPdfJpx; /SMaskInData, no /ColorSpace; pdf18: the
+    opacity channel of a cdef box, premultiplied colour divided), the
     PdfJpxDecoder callback only for data it cannot decode;
   - a page is put back together from its images at the native resolution
     of its largest image (scans come out pixel for pixel), or each image
@@ -255,9 +256,13 @@ function ContentsData(F: TPdfFile; Page: TPdfObj): TBytes;
 (* ---- pdf17: JPXDecode data (ImgPdfJpx) as 8-bit samples, N components
    a pixel (N = 0: 1, 3 or 4 by the data's components and colour space;
    returned in N); a component after them goes to Alpha (nil if none);
-   Indexed keeps a JP2 palette's indices. False with Err on bad data ---- *)
+   Indexed keeps a JP2 palette's indices. False with Err on bad data.
+   pdf18: the opacity is the channel a JP2 cdef box names, else the
+   component after the N; SMaskInData = the image's /SMaskInData: with 2
+   (or 1 and a cdef box saying so) the colour samples are premultiplied
+   and are divided by the opacity here ---- *)
 function PdfJpxSamples(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
-  out Samples, Alpha: TBytes; out Err: string): Boolean;
+  out Samples, Alpha: TBytes; out Err: string; SMaskInData: Integer = 0): Boolean;
 
 implementation
 
@@ -1329,10 +1334,10 @@ end;
 
 (* ---- pdf17 ---- *)
 function PdfJpxSamples(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
-  out Samples, Alpha: TBytes; out Err: string): Boolean;
+  out Samples, Alpha: TBytes; out Err: string; SMaskInData: Integer = 0): Boolean;
 var
   Img: TJpxImage;
-  I, K, NC: Integer;
+  I, K, NC, AC, A, V: Integer;
   PixN: Int64;
 begin
   Result := False;
@@ -1370,6 +1375,10 @@ begin
     W := Img.Width;
     H := Img.Height;
     PixN := Int64(W) * H;
+    (* pdf18: the opacity channel a cdef box names (after the colour
+       channels), else component N *)
+    AC := N;
+    if (Img.AlphaChannel >= N) and (Img.AlphaChannel < NC) then AC := Img.AlphaChannel;
     if NC = N then
       Samples := Img.Data
     else
@@ -1379,8 +1388,22 @@ begin
       for I := 0 to PixN - 1 do
       begin
         for K := 0 to N - 1 do Samples[I * N + K] := Img.Data[I * NC + K];
-        Alpha[I] := Img.Data[I * NC + N];
+        Alpha[I] := Img.Data[I * NC + AC];
       end;
+      (* pdf18: premultiplied colour (ISO 32000-2 8.9.5.3 /SMaskInData 2,
+         JP2 cdef type 2): C / A, not over 255 *)
+      if not Indexed and ((SMaskInData = 2) or ((SMaskInData = 1) and Img.AlphaPremultiplied)) then
+        for I := 0 to PixN - 1 do
+        begin
+          A := Alpha[I];
+          if A = 255 then Continue;
+          for K := 0 to N - 1 do
+          begin
+            if A = 0 then V := 0
+            else V := Min(255, (Samples[I * N + K] * 255 + A div 2) div A);
+            Samples[I * N + K] := V;
+          end;
+        end;
     end;
     Result := True;
   finally
@@ -1413,7 +1436,7 @@ var
   Lut: array of TPixel;
   Filter: string;
   JpxNoCS: Boolean;      (* pdf17 *)
-  JN, JW, JH: Integer;
+  JN, JW, JH, JSmi: Integer;   (* pdf17; JSmi pdf18 *)
   JSmp, JpxAlpha: TBytes;
   JErr: string;
   procedure ApplyDecodedJpeg;
@@ -1475,7 +1498,10 @@ begin
   if (Filter = 'JPXDecode') and not Stencil then
   begin
     if JpxNoCS then JN := 0 else JN := N;
-    if PdfJpxSamples(Sd.Data, JN, CS.Kind = ckIndexed, JW, JH, JSmp, JpxAlpha, JErr) then
+    (* pdf18: /SMaskInData 2: premultiplied colour *)
+    if F.DictGet(S, 'SMaskInData') <> nil then JSmi := F.Resolve(F.DictGet(S, 'SMaskInData')).AsInt
+    else JSmi := 0;
+    if PdfJpxSamples(Sd.Data, JN, CS.Kind = ckIndexed, JW, JH, JSmp, JpxAlpha, JErr, JSmi) then
     begin
       if JpxNoCS then
       begin
