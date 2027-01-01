@@ -197,14 +197,14 @@ var
   {$IFDEF MSWINDOWS}
   I: Integer;
   {$ENDIF}
+{$IFDEF MSWINDOWS}
 const
-  {$IFDEF MSWINDOWS}
   CodeFonts: array[0..5] of string = ('Consolas', 'Cascadia Mono', 'Courier New',
     'Liberation Mono', 'DejaVu Sans Mono', 'Lucida Console');
   (* when the default family is missing (Wine has no Segoe UI) the canvas
      falls back to a face without bold: take one that has it *)
   BodyFonts: array[0..3] of string = ('Tahoma', 'Liberation Sans', 'DejaVu Sans', 'Arial');
-  {$ENDIF}
+{$ENDIF}
 begin
   if GBodyFamily <> '' then Exit;
   F := TFont.Create;

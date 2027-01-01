@@ -843,9 +843,9 @@ begin
       end,
       function(const V: TImgObject): Integer
       var
-        U: NativeUInt;
+        U: UInt64;
       begin
-        U := NativeUInt(Pointer(V));
+        U := UInt64(NativeUInt(Pointer(V)));
         Result := Integer(Cardinal(U shr 4) xor Cardinal(U shr 36));
       end));
   (* ---- end ui20 ---- *)
