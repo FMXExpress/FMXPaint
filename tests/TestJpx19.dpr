@@ -11,7 +11,8 @@ program TestJpx19;
   Annex M) boxes: the 'jpx ' brand, rreq, colour specifications by
   precedence (enumerated, ICC), a compositing layer's colour, unknown
   boxes, and EJpx for the Part 2 / Part 15 codestream features the
-  decoder does not do (ImgPdfJpx); the JPX colour space's channel count
+  decoder does not do (ImgPdfJpx; jpx20: with the MCT, CAP markers and
+  the HT flags now read); the JPX colour space's channel count
   for a page image without /ColorSpace (ImgPdf).
   Build:
     fpc -Mdelphi -O2 -Fu../src TestJpx19.dpr
@@ -491,29 +492,35 @@ begin
   if P > 0 then
   begin
     (* a Part 2 marker segment after SIZ *)
-    ExpectJpxFail(CsInsert(P, #$FF#$74#0#5#0#0#0), 'Part 2 marker FF74', 'MCT marker');
+    (* jpx20: MCT / CAP read; a truncated MCT, the mixed HT mode fail *)
+    ExpectJpxFail(CsInsert(P, #$FF#$74#0#5#0#0#0), 'truncated MCT', 'MCT marker');
     ExpectJpxFail(CsInsert(P, #$FF#$79#0#4#0#0), 'Part 2 marker FF79', 'ATK marker');
     ExpectJpxFail(CsInsert(P, #$FF#$70#0#4#0#0), 'Part 2 marker FF70', 'DCO marker');
-    ExpectJpxFail(CsInsert(P, #$FF#$50#0#8#0#0#0#0#0#0), 'Part 15', 'CAP marker');
+    CheckColr(CsInsert(P, #$FF#$50#0#8#0#0#0#0#0#0), 0, 'CAP marker skipped');
     (* COD: Scod at P + 4, SGcod MCT at P + 8, code-block style at P + 12,
        transform at P + 13 *)
     B := HexBytes(J2kGrey);
     B[P + 13] := 2;
     ExpectJpxFail(B, 'wavelet kernel', 'ATK transform');
     B := HexBytes(J2kGrey);
-    B[P + 12] := B[P + 12] or $40;
-    ExpectJpxFail(B, 'Part 15', 'HT code-blocks');
+    B[P + 12] := B[P + 12] or $C0;
+    ExpectJpxFail(B, 'mixed mode', 'HT mixed code-blocks');
     B := HexBytes(J2kGrey);
     B[P + 8] := 2;
-    ExpectJpxFail(B, 'component transform', 'array MCT');
+    (* jpx20: array-based transforms are read; with no MCO marker, none *)
+    CheckColr(B, 0, 'array MCT without MCO');
+    B := HexBytes(J2kGrey);
+    B[P + 8] := 3;
+    ExpectJpxFail(B, 'component transform', 'MCT 3');
     B := HexBytes(J2kGrey);
     B[P + 4] := B[P + 4] or 8;
     ExpectJpxFail(B, 'anchors', 'code-block anchor points');
   end;
-  (* Rsiz at 6: Part 15 fails, the Part 2 flag alone does not *)
+  (* Rsiz at 6: jpx20: the Part 15 flag alone, the Part 2 flag alone do
+     not fail *)
   B := HexBytes(J2kGrey);
   B[6] := $40;
-  ExpectJpxFail(B, 'Part 15', 'Rsiz HTJ2K');
+  CheckColr(B, 0, 'Rsiz HTJ2K flag without HT code-blocks');
   B := HexBytes(J2kGrey);
   B[6] := $80;
   CheckColr(B, 0, 'Rsiz Part 2 flag without Part 2 features');
