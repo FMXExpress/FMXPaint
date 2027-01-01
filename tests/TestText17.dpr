@@ -224,7 +224,8 @@ var
   Sorted, Back, Distinct: Boolean;
   Codes: array[0..7] of string;
 begin
-  Check(TxsLangCount = 63, Format('the picker lists 63 languages (%d)', [TxsLangCount]));
+  (* text18: 68 with Albanian, Burmese, Indonesian, Khmer and Lao *)
+  Check(TxsLangCount = 68, Format('the picker lists 68 languages (%d)', [TxsLangCount]));
   Sorted := True;
   Back := True;
   Distinct := True;
@@ -245,7 +246,7 @@ begin
   Check(Back, 'BCP 47 codes find their language (sr, ru, mr, hi, mk, pl, tr, nb)');
   Check((TxsLangName(TxsLangFind('sr')) = 'Serbian') and (TxsLangName(TxsLangFind('MAR')) = 'Marathi') and
     (TxsLangName(TxsLangFind('nn')) = 'Norwegian Nynorsk') and (TxsLangFind('') = -1) and (TxsLangFind('xx') = -1) and
-    (TxsLangFind('KSH') = -1) and (TxsLangName(-1) = '') and (TxsLangTag(63) = ''),
+    (TxsLangFind('KSH') = -1) and (TxsLangName(-1) = '') and (TxsLangTag(68) = ''),
     'names: Serbian, Marathi, Norwegian Nynorsk; none for empty and unknown');
   (* every language Photoshop has a number for is listed *)
   Back := True;
@@ -254,9 +255,9 @@ begin
   Check(Back, 'every Photoshop language number has its language in the picker');
   Check((TxsPsdLangTag(29) = 'HRV ') and (TxsPsdLangTag(30) = 'IWR ') and (TxsPsdLangTag(31) = 'SLV ') and
     (TxsPsdLangTag(34) = 'LTH ') and (TxsPsdLangTag(35) = 'LVI ') and (TxsPsdLangTag(36) = 'SKY ') and
-    (TxsPsdLangTag(37) = 'ARA ') and (TxsPsdLangTag(32) = '') and (TxsPsdLangTag(33) = '') and
+    (TxsPsdLangTag(37) = 'ARA ') and (TxsPsdLangTag(32) = 'BEL ') and (TxsPsdLangTag(33) = 'SQI ') and
     (TxsPsdLangTag(38) = ''), 'Photoshop 2026''s numbers: Croatian 29, Hebrew 30, Slovenian 31, Lithuanian 34, ' +
-    'Latvian 35, Slovak 36, Arabic 37 (32, 33 unknown)');
+    'Latvian 35, Slovak 36, Arabic 37 (text18: 32 Belarusian, 33 Albanian, inferred)');
   Check((TxsPsdLangIndex('hr') = 29) and (TxsPsdLangIndex('he') = 30) and (TxsPsdLangIndex('SLV') = 31) and
     (TxsPsdLangIndex('lt') = 34) and (TxsPsdLangIndex('ar') = 37) and (TxsPsdLangIndex('fa') = 37) and
     (TxsPsdLangIndex('zh') = -1) and (TxsPsdLangIndex('ja') = -1) and (TxsPsdLangIndex('ko') = -1),

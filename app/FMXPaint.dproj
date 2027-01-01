@@ -296,6 +296,7 @@
         <DCCReference Include="..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\src\ImgPsdText.pas"/>
+        <DCCReference Include="..\src\ImgPsdTxt2.pas"/>
         <DCCReference Include="..\src\ImgTextCmds.pas"/>
         <DCCReference Include="FPTextRender.pas"/>
         <DCCReference Include="FPTextEdit.pas"/>

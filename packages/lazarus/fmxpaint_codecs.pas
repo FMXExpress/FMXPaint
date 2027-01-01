@@ -20,18 +20,18 @@ uses
   ImgPdfCcitt, ImgPdfJbig2, ImgPdfCMaps, ImgPdfJpx, ImgFontFiles, ImgPdfCrypt, 
   ImgPdfParser, ImgPhotoFilter, ImgPng, ImgPsd, ImgArtboard, ImgShapeMask, 
   ImgFrameHook, ImgFrame, ImgPsdGuides, ImgPsdAdjMore, ImgPsdDesc, 
-  ImgPsdLayers, ImgPsdText, ImgPsdVector, ImgSmartObj, ImgSvg, ImgSvgFilter, 
-  ImgSvgRaster, ImgTextLayer, ImgTiff, ImgTone, ImgTransform, ImgUndo, 
-  ImgVecFill, ImgVecMask, ImgVibrance, ImgWarp, ImgWebP, ImgWebPLossless, 
-  ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLabStore, ImgLabPlane, 
-  ImgLabFill, ImgLabGrad, ImgLabFx, ImgLabFillX, ImgLabAdj, ImgLabAdjX, 
-  ImgAdjVecMask, ImgLinear32, ImgChanBlend, ImgZlib, ImgCmykComp, ImgCmykFill, 
-  ImgCmykGrad, ImgCmykFx, ImgCmykFxMix, ImgCmykPlane, ImgHueSat, ImgMaskFx, 
-  ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, ImgNoiseGrad, 
-  ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, ImgSmartFx, ImgSmartFx2, 
-  ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, ImgUniCompose, ImgOtGsub, 
-  ImgGlyphOutline, ImgTextShape, ImgTxGrapheme, ImgTextWarp, ImgSmartPlace, 
-  ImgSmartResample, ImgSmartSh;
+  ImgPsdLayers, ImgPsdText, ImgPsdTxt2, ImgPsdVector, ImgSmartObj, ImgSvg, 
+  ImgSvgFilter, ImgSvgRaster, ImgTextLayer, ImgTiff, ImgTone, ImgTransform, 
+  ImgUndo, ImgVecFill, ImgVecMask, ImgVibrance, ImgWarp, ImgWebP, 
+  ImgWebPLossless, ImgWebPLossy, ImgWorkSpace, ImgWorkSpaceAdj, ImgLabStore, 
+  ImgLabPlane, ImgLabFill, ImgLabGrad, ImgLabFx, ImgLabFillX, ImgLabAdj, 
+  ImgLabAdjX, ImgAdjVecMask, ImgLinear32, ImgChanBlend, ImgZlib, ImgCmykComp, 
+  ImgCmykFill, ImgCmykGrad, ImgCmykFx, ImgCmykFxMix, ImgCmykPlane, ImgHueSat, 
+  ImgMaskFx, ImgExposure, ImgLevelsPs, ImgGreyMode, ImgFxEdge, ImgFxGlow, 
+  ImgNoiseGrad, ImgFxPrep, ImgGradMap, ImgGradMapFx, ImgShadowHigh, 
+  ImgSmartFx, ImgSmartFx2, ImgLiquify, ImgSmartWarp, ImgTextBidi, ImgOtKern, 
+  ImgUniCompose, ImgOtGsub, ImgGlyphOutline, ImgTextShape, ImgTxGrapheme, 
+  ImgTextWarp, ImgSmartPlace, ImgSmartResample, ImgSmartSh;
 
 implementation
 

@@ -327,6 +327,10 @@
           <UnitName Value="ImgPsdText"/>
         </Item>
         <Item>
+          <Filename Value="../../src/ImgPsdTxt2.pas"/>
+          <UnitName Value="ImgPsdTxt2"/>
+        </Item>
+        <Item>
           <Filename Value="../../src/ImgPsdVector.pas"/>
           <UnitName Value="ImgPsdVector"/>
         </Item>

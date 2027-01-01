@@ -85,11 +85,14 @@ procedure PsdTextAfterRead(Doc: TImgDocument);
 procedure PsdTextBeforeWrite(Doc: TImgDocument);
 (* brings the object's kept TySh in step with its model (see above) *)
 procedure PsdTextUpdateKeep(T: TImgTextObject);
+(* text18: the TySh's TextIndex (its object in the Txt2 block), -1 if none *)
+function PsdTyShTextIndex(const Ty: TPsdTySh): Integer;
 
 implementation
 
 uses
-  ImgPsd, ImgPsdLayers, ImgTextWarp, ImgTextShape;
+  ImgPsd, ImgPsdLayers, ImgTextWarp, ImgTextShape,
+  ImgPsdTxt2; (* text18 *)
 
 (* ---------------- helpers ---------------- *)
 
@@ -689,6 +692,7 @@ procedure WriteStyle(Root, SSD: TEdNode; const S: TTxStyle; Orig: TEdNode);
 var
   Ps, Fam: string;
   B, I: Boolean;
+  LangN: Integer; (* text18 *)
 begin
   Ps := S.PsName;
   if Ps = '' then Ps := PsdFamilyToFontName(S.Family, S.Bold, S.Italic);
@@ -713,10 +717,15 @@ begin
   SSD.SetBool('Ligatures', S.Ligatures);
   SSD.SetBool('DLigatures', S.DLigatures);
   (* text16: the language where Photoshop has a number for it and the
-     original's is another *)
-  if (TxsPsdLangIndex(S.Lang) >= 0) and ((Orig = nil) or
-    (TxsPsdLangTag(Orig.IntOf('Language', 0)) <> TxsOtLangTag(S.Lang))) then
-    SSD.SetInt('Language', TxsPsdLangIndex(S.Lang));
+     original's is another; text18: a language without one (Chinese,
+     Japanese, Estonian, Thai...) as 0, as Photoshop writes it (the
+     language itself goes to the Txt2 block or to FMXPaint's own 'fxLn'
+     block), and none as 0 over an original with a language *)
+  LangN := TxsPsdLangIndex(S.Lang);
+  if LangN < 0 then LangN := 0;
+  if ((Orig = nil) and (S.Lang <> '')) or ((Orig <> nil) and
+    (TxsPsdLangTag(Orig.IntOf('Language', 0)) <> TxsPsdLangTag(LangN))) then
+    SSD.SetInt('Language', LangN);
   if (Orig = nil) or not SameColorNode(Orig.Get('FillColor'), S.Color) then
     SetColorNode(SSD, 'FillColor', S.Color);
 end;
@@ -1465,6 +1474,348 @@ begin
   PsdKeepSeal(O);
 end;
 
+(* ---- text18: the languages beyond the TySh's numbers ----
+   Photoshop reads a type layer from the document's Txt2 block when the
+   block has the layer's object (its TySh TextIndex) and trusts it over
+   the TySh (Patchy's docs/ps-compat.md, MIT); the block's /38 has every
+   language (ImgPsdTxt2). So:
+     - reading: a layer whose object's text is its text takes the
+       object's run languages (Chinese, Japanese, Farsi... that the TySh
+       has as 0 or Arabic);
+     - writing an edited layer: when only its languages changed, its
+       object's runs get them (Tx2PatchLangs); when more changed, its
+       object no longer describes it and the layer is given a TextIndex
+       no object has, so Photoshop reads its TySh (Patchy's
+       kRegeneratedTextIndexBase rule; Photoshop then offers to update
+       the text layers); a new layer in a document with a block too (its
+       TextIndex 0 would be another layer's object);
+     - FMXPaint's own 'fxLn' block, in the layer: the run languages the
+       TySh cannot hold (those without a number, Farsi, English set
+       explicitly), each with the language FMXPaint reads back from the
+       TySh; read back only where the TySh still reads that (a layer
+       Photoshop changed keeps Photoshop's). Layout: u32 version (1), u32
+       the text's length in UTF-16 units, u32 its FNV-1a hash, u32 run
+       count, then per run u32 length, the tag (4 ASCII characters, four
+       spaces for none) and the TySh's read-back tag. ---- *)
+const
+  LangBlockKey = 'fxLn';
+
+function TyShTextIndexItem(const Ty: TPsdTySh): Integer;
+begin
+  Result := -1;
+  if not Ty.Ok then Exit;
+  Result := PsdDescItemIndex(Ty.Items, 'TextIndex');
+  if (Result >= 0) and ((Ty.Items[Result].TypeKey <> 'long') or
+    (Ty.Items[Result].Ofs + 4 > Length(Ty.D))) then Result := -1;
+end;
+
+function TyShTextIndex(const Ty: TPsdTySh): Integer;
+var
+  K: Integer;
+begin
+  Result := -1;
+  K := TyShTextIndexItem(Ty);
+  if K >= 0 then Result := Integer(EdBE32(Ty.D, Ty.Items[K].Ofs));
+end;
+
+(* the TySh's language for a tag, as FMXPaint reads it back *)
+function TyShReadBack(const Tag: string): string;
+begin
+  Result := TxsPsdLangTag(Max(TxsPsdLangIndex(Tag), 0));
+end;
+
+function TagBytes4(const Tag: string): string;
+begin
+  Result := Copy(TxsOtLangTag(Tag) + '    ', 1, 4);
+end;
+
+function TextHash(const S: UnicodeString): Cardinal;
+var
+  I: Integer;
+begin
+  Result := 2166136261;
+  for I := 1 to Length(S) do
+    Result := (Result xor Cardinal(Ord(S[I]))) * 16777619;
+end;
+
+procedure PutBE32(var B: TBytes; var N: Integer; V: Cardinal);
+begin
+  if N + 4 > Length(B) then SetLength(B, N * 2 + 64);
+  B[N] := (V shr 24) and $FF;
+  B[N + 1] := (V shr 16) and $FF;
+  B[N + 2] := (V shr 8) and $FF;
+  B[N + 3] := V and $FF;
+  Inc(N, 4);
+end;
+
+procedure PutTag4(var B: TBytes; var N: Integer; const Tag: string);
+var
+  I: Integer;
+  T: string;
+begin
+  T := TagBytes4(Tag);
+  if N + 4 > Length(B) then SetLength(B, N * 2 + 64);
+  for I := 1 to 4 do B[N + I - 1] := Byte(Ord(T[I]));
+  Inc(N, 4);
+end;
+
+(* the 'fxLn' data for the model; empty when the TySh holds every run's
+   language *)
+function LangBlockOf(M: TTxModel): TBytes;
+var
+  I, N: Integer;
+  Need: Boolean;
+begin
+  Result := nil;
+  Need := False;
+  for I := 0 to High(M.Runs) do
+    if TyShReadBack(M.Runs[I].Style.Lang) <> TxsOtLangTag(M.Runs[I].Style.Lang) then Need := True;
+  if not Need then Exit;
+  N := 0;
+  SetLength(Result, 16 + 12 * Length(M.Runs));
+  PutBE32(Result, N, 1);
+  PutBE32(Result, N, Cardinal(Length(M.Text)));
+  PutBE32(Result, N, TextHash(M.Text));
+  PutBE32(Result, N, Cardinal(Length(M.Runs)));
+  for I := 0 to High(M.Runs) do
+  begin
+    PutBE32(Result, N, Cardinal(M.Runs[I].Len));
+    PutTag4(Result, N, M.Runs[I].Style.Lang);
+    PutTag4(Result, N, TyShReadBack(M.Runs[I].Style.Lang));
+  end;
+  SetLength(Result, N);
+end;
+
+function TagAt(const D: TBytes; P: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to 3 do Result := Result + Char(D[P + I]);
+  if Trim(Result) = '' then Result := '' else Result := TxsOtLangTag(Result);
+end;
+
+(* sets the model's languages from a layer's 'fxLn' data *)
+procedure ApplyLangBlock(M: TTxModel; const D: TBytes; Ofs, Len: Integer);
+var
+  N, I, P, Pos, RL, C: Integer;
+  Tag, Back: string;
+  Ok: Boolean;
+  St: TTxStyle;
+  Tags: array of string;
+begin
+  if (Len < 16) or (EdBE32(D, Ofs) <> 1) then Exit;
+  if (Integer(EdBE32(D, Ofs + 4)) <> Length(M.Text)) or (EdBE32(D, Ofs + 8) <> TextHash(M.Text)) then Exit;
+  N := Integer(EdBE32(D, Ofs + 12));
+  if (N < 0) or (16 + Int64(N) * 12 > Len) then Exit;
+  SetLength(Tags, Length(M.Text));
+  for C := 0 to High(Tags) do Tags[C] := M.StyleAt(C).Lang;
+  Pos := 0;
+  P := Ofs + 16;
+  for I := 0 to N - 1 do
+  begin
+    RL := Integer(EdBE32(D, P));
+    Tag := TagAt(D, P + 4);
+    Back := TagAt(D, P + 8);
+    Inc(P, 12);
+    if (RL < 0) or (Pos + RL > Length(M.Text)) then Exit;
+    (* only where the TySh still reads what it was written with *)
+    Ok := True;
+    for C := Pos to Pos + RL - 1 do
+      if TxsOtLangTag(Tags[C]) <> Back then Ok := False;
+    if Ok and (RL > 0) and (Tag <> Back) then
+    begin
+      St := M.StyleAt(Pos);
+      St.Lang := Tag;
+      M.SetStyle(Pos, RL, St, [sfLang]);
+    end;
+    Inc(Pos, RL);
+  end;
+end;
+
+procedure ApplyKeepLangBlock(M: TTxModel; const K: TBytes);
+var
+  I, Ofs, Len: Integer;
+  Sig, Key: string;
+begin
+  I := 0;
+  while PsdKeepBlock(K, I, Sig, Key, Ofs, Len) do
+  begin
+    if Key = LangBlockKey then
+    begin
+      ApplyLangBlock(M, K, Ofs, Len);
+      Exit;
+    end;
+    Inc(I);
+  end;
+end;
+
+(* a keep with block Key replaced by T (removed when T is empty) *)
+function KeepWithBlock(const K: TBytes; const Key: string; const T: TBytes): TBytes;
+var
+  I, Ofs, Len: Integer;
+  Sig, BKey: string;
+  Done: Boolean;
+begin
+  Result := nil;
+  Done := False;
+  I := 0;
+  while PsdKeepBlock(K, I, Sig, BKey, Ofs, Len) do
+  begin
+    if BKey = Key then
+    begin
+      if not Done and (Length(T) > 0) then PsdKeepAdd(Result, Sig, Key, T, 0, Length(T));
+      Done := True;
+    end
+    else
+      PsdKeepAdd(Result, Sig, BKey, K, Ofs, Len);
+    Inc(I);
+  end;
+  if not Done and (Length(T) > 0) then PsdKeepAdd(Result, '8BIM', Key, T, 0, Length(T));
+  (* the signature of the original *)
+  if (Length(Result) >= 8) and (Length(K) >= 8) then Move(K[0], Result[0], 8);
+end;
+
+(* the document's Txt2 block (caller frees), nil if none *)
+function DocTxt2(Doc: TImgDocument): TTx2Block;
+var
+  I, Ofs, Len: Integer;
+  Sig, Key: string;
+begin
+  Result := nil;
+  I := 0;
+  while PsdKeepBlock(Doc.PsdGlobalKeep, I, Sig, Key, Ofs, Len) do
+  begin
+    if Key = 'Txt2' then
+    begin
+      Result := TTx2Block.Create(Doc.PsdGlobalKeep, Ofs, Len);
+      Exit;
+    end;
+    Inc(I);
+  end;
+end;
+
+(* the model's text as the Txt2 object holds it (without the final CR) *)
+function Txt2TextOf(M: TTxModel): UnicodeString;
+begin
+  Result := PsdTextOf(M);
+end;
+
+(* sets the model's languages from Txt2 object Idx, when it is this text *)
+procedure ApplyTxt2Langs(M: TTxModel; B: TTx2Block; Idx: Integer);
+var
+  S: UnicodeString;
+  Lens, Langs: TTx2IntArray;
+  I, Pos, L: Integer;
+  St: TTxStyle;
+begin
+  if (B = nil) or (Idx < 0) or not B.Numbered or (Idx >= B.ObjectCount) then Exit;
+  if not B.ObjectText(Idx, S) or (S <> Txt2TextOf(M)) then Exit;
+  if not B.ObjectRuns(Idx, Lens, Langs) then Exit;
+  Pos := 0;
+  for I := 0 to High(Lens) do
+  begin
+    L := Min(Lens[I], Length(M.Text) - Pos);
+    if L > 0 then
+    begin
+      St := M.StyleAt(Pos);
+      (* Photoshop's German 4 or 42 and the like: the model's if the same *)
+      if TxsPsdTxt2LangTag(Langs[I]) <> TxsOtLangTag(St.Lang) then
+      begin
+        St.Lang := TxsPsdTxt2LangTag(Langs[I]);
+        M.SetStyle(Pos, L, St, [sfLang]);
+      end;
+    end;
+    Inc(Pos, Max(Lens[I], 0));
+    if Pos >= Length(M.Text) then Break;
+  end;
+end;
+
+(* M and M0 alike but for the languages (and the position, which the
+   TySh alone holds) *)
+function SameButLangs(M, M0: TTxModel): Boolean;
+var
+  M1: TTxModel;
+  I, Pos: Integer;
+begin
+  Result := False;
+  if (M = nil) or (M0 = nil) or (M.Text <> M0.Text) then Exit;
+  M1 := M.Clone;
+  try
+    Pos := 0;
+    for I := 0 to High(M0.Runs) do
+    begin
+      if M0.Runs[I].Len > 0 then M1.SetStyle(Pos, M0.Runs[I].Len, M0.Runs[I].Style, [sfLang]);
+      Inc(Pos, M0.Runs[I].Len);
+    end;
+    M1.TX := M0.TX;
+    M1.TY := M0.TY;
+    Result := M1.SameAs(M0);
+  finally
+    M1.Free;
+  end;
+end;
+
+(* the layer's model as its kept blocks and the Txt2 block describe it *)
+function KeptModel(T: TImgTextObject; B: TTx2Block; out Idx: Integer): TTxModel;
+var
+  Ofs, Len: Integer;
+  Ty: TPsdTySh;
+begin
+  Result := nil;
+  Idx := -1;
+  if not PsdKeptTySh(T, Ofs, Len) then Exit;
+  Ty := PsdParseTySh(T.PsdKeep, Ofs, Len);
+  Idx := TyShTextIndex(Ty);
+  if not PsdTyShToModel(Ty, Result) then
+  begin
+    Result := nil;
+    Exit;
+  end;
+  ApplyKeepLangBlock(Result, T.PsdKeep);
+  ApplyTxt2Langs(Result, B, Idx);
+end;
+
+(* sets the TextIndex of the layer's TySh *)
+procedure SetKeptTextIndex(T: TImgTextObject; V: Integer);
+var
+  Ofs, Len, K, P: Integer;
+  Ty: TPsdTySh;
+  NewK: TBytes;
+begin
+  if not PsdKeptTySh(T, Ofs, Len) then Exit;
+  Ty := PsdParseTySh(T.PsdKeep, Ofs, Len);
+  K := TyShTextIndexItem(Ty);
+  if K < 0 then Exit;
+  NewK := Copy(T.PsdKeep, 0, Length(T.PsdKeep));
+  P := Ofs + Ty.Items[K].Ofs;
+  NewK[P] := (V shr 24) and $FF;
+  NewK[P + 1] := (V shr 16) and $FF;
+  NewK[P + 2] := (V shr 8) and $FF;
+  NewK[P + 3] := V and $FF;
+  T.PsdKeep := NewK;
+  PsdKeepSeal(T);
+end;
+
+function PsdTyShTextIndex(const Ty: TPsdTySh): Integer;
+begin
+  Result := TyShTextIndex(Ty);
+end;
+
+(* the character tags Tx2PatchLangs takes: the model's, and for the final
+   CR the last character's *)
+function Txt2Tags(M: TTxModel): TTx2StrArray;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(M.Text) + 1);
+  for I := 0 to Length(M.Text) - 1 do Result[I] := M.StyleAt(I).Lang;
+  if Length(M.Text) > 0 then Result[Length(M.Text)] := Result[Length(M.Text) - 1]
+  else Result[0] := M.TypingStyleAt(0).Lang;
+end;
+(* ---- end text18 ---- *)
+
 procedure PsdTextUpdateKeep(T: TImgTextObject);
 var
   Ofs, Len: Integer;
@@ -1495,6 +1846,7 @@ begin
     NewT := PsdBuildTySh(Ty, T.Model);
   end;
   T.PsdKeep := KeepWithTySh(T.PsdKeep, NewT);
+  T.PsdKeep := KeepWithBlock(T.PsdKeep, LangBlockKey, LangBlockOf(T.Model)); (* text18 *)
   T.PsdKind := PsdKindText;
   Reseal(T);
 end;
@@ -1506,7 +1858,10 @@ var
   Ty: TPsdTySh;
   M: TTxModel;
   T: TImgTextObject;
+  Tx2: TTx2Block; (* text18 *)
 begin
+  Tx2 := nil;
+  try
   for I := 0 to Doc.Count - 1 do
   begin
     O := Doc[I];
@@ -1515,6 +1870,10 @@ begin
     if not PsdKeptTySh(O, Ofs, Len) then Continue;
     Ty := PsdParseTySh(O.PsdKeep, Ofs, Len);
     if not PsdTyShToModel(Ty, M) then Continue;
+    (* text18: the languages of FMXPaint's own block and of the Txt2 block *)
+    ApplyKeepLangBlock(M, O.PsdKeep);
+    if Tx2 = nil then Tx2 := DocTxt2(Doc);
+    ApplyTxt2Langs(M, Tx2, TyShTextIndex(Ty));
     T := MakeTextObject(Doc, I, M);
     if T <> nil then
     begin
@@ -1522,14 +1881,89 @@ begin
       T.Rendered := False;
     end;
   end;
+  finally
+    Tx2.Free; (* text18 *)
+  end;
 end;
 
 procedure PsdTextBeforeWrite(Doc: TImgDocument);
 var
   I: Integer;
+  (* text18 *)
+  Tx2: TTx2Block;
+  T: TImgTextObject;
+  M0: TTxModel;
+  Idx, Count, NextIdx, Ofs, Len: Integer;
+  HasKeep, Rebuilt, Changed, Dirty: Boolean;
+  S: UnicodeString;
+  NewB: TBytes;
+  Ty: TPsdTySh;
 begin
+  (* ---- text18: the Txt2 block's objects for edited and new layers ---- *)
+  Tx2 := DocTxt2(Doc);
+  Dirty := False;
+  Count := 0;
+  NextIdx := 0;
+  if Tx2 <> nil then
+  begin
+    Count := Tx2.ObjectCount;
+    (* a block that cannot be read: indices far past its objects *)
+    if Count < 0 then NextIdx := 100000 else NextIdx := Count;
+    for I := 0 to Doc.Count - 1 do
+      if (Doc[I] is TImgTextObject) and PsdKeptTySh(Doc[I], Ofs, Len) then
+      begin
+        Ty := PsdParseTySh(Doc[I].PsdKeep, Ofs, Len);
+        NextIdx := Max(NextIdx, TyShTextIndex(Ty) + 1);
+      end;
+  end;
+  try
+  (* ---- end text18 ---- *)
   for I := 0 to Doc.Count - 1 do
-    if Doc[I] is TImgTextObject then PsdTextUpdateKeep(TImgTextObject(Doc[I]));
+    if Doc[I] is TImgTextObject then
+    begin
+      (* ---- text18 ---- *)
+      T := TImgTextObject(Doc[I]);
+      M0 := nil;
+      Idx := -1;
+      HasKeep := PsdKeptTySh(T, Ofs, Len);
+      Rebuilt := (Tx2 <> nil) and not T.IsStale and (T.Rendered or not HasKeep);
+      if Rebuilt and HasKeep then M0 := KeptModel(T, Tx2, Idx);
+      try
+      (* ---- end text18 ---- *)
+        PsdTextUpdateKeep(T);
+      (* ---- text18 ---- *)
+        if Rebuilt and ((Count > 0) or (Count < 0)) then
+        begin
+          if (M0 <> nil) and Tx2.Numbered and (Idx >= 0) and (Idx < Count) and
+            Tx2.ObjectText(Idx, S) and (S = Txt2TextOf(T.Model)) and SameButLangs(T.Model, M0) then
+          begin
+            (* only the languages changed: the object gets them *)
+            NewB := Tx2PatchLangs(Tx2, Idx, Txt2Tags(T.Model), Changed);
+            if Changed then
+            begin
+              Tx2.Free;
+              Tx2 := TTx2Block.Create(NewB, 0, Length(NewB));
+              Dirty := True;
+            end;
+          end
+          else if (not HasKeep) or (Count < 0) or ((Idx >= 0) and (Idx < Count)) then
+          begin
+            (* the object is not this layer any more: its TySh, read by Photoshop *)
+            SetKeptTextIndex(T, NextIdx);
+            Inc(NextIdx);
+          end;
+        end;
+      finally
+        M0.Free;
+      end;
+      (* ---- end text18 ---- *)
+    end;
+  (* ---- text18 ---- *)
+  if Dirty then Doc.PsdGlobalKeep := KeepWithBlock(Doc.PsdGlobalKeep, 'Txt2', Tx2.Data);
+  finally
+    Tx2.Free;
+  end;
+  (* ---- end text18 ---- *)
 end;
 
 procedure TextRendered(Obj: TImgTextObject);
