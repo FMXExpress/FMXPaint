@@ -8,10 +8,12 @@ program FMXPaint;
 
 uses
   System.StartUpCopy,
+  ImgStartLog in '..\src\ImgStartLog.pas', (* start20: first, so its time stamp is the start of unit initialization *)
   {$IFDEF MSWINDOWS}
   Winapi.Windows,
   {$ENDIF}
   System.SysUtils,
+  System.Classes, (* start20 *)
   FMX.Types,
   FMX.Forms,
   ImgCore in '..\src\ImgCore.pas',
@@ -287,7 +289,23 @@ begin
 end;
 {$ENDIF}
 
+(* ---- start20: start-up log (FMXPAINT_STARTLOG=1): the first idle turn
+   of the message loop comes after the first paint of the main window ---- *)
+type
+  TStartIdle = class
+    class procedure Idle(Sender: TObject; var Done: Boolean);
+  end;
+
+class procedure TStartIdle.Idle(Sender: TObject; var Done: Boolean);
 begin
+  Application.OnIdle := nil;
+  StartMark('first idle: main window shown and painted');
+  StartLogFlush;
+end;
+(* ---- end start20 ---- *)
+
+begin
+  StartMark('units initialised'); (* start20 *)
   ReportMemoryLeaksOnShutdown := False;
   if RunningUnderWine and (GetEnvironmentVariable('FMXPAINT_D2D') <> '1') then
   begin
@@ -297,6 +315,18 @@ begin
   HiParallelInstall(0); (* hiperf: the 16-bit compositor on every CPU *)
   Application.Initialize;
   Application.Title := 'FMXPaint';
+  StartMark('Application.Initialize done'); (* start20 *)
   Application.CreateForm(TMainForm, MainForm);
+  (* ---- start20: the first message-loop turn after the form was shown ---- *)
+  StartMark('CreateForm done');
+  if StartLogOn then
+  begin
+    TThread.ForceQueue(nil, procedure
+      begin
+        StartMark('message loop running');
+      end);
+    Application.OnIdle := TStartIdle.Idle;
+  end;
+  (* ---- end start20 ---- *)
   Application.Run;
 end.

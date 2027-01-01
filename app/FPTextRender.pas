@@ -40,11 +40,13 @@ type
   TFmxTextRasterizer = class(TTxRasterizer)
   private
     FFamilies: TStringList;   (* sorted, case-insensitive; nil = unknown *)
+    FFamiliesDone: Boolean;   (* start20: FFamilies is listed on first use *)
     FMetrics: TStringList;    (* key -> TMetricBox *)
     FAdv: TStringList;        (* key + char -> advance at 100 px (as Objects) *)
     FBmp: TBitmap;
     FKern: TStringList;       (* textplus: key -> TStringList of pairs *)
     function FontKey(const F: TTxFont): string;
+    procedure EnsureFamilies; (* start20 *)
     procedure SetupFont(C: TCanvas; const F: TTxFont; Size: Single);
     function Measure(const F: TTxFont): TObject;
   public
@@ -113,11 +115,6 @@ end;
 {$ENDIF}
 
 constructor TFmxTextRasterizer.Create;
-{$IFDEF MSWINDOWS}
-var
-  DC: HDC;
-  LF: TLogFont;
-{$ENDIF}
 begin
   inherited Create;
   FMetrics := TStringList.Create;
@@ -131,22 +128,45 @@ begin
   FKern := TStringList.Create;
   FKern.Sorted := True;
   FKern.OwnsObjects := True;
-{$IFDEF MSWINDOWS}
-  FFamilies := TStringList.Create;
-  FFamilies.Sorted := True;
-  FFamilies.Duplicates := dupIgnore;
-  FFamilies.CaseSensitive := False;
-  DC := GetDC(0);
-  try
-    FillChar(LF, SizeOf(LF), 0);
-    LF.lfCharSet := DEFAULT_CHARSET;
-    EnumFontFamiliesEx(DC, LF, @EnumFamProc, LPARAM(FFamilies), 0);
-  finally
-    ReleaseDC(0, DC);
-  end;
-  if FFamilies.Count = 0 then FreeAndNil(FFamilies);
-{$ENDIF}
+  (* start20: the installed families are listed on first use (HasFont,
+     ListFamilies), not when the main window is created *)
 end;
+
+(* ---- start20: lazy font family list ---- *)
+procedure TFmxTextRasterizer.EnsureFamilies;
+{$IFDEF MSWINDOWS}
+var
+  DC: HDC;
+  LF: TLogFont;
+  L: TStringList;
+{$ENDIF}
+begin
+  if FFamiliesDone then Exit;
+  TMonitor.Enter(Self);
+  try
+    if FFamiliesDone then Exit;
+{$IFDEF MSWINDOWS}
+    L := TStringList.Create;
+    L.Sorted := True;
+    L.Duplicates := dupIgnore;
+    L.CaseSensitive := False;
+    DC := GetDC(0);
+    try
+      FillChar(LF, SizeOf(LF), 0);
+      LF.lfCharSet := DEFAULT_CHARSET;
+      EnumFontFamiliesEx(DC, LF, @EnumFamProc, LPARAM(L), 0);
+    finally
+      ReleaseDC(0, DC);
+    end;
+    if L.Count = 0 then FreeAndNil(L);
+    FFamilies := L;
+{$ENDIF}
+    FFamiliesDone := True;
+  finally
+    TMonitor.Exit(Self);
+  end;
+end;
+(* ---- end start20 ---- *)
 
 destructor TFmxTextRasterizer.Destroy;
 begin
@@ -160,6 +180,7 @@ end;
 
 function TFmxTextRasterizer.HasFont(const Family: string): Boolean;
 begin
+  EnsureFamilies; (* start20 *)
   if FFamilies = nil then Exit(Family <> '');
   Result := FFamilies.IndexOf(Family) >= 0;
 end;
@@ -167,6 +188,7 @@ end;
 procedure TFmxTextRasterizer.ListFamilies(L: TStrings);
 begin
   L.Clear;
+  EnsureFamilies; (* start20 *)
   if FFamilies <> nil then L.AddStrings(FFamilies);
 end;
 

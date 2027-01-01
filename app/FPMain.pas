@@ -471,6 +471,7 @@ var
 implementation
 
 uses
+  ImgStartLog, (* start20: start-up timing log *)
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
@@ -603,7 +604,9 @@ end;
 
 constructor TMainForm.Create(AOwner: TComponent);
 begin
+  StartMark('TMainForm.Create: begin'); (* start20 *)
   inherited CreateNew(AOwner);
+  StartMark('TMainForm.Create: CreateNew'); (* start20 *)
   TDialogService.PreferredMode := TDialogService.TPreferredMode.Sync;
   Caption := AppTitle;
   Width := 1280;
@@ -641,15 +644,21 @@ begin
       SelectTool(ltText);
     end;
   (* ---- end livetext ---- *)
+  StartMark('TMainForm.Create: fields and hooks'); (* start20 *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
+  StartMark('TMainForm.Create: settings loaded'); (* start20 *)
   BuildMenu;
+  StartMark('TMainForm.Create: BuildMenu'); (* start20 *)
   BuildStatusBar;
   BuildRecIndicator;
   BuildPropBar;
+  StartMark('TMainForm.Create: status bar, prop bar'); (* start20 *)
   BuildToolbox;
+  StartMark('TMainForm.Create: BuildToolbox'); (* start20 *)
   BuildRightPanel;
+  StartMark('TMainForm.Create: BuildRightPanel'); (* start20 *)
   FTabs := TTabControl.Create(Self);
   FTabs.Parent := Self;
   FTabs.Align := TAlignLayout.Client;
@@ -660,9 +669,17 @@ begin
   FUiTimer.Enabled := True;
   SelectTool(ltPaint);
   RefreshSwatches;
+  StartMark('TMainForm.Create: tabs, tool, swatches'); (* start20 *)
   AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+  StartMark('TMainForm.Create: first document'); (* start20 *)
   OpenCommandLineFiles;
   UpdateCommandStates;
+  (* ---- start20: the palette, history and status refreshes the first
+     document asked for are done now, so the first paint of the window
+     already shows them; left to the first UiTick they changed the layout
+     just after that paint and the whole window was painted again ---- *)
+  UiTick(nil);
+  StartMark('TMainForm.Create: done'); (* start20 *)
 end;
 
 (* files passed on the command line (Explorer "Open with", drag onto the exe) *)
@@ -781,13 +798,54 @@ begin
   Result := It;
 end;
 
+(* ---- start20: native menu changes in one batch ----
+   Under FMX on Windows, each change of a live menu item's Text, and each
+   item added or removed, rebuilds the whole native menu (about 37 ms under
+   Wine); Enabled changes are applied in place and cost nothing. Taking the
+   menu bar off the form (FMenu.Parent := nil, under 1 ms) and putting it
+   back (one native build, about 18 ms under Wine) makes any number of
+   such changes cost one build. On Linux (FMXLinux) Text and Enabled are
+   changed in place, an added item costs about 6 ms and putting the bar
+   back about 13 ms, so the bar is only taken off there for three or more
+   added or removed items. TMainMenu.BeginUpdate / the items' BeginUpdate
+   do not hold these rebuilds back (measured), hence the detach. *)
+const
+{$IFDEF MSWINDOWS}
+  MenuTextRebuilds = True;   (* a Text change rebuilds the native menu *)
+  MenuItemsDetachAt = 1;     (* items added or removed that make a detach worth it *)
+{$ELSE}
+  MenuTextRebuilds = False;
+  MenuItemsDetachAt = 3;
+{$ENDIF}
+
+var
+  GMenuDetached: Boolean = False;
+
+(* takes the menu bar off the form until MenuReattach (no-op if it is
+   already off, or not on yet: BuildMenu puts it on at its end) *)
+procedure MenuDetach(F: TMainForm);
+begin
+  if GMenuDetached or (F.FMenu = nil) or (F.FMenu.Parent <> F) then Exit;
+  F.FMenu.Parent := nil;
+  GMenuDetached := True;
+end;
+
+procedure MenuReattach(F: TMainForm);
+begin
+  if not GMenuDetached then Exit;
+  GMenuDetached := False;
+  F.FMenu.Parent := F;
+end;
+(* ---- end start20 ---- *)
+
 procedure TMainForm.UpdateCommandStates;
 var
   T: TDocTab;
   D: TImgDocument;
   HasDoc, HasSel, CanXf, E: Boolean;
   AI, N, I: Integer;
-  S: string;
+  US, RS: string; (* start20 *)
+  T0: Double; (* start20 *)
 
   procedure SetEn(C: TControl; Value: Boolean);
   begin
@@ -797,6 +855,7 @@ var
 begin
   FNeedCmds := False;
   if FUndoItem = nil then Exit;
+  T0 := StartLogMs; (* start20 *)
   T := Current;
   HasDoc := T <> nil;
   D := nil;
@@ -813,11 +872,14 @@ begin
     N := D.Count;
   end;
   (* Undo / Redo keep the step name in the caption *)
-  if HasDoc and T.Undo.CanUndo then S := '&Undo ' + T.Undo.UndoDescription else S := '&Undo';
-  if FUndoItem.Text <> S then FUndoItem.Text := S;
+  if HasDoc and T.Undo.CanUndo then US := '&Undo ' + T.Undo.UndoDescription else US := '&Undo';
+  if HasDoc and T.Undo.CanRedo then RS := '&Redo ' + T.Undo.RedoDescription else RS := '&Redo';
+  (* start20: a caption change rebuilds the native menu: both in one build *)
+  if MenuTextRebuilds and ((FUndoItem.Text <> US) or (FRedoItem.Text <> RS)) then MenuDetach(Self);
+  try
+  if FUndoItem.Text <> US then FUndoItem.Text := US;
   SetEn(FUndoItem, HasDoc and T.Undo.CanUndo);
-  if HasDoc and T.Undo.CanRedo then S := '&Redo ' + T.Undo.RedoDescription else S := '&Redo';
-  if FRedoItem.Text <> S then FRedoItem.Text := S;
+  if FRedoItem.Text <> RS then FRedoItem.Text := RS;
   SetEn(FRedoItem, HasDoc and T.Undo.CanRedo);
   for I := 0 to High(FCmds) do
   begin
@@ -840,6 +902,14 @@ begin
   (* ---- labmix ---- Image > Mode > Working Space: the current one checked *)
   for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
   (* ---- end labmix ---- *)
+  finally
+    MenuReattach(Self); (* start20: the native menu built once *)
+  end;
+  if StartLogOn then (* start20: FMXPAINT_STARTLOG=1 also times these updates *)
+  begin
+    StartMark(Format('UpdateCommandStates %.1f ms', [StartLogMs - T0]));
+    StartLogFlush;
+  end;
 end;
 
 procedure TMainForm.BuildMenu;
@@ -852,7 +922,11 @@ var
   It: TMenuItem;
 begin
   FMenu := TMainMenu.Create(Self);
-  FMenu.Parent := Self;
+  (* ---- start20: the menu gets its form only once it is complete. A
+     TMainMenu on a form rebuilds the whole native menu for every item
+     added or changed, which made start-up quadratic in the ~700 items
+     (about 6 s under Wine); off the form, the items are plain objects and
+     the native menu is built once. ---- *)
 
   M := AddMenu(FMenu, '&File', nil);
   AddMenu(M, '&New...', CmdNew, scCtrl or Ord('N'));
@@ -1090,6 +1164,7 @@ begin
   M := AddMenu(FMenu, '&Help', nil);
   AddMenu(M, '&About FMXPaint...', CmdAbout);
   AddPluginItems(M, 'Help');
+  FMenu.Parent := Self; (* start20: now the native menu is built, once *)
 end;
 
 procedure TMainForm.BuildStatusBar;
@@ -1302,7 +1377,8 @@ begin
   FBrushPanel.OnMessage := BrushPresetMsg;
   FBrushPanel.SetColor(FTools.Primary);
   FBrushPanel.LoadPresets;
-  FBrushPanel.Build;
+  (* start20: the Brushes tab builds its rows (a rendered preview per
+     preset) when it is first shown, in BottomTabsChange *)
   BuildPluginPanels;
   FBottomTabs.ActiveTab := FHistTab;
   FBottomTabs.OnChange := BottomTabsChange;
@@ -2119,23 +2195,82 @@ end;
 
 procedure TMainForm.RebuildRecentMenu;
 var
-  I: Integer;
+  I, Texts, Items: Integer;
   It: TMenuItem;
+  S: string;
+  T0: Double; (* start20 *)
+
+  function RecentCaption(Index: Integer): string;
+  begin
+    RecentCaption := Format('&%d  %s', [(Index + 1) mod 10, FRecent[Index]]);
+  end;
+
 begin
   if FRecentMenu = nil then Exit;
-  while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
+  T0 := StartLogMs;
+  (* ---- start20: the items are kept and only what changed is assigned;
+     when that would rebuild the native menu (see MenuDetach) the bar is
+     taken off for the changes, so it is built once. The "(empty)" line
+     is the one item with Tag -1 (no handler). ---- *)
+  Texts := 0;
+  Items := 0;
   if FRecent.Count = 0 then
   begin
-    It := AddMenu(FRecentMenu, '(empty)', nil);
-    It.Enabled := False;
+    if (FRecentMenu.ItemsCount <> 1) or (FRecentMenu.Items[0].Tag >= 0) then
+      Items := FRecentMenu.ItemsCount + 1;
   end
   else
-    for I := 0 to FRecent.Count - 1 do
+  begin
+    I := FRecentMenu.ItemsCount;
+    if (I > 0) and (FRecentMenu.Items[0].Tag < 0) then
     begin
-      It := AddMenu(FRecentMenu, Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]), CmdRecent);
-      It.TagString := FRecent[I];
+      Inc(Items); (* the "(empty)" line goes *)
+      Dec(I);
     end;
-  if FMenu <> nil then FMenu.RecreateOSMenu;
+    Inc(Items, Abs(FRecent.Count - I));
+    for I := 0 to FRecent.Count - 1 do
+      if (I < FRecentMenu.ItemsCount) and (FRecentMenu.Items[I].Tag >= 0)
+        and (FRecentMenu.Items[I].Text <> RecentCaption(I)) then Inc(Texts);
+  end;
+  if (MenuTextRebuilds and (Texts > 0)) or (Items >= MenuItemsDetachAt) then MenuDetach(Self);
+  try
+    if FRecent.Count = 0 then
+    begin
+      if Items > 0 then
+      begin
+        while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
+        It := AddMenu(FRecentMenu, '(empty)', nil);
+        It.Enabled := False;
+      end;
+    end
+    else
+    begin
+      if (FRecentMenu.ItemsCount > 0) and (FRecentMenu.Items[0].Tag < 0) then
+        FRecentMenu.Items[0].Free;
+      while FRecentMenu.ItemsCount > FRecent.Count do
+        FRecentMenu.Items[FRecentMenu.ItemsCount - 1].Free;
+      for I := 0 to FRecent.Count - 1 do
+      begin
+        S := RecentCaption(I);
+        if I < FRecentMenu.ItemsCount then
+        begin
+          It := FRecentMenu.Items[I];
+          if It.Text <> S then It.Text := S;
+        end
+        else
+          It := AddMenu(FRecentMenu, S, CmdRecent);
+        It.TagString := FRecent[I];
+      end;
+    end;
+  finally
+    MenuReattach(Self);
+  end;
+  if StartLogOn then
+  begin
+    StartMark(Format('RebuildRecentMenu %.1f ms (%d captions, %d items changed)', [StartLogMs - T0, Texts, Items]));
+    StartLogFlush;
+  end;
+  (* ---- end start20 ---- *)
 end;
 
 (* ---------- events ---------- *)
@@ -5209,6 +5344,7 @@ var
   P: TFPPanel;
 begin
   if FBottomTabs.ActiveTab = nil then Exit;
+  if FBottomTabs.ActiveTab = FBrushTab then FBrushPanel.Build; (* start20: built on first show *)
   for I := 0 to High(FPanelTabs) do
     if FPanelTabs[I] = FBottomTabs.ActiveTab then
     begin
