@@ -1333,12 +1333,35 @@ begin
 end;
 
 (* ---- pdf17 ---- *)
+(* ---- jpx20: the CIELab parameters of a JPX image (no /ColorSpace) ---- *)
+type
+  TPdfJpxLab = record
+    IsLab: Boolean;
+    LMin, LMax: array[0..2] of Double;
+    Illum: Cardinal;
+  end;
+
+function PdfJpxSamplesEx(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
+  out Samples, Alpha: TBytes; out Err: string; SMaskInData: Integer; out Lab: TPdfJpxLab): Boolean; forward;
+
 function PdfJpxSamples(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
   out Samples, Alpha: TBytes; out Err: string; SMaskInData: Integer = 0): Boolean;
+var
+  Lab: TPdfJpxLab;
+begin
+  Result := PdfJpxSamplesEx(Data, N, Indexed, W, H, Samples, Alpha, Err, SMaskInData, Lab);
+end;
+
+(* jpx20: with no /ColorSpace (N <= 0) sYCC and e-sYCC samples are made
+   RGB first (as pdf.js: not 4 components with /SMaskInData); a CIELab
+   image says so in Lab *)
+function PdfJpxSamplesEx(const Data: TBytes; var N: Integer; Indexed: Boolean; out W, H: Integer;
+  out Samples, Alpha: TBytes; out Err: string; SMaskInData: Integer; out Lab: TPdfJpxLab): Boolean;
 var
   Img: TJpxImage;
   I, K, NC, AC, A, V: Integer;
   PixN: Int64;
+  NoCS: Boolean;
 begin
   Result := False;
   Samples := nil;
@@ -1346,8 +1369,10 @@ begin
   W := 0;
   H := 0;
   Err := '';
+  Lab.IsLab := False;
+  NoCS := N <= 0;
   try
-    Img := JpxDecodeEx(Data, not Indexed, not Indexed);
+    Img := JpxDecodeEx2(Data, not Indexed, not Indexed, NoCS and not Indexed, SMaskInData <> 0);
   except
     on E: Exception do
     begin
@@ -1374,6 +1399,16 @@ begin
     begin
       Err := Format('JPEG 2000: %d components for a %d-component colour space', [NC, N]);
       Exit;
+    end;
+    if NoCS and (Img.ColorSpace = 14) and (N = 3) then
+    begin
+      Lab.IsLab := True;
+      for K := 0 to 2 do
+      begin
+        Lab.LMin[K] := Img.LabMin[K];
+        Lab.LMax[K] := Img.LabMax[K];
+      end;
+      Lab.Illum := Img.LabIllum;
     end;
     W := Img.Width;
     H := Img.Height;
@@ -1442,6 +1477,7 @@ var
   JN, JW, JH, JSmi: Integer;   (* pdf17; JSmi pdf18 *)
   JSmp, JpxAlpha: TBytes;
   JErr: string;
+  JLab: TPdfJpxLab;       (* jpx20 *)
   procedure ApplyDecodedJpeg;
   var
     XX, YY: Integer;
@@ -1474,6 +1510,7 @@ begin
   Filter := Sd.ImageFilter;
   CSObj := DictAlt(F, S, 'ColorSpace', 'CS');
   JpxNoCS := False;
+  JLab.IsLab := False;   (* jpx20 *)
   JpxAlpha := nil;
   if not Stencil then
   begin
@@ -1504,7 +1541,7 @@ begin
     (* pdf18: /SMaskInData 2: premultiplied colour *)
     if F.DictGet(S, 'SMaskInData') <> nil then JSmi := F.Resolve(F.DictGet(S, 'SMaskInData')).AsInt
     else JSmi := 0;
-    if PdfJpxSamples(Sd.Data, JN, CS.Kind = ckIndexed, JW, JH, JSmp, JpxAlpha, JErr, JSmi) then
+    if PdfJpxSamplesEx(Sd.Data, JN, CS.Kind = ckIndexed, JW, JH, JSmp, JpxAlpha, JErr, JSmi, JLab) then
     begin
       if JpxNoCS then
       begin
@@ -1513,6 +1550,24 @@ begin
           4: CS.Kind := ckCMYK;
         else
           CS.Kind := ckRGB;
+        end;
+        (* jpx20: CIELab samples, their ranges as a /Decode below; the
+           illuminant D50 unless the box says D65 *)
+        if JLab.IsLab then
+        begin
+          CS.Kind := ckLab;
+          if JLab.Illum = $00443635 then
+          begin
+            CS.WP[0] := 0.95047; CS.WP[1] := 1; CS.WP[2] := 1.08883;
+          end
+          else
+          begin
+            CS.WP[0] := 0.9642; CS.WP[1] := 1; CS.WP[2] := 0.8249;
+          end;
+          CS.LabRange[0] := JLab.LMin[1];
+          CS.LabRange[1] := JLab.LMax[1];
+          CS.LabRange[2] := JLab.LMin[2];
+          CS.LabRange[3] := JLab.LMax[2];
         end;
         CS.N := JN;
         N := JN;
@@ -1560,6 +1615,16 @@ begin
     SR.RowBytes := (W * N * Bpc + 7) div 8;
     if Length(SR.Data) < SR.RowBytes then PdfFail('image data missing');
     HasDecode := DecodeArray(F, S, N, Bpc, CS.Kind = ckIndexed, DMin, DMax);
+    (* jpx20: a JPX image's CIELab ranges *)
+    if JLab.IsLab and not HasDecode and (N = 3) then
+    begin
+      for I := 0 to 2 do
+      begin
+        DMin[I] := JLab.LMin[I];
+        DMax[I] := JLab.LMax[I];
+      end;
+      HasDecode := True;
+    end;
     MaxV := (1 shl Bpc) - 1;
     Result := TRaster.Create(W, H);
     try

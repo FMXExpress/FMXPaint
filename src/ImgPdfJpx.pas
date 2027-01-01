@@ -28,7 +28,8 @@ unit ImgPdfJpx;
   scaled up), component after component for each pixel, as a PDF image's
   samples (colour channels first, then the opacity a cdef box names, in
   AlphaChannel); the caller applies the PDF colour space.
-  Not done: Part 2 extensions (such files raise EJpx).
+  Not done: Part 2 extensions (such files raise EJpx; jpx20: but see
+  below).
   jpx19: JPX files (ISO 15444-2 Annex M): the 'jpx ' brand; the colour
   specification of the highest precedence (the first in a JP2 file),
   enumerated or an ICC profile (its header's grey / RGB / CMYK space),
@@ -52,6 +53,60 @@ unit ImgPdfJpx;
   (ROI reconstruction, a single high-pass sample) the results follow
   OpenJPEG's, with which the decoder was compared (ISO 15444-4
   conformance codestreams: every file within 1 of OpenJPEG 2.5).
+
+  jpx20: Part 15 (HTJ2K, ISO 15444-15) code-blocks (code-block style bit
+  6; Rsiz bit 14, CAP / CPF skipped): the cleanup, SigProp and MagRef
+  passes of the HT block decoder, ported from OpenJPEG's ht_dec.c (see
+  below); the mixed mode (style bit 7), more than 3 passes in a block
+  (placeholder passes) and regions of interest in HT blocks raise EJpx,
+  as in OpenJPEG. Part 2 array-based component transforms (MCT, MCC,
+  MCO, CBD markers in the main header; SGcod MCT = 2), as OpenJPEG reads
+  them: one decorrelation stage (an irreversible matrix of 16-, 32-bit
+  integers or 32-, 64-bit floats, over all the components in order) and
+  its offsets; EJpx for dependency (prediction) transforms, reversible
+  collections, several stages or collections, wavelet-based transforms
+  and the markers in tile headers. With JpxDecodeEx2's ConvertYcc (a PDF
+  image without /ColorSpace, as pdf.js decides): sYCC (enumerated 18,
+  4:4:4 / 4:2:2 / 4:2:0, or guessed from the subsampling) and e-sYCC (24)
+  to RGB, as OpenJPEG's opj_color_sycc_to_rgb / opj_color_esycc_to_rgb;
+  CIELab (14) with its EP ranges, offsets and illuminant in LabMin /
+  LabMax / LabIllum for ImgPdf's Lab space. Still EJpx: the DCO, VMS,
+  DFS, ADS, NLT and ATK markers, code-block anchor points, fragmented
+  codestreams (ftbl); only the first codestream of a JPX file is decoded
+  (as pdf.js, pdfium and Poppler, all through OpenJPEG, show).
+
+  The HT block decoder (JpxHtDecodeBlock and its readers, the VLC tables)
+  and the sYCC / e-sYCC conversions are adapted from OpenJPEG 2.5
+  (src/lib/openjp2/ht_dec.c and t1_ht_luts.h, src/bin/common/color.c),
+  BSD 2-Clause licence: ht_dec.c Copyright (c) 2021 Aous Naman,
+  Copyright (c) 2021 Kakadu Software Pty Ltd, Australia, Copyright (c)
+  2021 The University of New South Wales, Australia (from OpenJPH, BSD
+  2-Clause; t1_ht_luts.h, its tables, carries no notice of its own);
+  color.c Copyright (c) 2002-2014 Universite catholique de
+  Louvain (UCL), Belgium, Copyright (c) 2002-2014 Professor Benoit Macq,
+  Copyright (c) 2001-2003 David Janssens, Copyright (c) 2002-2003
+  Yannick Verschueren, Copyright (c) 2003-2007 Francois-Olivier Devaux,
+  Copyright (c) 2003-2014 Antonin Descampe, Copyright (c) 2005 Herve
+  Drolon, FreeImage Team (src/bin/common/color.c). The BSD
+  2-Clause licence: Redistribution and use in source and binary forms,
+  with or without modification, are permitted provided that the
+  following conditions are met: 1. Redistributions of source code must
+  retain the above copyright notice, this list of conditions and the
+  following disclaimer. 2. Redistributions in binary form must reproduce
+  the above copyright notice, this list of conditions and the following
+  disclaimer in the documentation and/or other materials provided with
+  the distribution. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS
+  AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+  INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY
+  DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+  OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+  HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+  STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+  IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
 
   Adapted from pdf.js src/core/jpx.js and arithmetic_decoder.js (v3.11.174),
   Copyright 2012 Mozilla Foundation, Apache License 2.0
@@ -89,6 +144,12 @@ type
        whether the colour is premultiplied by it *)
     AlphaChannel: Integer;
     AlphaPremultiplied: Boolean;
+    (* jpx20: a CIELab colr box (ColorSpace 14, ISO 15444-2 M.11.7.4):
+       the L*, a*, b* of sample 0 and of the largest sample (the default
+       ranges and offsets, or the box's), the illuminant ($00443530
+       'D50', $00443635 'D65', ...) *)
+    LabMin, LabMax: array[0..2] of Double;
+    LabIllum: Cardinal;
   end;
 
 (* decodes a JP2 file or a raw codestream; raises EJpx *)
@@ -97,6 +158,11 @@ function JpxDecode(const Data: TBytes): TJpxImage;
    = False keeps samples of fewer than 8 bits as they are (indices of an
    Indexed colour space) *)
 function JpxDecodeEx(const Data: TBytes; ApplyPalette, ScaleLow: Boolean): TJpxImage;
+(* jpx20: the same; ConvertYcc: sYCC (ColorSpace 18, or 3 components with
+   subsampled chroma and no other space said) and e-sYCC (24) samples
+   converted to RGB as OpenJPEG's color_sycc_to_rgb / color_esycc_to_rgb
+   do (the image then says 16); not for 4 components when Keep4 *)
+function JpxDecodeEx2(const Data: TBytes; ApplyPalette, ScaleLow, ConvertYcc, Keep4: Boolean): TJpxImage;
 
 implementation
 
@@ -159,6 +225,7 @@ type
     Progression, Layers, MCT: Integer;
     Levels, Xcb, Ycb: Integer;
     Bypass, ResetCx, TermAll, VCausal, PredTerm, SegSym: Boolean;
+    HT: Boolean;                (* jpx20: Part 15 (HTJ2K) code-blocks *)
     Reversible: Boolean;
     PPx, PPy: array[0..32] of Byte;
   end;
@@ -176,6 +243,21 @@ type
     Signed: Boolean;
     XR, YR: Integer;
   end;
+
+  (* jpx20: an MCT marker's array (ISO 15444-2 A.3.7): its index, type
+     (0 dependency, 1 decorrelation, 2 offset), element type (0 int16,
+     1 int32, 2 float32, 3 float64) and data (S, L in the codestream) *)
+  TJpxMctRec = record
+    Idx, Typ, Elt, S, L: Integer;
+  end;
+  TJpxMctRecArray = array of TJpxMctRec;
+  (* jpx20: an MCC marker's one collection (A.3.8): its index, its
+     decorrelation and offset arrays (MCT indices, 0 = none) *)
+  TJpxMcc = record
+    Idx, Deco, Offs: Integer;
+  end;
+  TJpxMccArray = array of TJpxMcc;
+  PJpxMcc = ^TJpxMcc;
 
   (* pdf18: a progression order change (POC, A.6.6) *)
   TJpxPoc = record
@@ -313,6 +395,19 @@ type
     FPocs: TJpxPocArray;
     FNPoc: Integer;
     FRoi: TIntArray;
+    (* jpx20: ISO 15444-2 array-based component transforms (MCT, MCC,
+       MCO in the main header) and output bit depths (CBD) *)
+    FMctRec: TJpxMctRecArray;
+    FNMct: Integer;
+    FMcc: TJpxMccArray;
+    FNMcc: Integer;
+    FMcoStages, FMcoMcc: Integer;
+    FMctMat: TSingleArray;      (* NC x NC, row by row; nil = none *)
+    FMctOff: TIntArray;         (* the offsets that replace the DC shift *)
+    FMctOn: Boolean;
+    procedure ReadMct(P, Len: Integer);
+    procedure ReadMcc(P, Len: Integer);
+    procedure ResolveMct;
     procedure ReadPoc(P, Len: Integer; var Pocs: TJpxPocArray; var NPoc: Integer);
     procedure JoinSegs(var Segs: TJpxSegArray; N: Integer; var Buf: TBytes; var Len: Integer);
     procedure ParseCodestream(S, E: Integer);
@@ -325,6 +420,7 @@ type
   public
     Img: TJpxImage;
     ApplyPalette, ScaleLow: Boolean;
+    ConvertYcc, Keep4: Boolean;         (* jpx20 *)
     constructor Create;
     destructor Destroy; override;
     procedure Decode(const Data: TBytes);
@@ -400,7 +496,10 @@ end;
    codeword segment? *)
 function SegmentEnds(const Cod: TJpxCodingStyle; P: Integer): Boolean;
 begin
-  if Cod.TermAll then Result := True
+  (* jpx20: an HT code-block: the cleanup pass, then the SigProp and
+     MagRef passes in one segment (as OpenJPEG reads them) *)
+  if Cod.HT then Result := P = 0
+  else if Cod.TermAll then Result := True
   else if Cod.Bypass then
     (* the first ten passes are one MQ segment; then each pair of raw
        passes (significance, refinement) and each cleanup pass *)
@@ -630,6 +729,7 @@ constructor TJpxDecoder.Create;
 begin
   inherited;
   FTiles := TObjectList.Create(True);
+  FMcoStages := -1;
 end;
 
 destructor TJpxDecoder.Destroy;
@@ -662,7 +762,8 @@ begin
     (* jpx19: ISO 15444-2 extensions: code-block anchor points / partition
        (Scod bits 3, 4), array-based component transforms (SGcod) *)
     if (S and $18) <> 0 then JpxFail('unsupported Part 2 coding style (code-block anchors)');
-    if C.MCT > 1 then JpxFail('unsupported Part 2 multiple component transform');
+    (* jpx20: 2, the array-based transforms of the MCO marker *)
+    if C.MCT > 2 then JpxFail('unsupported Part 2 multiple component transform');
   end;
   C.Levels := FData[J]; Inc(J);
   if C.Levels > 32 then JpxFail('too many decomposition levels');
@@ -676,9 +777,11 @@ begin
   C.VCausal := (Style and 8) <> 0;
   C.PredTerm := (Style and 16) <> 0;
   C.SegSym := (Style and 32) <> 0;
-  (* jpx19: Part 15 (HTJ2K) block coding, a Part 2 arbitrary wavelet
+  (* jpx20: Part 15 (HTJ2K) block coding (bit 6); jpx19: the mixed mode
+     (bit 7, HT and Part 1 code-blocks), a Part 2 arbitrary wavelet
      kernel (ATK) *)
-  if (Style and $C0) <> 0 then JpxFail('unsupported high-throughput (Part 15) block coding');
+  C.HT := (Style and $40) <> 0;
+  if (Style and $80) <> 0 then JpxFail('unsupported HTJ2K mixed mode (HT and Part 1 code-blocks)');
   if FData[J] > 1 then JpxFail('unsupported Part 2 wavelet kernel');
   C.Reversible := FData[J] = 1; Inc(J);
   for I := 0 to 32 do
@@ -815,10 +918,9 @@ begin
           FXTOsiz := Siz(P + 28);
           FYTOsiz := Siz(P + 32);
           FNComp := U16(FData, P + 36);
-          (* jpx19: Rsiz bit 14, a Part 15 (HTJ2K) codestream; Part 2
-             (bit 15) fails only at its markers and parameters below *)
-          if (U16(FData, P + 2) and $C000) = $4000 then
-            JpxFail('unsupported high-throughput (Part 15) codestream');
+          (* jpx20: Rsiz bit 14, a Part 15 (HTJ2K) codestream, as any
+             other (its CAP / CPF markers are skipped); Part 2 (bit 15)
+             fails only at what is unsupported below *)
           if (FNComp < 1) or (FNComp > 16384) then JpxFail('unsupported component count');
           if Len < 38 + 3 * FNComp then JpxFail('truncated SIZ marker');
           if FHaveSiz then JpxFail('a second SIZ marker');
@@ -1018,6 +1120,52 @@ begin
           end;
         end;
       (* ---- end pdf18 ---- *)
+      (* ---- jpx20: Part 2 array-based component transforms, output bit
+         depths ---- *)
+      $FF74, $FF75, $FF77, $FF78:
+        begin
+          Len := MarkerLen(3);
+          if not MainHeader then JpxFail(Format('unsupported Part 2 marker %.4X in a tile-part header', [Code]));
+          case Code of
+            $FF74: ReadMct(P + 2, Len - 2);
+            $FF75: ReadMcc(P + 2, Len - 2);
+            $FF77:
+              begin
+                if FMcoStages >= 0 then JpxFail('a second MCO marker');
+                FMcoStages := FData[P + 2];
+                if FMcoStages > 1 then JpxFail('unsupported Part 2 component transform in more than one stage');
+                if Len - 3 < FMcoStages then JpxFail('truncated MCO marker');
+                if FMcoStages = 1 then FMcoMcc := FData[P + 3];
+              end;
+            $FF78:
+              begin
+                (* Ncbd (bit 15: one depth for all components), then the
+                   depths as in SIZ *)
+                if (not FHaveSiz) or (Len < 5) then JpxFail('invalid CBD marker');
+                I := U16(FData, P + 2);
+                if (I and $8000) <> 0 then
+                begin
+                  for J := 0 to FNComp - 1 do
+                  begin
+                    FComps[J].Precision := (FData[P + 4] and $7F) + 1;
+                    FComps[J].Signed := (FData[P + 4] and $80) <> 0;
+                  end;
+                end
+                else
+                begin
+                  if (I <> FNComp) or (Len < 4 + FNComp) then JpxFail('invalid CBD marker');
+                  for J := 0 to FNComp - 1 do
+                  begin
+                    FComps[J].Precision := (FData[P + 4 + J] and $7F) + 1;
+                    FComps[J].Signed := (FData[P + 4 + J] and $80) <> 0;
+                  end;
+                end;
+                for J := 0 to FNComp - 1 do
+                  if FComps[J].Precision > 30 then JpxFail('unsupported sample precision');
+              end;
+          end;
+        end;
+      (* ---- end jpx20 ---- *)
     else
       begin
         if (Code and $FF00) <> $FF00 then JpxFail('invalid marker');
@@ -1025,8 +1173,6 @@ begin
            NLT, MCO, CBD, ATK) and the Part 15 CAP / CPF markers *)
         if (Code >= $FF70) and (Code <= $FF79) then
           JpxFail(Format('unsupported Part 2 marker %.4X', [Code]));
-        if (Code = $FF50) or (Code = $FF59) then
-          JpxFail('unsupported high-throughput (Part 15) codestream');
         if (Code >= $FF30) and (Code <= $FF3F) then Len := 0
         else Len := MarkerLen(2);
       end;
@@ -1045,6 +1191,169 @@ begin
     ParsePackets(T);
   end;
 end;
+
+(* ---- jpx20: ISO 15444-2 A.3.7 - A.3.9, written after the ISO text,
+   the markers taken as OpenJPEG (j2k.c, opj_j2k_read_mct / mcc / mco
+   and opj_j2k_add_mct, BSD-2) takes them:
+   arrays in one marker each, one collection an MCC marker, array-based
+   decorrelation with the components in order, one stage.  Unlike
+   OpenJPEG, integer elements are read signed. ---- *)
+procedure TJpxDecoder.ReadMct(P, Len: Integer);
+var
+  I, V: Integer;
+begin
+  (* Zmct, Imct, Ymct *)
+  if Len < 6 then JpxFail('truncated MCT marker');
+  if (U16(FData, P) <> 0) or (U16(FData, P + 4) <> 0) then
+    JpxFail('unsupported Part 2 MCT array in more than one marker');
+  V := U16(FData, P + 2);
+  if (V and $F000) <> 0 then JpxFail('invalid MCT marker');
+  if (V and $FF) = 0 then JpxFail('invalid MCT array index');
+  for I := 0 to FNMct - 1 do
+    if FMctRec[I].Idx = V and $FF then JpxFail('a second MCT array of one index');
+  if FNMct >= Length(FMctRec) then SetLength(FMctRec, FNMct * 2 + 4);
+  FMctRec[FNMct].Idx := V and $FF;
+  FMctRec[FNMct].Typ := (V shr 8) and 3;
+  FMctRec[FNMct].Elt := (V shr 10) and 3;
+  FMctRec[FNMct].S := P + 6;
+  FMctRec[FNMct].L := Len - 6;
+  if FMctRec[FNMct].Typ = 3 then JpxFail('invalid MCT array type');
+  Inc(FNMct);
+end;
+
+procedure TJpxDecoder.ReadMcc(P, Len: Integer);
+var
+  J, E, N, W, I, Q, K: Integer;
+begin
+  (* Zmcc, Imcc, Ymcc, Qmcc *)
+  E := P + Len;
+  if Len < 7 then JpxFail('truncated MCC marker');
+  if (U16(FData, P) <> 0) or (U16(FData, P + 3) <> 0) then
+    JpxFail('unsupported Part 2 MCC marker in more than one segment');
+  if FNMcc >= Length(FMcc) then SetLength(FMcc, FNMcc * 2 + 4);
+  FMcc[FNMcc].Idx := FData[P + 2];
+  FMcc[FNMcc].Deco := 0;
+  FMcc[FNMcc].Offs := 0;
+  Q := U16(FData, P + 5);
+  if Q > 1 then JpxFail('unsupported Part 2 MCC marker of more than one collection');
+  J := P + 7;
+  if Q = 1 then
+  begin
+    if J + 3 > E then JpxFail('truncated MCC marker');
+    (* Xmcc: 0 dependency, 1 decorrelation, 3 wavelet-based *)
+    if FData[J] <> 1 then JpxFail(Format('unsupported Part 2 component transform (type %d)', [FData[J]]));
+    Inc(J);
+    (* Nmcc and the input components, Mmcc and the output components:
+       all the components, in order *)
+    for I := 0 to 1 do
+    begin
+      if J + 2 > E then JpxFail('truncated MCC marker');
+      N := U16(FData, J);
+      Inc(J, 2);
+      if (N and $8000) <> 0 then W := 2 else W := 1;
+      N := N and $7FFF;
+      if N <> FNComp then JpxFail('unsupported Part 2 component transform of some of the components');
+      if J + N * W > E then JpxFail('truncated MCC marker');
+      for Q := 0 to N - 1 do
+      begin
+        if W = 1 then K := FData[J + Q] else K := U16(FData, J + 2 * Q);
+        if K <> Q then JpxFail('unsupported Part 2 component transform with reordered components');
+      end;
+      Inc(J, N * W);
+    end;
+    (* Tmcc: reversible flag (bit 16), offset and decorrelation indices *)
+    if J + 3 > E then JpxFail('truncated MCC marker');
+    if (FData[J] and 1) <> 0 then JpxFail('unsupported Part 2 reversible component transform');
+    FMcc[FNMcc].Offs := FData[J + 1];
+    FMcc[FNMcc].Deco := FData[J + 2];
+  end;
+  Inc(FNMcc);
+end;
+
+(* the one stage of the MCO marker: the matrix and the offsets *)
+procedure TJpxDecoder.ResolveMct;
+var
+  I, N, Sz: Integer;
+  M: PJpxMcc;
+  R: TJpxMctRec;
+  B: Int64;
+  Sg: Single;
+  Db: Double;
+  function Elem(const R: TJpxMctRec; I: Integer): Double;
+  var
+    Q: Integer;
+  begin
+    Q := R.S + I * Sz;
+    case R.Elt of
+      0: Elem := SmallInt(U16(FData, Q));
+      1: Elem := LongInt(U32(FData, Q));
+      2:
+        begin
+          B := U32(FData, Q);
+          Move(B, Sg, 4);
+          if not ((Sg > -1E30) and (Sg < 1E30)) then JpxFail('invalid MCT array element');
+          Elem := Sg;
+        end;
+    else
+      begin
+        B := (Int64(U32(FData, Q)) shl 32) or U32(FData, Q + 4);
+        Move(B, Db, 8);
+        if not ((Db > -1E30) and (Db < 1E30)) then JpxFail('invalid MCT array element');
+        Elem := Db;
+      end;
+    end;
+  end;
+  function Find(Idx, Typ, Cnt: Integer): Integer;
+  var
+    I: Integer;
+  begin
+    for I := 0 to FNMct - 1 do
+      if FMctRec[I].Idx = Idx then
+      begin
+        if FMctRec[I].Typ = 0 then JpxFail('unsupported Part 2 dependency transform');
+        if FMctRec[I].Typ <> Typ then JpxFail('invalid MCT array type');
+        case FMctRec[I].Elt of 0: Sz := 2; 1, 2: Sz := 4; else Sz := 8; end;
+        if FMctRec[I].L <> Cnt * Sz then JpxFail('invalid MCT array size');
+        Find := I;
+        Exit;
+      end;
+    JpxFail('missing MCT array');
+    Find := -1;
+  end;
+begin
+  FMctOn := False;
+  FMctMat := nil;
+  FMctOff := nil;
+  if FMcoStages < 0 then Exit;
+  N := FNComp;
+  FMctOn := True;
+  SetLength(FMctOff, N);
+  for I := 0 to N - 1 do FMctOff[I] := 0;
+  if FMcoStages = 0 then Exit;
+  M := nil;
+  for I := 0 to FNMcc - 1 do
+    if FMcc[I].Idx = FMcoMcc then M := @FMcc[I];
+  if M = nil then JpxFail('missing MCC marker');
+  if M^.Deco <> 0 then
+  begin
+    if Int64(N) * N > 4096 then JpxFail('unsupported Part 2 component transform of so many components');
+    R := FMctRec[Find(M^.Deco, 1, N * N)];
+    SetLength(FMctMat, N * N);
+    for I := 0 to N * N - 1 do FMctMat[I] := Elem(R, I);
+  end;
+  if M^.Offs <> 0 then
+  begin
+    R := FMctRec[Find(M^.Offs, 2, N)];
+    for I := 0 to N - 1 do
+    begin
+      Db := Elem(R, I);
+      if (Db < -1E9) or (Db > 1E9) then JpxFail('invalid MCT offset');
+      (* OpenJPEG: the float32 / float64 offsets truncated *)
+      FMctOff[I] := Trunc(Db);
+    end;
+  end;
+end;
+(* ---- end jpx20 ---- *)
 
 (* pdf18: POC entries (A.6.6); CEpoc 0 = 256 (8-bit indices) *)
 procedure TJpxDecoder.ReadPoc(P, Len: Integer; var Pocs: TJpxPocArray; var NPoc: Integer);
@@ -4051,6 +4360,1160 @@ type
   end;
   PJpxTileJob = ^TJpxTileJob;
 
+(* ---- jpx20: the ISO 15444-15 (HTJ2K) block decoder, ported from
+   OpenJPEG's src/lib/openjp2/ht_dec.c and t1_ht_luts.h (BSD-2,
+   Copyright (c) 2021 Aous Naman, (c) 2021 Kakadu Software Pty Ltd,
+   Australia, (c) 2021 The University of New South Wales, Australia; from
+   OpenJPH, BSD-2): the cleanup pass (MEL, VLC, MagSgn), SigProp and
+   MagRef passes, sample for sample.  The block's bytes at B^[0] ..
+   B^[Len - 1] (with readable bytes around them); the result in D, W x H,
+   as OpenJPEG's: bit 31 the sign, then the magnitude over P + 1 planes
+   with the reconstruction bit ---- *)
+const
+  JpxHtVlc0: array[0..1023] of Word = (
+    $0023, $00A5, $0043, $0066, $0083, $A8EE, $0014, $D8DF, $0023, $10BE, $0043, $F5FF,
+    $0083, $207E, $0055, $515F, $0023, $0035, $0043, $444E, $0083, $C4CE, $0014, $CCCF,
+    $0023, $E2FE, $0043, $99FF, $0083, $0096, $00C5, $313F, $0023, $00A5, $0043, $445E,
+    $0083, $C8CE, $0014, $11DF, $0023, $F4FE, $0043, $FCFF, $0083, $009E, $0055, $0077,
+    $0023, $0035, $0043, $F1FF, $0083, $88AE, $0014, $00B7, $0023, $F8FE, $0043, $E4EF,
+    $0083, $888E, $00C5, $111F, $0023, $00A5, $0043, $0066, $0083, $A8EE, $0014, $54DF,
+    $0023, $10BE, $0043, $22EF, $0083, $207E, $0055, $227F, $0023, $0035, $0043, $444E,
+    $0083, $C4CE, $0014, $11BF, $0023, $E2FE, $0043, $00F7, $0083, $0096, $00C5, $223F,
+    $0023, $00A5, $0043, $445E, $0083, $C8CE, $0014, $00D7, $0023, $F4FE, $0043, $BAFF,
+    $0083, $009E, $0055, $006F, $0023, $0035, $0043, $E6FF, $0083, $88AE, $0014, $A2AF,
+    $0023, $F8FE, $0043, $00E7, $0083, $888E, $00C5, $222F, $0002, $00C5, $0084, $207E,
+    $0002, $C4CE, $0024, $00F7, $0002, $A2FE, $0044, $0056, $0002, $009E, $0014, $00D7,
+    $0002, $10BE, $0084, $0066, $0002, $88AE, $0024, $11DF, $0002, $A8EE, $0044, $0036,
+    $0002, $888E, $0014, $111F, $0002, $00C5, $0084, $006E, $0002, $88CE, $0024, $88FF,
+    $0002, $B8FE, $0044, $444E, $0002, $0096, $0014, $00B7, $0002, $E4FE, $0084, $445E,
+    $0002, $00A6, $0024, $00E7, $0002, $54DE, $0044, $222E, $0002, $003E, $0014, $0077,
+    $0002, $00C5, $0084, $207E, $0002, $C4CE, $0024, $F1FF, $0002, $A2FE, $0044, $0056,
+    $0002, $009E, $0014, $11BF, $0002, $10BE, $0084, $0066, $0002, $88AE, $0024, $22EF,
+    $0002, $A8EE, $0044, $0036, $0002, $888E, $0014, $227F, $0002, $00C5, $0084, $006E,
+    $0002, $88CE, $0024, $E4EF, $0002, $B8FE, $0044, $444E, $0002, $0096, $0014, $A2AF,
+    $0002, $E4FE, $0084, $445E, $0002, $00A6, $0024, $D8DF, $0002, $54DE, $0044, $222E,
+    $0002, $003E, $0014, $515F, $0002, $0055, $0084, $0066, $0002, $88DE, $0024, $32FF,
+    $0002, $11FE, $0044, $444E, $0002, $00AE, $0014, $00B7, $0002, $317E, $0084, $515E,
+    $0002, $00C6, $0024, $00D7, $0002, $20EE, $0044, $111E, $0002, $009E, $0014, $0077,
+    $0002, $0055, $0084, $545E, $0002, $44CE, $0024, $00E7, $0002, $F1FE, $0044, $0036,
+    $0002, $00A6, $0014, $555F, $0002, $74FE, $0084, $113E, $0002, $20BE, $0024, $747F,
+    $0002, $C4DE, $0044, $F8FF, $0002, $0096, $0014, $222F, $0002, $0055, $0084, $0066,
+    $0002, $88DE, $0024, $00F7, $0002, $11FE, $0044, $444E, $0002, $00AE, $0014, $888F,
+    $0002, $317E, $0084, $515E, $0002, $00C6, $0024, $C8CF, $0002, $20EE, $0044, $111E,
+    $0002, $009E, $0014, $006F, $0002, $0055, $0084, $545E, $0002, $44CE, $0024, $D1DF,
+    $0002, $F1FE, $0044, $0036, $0002, $00A6, $0014, $227F, $0002, $74FE, $0084, $113E,
+    $0002, $20BE, $0024, $22BF, $0002, $C4DE, $0044, $22EF, $0002, $0096, $0014, $323F,
+    $0003, $D4DE, $F4FD, $FCFF, $0014, $113E, $0055, $888F, $0003, $32BE, $0085, $00E7,
+    $0025, $515E, $AAFE, $727F, $0003, $44CE, $F8FD, $44EF, $0014, $647E, $0045, $A2AF,
+    $0003, $00A6, $555D, $99DF, $F1FD, $0036, $F5FE, $626F, $0003, $D1DE, $F4FD, $E6FF,
+    $0014, $717E, $0055, $B1BF, $0003, $88AE, $0085, $D5DF, $0025, $444E, $F2FE, $667F,
+    $0003, $00C6, $F8FD, $E2EF, $0014, $545E, $0045, $119F, $0003, $0096, $555D, $C8CF,
+    $F1FD, $111E, $C8EE, $0067, $0003, $D4DE, $F4FD, $F3FF, $0014, $113E, $0055, $11BF,
+    $0003, $32BE, $0085, $D8DF, $0025, $515E, $AAFE, $222F, $0003, $44CE, $F8FD, $00F7,
+    $0014, $647E, $0045, $989F, $0003, $00A6, $555D, $00D7, $F1FD, $0036, $F5FE, $446F,
+    $0003, $D1DE, $F4FD, $B9FF, $0014, $717E, $0055, $00B7, $0003, $88AE, $0085, $DCDF,
+    $0025, $444E, $F2FE, $0077, $0003, $00C6, $F8FD, $E4EF, $0014, $545E, $0045, $737F,
+    $0003, $0096, $555D, $B8BF, $F1FD, $111E, $C8EE, $323F, $0002, $00A5, $0084, $407E,
+    $0002, $10DE, $0024, $11DF, $0002, $72FE, $0044, $0056, $0002, $A8AE, $0014, $B2BF,
+    $0002, $0096, $0084, $0066, $0002, $00C6, $0024, $00E7, $0002, $C8EE, $0044, $222E,
+    $0002, $888E, $0014, $0077, $0002, $00A5, $0084, $006E, $0002, $88CE, $0024, $00F7,
+    $0002, $91FE, $0044, $0036, $0002, $A2AE, $0014, $AAAF, $0002, $B8FE, $0084, $005E,
+    $0002, $00BE, $0024, $C4CF, $0002, $44EE, $0044, $F4FF, $0002, $223E, $0014, $111F,
+    $0002, $00A5, $0084, $407E, $0002, $10DE, $0024, $99FF, $0002, $72FE, $0044, $0056,
+    $0002, $A8AE, $0014, $00B7, $0002, $0096, $0084, $0066, $0002, $00C6, $0024, $00D7,
+    $0002, $C8EE, $0044, $222E, $0002, $888E, $0014, $444F, $0002, $00A5, $0084, $006E,
+    $0002, $88CE, $0024, $E2EF, $0002, $91FE, $0044, $0036, $0002, $A2AE, $0014, $447F,
+    $0002, $B8FE, $0084, $005E, $0002, $00BE, $0024, $009F, $0002, $44EE, $0044, $76FF,
+    $0002, $223E, $0014, $313F, $0003, $00C6, $0085, $D9FF, $F2FD, $647E, $F1FE, $99BF,
+    $0003, $A2AE, $0025, $66EF, $F4FD, $0056, $E2EE, $737F, $0003, $98BE, $0045, $00F7,
+    $F8FD, $0066, $76FE, $889F, $0003, $888E, $0015, $D5DF, $00A5, $222E, $98DE, $444F,
+    $0003, $B2BE, $0085, $FCFF, $F2FD, $226E, $0096, $00B7, $0003, $AAAE, $0025, $D1DF,
+    $F4FD, $0036, $D4DE, $646F, $0003, $A8AE, $0045, $EAEF, $F8FD, $445E, $E8EE, $717F,
+    $0003, $323E, $0015, $C4CF, $00A5, $FAFF, $88CE, $313F, $0003, $00C6, $0085, $77FF,
+    $F2FD, $647E, $F1FE, $B3BF, $0003, $A2AE, $0025, $00E7, $F4FD, $0056, $E2EE, $0077,
+    $0003, $98BE, $0045, $E4EF, $F8FD, $0066, $76FE, $667F, $0003, $888E, $0015, $00D7,
+    $00A5, $222E, $98DE, $333F, $0003, $B2BE, $0085, $75FF, $F2FD, $226E, $0096, $919F,
+    $0003, $AAAE, $0025, $99DF, $F4FD, $0036, $D4DE, $515F, $0003, $A8AE, $0045, $ECEF,
+    $F8FD, $445E, $E8EE, $727F, $0003, $323E, $0015, $B1BF, $00A5, $F3FF, $88CE, $111F,
+    $0003, $54DE, $F2FD, $111E, $0014, $647E, $F8FE, $CCCF, $0003, $91BE, $0045, $22EF,
+    $0025, $222E, $F3FE, $888F, $0003, $00C6, $0085, $00F7, $0014, $115E, $FCFE, $A8AF,
+    $0003, $00A6, $0035, $C8DF, $F1FD, $313E, $66FE, $646F, $0003, $C8CE, $F2FD, $F5FF,
+    $0014, $0066, $F4FE, $BABF, $0003, $22AE, $0045, $00E7, $0025, $323E, $EAFE, $737F,
+    $0003, $B2BE, $0085, $55DF, $0014, $0056, $717E, $119F, $0003, $0096, $0035, $C4CF,
+    $F1FD, $333E, $E8EE, $444F, $0003, $54DE, $F2FD, $111E, $0014, $647E, $F8FE, $99BF,
+    $0003, $91BE, $0045, $E2EF, $0025, $222E, $F3FE, $667F, $0003, $00C6, $0085, $E4EF,
+    $0014, $115E, $FCFE, $989F, $0003, $00A6, $0035, $00D7, $F1FD, $313E, $66FE, $226F,
+    $0003, $C8CE, $F2FD, $B9FF, $0014, $0066, $F4FE, $00B7, $0003, $22AE, $0045, $D1DF,
+    $0025, $323E, $EAFE, $0077, $0003, $B2BE, $0085, $ECEF, $0014, $0056, $717E, $727F,
+    $0003, $0096, $0035, $B8BF, $F1FD, $333E, $E8EE, $545F, $F1FC, $D1DE, $FAFD, $00D7,
+    $F8FC, $0016, $FFFD, $747F, $F4FC, $717E, $F3FD, $B3BF, $F2FC, $EAEF, $E8EE, $444F,
+    $F1FC, $22AE, $0005, $B8BF, $F8FC, $00F7, $FCFE, $0077, $F4FC, $115E, $F5FD, $757F,
+    $F2FC, $D8DF, $E2EE, $333F, $F1FC, $B2BE, $FAFD, $88CF, $F8FC, $FBFF, $FFFD, $737F,
+    $F4FC, $006E, $F3FD, $00B7, $F2FC, $66EF, $F9FE, $313F, $F1FC, $009E, $0005, $BABF,
+    $F8FC, $FDFF, $F6FE, $0067, $F4FC, $0026, $F5FD, $888F, $F2FC, $DCDF, $D4DE, $222F,
+    $F1FC, $D1DE, $FAFD, $C4CF, $F8FC, $0016, $FFFD, $727F, $F4FC, $717E, $F3FD, $99BF,
+    $F2FC, $ECEF, $E8EE, $0047, $F1FC, $22AE, $0005, $00A7, $F8FC, $F7FF, $FCFE, $0057,
+    $F4FC, $115E, $F5FD, $0097, $F2FC, $D5DF, $E2EE, $0037, $F1FC, $B2BE, $FAFD, $00C7,
+    $F8FC, $FEFF, $FFFD, $667F, $F4FC, $006E, $F3FD, $A8AF, $F2FC, $00E7, $F9FE, $323F,
+    $F1FC, $009E, $0005, $B1BF, $F8FC, $E4EF, $F6FE, $545F, $F4FC, $0026, $F5FD, $0087,
+    $F2FC, $99DF, $D4DE, $111F);
+  JpxHtVlc1: array[0..1023] of Word = (
+    $0013, $0065, $0043, $00DE, $0083, $888D, $0023, $444E, $0013, $00A5, $0043, $88AE,
+    $0083, $0035, $0023, $00D7, $0013, $00C5, $0043, $009E, $0083, $0055, $0023, $222E,
+    $0013, $0095, $0043, $007E, $0083, $10FE, $0023, $0077, $0013, $0065, $0043, $88CE,
+    $0083, $888D, $0023, $111E, $0013, $00A5, $0043, $005E, $0083, $0035, $0023, $00E7,
+    $0013, $00C5, $0043, $00BE, $0083, $0055, $0023, $11FF, $0013, $0095, $0043, $003E,
+    $0083, $40EE, $0023, $A2AF, $0013, $0065, $0043, $00DE, $0083, $888D, $0023, $444E,
+    $0013, $00A5, $0043, $88AE, $0083, $0035, $0023, $44EF, $0013, $00C5, $0043, $009E,
+    $0083, $0055, $0023, $222E, $0013, $0095, $0043, $007E, $0083, $10FE, $0023, $00B7,
+    $0013, $0065, $0043, $88CE, $0083, $888D, $0023, $111E, $0013, $00A5, $0043, $005E,
+    $0083, $0035, $0023, $C4CF, $0013, $00C5, $0043, $00BE, $0083, $0055, $0023, $00F7,
+    $0013, $0095, $0043, $003E, $0083, $40EE, $0023, $006F, $0001, $0084, $0001, $0056,
+    $0001, $0014, $0001, $00D7, $0001, $0024, $0001, $0096, $0001, $0045, $0001, $0077,
+    $0001, $0084, $0001, $00C6, $0001, $0014, $0001, $888F, $0001, $0024, $0001, $00F7,
+    $0001, $0035, $0001, $222F, $0001, $0084, $0001, $40FE, $0001, $0014, $0001, $00B7,
+    $0001, $0024, $0001, $00BF, $0001, $0045, $0001, $0067, $0001, $0084, $0001, $00A6,
+    $0001, $0014, $0001, $444F, $0001, $0024, $0001, $00E7, $0001, $0035, $0001, $113F,
+    $0001, $0084, $0001, $0056, $0001, $0014, $0001, $00CF, $0001, $0024, $0001, $0096,
+    $0001, $0045, $0001, $006F, $0001, $0084, $0001, $00C6, $0001, $0014, $0001, $009F,
+    $0001, $0024, $0001, $00EF, $0001, $0035, $0001, $323F, $0001, $0084, $0001, $40FE,
+    $0001, $0014, $0001, $00AF, $0001, $0024, $0001, $44FF, $0001, $0045, $0001, $005F,
+    $0001, $0084, $0001, $00A6, $0001, $0014, $0001, $007F, $0001, $0024, $0001, $00DF,
+    $0001, $0035, $0001, $111F, $0001, $0024, $0001, $0056, $0001, $0085, $0001, $00BF,
+    $0001, $0014, $0001, $00F7, $0001, $00C6, $0001, $0077, $0001, $0024, $0001, $F8FF,
+    $0001, $0045, $0001, $007F, $0001, $0014, $0001, $00DF, $0001, $00A6, $0001, $313F,
+    $0001, $0024, $0001, $222E, $0001, $0085, $0001, $00B7, $0001, $0014, $0001, $44EF,
+    $0001, $A2AE, $0001, $0067, $0001, $0024, $0001, $51FF, $0001, $0045, $0001, $0097,
+    $0001, $0014, $0001, $00CF, $0001, $0036, $0001, $223F, $0001, $0024, $0001, $0056,
+    $0001, $0085, $0001, $B2BF, $0001, $0014, $0001, $40EF, $0001, $00C6, $0001, $006F,
+    $0001, $0024, $0001, $72FF, $0001, $0045, $0001, $009F, $0001, $0014, $0001, $00D7,
+    $0001, $00A6, $0001, $444F, $0001, $0024, $0001, $222E, $0001, $0085, $0001, $A8AF,
+    $0001, $0014, $0001, $00E7, $0001, $A2AE, $0001, $005F, $0001, $0024, $0001, $44FF,
+    $0001, $0045, $0001, $888F, $0001, $0014, $0001, $AAAF, $0001, $0036, $0001, $111F,
+    $0002, $F8FE, $0024, $0056, $0002, $00B6, $0085, $66FF, $0002, $00CE, $0014, $111E,
+    $0002, $0096, $0035, $A8AF, $0002, $00F6, $0024, $313E, $0002, $00A6, $0045, $B3BF,
+    $0002, $B2BE, $0014, $F5FF, $0002, $0066, $517E, $545F, $0002, $F2FE, $0024, $222E,
+    $0002, $22AE, $0085, $44EF, $0002, $00C6, $0014, $F4FF, $0002, $0076, $0035, $447F,
+    $0002, $40DE, $0024, $323E, $0002, $009E, $0045, $00D7, $0002, $88BE, $0014, $FAFF,
+    $0002, $115E, $F1FE, $444F, $0002, $F8FE, $0024, $0056, $0002, $00B6, $0085, $C8EF,
+    $0002, $00CE, $0014, $111E, $0002, $0096, $0035, $888F, $0002, $00F6, $0024, $313E,
+    $0002, $00A6, $0045, $44DF, $0002, $B2BE, $0014, $A8FF, $0002, $0066, $517E, $006F,
+    $0002, $F2FE, $0024, $222E, $0002, $22AE, $0085, $00E7, $0002, $00C6, $0014, $E2EF,
+    $0002, $0076, $0035, $727F, $0002, $40DE, $0024, $323E, $0002, $009E, $0045, $B1BF,
+    $0002, $88BE, $0014, $73FF, $0002, $115E, $F1FE, $333F, $0001, $0084, $0001, $20EE,
+    $0001, $00C5, $0001, $C4CF, $0001, $0044, $0001, $32FF, $0001, $0015, $0001, $888F,
+    $0001, $0084, $0001, $0066, $0001, $0025, $0001, $00AF, $0001, $0044, $0001, $22EF,
+    $0001, $00A6, $0001, $005F, $0001, $0084, $0001, $444E, $0001, $00C5, $0001, $CCCF,
+    $0001, $0044, $0001, $00F7, $0001, $0015, $0001, $006F, $0001, $0084, $0001, $0056,
+    $0001, $0025, $0001, $009F, $0001, $0044, $0001, $00DF, $0001, $30FE, $0001, $222F,
+    $0001, $0084, $0001, $20EE, $0001, $00C5, $0001, $C8CF, $0001, $0044, $0001, $11FF,
+    $0001, $0015, $0001, $0077, $0001, $0084, $0001, $0066, $0001, $0025, $0001, $007F,
+    $0001, $0044, $0001, $00E7, $0001, $00A6, $0001, $0037, $0001, $0084, $0001, $444E,
+    $0001, $00C5, $0001, $00B7, $0001, $0044, $0001, $00BF, $0001, $0015, $0001, $003F,
+    $0001, $0084, $0001, $0056, $0001, $0025, $0001, $0097, $0001, $0044, $0001, $00D7,
+    $0001, $30FE, $0001, $111F, $0002, $A8EE, $0044, $888E, $0002, $00D6, $00C5, $F3FF,
+    $0002, $FCFE, $0025, $003E, $0002, $00B6, $0055, $D8DF, $0002, $F8FE, $0044, $0066,
+    $0002, $207E, $0085, $99FF, $0002, $00E6, $00F5, $0036, $0002, $00A6, $0015, $009F,
+    $0002, $F2FE, $0044, $0076, $0002, $44CE, $00C5, $76FF, $0002, $F1FE, $0025, $444E,
+    $0002, $00AE, $0055, $C8CF, $0002, $F4FE, $0044, $445E, $0002, $10BE, $0085, $E4EF,
+    $0002, $54DE, $00F5, $111E, $0002, $0096, $0015, $222F, $0002, $A8EE, $0044, $888E,
+    $0002, $00D6, $00C5, $FAFF, $0002, $FCFE, $0025, $003E, $0002, $00B6, $0055, $11BF,
+    $0002, $F8FE, $0044, $0066, $0002, $207E, $0085, $22EF, $0002, $00E6, $00F5, $0036,
+    $0002, $00A6, $0015, $227F, $0002, $F2FE, $0044, $0076, $0002, $44CE, $00C5, $D5FF,
+    $0002, $F1FE, $0025, $444E, $0002, $00AE, $0055, $006F, $0002, $F4FE, $0044, $445E,
+    $0002, $10BE, $0085, $11DF, $0002, $54DE, $00F5, $111E, $0002, $0096, $0015, $515F,
+    $0003, $00F6, $0014, $111E, $0044, $888E, $00A5, $D4DF, $0003, $A2AE, $0055, $76FF,
+    $0024, $223E, $00B6, $AAAF, $0003, $00E6, $0014, $F5FF, $0044, $0066, $0085, $CCCF,
+    $0003, $009E, $00C5, $44EF, $0024, $0036, $F8FE, $317F, $0003, $E8EE, $0014, $F1FF,
+    $0044, $0076, $00A5, $C4CF, $0003, $227E, $0055, $D1DF, $0024, $444E, $F4FE, $515F,
+    $0003, $00D6, $0014, $E2EF, $0044, $445E, $0085, $22BF, $0003, $0096, $00C5, $C8DF,
+    $0024, $222E, $F2FE, $226F, $0003, $00F6, $0014, $111E, $0044, $888E, $00A5, $B1BF,
+    $0003, $A2AE, $0055, $33FF, $0024, $223E, $00B6, $A8AF, $0003, $00E6, $0014, $B9FF,
+    $0044, $0066, $0085, $A8BF, $0003, $009E, $00C5, $E4EF, $0024, $0036, $F8FE, $646F,
+    $0003, $E8EE, $0014, $FCFF, $0044, $0076, $00A5, $C8CF, $0003, $227E, $0055, $EAEF,
+    $0024, $444E, $F4FE, $747F, $0003, $00D6, $0014, $FAFF, $0044, $445E, $0085, $B2BF,
+    $0003, $0096, $00C5, $44DF, $0024, $222E, $F2FE, $313F, $00F3, $FAFE, $F1FD, $0036,
+    $0004, $32BE, $0075, $11DF, $00F3, $54DE, $F2FD, $E4EF, $00D5, $717E, $FCFE, $737F,
+    $00F3, $F3FE, $F8FD, $111E, $0004, $0096, $0055, $B1BF, $00F3, $00CE, $00B5, $D8DF,
+    $F4FD, $0066, $B9FE, $545F, $00F3, $76FE, $F1FD, $0026, $0004, $00A6, $0075, $009F,
+    $00F3, $00AE, $F2FD, $F7FF, $00D5, $0046, $F5FE, $747F, $00F3, $00E6, $F8FD, $0016,
+    $0004, $0086, $0055, $888F, $00F3, $00C6, $00B5, $E2EF, $F4FD, $115E, $A8EE, $113F,
+    $00F3, $FAFE, $F1FD, $0036, $0004, $32BE, $0075, $D1DF, $00F3, $54DE, $F2FD, $FBFF,
+    $00D5, $717E, $FCFE, $447F, $00F3, $F3FE, $F8FD, $111E, $0004, $0096, $0055, $727F,
+    $00F3, $00CE, $00B5, $22EF, $F4FD, $0066, $B9FE, $444F, $00F3, $76FE, $F1FD, $0026,
+    $0004, $00A6, $0075, $11BF, $00F3, $00AE, $F2FD, $FFFF, $00D5, $0046, $F5FE, $323F,
+    $00F3, $00E6, $F8FD, $0016, $0004, $0086, $0055, $006F, $00F3, $00C6, $00B5, $B8BF,
+    $F4FD, $115E, $A8EE, $222F);
+
+  JpxHtMelExp: array[0..12] of Integer = (0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5);
+  JpxHtUvlc: array[0..7] of Byte = (
+    3 or (5 shl 2) or (5 shl 5), 1 or (0 shl 2) or (1 shl 5), 2 or (0 shl 2) or (2 shl 5),
+    1 or (0 shl 2) or (1 shl 5), 3 or (1 shl 2) or (3 shl 5), 1 or (0 shl 2) or (1 shl 5),
+    2 or (0 shl 2) or (2 shl 5), 1 or (0 shl 2) or (1 shl 5));
+
+type
+  TJpxHtMel = record
+    Pos, Size, Bits, K, NumRuns: Integer;
+    Tmp, Runs: UInt64;
+    Unstuff: Boolean;
+  end;
+  (* a backward (VLC, MagRef) or forward (MagSgn, SigProp) bit reader *)
+  TJpxHtRd = record
+    Pos, Size: Integer;
+    Bits: Cardinal;
+    Tmp: UInt64;
+    Unstuff: Boolean;
+    X: Cardinal;
+  end;
+  TJpxCardArr = array of Cardinal;
+
+function JpxHtLe32(B: PByteArray; P: Integer): Cardinal;
+begin
+  Result := Cardinal(B^[P]) or (Cardinal(B^[P + 1]) shl 8) or (Cardinal(B^[P + 2]) shl 16) or
+    (Cardinal(B^[P + 3]) shl 24);
+end;
+
+function JpxHtPop(V: Cardinal): Cardinal;
+begin
+  Result := 0;
+  while V <> 0 do
+  begin
+    Inc(Result, V and 1);
+    V := V shr 1;
+  end;
+end;
+
+(* 32 - the leading zeros: the bit length *)
+function JpxHtBitLen(V: Cardinal): Cardinal;
+begin
+  Result := 0;
+  while V <> 0 do
+  begin
+    Inc(Result);
+    V := V shr 1;
+  end;
+end;
+
+procedure JpxHtMelRead(B: PByteArray; var M: TJpxHtMel);
+var
+  Val, T, V, Msk: Cardinal;
+  Bits, I: Integer;
+  U: Boolean;
+begin
+  if M.Bits > 32 then Exit;
+  Val := $FFFFFFFF;
+  if M.Size > 4 then
+  begin
+    Val := JpxHtLe32(B, M.Pos);
+    Inc(M.Pos, 4);
+    Dec(M.Size, 4);
+  end
+  else if M.Size > 0 then
+  begin
+    I := 0;
+    while M.Size > 1 do
+    begin
+      V := B^[M.Pos];
+      Inc(M.Pos);
+      Msk := not (Cardinal($FF) shl I);
+      Val := (Val and Msk) or (V shl I);
+      Dec(M.Size);
+      Inc(I, 8);
+    end;
+    V := B^[M.Pos] or $F;
+    Inc(M.Pos);
+    Msk := not (Cardinal($FF) shl I);
+    Val := (Val and Msk) or (V shl I);
+    Dec(M.Size);
+  end;
+  Bits := 32 - Ord(M.Unstuff);
+  T := Val and $FF;
+  U := (Val and $FF) = $FF;
+  Dec(Bits, Ord(U));
+  T := T shl (8 - Ord(U));
+  T := T or ((Val shr 8) and $FF);
+  U := ((Val shr 8) and $FF) = $FF;
+  Dec(Bits, Ord(U));
+  T := T shl (8 - Ord(U));
+  T := T or ((Val shr 16) and $FF);
+  U := ((Val shr 16) and $FF) = $FF;
+  Dec(Bits, Ord(U));
+  T := T shl (8 - Ord(U));
+  T := T or ((Val shr 24) and $FF);
+  M.Unstuff := ((Val shr 24) and $FF) = $FF;
+  M.Tmp := M.Tmp or (UInt64(T) shl (64 - Bits - M.Bits));
+  Inc(M.Bits, Bits);
+end;
+
+procedure JpxHtMelDecode(B: PByteArray; var M: TJpxHtMel);
+var
+  Ev, Run, E2: Integer;
+begin
+  if M.Bits < 6 then JpxHtMelRead(B, M);
+  while (M.Bits >= 6) and (M.NumRuns < 8) do
+  begin
+    Ev := JpxHtMelExp[M.K];
+    if (M.Tmp and (UInt64(1) shl 63)) <> 0 then
+    begin
+      Run := (1 shl Ev) - 1;
+      if M.K + 1 < 12 then Inc(M.K) else M.K := 12;
+      M.Tmp := M.Tmp shl 1;
+      Dec(M.Bits);
+      Run := Run shl 1;
+    end
+    else
+    begin
+      Run := Integer((M.Tmp shr (63 - Ev)) and UInt64((1 shl Ev) - 1));
+      if M.K - 1 > 0 then Dec(M.K) else M.K := 0;
+      M.Tmp := M.Tmp shl (Ev + 1);
+      Dec(M.Bits, Ev + 1);
+      Run := (Run shl 1) + 1;
+    end;
+    E2 := M.NumRuns * 7;
+    M.Runs := M.Runs and not (UInt64($3F) shl E2);
+    M.Runs := M.Runs or (UInt64(Run) shl E2);
+    Inc(M.NumRuns);
+  end;
+end;
+
+function JpxHtMelInit(B: PByteArray; var M: TJpxHtMel; Lcup, Scup: Integer): Boolean;
+var
+  Num, I, DBits: Integer;
+  D: UInt64;
+begin
+  Result := False;
+  M.Pos := Lcup - Scup;
+  M.Bits := 0;
+  M.Tmp := 0;
+  M.Unstuff := False;
+  M.Size := Scup - 1;
+  M.K := 0;
+  M.NumRuns := 0;
+  M.Runs := 0;
+  Num := 4 - (M.Pos and 3);
+  for I := 0 to Num - 1 do
+  begin
+    if M.Unstuff and (B^[M.Pos] > $8F) then Exit;
+    if M.Size > 0 then D := B^[M.Pos] else D := $FF;
+    if M.Size = 1 then D := D or $F;
+    if M.Size > 0 then Inc(M.Pos);
+    Dec(M.Size);
+    DBits := 8 - Ord(M.Unstuff);
+    M.Tmp := (M.Tmp shl DBits) or D;
+    Inc(M.Bits, DBits);
+    M.Unstuff := (D and $FF) = $FF;
+  end;
+  M.Tmp := M.Tmp shl (64 - M.Bits);
+  Result := True;
+end;
+
+function JpxHtMelRun(B: PByteArray; var M: TJpxHtMel): Integer;
+begin
+  if M.NumRuns = 0 then JpxHtMelDecode(B, M);
+  Result := Integer(M.Runs and $7F);
+  M.Runs := M.Runs shr 7;
+  Dec(M.NumRuns);
+end;
+
+(* rev_read and rev_read_mrp (the same) *)
+procedure JpxHtRevRead(B: PByteArray; var R: TJpxHtRd);
+var
+  Val, T, Bits, V: Cardinal;
+  I: Integer;
+  U: Boolean;
+begin
+  if R.Bits > 32 then Exit;
+  Val := 0;
+  if R.Size > 3 then
+  begin
+    Val := JpxHtLe32(B, R.Pos - 3);
+    Dec(R.Pos, 4);
+    Dec(R.Size, 4);
+  end
+  else if R.Size > 0 then
+  begin
+    I := 24;
+    while R.Size > 0 do
+    begin
+      V := B^[R.Pos];
+      Dec(R.Pos);
+      Val := Val or (V shl I);
+      Dec(R.Size);
+      Dec(I, 8);
+    end;
+  end;
+  T := Val shr 24;
+  Bits := 8 - Cardinal(Ord(R.Unstuff and (((Val shr 24) and $7F) = $7F)));
+  U := (Val shr 24) > $8F;
+  T := T or (((Val shr 16) and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U and (((Val shr 16) and $7F) = $7F))));
+  U := ((Val shr 16) and $FF) > $8F;
+  T := T or (((Val shr 8) and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U and (((Val shr 8) and $7F) = $7F))));
+  U := ((Val shr 8) and $FF) > $8F;
+  T := T or ((Val and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U and ((Val and $7F) = $7F))));
+  U := (Val and $FF) > $8F;
+  R.Tmp := R.Tmp or (UInt64(T) shl R.Bits);
+  Inc(R.Bits, Bits);
+  R.Unstuff := U;
+end;
+
+procedure JpxHtRevInit(B: PByteArray; var R: TJpxHtRd; Lcup, Scup: Integer);
+var
+  D: UInt64;
+  Num, TNum, I: Integer;
+  DBits: Cardinal;
+begin
+  R.Pos := Lcup - 2;
+  R.Size := Scup - 2;
+  D := B^[R.Pos];
+  Dec(R.Pos);
+  R.Tmp := D shr 4;
+  R.Bits := 4 - Cardinal(Ord((R.Tmp and 7) = 7));
+  R.Unstuff := (D or $F) > $8F;
+  Num := 1 + (R.Pos and 3);
+  if Num < R.Size then TNum := Num else TNum := R.Size;
+  for I := 0 to TNum - 1 do
+  begin
+    D := B^[R.Pos];
+    Dec(R.Pos);
+    DBits := 8 - Cardinal(Ord(R.Unstuff and ((D and $7F) = $7F)));
+    R.Tmp := R.Tmp or (D shl R.Bits);
+    Inc(R.Bits, DBits);
+    R.Unstuff := D > $8F;
+  end;
+  if TNum > 0 then Dec(R.Size, TNum);
+  JpxHtRevRead(B, R);
+end;
+
+procedure JpxHtMrpInit(B: PByteArray; var R: TJpxHtRd; Lcup, Len2: Integer);
+var
+  D: UInt64;
+  Num, I: Integer;
+  DBits: Cardinal;
+begin
+  R.Pos := Lcup + Len2 - 1;
+  R.Size := Len2;
+  R.Unstuff := True;
+  R.Bits := 0;
+  R.Tmp := 0;
+  Num := 1 + (R.Pos and 3);
+  for I := 0 to Num - 1 do
+  begin
+    if R.Size > 0 then
+    begin
+      D := B^[R.Pos];
+      Dec(R.Pos);
+    end
+    else
+      D := 0;
+    Dec(R.Size);
+    DBits := 8 - Cardinal(Ord(R.Unstuff and ((D and $7F) = $7F)));
+    R.Tmp := R.Tmp or (D shl R.Bits);
+    Inc(R.Bits, DBits);
+    R.Unstuff := D > $8F;
+  end;
+  JpxHtRevRead(B, R);
+end;
+
+function JpxHtRevFetch(B: PByteArray; var R: TJpxHtRd): Cardinal;
+begin
+  if R.Bits < 32 then
+  begin
+    JpxHtRevRead(B, R);
+    if R.Bits < 32 then JpxHtRevRead(B, R);
+  end;
+  Result := Cardinal(R.Tmp and $FFFFFFFF);
+end;
+
+function JpxHtRevAdvance(var R: TJpxHtRd; N: Cardinal): Cardinal;
+begin
+  if N > R.Bits then JpxFail('malformed HT code-block');
+  R.Tmp := R.Tmp shr N;
+  Dec(R.Bits, N);
+  Result := Cardinal(R.Tmp and $FFFFFFFF);
+end;
+
+procedure JpxHtFwdRead(B: PByteArray; var F: TJpxHtRd);
+var
+  Val, Bits, T, V, Msk: Cardinal;
+  I: Integer;
+  U: Boolean;
+begin
+  Val := 0;
+  if F.Size > 3 then
+  begin
+    Val := JpxHtLe32(B, F.Pos);
+    Inc(F.Pos, 4);
+    Dec(F.Size, 4);
+  end
+  else if F.Size > 0 then
+  begin
+    I := 0;
+    if F.X <> 0 then Val := $FFFFFFFF else Val := 0;
+    while F.Size > 0 do
+    begin
+      V := B^[F.Pos];
+      Inc(F.Pos);
+      Msk := not (Cardinal($FF) shl I);
+      Val := (Val and Msk) or (V shl I);
+      Dec(F.Size);
+      Inc(I, 8);
+    end;
+  end
+  else if F.X <> 0 then Val := $FFFFFFFF;
+  Bits := 8 - Cardinal(Ord(F.Unstuff));
+  T := Val and $FF;
+  U := (Val and $FF) = $FF;
+  T := T or (((Val shr 8) and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U)));
+  U := ((Val shr 8) and $FF) = $FF;
+  T := T or (((Val shr 16) and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U)));
+  U := ((Val shr 16) and $FF) = $FF;
+  T := T or (((Val shr 24) and $FF) shl Bits);
+  Inc(Bits, 8 - Cardinal(Ord(U)));
+  F.Unstuff := ((Val shr 24) and $FF) = $FF;
+  F.Tmp := F.Tmp or (UInt64(T) shl F.Bits);
+  Inc(F.Bits, Bits);
+end;
+
+procedure JpxHtFwdInit(B: PByteArray; var F: TJpxHtRd; Start, Size: Integer; X: Cardinal);
+var
+  Num, I: Integer;
+  D: UInt64;
+begin
+  F.Pos := Start;
+  F.Tmp := 0;
+  F.Bits := 0;
+  F.Unstuff := False;
+  F.Size := Size;
+  F.X := X;
+  Num := 4 - (F.Pos and 3);
+  for I := 0 to Num - 1 do
+  begin
+    if F.Size > 0 then
+    begin
+      D := B^[F.Pos];
+      Inc(F.Pos);
+    end
+    else
+      D := F.X;
+    Dec(F.Size);
+    F.Tmp := F.Tmp or (D shl F.Bits);
+    Inc(F.Bits, 8 - Cardinal(Ord(F.Unstuff)));
+    F.Unstuff := (D and $FF) = $FF;
+  end;
+  JpxHtFwdRead(B, F);
+end;
+
+procedure JpxHtFwdAdvance(var F: TJpxHtRd; N: Cardinal);
+begin
+  if N > F.Bits then JpxFail('malformed HT code-block');
+  F.Tmp := F.Tmp shr N;
+  Dec(F.Bits, N);
+end;
+
+function JpxHtFwdFetch(B: PByteArray; var F: TJpxHtRd): Cardinal;
+begin
+  if F.Bits < 32 then
+  begin
+    JpxHtFwdRead(B, F);
+    if F.Bits < 32 then JpxHtFwdRead(B, F);
+  end;
+  Result := Cardinal(F.Tmp and $FFFFFFFF);
+end;
+
+(* the u values of a quad pair (Mode 0 - 4 in the first line pair) *)
+function JpxHtUvlcDec(Vlc, Mode: Cardinal; First: Boolean; var U0, U1: Cardinal): Cardinal;
+var
+  D, D1, D2, SL: Cardinal;
+begin
+  Result := 0;
+  if Mode = 0 then
+  begin
+    U0 := 1;
+    U1 := 1;
+  end
+  else if Mode <= 2 then
+  begin
+    D := JpxHtUvlc[Vlc and 7];
+    Vlc := Vlc shr (D and 3);
+    Inc(Result, D and 3);
+    SL := (D shr 2) and 7;
+    Inc(Result, SL);
+    D := (D shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+    if Mode = 1 then
+    begin
+      U0 := D + 1;
+      U1 := 1;
+    end
+    else
+    begin
+      U0 := 1;
+      U1 := D + 1;
+    end;
+  end
+  else if (Mode = 3) and First then
+  begin
+    D1 := JpxHtUvlc[Vlc and 7];
+    Vlc := Vlc shr (D1 and 3);
+    Inc(Result, D1 and 3);
+    if (D1 and 3) > 2 then
+    begin
+      U1 := (Vlc and 1) + 1 + 1;
+      Inc(Result);
+      Vlc := Vlc shr 1;
+      SL := (D1 shr 2) and 7;
+      Inc(Result, SL);
+      D1 := (D1 shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+      U0 := D1 + 1;
+    end
+    else
+    begin
+      D2 := JpxHtUvlc[Vlc and 7];
+      Vlc := Vlc shr (D2 and 3);
+      Inc(Result, D2 and 3);
+      SL := (D1 shr 2) and 7;
+      Inc(Result, SL);
+      D1 := (D1 shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+      U0 := D1 + 1;
+      Vlc := Vlc shr SL;
+      SL := (D2 shr 2) and 7;
+      Inc(Result, SL);
+      D2 := (D2 shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+      U1 := D2 + 1;
+    end;
+  end
+  else if (Mode = 3) or ((Mode = 4) and First) then
+  begin
+    D1 := JpxHtUvlc[Vlc and 7];
+    Vlc := Vlc shr (D1 and 3);
+    Inc(Result, D1 and 3);
+    D2 := JpxHtUvlc[Vlc and 7];
+    Vlc := Vlc shr (D2 and 3);
+    Inc(Result, D2 and 3);
+    SL := (D1 shr 2) and 7;
+    Inc(Result, SL);
+    D1 := (D1 shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+    Vlc := Vlc shr SL;
+    SL := (D2 shr 2) and 7;
+    Inc(Result, SL);
+    D2 := (D2 shr 5) + (Vlc and ((Cardinal(1) shl SL) - 1));
+    if Mode = 4 then
+    begin
+      U0 := D1 + 3;
+      U1 := D2 + 3;
+    end
+    else
+    begin
+      U0 := D1 + 1;
+      U1 := D2 + 1;
+    end;
+  end;
+end;
+
+(* Mb the band's Kmax, ZeroBP as OpenJPEG's zero_bplanes (the tag tree's
+   value + 1), P = Mb + 1 - ZeroBP; L1 / L2 the
+   cleanup / refinement segments' lengths; D zeroed on entry *)
+procedure JpxHtDecodeBlock(B: PByteArray; Len, L1, L2, NumPasses, Width, Height, Mb, ZeroBP: Integer;
+  Causal: Boolean; var D: TJpxCardArr; var Fl: TJpxCardArr; var LS: TBytes);
+const
+  Sg1 = 0;
+  Sg2 = 132;
+  Mr1 = 264;
+  Mr2 = 396;
+var
+  P, ZBP1, Lcup, Scup, Run, X, Y, I, Stride, SpI, Lsp, Sip, St: Integer;
+  Mel: TJpxHtMel;
+  Vlc, MagSgn, SigProp, MagRef: TJpxHtRd;
+  VlcVal, CQ, Q0, Q1, U0, U1, Mode, Used, Locs, SipShift, E, Ls0: Cardinal;
+  Half, Val, Pattern: Cardinal;
+  CurSig, CurMbr, NxtSig, NxtMbr: Integer;
+
+  (* one sample of the cleanup pass: bit Bp of the quad's significance *)
+  function Sample(Q, U: Cardinal; Bp: Integer; Ix: Integer): Cardinal;
+  var
+    Ms, Mn, Vn: Cardinal;
+  begin
+    if MagSgn.Bits < 32 then
+    begin
+      JpxHtFwdRead(B, MagSgn);
+      if MagSgn.Bits < 32 then JpxHtFwdRead(B, MagSgn);
+    end;
+    Ms := Cardinal(MagSgn.Tmp and $FFFFFFFF);
+    Mn := U - ((Q shr (12 + Bp)) and 1);
+    if Mn > MagSgn.Bits then JpxFail('malformed HT code-block (MagSgn)');
+    MagSgn.Tmp := MagSgn.Tmp shr Mn;
+    Dec(MagSgn.Bits, Mn);
+    Vn := Ms and ((Cardinal(1) shl Mn) - 1);
+    Vn := Vn or (((Q shr (8 + Bp)) and 1) shl Mn);
+    Vn := Vn or 1;
+    (* Ix is in the block (the quad's bits were checked against Locs) *)
+    D[Ix] := (Ms shl 31) or Cardinal((UInt64(Vn) + 2) shl (P - 1));
+    Sample := Vn;
+  end;
+  procedure Fail(const S: string);
+  begin
+    JpxFail('malformed HT code-block (' + S + ')');
+  end;
+  (* the quad pair's samples (the cleanup pass, rows Y, Y + 1) *)
+  procedure QuadSamples(Row2: Boolean);
+  var
+    Vn, Tt: Cardinal;
+  begin
+    if (Q0 and $10) <> 0 then Sample(Q0, U0, 0, SpI)
+    else if (Locs and 1) <> 0 then D[SpI] := 0;
+    if (Q0 and $20) <> 0 then
+    begin
+      Vn := Sample(Q0, U0, 1, SpI + Stride);
+      Tt := LS[Lsp] and $7F;
+      Vn := JpxHtBitLen(Vn);
+      if Tt > Vn then LS[Lsp] := $80 or Tt else LS[Lsp] := $80 or Vn;
+    end
+    else if (Locs and 2) <> 0 then D[SpI + Stride] := 0;
+    Inc(Lsp);
+    Inc(SpI);
+    if (Q0 and $40) <> 0 then Sample(Q0, U0, 2, SpI)
+    else if (Locs and 4) <> 0 then D[SpI] := 0;
+    if not Row2 then LS[Lsp] := 0;
+    if (Q0 and $80) <> 0 then
+    begin
+      Vn := Sample(Q0, U0, 3, SpI + Stride);
+      LS[Lsp] := $80 or JpxHtBitLen(Vn);
+    end
+    else if (Locs and 8) <> 0 then D[SpI + Stride] := 0;
+    Inc(SpI);
+    if (Q1 and $10) <> 0 then Sample(Q1, U1, 0, SpI)
+    else if (Locs and $10) <> 0 then D[SpI] := 0;
+    if (Q1 and $20) <> 0 then
+    begin
+      Vn := Sample(Q1, U1, 1, SpI + Stride);
+      Tt := LS[Lsp] and $7F;
+      Vn := JpxHtBitLen(Vn);
+      if Tt > Vn then LS[Lsp] := $80 or Tt else LS[Lsp] := $80 or Vn;
+    end
+    else if (Locs and $20) <> 0 then D[SpI + Stride] := 0;
+    Inc(Lsp);
+    Inc(SpI);
+    if (Q1 and $40) <> 0 then Sample(Q1, U1, 2, SpI)
+    else if (Locs and $40) <> 0 then D[SpI] := 0;
+    if not Row2 then LS[Lsp] := 0;
+    if (Q1 and $80) <> 0 then
+    begin
+      Vn := Sample(Q1, U1, 3, SpI + Stride);
+      LS[Lsp] := $80 or JpxHtBitLen(Vn);
+    end
+    else if (Locs and $80) <> 0 then D[SpI + Stride] := 0;
+    Inc(SpI);
+  end;
+  (* MagRef for the four rows from DpRow *)
+  procedure MagRefRows(SigAt, RowAt: Integer);
+  var
+    II, JJ, Dp: Integer;
+    Cw, Sg, Cm, Sm: Cardinal;
+    procedure Ref(K: Integer);
+    begin
+      if (K < 0) or (K >= Length(D)) then Fail('MagRef');
+      D[K] := D[K] xor ((1 - (Cw and 1)) shl (P - 1));
+      D[K] := D[K] or Half;
+      Cw := Cw shr 1;
+    end;
+  begin
+    II := 0;
+    while II < Width do
+    begin
+      Cw := JpxHtRevFetch(B, MagRef);
+      Sg := Fl[SigAt];
+      Inc(SigAt);
+      Cm := $F;
+      Dp := RowAt + II;
+      if Sg <> 0 then
+        for JJ := 0 to 7 do
+        begin
+          if (Sg and Cm) <> 0 then
+          begin
+            Sm := $11111111 and Cm;
+            if (Sg and Sm) <> 0 then Ref(Dp);
+            Sm := Sm + Sm;
+            if (Sg and Sm) <> 0 then Ref(Dp + Stride);
+            Sm := Sm + Sm;
+            if (Sg and Sm) <> 0 then Ref(Dp + 2 * Stride);
+            Sm := Sm + Sm;
+            if (Sg and Sm) <> 0 then Ref(Dp + 3 * Stride);
+          end;
+          Cm := Cm shl 4;
+          Inc(Dp);
+        end;
+      JpxHtRevAdvance(MagRef, JpxHtPop(Sg));
+      Inc(II, 8);
+    end;
+  end;
+  (* the places that may become significant (mbr) for a stripe *)
+  procedure MbrOfStripe(SigAt, MbrAt: Integer);
+  var
+    II: Integer;
+    Pv, Tt, Zz: Cardinal;
+  begin
+    Pv := 0;
+    II := 0;
+    while II < Width do
+    begin
+      Fl[MbrAt] := Fl[SigAt];
+      Fl[MbrAt] := Fl[MbrAt] or (Pv shr 28);
+      Fl[MbrAt] := Fl[MbrAt] or (Fl[SigAt] shl 4);
+      Fl[MbrAt] := Fl[MbrAt] or (Fl[SigAt] shr 4);
+      Fl[MbrAt] := Fl[MbrAt] or (Fl[SigAt + 1] shl 28);
+      Pv := Fl[SigAt];
+      Tt := Fl[MbrAt];
+      Zz := Tt;
+      Zz := Zz or ((Tt and $77777777) shl 1);
+      Zz := Zz or ((Tt and $EEEEEEEE) shr 1);
+      Fl[MbrAt] := Zz and not Fl[SigAt];
+      Inc(II, 8);
+      Inc(MbrAt);
+      Inc(SigAt);
+    end;
+  end;
+  (* the next stripe's significance into this one's mbr *)
+  procedure MbrFromNext(CS, CM, NS: Integer);
+  var
+    II: Integer;
+    Pv, Tt: Cardinal;
+  begin
+    Pv := 0;
+    II := 0;
+    while II < Width do
+    begin
+      Tt := Fl[NS];
+      Tt := Tt or (Pv shr 28);
+      Tt := Tt or (Fl[NS] shl 4);
+      Tt := Tt or (Fl[NS] shr 4);
+      Tt := Tt or (Fl[NS + 1] shl 28);
+      Pv := Fl[NS];
+      if not Causal then Fl[CM] := Fl[CM] or ((Tt and $11111111) shl 3);
+      Fl[CM] := Fl[CM] and not Fl[CS];
+      Inc(II, 8);
+      Inc(CM);
+      Inc(CS);
+      Inc(NS);
+    end;
+  end;
+  (* SigProp for the stripe at row RowAt (Pat: its rows) *)
+  procedure SigPropStripe(CS, CM, NS, NM, RowAt: Integer; Pat: Cardinal);
+  var
+    II, NN, JJ, EJ, Dp: Integer;
+    Mb_, NSg, CMk, Inv, Cw, Cn, Sm, Tt, U, Tx_: Cardinal;
+    procedure Bit(Sh: Cardinal; K: Integer);
+    begin
+      if (K < 0) or (K >= Length(D)) then Fail('SigProp');
+      if (Cw and 1) <> 0 then
+      begin
+        NSg := NSg or Sm;
+        Tt := Cardinal((UInt64(Sh) shl (JJ * 4)) and $FFFFFFFF);
+        Mb_ := Mb_ or (Tt and Inv);
+      end;
+      Cw := Cw shr 1;
+      Inc(Cn);
+    end;
+    procedure SignOf(K: Integer);
+    begin
+      if (K < 0) or (K >= Length(D)) then Fail('SigProp');
+      D[K] := D[K] or ((Cw and 1) shl 31) or Val;
+      Cw := Cw shr 1;
+      Inc(Cn);
+    end;
+  begin
+    Val := Cardinal(3) shl (P - 2);
+    II := 0;
+    while II < Width do
+    begin
+      Mb_ := Fl[CM] and Pat;
+      NSg := 0;
+      if Mb_ <> 0 then
+      begin
+        NN := 0;
+        while NN < 8 do
+        begin
+          Cw := JpxHtFwdFetch(B, SigProp);
+          Cn := 0;
+          Dp := RowAt + II + NN;
+          CMk := Cardinal($F) shl (4 * NN);
+          Inv := (not Fl[CS]) and Pat;
+          if NN + 4 + II < Width then EJ := NN + 4 else EJ := Width - II;
+          JJ := NN;
+          while JJ < EJ do
+          begin
+            if (CMk and Mb_) <> 0 then
+            begin
+              Sm := $11111111 and CMk;
+              if (Mb_ and Sm) <> 0 then Bit($32, Dp);
+              Sm := Sm + Sm;
+              if (Mb_ and Sm) <> 0 then Bit($74, Dp + Stride);
+              Sm := Sm + Sm;
+              if (Mb_ and Sm) <> 0 then Bit($E8, Dp + 2 * Stride);
+              Sm := Sm + Sm;
+              if (Mb_ and Sm) <> 0 then Bit($C0, Dp + 3 * Stride);
+            end;
+            Inc(JJ);
+            Inc(Dp);
+            CMk := CMk shl 4;
+          end;
+          if (NSg and (Cardinal($FFFF) shl (4 * NN))) <> 0 then
+          begin
+            Dp := RowAt + II + NN;
+            CMk := Cardinal($F) shl (4 * NN);
+            JJ := NN;
+            while JJ < EJ do
+            begin
+              if (CMk and NSg) <> 0 then
+              begin
+                Sm := $11111111 and CMk;
+                if (NSg and Sm) <> 0 then SignOf(Dp);
+                Sm := Sm + Sm;
+                if (NSg and Sm) <> 0 then SignOf(Dp + Stride);
+                Sm := Sm + Sm;
+                if (NSg and Sm) <> 0 then SignOf(Dp + 2 * Stride);
+                Sm := Sm + Sm;
+                if (NSg and Sm) <> 0 then SignOf(Dp + 3 * Stride);
+              end;
+              Inc(JJ);
+              Inc(Dp);
+              CMk := CMk shl 4;
+            end;
+          end;
+          JpxHtFwdAdvance(SigProp, Cn);
+          if NN = 4 then
+          begin
+            Tt := NSg shr 28;
+            Tt := Tt or ((Tt and $E) shr 1) or ((Tt and 7) shl 1);
+            Fl[CM + 1] := Fl[CM + 1] or (Tt and not Fl[CS + 1]);
+          end;
+          Inc(NN, 4);
+        end;
+      end;
+      NSg := NSg or Fl[CS];
+      U := (NSg and $88888888) shr 3;
+      Tx_ := U or (U shl 4) or (U shr 4);
+      if II > 0 then Fl[NM - 1] := Fl[NM - 1] or ((U shl 28) and not Fl[NS - 1]);
+      Fl[NM] := Fl[NM] or (Tx_ and not Fl[NS]);
+      Fl[NM + 1] := Fl[NM + 1] or ((U shr 28) and not Fl[NS + 1]);
+      Inc(II, 8);
+      Inc(CS);
+      Inc(CM);
+      Inc(NS);
+      Inc(NM);
+    end;
+  end;
+  function Pick(Y4: Boolean; A, Bb: Integer): Integer;
+  begin
+    if Y4 then Pick := A else Pick := Bb;
+  end;
+begin
+  if Mb = 0 then Exit;
+  if (NumPasses > 1) and (L2 = 0) then NumPasses := 1;
+  if NumPasses > 3 then JpxFail('unsupported HT code-block of more than 3 coding passes');
+  if Mb > 30 then JpxFail('unsupported HT code-block of more than 30 bit-planes');
+  if ZeroBP > Mb then Fail('zero bit-planes')
+  else if (ZeroBP = Mb) and (NumPasses > 1) then NumPasses := 1;
+  P := Mb + 1 - ZeroBP;
+  ZBP1 := ZeroBP + 1;
+  if (L1 < 2) or (L1 > Len) or (L1 + L2 > Len) then Fail('lengths');
+  Lcup := L1;
+  Scup := (Integer(B^[Lcup - 1]) shl 4) + (B^[Lcup - 2] and $F);
+  if (Scup < 2) or (Scup > Lcup) or (Scup > 4079) then Fail('Scup');
+  if not JpxHtMelInit(B, Mel, Lcup, Scup) then Fail('MEL');
+  JpxHtRevInit(B, Vlc, Lcup, Scup);
+  JpxHtFwdInit(B, MagSgn, 0, Lcup - Scup, $FF);
+  if NumPasses > 1 then JpxHtFwdInit(B, SigProp, L1, L2, 0);
+  if NumPasses > 2 then JpxHtMrpInit(B, MagRef, L1, L2);
+  Stride := Width;
+  for I := 0 to High(Fl) do Fl[I] := 0;
+  for I := 0 to High(LS) do LS[I] := 0;
+  Sip := Sg1;
+  SipShift := 0;
+  (* the first line pair *)
+  Lsp := 0;
+  LS[0] := 0;
+  Run := JpxHtMelRun(B, Mel);
+  CQ := 0;
+  SpI := 0;
+  X := 0;
+  while X < Width do
+  begin
+    VlcVal := JpxHtRevFetch(B, Vlc);
+    Q0 := JpxHtVlc0[(CQ shl 7) or (VlcVal and $7F)];
+    if CQ = 0 then
+    begin
+      Dec(Run, 2);
+      if Run <> -1 then Q0 := 0;
+      if Run < 0 then Run := JpxHtMelRun(B, Mel);
+    end;
+    CQ := ((Q0 and $10) shr 4) or ((Q0 and $E0) shr 5);
+    VlcVal := JpxHtRevAdvance(Vlc, Q0 and 7);
+    Fl[Sip] := Fl[Sip] or ((((Q0 and $30) shr 4) or ((Q0 and $C0) shr 2)) shl SipShift);
+    Q1 := 0;
+    if X + 2 < Width then
+    begin
+      Q1 := JpxHtVlc0[(CQ shl 7) or (VlcVal and $7F)];
+      if CQ = 0 then
+      begin
+        Dec(Run, 2);
+        if Run <> -1 then Q1 := 0;
+        if Run < 0 then Run := JpxHtMelRun(B, Mel);
+      end;
+      CQ := ((Q1 and $10) shr 4) or ((Q1 and $E0) shr 5);
+      VlcVal := JpxHtRevAdvance(Vlc, Q1 and 7);
+    end;
+    Fl[Sip] := Fl[Sip] or ((((Q1 and $30) or ((Q1 and $C0) shl 2))) shl (4 + SipShift));
+    if (X and 7) <> 0 then Inc(Sip);
+    SipShift := SipShift xor $10;
+    Mode := ((Q0 and 8) shr 3) or ((Q1 and 8) shr 2);
+    if Mode = 3 then
+    begin
+      Dec(Run, 2);
+      if Run = -1 then Inc(Mode);
+      if Run < 0 then Run := JpxHtMelRun(B, Mel);
+    end;
+    U0 := 1;
+    U1 := 1;
+    Used := JpxHtUvlcDec(VlcVal, Mode, True, U0, U1);
+    if (U0 > Cardinal(ZBP1)) or (U1 > Cardinal(ZBP1)) then Fail('U_q');
+    VlcVal := JpxHtRevAdvance(Vlc, Used);
+    Locs := $FF;
+    if X + 4 > Width then Locs := Locs shr ((X + 4 - Width) shl 1);
+    if Height <= 1 then Locs := Locs and $55;
+    if ((((Q0 and $F0) shr 4) or (Q1 and $F0)) and not Locs) <> 0 then Fail('outside');
+    QuadSamples(False);
+    Inc(X, 4);
+  end;
+  (* the other line pairs *)
+  Y := 2;
+  while Y < Height do
+  begin
+    SipShift := SipShift xor 2;
+    SipShift := SipShift and $FFFFFFEF;
+    if (Y and 4) <> 0 then Sip := Sg2 else Sip := Sg1;
+    Lsp := 0;
+    Ls0 := LS[0];
+    LS[0] := 0;
+    SpI := Y * Stride;
+    CQ := 0;
+    X := 0;
+    while X < Width do
+    begin
+      CQ := CQ or (Ls0 shr 7);
+      CQ := CQ or ((LS[Lsp + 1] shr 5) and 4);
+      VlcVal := JpxHtRevFetch(B, Vlc);
+      Q0 := JpxHtVlc1[(CQ shl 7) or (VlcVal and $7F)];
+      if CQ = 0 then
+      begin
+        Dec(Run, 2);
+        if Run <> -1 then Q0 := 0;
+        if Run < 0 then Run := JpxHtMelRun(B, Mel);
+      end;
+      CQ := ((Q0 and $40) shr 5) or ((Q0 and $80) shr 6);
+      VlcVal := JpxHtRevAdvance(Vlc, Q0 and 7);
+      Fl[Sip] := Fl[Sip] or ((((Q0 and $30) shr 4) or ((Q0 and $C0) shr 2)) shl SipShift);
+      Q1 := 0;
+      if X + 2 < Width then
+      begin
+        CQ := CQ or (LS[Lsp + 1] shr 7);
+        CQ := CQ or ((LS[Lsp + 2] shr 5) and 4);
+        Q1 := JpxHtVlc1[(CQ shl 7) or (VlcVal and $7F)];
+        if CQ = 0 then
+        begin
+          Dec(Run, 2);
+          if Run <> -1 then Q1 := 0;
+          if Run < 0 then Run := JpxHtMelRun(B, Mel);
+        end;
+        CQ := ((Q1 and $40) shr 5) or ((Q1 and $80) shr 6);
+        VlcVal := JpxHtRevAdvance(Vlc, Q1 and 7);
+      end;
+      Fl[Sip] := Fl[Sip] or ((((Q1 and $30) or ((Q1 and $C0) shl 2))) shl (4 + SipShift));
+      if (X and 7) <> 0 then Inc(Sip);
+      SipShift := SipShift xor $10;
+      Mode := ((Q0 and 8) shr 3) or ((Q1 and 8) shr 2);
+      U0 := 1;
+      U1 := 1;
+      Used := JpxHtUvlcDec(VlcVal, Mode, False, U0, U1);
+      VlcVal := JpxHtRevAdvance(Vlc, Used);
+      if ((Q0 and $F0) and ((Q0 and $F0) - 1)) <> 0 then
+      begin
+        E := Ls0 and $7F;
+        if (LS[Lsp + 1] and $7F) > E then E := LS[Lsp + 1] and $7F;
+        if E > 2 then Inc(U0, E - 2);
+      end;
+      if ((Q1 and $F0) and ((Q1 and $F0) - 1)) <> 0 then
+      begin
+        E := LS[Lsp + 1] and $7F;
+        if (LS[Lsp + 2] and $7F) > E then E := LS[Lsp + 2] and $7F;
+        if E > 2 then Inc(U1, E - 2);
+      end;
+      if (U0 > Cardinal(ZBP1)) or (U1 > Cardinal(ZBP1)) then Fail('U_q');
+      Ls0 := LS[Lsp + 2];
+      LS[Lsp + 1] := 0;
+      LS[Lsp + 2] := 0;
+      Locs := $FF;
+      if X + 4 > Width then Locs := Locs shr ((X + 4 - Width) shl 1);
+      if Y + 2 > Height then Locs := Locs and $55;
+      if ((((Q0 and $F0) shr 4) or (Q1 and $F0)) and not Locs) <> 0 then Fail('outside');
+      QuadSamples(True);
+      Inc(X, 4);
+    end;
+    Inc(Y, 2);
+    if (NumPasses > 1) and ((Y and 3) = 0) then
+    begin
+      if NumPasses > 2 then
+      begin
+        Half := Cardinal(1) shl (P - 2);
+        MagRefRows(Pick((Y and 4) <> 0, Sg1, Sg2), (Y - 4) * Stride);
+      end;
+      if Y >= 4 then
+        MbrOfStripe(Pick((Y and 4) <> 0, Sg1, Sg2), Pick((Y and 4) <> 0, Mr1, Mr2));
+      if Y >= 8 then
+      begin
+        CurSig := Pick((Y and 4) <> 0, Sg2, Sg1);
+        CurMbr := Pick((Y and 4) <> 0, Mr2, Mr1);
+        NxtSig := Pick((Y and 4) <> 0, Sg1, Sg2);
+        NxtMbr := Pick((Y and 4) <> 0, Mr1, Mr2);
+        MbrFromNext(CurSig, CurMbr, NxtSig);
+        SigPropStripe(CurSig, CurMbr, NxtSig, NxtMbr, (Y - 8) * Stride, $FFFFFFFF);
+        for I := CurSig to CurSig + ((Width + 7) shr 3) do Fl[I] := 0;
+      end;
+    end;
+  end;
+  if NumPasses > 1 then
+  begin
+    if (NumPasses > 2) and (((Height and 3) = 1) or ((Height and 3) = 2)) then
+    begin
+      Half := Cardinal(1) shl (P - 2);
+      MagRefRows(Pick((Height and 4) <> 0, Sg2, Sg1), (Height and $FFFFFC) * Stride);
+    end;
+    if ((Height and 3) = 1) or ((Height and 3) = 2) then
+      MbrOfStripe(Pick((Height and 4) <> 0, Sg2, Sg1), Pick((Height and 4) <> 0, Mr2, Mr1));
+    St := Height;
+    if Height > 6 then Dec(St, ((Height + 1) and 3) + 3) else Dec(St, Height);
+    Y := St;
+    while Y < Height do
+    begin
+      Pattern := $FFFFFFFF;
+      if Height - Y = 3 then Pattern := $77777777
+      else if Height - Y = 2 then Pattern := $33333333
+      else if Height - Y = 1 then Pattern := $11111111;
+      CurSig := Pick((Y and 4) <> 0, Sg2, Sg1);
+      CurMbr := Pick((Y and 4) <> 0, Mr2, Mr1);
+      NxtSig := Pick((Y and 4) <> 0, Sg1, Sg2);
+      NxtMbr := Pick((Y and 4) <> 0, Mr1, Mr2);
+      if Height - Y > 4 then MbrFromNext(CurSig, CurMbr, NxtSig);
+      SigPropStripe(CurSig, CurMbr, NxtSig, NxtMbr, Y * Stride, Pattern);
+      Inc(Y, 4);
+    end;
+  end;
+end;
+(* ---- end jpx20 ---- *)
+
 procedure JpxBlockGroup(Ctx: Pointer; Group: Integer);
 var
   Jb: PJpxTileJob;
@@ -4072,6 +5535,85 @@ var
   CF: TSingleArray;
   CI: TIntArray;
   Neg: Boolean;
+  (* jpx20: an HT code-block's bytes (padded), its samples, state *)
+  HBuf: TBytes;
+  HD, HFl: TJpxCardArr;
+  HLS: TBytes;
+  HL, HL1: Integer;
+  HV: Cardinal;
+  procedure HtBlock;
+  var
+    KK, LL, RR, Ix, Stp, Lim_, IV: Integer;
+    Sp: PCardinal;
+    Dp: PInteger;
+    Fp_: PSingle;
+    Hs: Double;
+  begin
+    if Roi <> 0 then JpxFail('unsupported region of interest in an HT code-block');
+    HL := 0;
+    for KK := 0 to Cb.NChunks - 1 do Inc(HL, Cb.CEnd[KK] - Cb.CStart[KK]);
+    if Length(HBuf) < HL + 48 then SetLength(HBuf, HL + 96);
+    (* the 16 bytes before and the 32 after read as 0 *)
+    FillChar(HBuf[0], 16, 0);
+    FillChar(HBuf[16 + HL], 32, 0);
+    LL := 16;
+    for KK := 0 to Cb.NChunks - 1 do
+    begin
+      if Cb.CEnd[KK] > Cb.CStart[KK] then Move(Jb^.Src[Cb.CStart[KK]], HBuf[LL], Cb.CEnd[KK] - Cb.CStart[KK]);
+      Inc(LL, Cb.CEnd[KK] - Cb.CStart[KK]);
+    end;
+    if Cb.NChunks > 0 then HL1 := Cb.CEnd[0] - Cb.CStart[0] else HL1 := 0;
+    if (Cb.NPass = 0) or (HL = 0) then Exit;
+    if Length(HD) < BW * BH then SetLength(HD, BW * BH);
+    FillChar(HD[0], BW * BH * SizeOf(Cardinal), 0);
+    if HFl = nil then
+    begin
+      SetLength(HFl, 4 * 132);
+      SetLength(HLS, 600);
+    end;
+    JpxHtDecodeBlock(PByteArray(@HBuf[16]), HL, HL1, HL - HL1, Cb.NPass, BW, BH, Mb, Cb.ZeroBP + 1,
+      Bj^.Cod.VCausal, HD, HFl, HLS);
+    (* as OpenJPEG: two's complement, halved (reversible) or times half the
+       step (irreversible) *)
+    if Bj^.Rev then Lim_ := Length(CI) else Lim_ := Length(CF);
+    if B.Kind = BandLL then Stp := 1 else Stp := 2;
+    Hs := 0.5 * Bj^.Delta;
+    for LL := 0 to BH - 1 do
+    begin
+      Off := (Cb.X0 - B.X0) + (Cb.Y0 - B.Y0 + LL) * BandW;
+      RR := Off div BandW;
+      if B.Kind = BandLL then Ix := Off
+      else Ix := 2 * RR * Bj^.LW + 2 * (Off - RR * BandW) + Bj^.Right + Bj^.Bottom;
+      if (Ix < 0) or (Ix + Stp * (BW - 1) >= Lim_) then Continue;
+      Sp := @HD[LL * BW];
+      if Bj^.Rev then
+      begin
+        Dp := @CI[Ix];
+        for KK := 0 to BW - 1 do
+        begin
+          HV := Sp^;
+          IV := Integer(HV and $7FFFFFFF) shr 1;
+          if (HV and $80000000) <> 0 then IV := -IV;
+          Dp^ := IV;
+          Inc(Sp);
+          Inc(Dp, Stp);
+        end;
+      end
+      else
+      begin
+        Fp_ := @CF[Ix];
+        for KK := 0 to BW - 1 do
+        begin
+          HV := Sp^;
+          IV := Integer(HV and $7FFFFFFF);
+          if (HV and $80000000) <> 0 then IV := -IV;
+          Fp_^ := IV * Hs;
+          Inc(Sp);
+          Inc(Fp_, Stp);
+        end;
+      end;
+    end;
+  end;
 begin
   Jb := PJpxTileJob(Ctx);
   Pow2[0] := 1;
@@ -4091,8 +5633,6 @@ begin
       Roi := Bj^.Roi;
       Mbt := Mb + Roi;
       RoiT := Int64(1) shl Roi;
-      JpxDecodeBlock(Jb^.Src, Cb, B.Kind, Bj^.Cod, Mbt, W, NbB, NbSig, BW, BH);
-      St := 4 * (BW + 2);
       BandW := B.X1 - B.X0;
       if Bj^.Rev then
       begin
@@ -4104,6 +5644,14 @@ begin
         CF := Jb^.CoefF[Bj^.C][Bj^.R];
         CI := nil;
       end;
+      (* jpx20 *)
+      if Bj^.Cod.HT then
+      begin
+        HtBlock;
+        Continue;
+      end;
+      JpxDecodeBlock(Jb^.Src, Cb, B.Kind, Bj^.Cod, Mbt, W, NbB, NbSig, BW, BH);
+      St := 4 * (BW + 2);
       (* jpx19: the common case without a region of interest, for a
          code-block inside its band and its resolution's array, in tight
          loops (the same arithmetic) *)
@@ -4440,8 +5988,56 @@ type
     IsIdx: TJpxBoolArr;
     ScaleLow, Rev: Boolean;
     NBand: Integer;
+    (* jpx20: what the DC level shift adds to each component; the Part 2
+       decorrelation matrix (NC x NC) *)
+    Add: TIntArray;
+    Mat: TSingleArray;
+    NC: Integer;
   end;
   PJpxOutJob = ^TJpxOutJob;
+
+(* jpx20: ISO 15444-2 J.3, an array-based decorrelation transform of band
+   Band of the samples, in single precision as OpenJPEG's
+   opj_mct_decode_custom (mct.c, BSD-2), each output rounded to the
+   nearest integer (ties to even, as lrintf) *)
+procedure JpxMctCustomBand(Ctx: Pointer; Band: Integer);
+var
+  Jb: PJpxOutJob;
+  J, J0, J1, N, NC, C, K: Integer;
+  X, R: TSingleArray;
+  Acc, Pr: Single;
+  D: Double;
+begin
+  Jb := PJpxOutJob(Ctx);
+  NC := Jb^.NC;
+  N := Jb^.PW[0] * Jb^.PH[0];
+  J0 := Int64(N) * Band div Jb^.NBand;
+  J1 := Int64(N) * (Band + 1) div Jb^.NBand;
+  if J1 <= J0 then Exit;
+  SetLength(X, NC);
+  SetLength(R, NC);
+  for J := J0 to J1 - 1 do
+  begin
+    for C := 0 to NC - 1 do X[C] := Jb^.Planes[C][J];
+    for C := 0 to NC - 1 do
+    begin
+      Acc := 0;
+      for K := 0 to NC - 1 do
+      begin
+        Pr := Jb^.Mat[C * NC + K] * X[K];
+        Acc := Acc + Pr;
+      end;
+      R[C] := Acc;
+    end;
+    for C := 0 to NC - 1 do
+    begin
+      D := R[C];
+      if not (D > -1E6) then D := -1E6;     (* NaN too *)
+      if D > 1E6 then D := 1E6;
+      Jb^.Planes[C][J] := Round(D);
+    end;
+  end;
+end;
 
 (* G.2: the inverse component transform of band Band of the samples *)
 procedure JpxMctBand(Ctx: Pointer; Band: Integer);
@@ -4494,7 +6090,7 @@ begin
   Prec := Jb^.Prec[C];
   Shift := Prec - 8;
   MaxV := (1 shl Prec) - 1;
-  Half := 1 shl (Prec - 1);
+  Half := Jb^.Add[C];       (* jpx20: 1 shl (Prec - 1), or a Part 2 offset *)
   PWc := Jb^.PW[C];
   if PWc <= 0 then Exit;
   (* the columns inside the component's plane *)
@@ -4579,6 +6175,241 @@ begin
   end;
 end;
 
+(* ---- jpx20: sYCC and e-sYCC to RGB, ported from OpenJPEG's
+   src/bin/common/color.c (sycc_to_rgb, sycc444 / 422 / 420_to_rgb,
+   color_esycc_to_rgb; BSD-2, Copyright (c) 2002-2014 Universite
+   catholique de Louvain, (c) 2002-2014 Professor Benoit Macq, (c)
+   2001-2003 David Janssens, (c) 2002-2003 Yannick Verschueren, (c)
+   2003-2007 Francois-Olivier Devaux, (c) 2003-2014 Antonin Descampe, (c)
+   2005 Herve Drolon, FreeImage Team),
+   sample for sample: Y the luma samples (W x H), Cb / Cr the chroma
+   (W12 wide), samples less Sub0 / Sub1 / Sub2 (the components' own
+   values), Mode 444, 422 or 420; X0 / Y0 the image offset (odd: the
+   first column / row without chroma) ---- *)
+const
+  JpxK1402: Double = 1.402;
+  JpxK0344: Double = 0.344;
+  JpxK0714: Double = 0.714;
+  JpxK1772: Double = 1.772;
+
+procedure JpxSyccToRgb(Mode, Prec, X0, Y0, W, H, W12: Integer; const Y, Cb, Cr: TJpxWordArr;
+  Sub0, Sub1, Sub2: Integer; var R, G, B: TJpxWordArr);
+var
+  Offset, Upb, YI, CI, OI, NY, NO, I, J, OffX, OffY, LoopW, LoopH, NC: Integer;
+  procedure Put(O, Yv, Cbv, Crv: Integer);
+  var
+    V: Integer;
+  begin
+    if (O < 0) or (O >= Length(R)) then Exit;
+    Cbv := Cbv - Offset;
+    Crv := Crv - Offset;
+    V := Yv + Trunc(JpxK1402 * Crv);
+    if V < 0 then V := 0 else if V > Upb then V := Upb;
+    R[O] := V;
+    V := Yv - Trunc(JpxK0344 * Cbv + JpxK0714 * Crv);
+    if V < 0 then V := 0 else if V > Upb then V := Upb;
+    G[O] := V;
+    V := Yv + Trunc(JpxK1772 * Cbv);
+    if V < 0 then V := 0 else if V > Upb then V := Upb;
+    B[O] := V;
+  end;
+  function YAt(K: Integer): Integer;
+  begin
+    if (K >= 0) and (K < Length(Y)) then YAt := Y[K] - Sub0 else YAt := 0;
+  end;
+  function CbAt(K: Integer): Integer;
+  begin
+    if (K >= 0) and (K < NC) then CbAt := Cb[K] - Sub1 else CbAt := 0;
+  end;
+  function CrAt(K: Integer): Integer;
+  begin
+    if (K >= 0) and (K < NC) then CrAt := Cr[K] - Sub2 else CrAt := 0;
+  end;
+begin
+  Offset := 1 shl (Prec - 1);
+  Upb := (1 shl Prec) - 1;
+  NC := Min(Length(Cb), Length(Cr));
+  SetLength(R, Int64(W) * H);
+  SetLength(G, Int64(W) * H);
+  SetLength(B, Int64(W) * H);
+  YI := 0;
+  CI := 0;
+  OI := 0;
+  OffX := X0 and 1;
+  LoopW := W - OffX;
+  if Mode = 444 then
+  begin
+    for I := 0 to W * H - 1 do Put(I, YAt(I), CbAt(I), CrAt(I));
+    Exit;
+  end;
+  if Mode = 422 then
+  begin
+    for I := 0 to H - 1 do
+    begin
+      if OffX > 0 then
+      begin
+        Put(OI, YAt(YI), 0, 0);
+        Inc(YI); Inc(OI);
+      end;
+      J := 0;
+      while J < (LoopW and not 1) do
+      begin
+        Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+        Inc(YI); Inc(OI);
+        Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+        Inc(YI); Inc(OI);
+        Inc(CI);
+        Inc(J, 2);
+      end;
+      if J < LoopW then
+      begin
+        if J div 2 = W12 then Put(OI, YAt(YI), 0, 0)
+        else Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+        Inc(YI); Inc(OI);
+        if J div 2 < W12 then Inc(CI);
+      end;
+    end;
+    Exit;
+  end;
+  (* 4:2:0 *)
+  OffY := Y0 and 1;
+  LoopH := H - OffY;
+  if OffY > 0 then
+    for J := 0 to W - 1 do
+    begin
+      Put(OI, YAt(YI), 0, 0);
+      Inc(YI); Inc(OI);
+    end;
+  I := 0;
+  while I < (LoopH and not 1) do
+  begin
+    NY := YI + W;
+    NO := OI + W;
+    if OffX > 0 then
+    begin
+      Put(OI, YAt(YI), 0, 0);
+      Inc(YI); Inc(OI);
+      Put(NO, YAt(NY), CbAt(CI), CrAt(CI));
+      Inc(NY); Inc(NO);
+    end;
+    J := 0;
+    while J < (LoopW and not 1) do
+    begin
+      Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+      Inc(YI); Inc(OI);
+      Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+      Inc(YI); Inc(OI);
+      Put(NO, YAt(NY), CbAt(CI), CrAt(CI));
+      Inc(NY); Inc(NO);
+      Put(NO, YAt(NY), CbAt(CI), CrAt(CI));
+      Inc(NY); Inc(NO);
+      Inc(CI);
+      Inc(J, 2);
+    end;
+    if J < LoopW then
+    begin
+      if J div 2 = W12 then Put(OI, YAt(YI), 0, 0)
+      else Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+      Inc(YI); Inc(OI);
+      if J div 2 = W12 then Put(NO, YAt(NY), 0, 0)
+      else Put(NO, YAt(NY), CbAt(CI), CrAt(CI));
+      Inc(NY); Inc(NO);
+      if J div 2 < W12 then Inc(CI);
+    end;
+    Inc(YI, W);
+    Inc(OI, W);
+    Inc(I, 2);
+  end;
+  if I < LoopH then
+  begin
+    if OffX > 0 then
+    begin
+      Put(OI, YAt(YI), 0, 0);
+      Inc(YI); Inc(OI);
+    end;
+    J := 0;
+    while J < (LoopW and not 1) do
+    begin
+      Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+      Inc(YI); Inc(OI);
+      Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+      Inc(YI); Inc(OI);
+      Inc(CI);
+      Inc(J, 2);
+    end;
+    if J < LoopW then
+    begin
+      if J div 2 = W12 then Put(OI, YAt(YI), 0, 0)
+      else Put(OI, YAt(YI), CbAt(CI), CrAt(CI));
+    end;
+  end;
+end;
+
+const
+  JpxE1: Single = 0.0000368;
+  JpxE2: Single = 1.40199;
+  JpxE3: Single = 1.0003;
+  JpxE4: Single = 0.344125;
+  JpxE5: Single = 0.7141128;
+  JpxE6: Single = 0.999823;
+  JpxE7: Single = 1.77204;
+  JpxE8: Single = 0.000008;
+  JpxHalfS: Single = 0.5;
+
+(* e-sYCC, in single precision as color_esycc_to_rgb; Sg1 / Sg2: signed
+   chroma (not made signed) *)
+procedure JpxEsyccToRgb(Prec: Integer; const Y, Cb, Cr: TJpxWordArr; Sub0, Sub1, Sub2: Integer;
+  Sg1, Sg2: Boolean; var R, G, B: TJpxWordArr);
+var
+  I, N, Flip, MaxV, Yv, Cbv, Crv, V: Integer;
+  A, T, Fy, Fb, Fr: Single;
+begin
+  Flip := 1 shl (Prec - 1);
+  MaxV := (1 shl Prec) - 1;
+  N := Min(Length(Y), Min(Length(Cb), Length(Cr)));
+  SetLength(R, Length(Y));
+  SetLength(G, Length(Y));
+  SetLength(B, Length(Y));
+  for I := 0 to N - 1 do
+  begin
+    Yv := Y[I] - Sub0;
+    Cbv := Cb[I] - Sub1;
+    Crv := Cr[I] - Sub2;
+    if not Sg1 then Dec(Cbv, Flip);
+    if not Sg2 then Dec(Crv, Flip);
+    Fy := Yv;
+    Fb := Cbv;
+    Fr := Crv;
+    T := JpxE1 * Fb;
+    A := Fy - T;
+    T := JpxE2 * Fr;
+    A := A + T;
+    A := A + JpxHalfS;
+    V := Trunc(A);
+    if V > MaxV then V := MaxV else if V < 0 then V := 0;
+    R[I] := V;
+    A := JpxE3 * Fy;
+    T := JpxE4 * Fb;
+    A := A - T;
+    T := JpxE5 * Fr;
+    A := A - T;
+    A := A + JpxHalfS;
+    V := Trunc(A);
+    if V > MaxV then V := MaxV else if V < 0 then V := 0;
+    G[I] := V;
+    A := JpxE6 * Fy;
+    T := JpxE7 * Fb;
+    A := A + T;
+    T := JpxE8 * Fr;
+    A := A - T;
+    A := A + JpxHalfS;
+    V := Trunc(A);
+    if V > MaxV then V := MaxV else if V < 0 then V := 0;
+    B[I] := V;
+  end;
+end;
+(* ---- end jpx20 ---- *)
+
 procedure TJpxDecoder.Decode(const Data: TBytes);
 var
   I, C, X, Y, IW, IH, NC, K, NChan, O, Sx: Integer;
@@ -4617,6 +6448,9 @@ var
      compositing layer / codestream header box seen *)
   ColrPrec, ColrLevel: Integer;
   IsJpxBrand, SeenJplh, SeenJpch, HasFtbl: Boolean;
+  (* jpx20: the CIELab box's parameters (LabQ < 0: none); sYCC *)
+  LabQ, LabN, Ycc, Cs: Integer;
+  YP: array[0..2] of Integer;     (* the components of Y, Cb, Cr *)
   (* a palette entry of Bits bits (the top bit a sign), as 8 bits *)
   function PalEntry(Bp, Bits: Integer; Sg: Boolean): Integer;
   var
@@ -4670,6 +6504,13 @@ var
       Img.ColorSpace := Cs;
       ColrPrec := Prec;
       ColrLevel := Level;
+      (* jpx20: the CIELab parameters, if any *)
+      LabQ := -1;
+      if Cs = 14 then
+      begin
+        LabQ := Q + 7;
+        LabN := N - 7;
+      end;
     end;
   end;
   procedure ParseBoxes(S, E, Level: Integer);
@@ -4776,6 +6617,97 @@ var
       Inc(Q, BL);
     end;
   end;
+  (* jpx20: the L*, a*, b* ranges as OpenJPEG's color_cielab_to_rgb
+     (color.c, BSD-2) has them: RL, OL, RA, OA, RB, OB, IL of the box,
+     else ranges 100, 170, 200 with offsets 0, 2^(p-1), 2^(p-2) + 2^(p-3) *)
+  procedure SetLab;
+  var
+    KK: Integer;
+    Rg, Of_: array[0..2] of Double;
+    Mx: Double;
+  begin
+    Img.LabIllum := $00443530;
+    Rg[0] := 100;
+    Rg[1] := 170;
+    Rg[2] := 200;
+    Of_[0] := 0;
+    Of_[1] := 0;
+    Of_[2] := 0;
+    if FNComp >= 3 then
+    begin
+      Of_[1] := Power(2, FComps[1].Precision - 1);
+      Of_[2] := Power(2, FComps[2].Precision - 2) + Power(2, FComps[2].Precision - 3);
+    end;
+    if (LabQ >= 0) and (LabN >= 28) then
+    begin
+      for KK := 0 to 2 do
+      begin
+        Rg[KK] := U32(Data, LabQ + 8 * KK);
+        Of_[KK] := U32(Data, LabQ + 8 * KK + 4);
+      end;
+      Img.LabIllum := Cardinal(U32(Data, LabQ + 24));
+    end;
+    for KK := 0 to 2 do
+    begin
+      Mx := Power(2, FComps[Min(KK, FNComp - 1)].Precision) - 1;
+      Img.LabMin[KK] := -(Rg[KK] * Of_[KK]) / Mx;
+      Img.LabMax[KK] := Img.LabMin[KK] + Rg[KK];
+    end;
+  end;
+  (* jpx20: components 0 - 2 (full precision) to RGB, as 8-bit samples on
+     component 0's grid *)
+  procedure YccToRgb;
+  var
+    RR, GG, BB, Pl: TJpxWordArr;
+    KK, JJ, Pr, Sh, MxV, VV, C0, CC: Integer;
+    Sub: array[0..2] of Integer;
+  begin
+    C0 := YP[0];
+    Pr := FComps[C0].Precision;
+    for KK := 0 to 2 do
+      Sub[KK] := Ord(FComps[YP[KK]].Signed) * (1 shl (FComps[YP[KK]].Precision - 1));
+    if Ycc = 24 then
+      JpxEsyccToRgb(Pr, PlaneIx[YP[0]], PlaneIx[YP[1]], PlaneIx[YP[2]], Sub[0], Sub[1], Sub[2],
+        FComps[YP[1]].Signed, FComps[YP[2]].Signed, RR, GG, BB)
+    else
+      JpxSyccToRgb(Ycc, Pr, FXOsiz, FYOsiz, CW[C0], CH[C0], CW[YP[1]], PlaneIx[YP[0]], PlaneIx[YP[1]],
+        PlaneIx[YP[2]], Sub[0], Sub[1], Sub[2], RR, GG, BB);
+    Sh := Pr - 8;
+    MxV := (1 shl Pr) - 1;
+    for KK := 0 to 2 do
+    begin
+      case KK of
+        0: Pl := RR;
+        1: Pl := GG;
+      else
+        Pl := BB;
+      end;
+      CC := YP[KK];
+      SetLength(Plane8[CC], Length(Pl));
+      for JJ := 0 to High(Pl) do
+      begin
+        VV := Pl[JJ];
+        if not ScaleLow then VV := Min(VV, 255)
+        else if Sh > 0 then VV := VV shr Sh
+        else if Sh < 0 then VV := (VV * 255 + MxV div 2) div MxV;
+        Plane8[CC][JJ] := VV;
+      end;
+      PlaneIx[CC] := nil;
+      IsIdx[CC] := False;
+    end;
+    for KK := 0 to 2 do
+    begin
+      CC := YP[KK];
+      if CC = C0 then Continue;
+      FComps[CC].XR := FComps[C0].XR;
+      FComps[CC].YR := FComps[C0].YR;
+      CX0[CC] := CX0[C0];
+      CY0[CC] := CY0[C0];
+      CW[CC] := CW[C0];
+      CH[CC] := CH[C0];
+    end;
+    Img.ColorSpace := 16;
+  end;
   (* pdf18: I.5.3.6: colour channels by association, then opacity, then
      the rest; False when the box does not describe the channels *)
   function CdefOrder: Boolean;
@@ -4840,6 +6772,8 @@ begin
   Img.AlphaChannel := -1;
   Img.AlphaPremultiplied := False;
   ColrPrec := 0;
+  LabQ := -1;
+  LabN := 0;
   ColrLevel := -1;
   IsJpxBrand := False;
   SeenJplh := False;
@@ -4858,11 +6792,46 @@ begin
   if CodeS < 0 then JpxFail('no codestream');
   ParseCodestream(CodeS, CodeE);
   if not FHaveSiz then JpxFail('no SIZ marker');
+  if Img.ColorSpace = 14 then SetLab;
   IW := FXsiz - FXOsiz;
   IH := FYsiz - FYOsiz;
   NC := FNComp;
   if Int64(IW) * IH * NC > 400 * 1000 * 1000 then JpxFail('image too large');
   if not (ApplyPalette and (PalN > 0) and (NCmap > 0)) then NCmap := 0;
+  (* jpx20: sYCC / e-sYCC to convert (as pdf.js / OpenJPEG): 3
+     components with the chroma subsampled taken for sYCC when the file
+     says another space; 4:4:4, 4:2:2 and 4:2:0 sYCC; e-sYCC of
+     components all of one size *)
+  Ycc := 0;
+  (* the colour channels 1 - 3 a cdef box names (as OpenJPEG reorders the
+     components before it converts them) *)
+  for C := 0 to 2 do YP[C] := C;
+  for I := 0 to NCdef - 1 do
+    if (CdefTyp[I] = 0) and (CdefAsoc[I] >= 1) and (CdefAsoc[I] <= 3) and (CdefCn[I] < NC) then
+      YP[CdefAsoc[I] - 1] := CdefCn[I];
+  if (YP[0] = YP[1]) or (YP[0] = YP[2]) or (YP[1] = YP[2]) then
+    for C := 0 to 2 do YP[C] := C;
+  if ConvertYcc and (NCmap = 0) and (NC >= 3) and not (Keep4 and (NC = 4)) and not FMctOn then
+  begin
+    X := YP[0];
+    Y := YP[1];
+    K := YP[2];
+    Cs := Img.ColorSpace;
+    if (Cs <> 18) and (NC = 3) and (FComps[X].XR = FComps[X].YR) and (FComps[Y].XR <> 1) then Cs := 18;
+    if FComps[X].Precision > 16 then Cs := 0;
+    if Cs = 18 then
+    begin
+      if (FComps[X].XR = 1) and (FComps[X].YR = 1) and (FComps[Y].XR = 2) and (FComps[K].XR = 2) then
+      begin
+        if (FComps[Y].YR = 2) and (FComps[K].YR = 2) then Ycc := 420
+        else if (FComps[Y].YR = 1) and (FComps[K].YR = 1) then Ycc := 422;
+      end
+      else if (FComps[X].XR = 1) and (FComps[X].YR = 1) and (FComps[Y].XR = 1) and (FComps[Y].YR = 1) and
+        (FComps[K].XR = 1) and (FComps[K].YR = 1) then Ycc := 444;
+    end
+    else if (Cs = 24) and (FComps[Y].XR = FComps[X].XR) and (FComps[K].XR = FComps[X].XR) and
+      (FComps[Y].YR = FComps[X].YR) and (FComps[K].YR = FComps[X].YR) then Ycc := 24;
+  end;
   (* the components' own sample grids (B.2) *)
   SetLength(CX0, NC);
   SetLength(CY0, NC);
@@ -4880,6 +6849,8 @@ begin
     IsIdx[C] := False;
     for I := 0 to NCmap - 1 do
       if (CmapComp[I] = C) and (CmapType[I] = 1) then IsIdx[C] := True;
+    if (Ycc <> 0) and ((C = YP[0]) or (C = YP[1]) or (C = YP[2])) then
+      IsIdx[C] := True;   (* jpx20: full precision *)
     if IsIdx[C] then
     begin
       SetLength(PlaneIx[C], Int64(CW[C]) * CH[C]);
@@ -4899,6 +6870,8 @@ begin
   Oj.IsIdx := IsIdx;
   Oj.ScaleLow := ScaleLow;
   Oj.NBand := 1;
+  SetLength(Oj.Add, NC);
+  ResolveMct;
   for I := 0 to FTiles.Count - 1 do
   begin
     T := TJpxTile(FTiles[I]);
@@ -4908,6 +6881,27 @@ begin
     Oj.PW := PW;
     Oj.PH := PH;
     Oj.T := T;
+    (* jpx20: the Part 2 transform of the MCO marker and its offsets in
+       place of the DC level shift *)
+    for C := 0 to NC - 1 do Oj.Add[C] := 1 shl (FComps[C].Precision - 1);
+    if (T.Cod.MCT = 2) and FMctOn then
+    begin
+      for C := 0 to NC - 1 do
+      begin
+        Oj.Add[C] := FMctOff[C];
+        if FComps[C].Signed then Inc(Oj.Add[C], 1 shl (FComps[C].Precision - 1));
+      end;
+      if FMctMat <> nil then
+      begin
+        for C := 1 to NC - 1 do
+          if (PW[C] <> PW[0]) or (PH[C] <> PH[0]) then
+            JpxFail('unsupported Part 2 component transform of components of different sizes');
+        Oj.Mat := FMctMat;
+        Oj.NC := NC;
+        if Assigned(HiParallel) and (Int64(PW[0]) * PH[0] >= 65536) then Oj.NBand := 16 else Oj.NBand := 1;
+        HiRunBands(JpxMctCustomBand, @Oj, Oj.NBand);
+      end;
+    end;
     (* G.2: the inverse component transform *)
     if (T.Cod.MCT = 1) and (NC >= 3) and (PW[0] = PW[1]) and (PW[0] = PW[2]) and (PH[0] = PH[1]) and
       (PH[0] = PH[2]) then
@@ -4922,6 +6916,7 @@ begin
     Oj.Planes := nil;
     Planes := nil;
   end;
+  if Ycc <> 0 then YccToRgb;
   (* the channels: the components, or the palette's (pclr / cmap) *)
   if NCmap > 0 then
   begin
@@ -5042,12 +7037,19 @@ begin
 end;
 
 function JpxDecodeEx(const Data: TBytes; ApplyPalette, ScaleLow: Boolean): TJpxImage;
+begin
+  Result := JpxDecodeEx2(Data, ApplyPalette, ScaleLow, False, False);
+end;
+
+function JpxDecodeEx2(const Data: TBytes; ApplyPalette, ScaleLow, ConvertYcc, Keep4: Boolean): TJpxImage;
 var
   D: TJpxDecoder;
 begin
   D := TJpxDecoder.Create;
   D.ApplyPalette := ApplyPalette;
   D.ScaleLow := ScaleLow;
+  D.ConvertYcc := ConvertYcc;
+  D.Keep4 := Keep4;
   try
     D.Img := TJpxImage.Create;
     try
