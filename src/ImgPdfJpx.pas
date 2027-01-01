@@ -55,6 +55,10 @@ type
     ColorSpace: Integer;        (* the colr box's enumerated space: 16 sRGB,
                                    17 grey, 18 sYCC, 12 CMYK, 0 unknown *)
     HasPalette: Boolean;
+    (* pdf18: from a JP2 cdef box: the opacity channel in Data (-1 none),
+       whether the colour is premultiplied by it *)
+    AlphaChannel: Integer;
+    AlphaPremultiplied: Boolean;
   end;
 
 (* decodes a JP2 file or a raw codestream; raises EJpx *)
@@ -163,6 +167,17 @@ type
     XR, YR: Integer;
   end;
 
+  (* pdf18: a progression order change (POC, A.6.6) *)
+  TJpxPoc = record
+    RS, CS, LYE, RE, CE, Prog: Integer;
+  end;
+  TJpxPocArray = array of TJpxPoc;
+  (* pdf18: a PPM / PPT marker segment's data, by its index Z *)
+  TJpxSeg = record
+    Z, S, L: Integer;
+  end;
+  TJpxSegArray = array of TJpxSeg;
+
   (* ---- tag trees (B.10.2) ---- *)
   TJpxTagTree = class
   public
@@ -219,6 +234,7 @@ type
     PWsub, PHsub: Integer;
     Bands: TObjectList;
     PrecCbs: array of TList;    (* the code-blocks of each precinct, in band order *)
+    LayNext: TIntArray;         (* pdf18: the next layer of each precinct's packets *)
     constructor Create;
     destructor Destroy; override;
   end;
@@ -229,6 +245,7 @@ type
     Cod: TJpxCodingStyle;
     Qcd: TJpxQuant;
     Res: TObjectList;
+    RoiShift: Integer;          (* pdf18: RGN max-shift *)
     constructor Create;
     destructor Destroy; override;
   end;
@@ -248,6 +265,19 @@ type
     Built: Boolean;
     Packets: array of TJpxPacket;
     NPackets, NextPacket: Integer;
+    (* pdf18: the tile-parts' data, concatenated; packed packet headers
+       (PPM / PPT); progression changes; ROI shifts *)
+    Inited, Seen: Boolean;
+    Data: TBytes;
+    DataLen: Integer;
+    PHdr: TBytes;
+    PHdrLen: Integer;
+    PackedHdr: Boolean;
+    PptSegs: TJpxSegArray;
+    NPpt: Integer;
+    Pocs: TJpxPocArray;
+    NPoc: Integer;
+    Roi: TIntArray;
     constructor Create;
     destructor Destroy; override;
   end;
@@ -264,14 +294,25 @@ type
     FQcc: array of TJpxQuant;
     FTiles: TObjectList;
     FHaveSiz: Boolean;
+    (* pdf18 *)
+    FPpm: TBytes;
+    FPpmLen, FPpmPos: Integer;
+    FHasPpm, FPpmBuilt: Boolean;
+    FPpmSegs: TJpxSegArray;
+    FNPpmSeg: Integer;
+    FPocs: TJpxPocArray;
+    FNPoc: Integer;
+    FRoi: TIntArray;
+    procedure ReadPoc(P, Len: Integer; var Pocs: TJpxPocArray; var NPoc: Integer);
+    procedure JoinSegs(var Segs: TJpxSegArray; N: Integer; var Buf: TBytes; var Len: Integer);
     procedure ParseCodestream(S, E: Integer);
     procedure ReadCod(P, Len: Integer; var C: TJpxCodingStyle; IsCoc: Boolean);
     procedure ReadQuant(P, Len: Integer; var Q: TJpxQuant);
     procedure BuildTile(T: TJpxTile);
     procedure BuildPackets(T: TJpxTile);
-    procedure ParsePackets(T: TJpxTile; S, E: Integer);
+    procedure ParsePackets(T: TJpxTile);
     function DecodeComponent(T: TJpxTile; C: Integer; out W, H: Integer): TSingleArray;
-    procedure DecodeBlock(Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
+    procedure DecodeBlock(const Src: TBytes; Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
       var Mag: TIntArray; var Sign, Bits: TByteArr; BW, BH: Integer);
   public
     Img: TJpxImage;
@@ -325,6 +366,22 @@ begin
   Result := (I - (I and ((1 shl Sh) - 1))) div (1 shl Sh);
 end;
 
+(* pdf18: appends N bytes of Src from S to a growing buffer *)
+procedure AppendBytes(var Buf: TBytes; var Len: Integer; const Src: TBytes; S, N: Integer);
+var
+  NewCap: Integer;
+begin
+  if (N <= 0) or (S < 0) or (S >= Length(Src)) then Exit;
+  if S + N > Length(Src) then N := Length(Src) - S;
+  if Len + N > Length(Buf) then
+  begin
+    NewCap := Max(Len + N, 2 * Length(Buf) + 256);
+    SetLength(Buf, NewCap);
+  end;
+  Move(Src[S], Buf[Len], N);
+  Inc(Len, N);
+end;
+
 function Log2Ceil(X: Integer): Integer;
 begin
   Result := 0;
@@ -354,7 +411,7 @@ begin
   FBp := S;
   FEnd := E;
   FCHigh := ByteAt(S);
-  if FCHigh < 0 then FCHigh := 0;
+  if FCHigh < 0 then FCHigh := $FF;   (* pdf18: past the end, as 0xFF (C.3.5) *)
   FCLow := 0;
   ByteIn;
   FCHigh := ((FCHigh shl 7) and $FFFF) or ((FCLow shr 9) and $7F);
@@ -805,6 +862,35 @@ begin
   Q.Valid := True;
 end;
 
+procedure AddSeg(var Segs: TJpxSegArray; var N: Integer; Z, S, L: Integer);
+begin
+  if N >= Length(Segs) then SetLength(Segs, N * 2 + 8);
+  Segs[N].Z := Z;
+  Segs[N].S := S;
+  Segs[N].L := L;
+  Inc(N);
+end;
+
+(* the segments' data in the order of their indices (stable) *)
+procedure TJpxDecoder.JoinSegs(var Segs: TJpxSegArray; N: Integer; var Buf: TBytes; var Len: Integer);
+var
+  I, J: Integer;
+  T: TJpxSeg;
+begin
+  for I := 1 to N - 1 do
+  begin
+    T := Segs[I];
+    J := I - 1;
+    while (J >= 0) and (Segs[J].Z > T.Z) do
+    begin
+      Segs[J + 1] := Segs[J];
+      Dec(J);
+    end;
+    Segs[J + 1] := T;
+  end;
+  for I := 0 to N - 1 do AppendBytes(Buf, Len, FData, Segs[I].S, Segs[I].L);
+end;
+
 procedure TJpxDecoder.ParseCodestream(S, E: Integer);
 var
   P, Code, Len, I, J, NX, NY, TX, TY, CI, TileIdx, PartIdx, DataEnd: Integer;
@@ -853,7 +939,7 @@ begin
           FXTOsiz := Siz(P + 28);
           FYTOsiz := Siz(P + 32);
           FNComp := U16(FData, P + 36);
-          if (FNComp < 1) or (FNComp > 64) then JpxFail('unsupported component count');
+          if (FNComp < 1) or (FNComp > 16384) then JpxFail('unsupported component count');
           if Len < 38 + 3 * FNComp then JpxFail('truncated SIZ marker');
           if FHaveSiz then JpxFail('a second SIZ marker');
           if (FXTOsiz > FXOsiz) or (FYTOsiz > FYOsiz) or (FXTOsiz + FXTsiz <= FXOsiz) or
@@ -874,6 +960,8 @@ begin
           end;
           SetLength(FCoc, FNComp);
           SetLength(FQcc, FNComp);
+          SetLength(FRoi, FNComp);
+          for I := 0 to FNComp - 1 do FRoi[I] := 0;
           NX := CeilDiv(FXsiz - FXTOsiz, FXTsiz);
           NY := CeilDiv(FYsiz - FYTOsiz, FYTsiz);
           if Int64(NX) * NY > 65535 then JpxFail('too many tiles');
@@ -958,37 +1046,98 @@ begin
           if (TileIdx < 0) or (TileIdx >= FTiles.Count) then JpxFail('invalid tile index');
           MainHeader := False;
           Cur := TJpxTile(FTiles[TileIdx]);
-          if (PartIdx = 0) or not Cur.Built then
+          if PartIdx < 0 then PartIdx := 0;
+          if not Cur.Inited then
           begin
-            if not Cur.Built then
+            Cur.Inited := True;
+            Cur.Cod := FCod;
+            SetLength(Cur.CocT, FNComp);
+            SetLength(Cur.QccT, FNComp);
+            SetLength(Cur.Roi, FNComp);
+            for I := 0 to FNComp - 1 do
             begin
-              Cur.Cod := FCod;
-              SetLength(Cur.CocT, FNComp);
-              SetLength(Cur.QccT, FNComp);
-              for I := 0 to FNComp - 1 do
-              begin
-                Cur.CocT[I] := FCoc[I];
-                Cur.QccT[I] := FQcc[I];
-              end;
-              Cur.QcdT := FQcd;
+              Cur.CocT[I] := FCoc[I];
+              Cur.QccT[I] := FQcc[I];
+              Cur.Roi[I] := FRoi[I];
+            end;
+            Cur.QcdT := FQcd;
+          end;
+          (* pdf18: the packed headers of this tile-part (PPM, A.7.4):
+             Nppm, then Nppm bytes *)
+          if FHasPpm and not FPpmBuilt then
+          begin
+            FPpmBuilt := True;
+            JoinSegs(FPpmSegs, FNPpmSeg, FPpm, FPpmLen);
+          end;
+          if FHasPpm then
+          begin
+            Cur.PackedHdr := True;
+            if FPpmPos + 4 <= FPpmLen then
+            begin
+              Psot := U32(FPpm, FPpmPos);
+              Inc(FPpmPos, 4);
+              if Psot > FPpmLen - FPpmPos then Psot := FPpmLen - FPpmPos;
+              AppendBytes(Cur.PHdr, Cur.PHdrLen, FPpm, FPpmPos, Integer(Psot));
+              Inc(FPpmPos, Integer(Psot));
             end;
           end;
         end;
       $FF93:
         begin
           if Cur = nil then JpxFail('SOD without SOT');
-          if not Cur.Built then
+          (* pdf18: the tile-parts are decoded together at the end *)
+          Cur.Seen := True;
+          if DataEnd > P then
           begin
-            BuildTile(Cur);
-            BuildPackets(Cur);
-            Cur.Built := True;
+            if Int64(Cur.DataLen) + (DataEnd - P) > MaxInt div 2 then JpxFail('tile too large');
+            AppendBytes(Cur.Data, Cur.DataLen, FData, P, DataEnd - P);
           end;
-          if DataEnd > P then ParsePackets(Cur, P, DataEnd);
           Len := Max(0, DataEnd - P);
         end;
-      $FF5E: JpxFail('regions of interest are not supported');
-      $FF5F: JpxFail('progression order changes are not supported');
-      $FF60, $FF61: JpxFail('packed packet headers are not supported');
+      (* ---- pdf18: RGN, POC, PPM, PPT ---- *)
+      $FF5E:
+        begin
+          Len := MarkerLen(5);
+          if FNComp < 257 then
+          begin
+            CI := FData[P + 2];
+            J := P + 3;
+          end
+          else
+          begin
+            CI := U16(FData, P + 2);
+            J := P + 4;
+          end;
+          if J + 1 >= P + Len then JpxFail('truncated RGN marker');
+          if FData[J] <> 0 then JpxFail('unsupported region of interest style');
+          if (CI >= 0) and (CI < FNComp) then
+          begin
+            if MainHeader then FRoi[CI] := FData[J + 1]
+            else if Cur <> nil then Cur.Roi[CI] := FData[J + 1];
+          end;
+        end;
+      $FF5F:
+        begin
+          Len := MarkerLen(9);
+          if MainHeader then ReadPoc(P + 2, Len - 2, FPocs, FNPoc)
+          else if Cur <> nil then ReadPoc(P + 2, Len - 2, Cur.Pocs, Cur.NPoc);
+        end;
+      $FF60:
+        begin
+          Len := MarkerLen(3);
+          FHasPpm := True;
+          AddSeg(FPpmSegs, FNPpmSeg, FData[P + 2], P + 3, Len - 3);
+        end;
+      $FF61:
+        begin
+          Len := MarkerLen(3);
+          if Cur <> nil then
+          begin
+            Cur.PackedHdr := True;
+            AddSeg(Cur.PptSegs, Cur.NPpt, FData[P + 2], P + 3, Len - 3);
+          end;
+        end;
+      (* ---- end pdf18 ---- *)
     else
       begin
         if (Code and $FF00) <> $FF00 then JpxFail('invalid marker');
@@ -997,6 +1146,53 @@ begin
       end;
     end;
     Inc(P, Len);
+  end;
+  (* pdf18: each tile's packets, from all its tile-parts *)
+  for I := 0 to FTiles.Count - 1 do
+  begin
+    T := TJpxTile(FTiles[I]);
+    if not T.Seen then Continue;
+    if T.NPpt > 0 then JoinSegs(T.PptSegs, T.NPpt, T.PHdr, T.PHdrLen);
+    BuildTile(T);
+    BuildPackets(T);
+    T.Built := True;
+    ParsePackets(T);
+  end;
+end;
+
+(* pdf18: POC entries (A.6.6); CEpoc 0 = 256 (8-bit indices) *)
+procedure TJpxDecoder.ReadPoc(P, Len: Integer; var Pocs: TJpxPocArray; var NPoc: Integer);
+var
+  Sz, J, E: Integer;
+begin
+  if FNComp < 257 then Sz := 7 else Sz := 9;
+  J := P;
+  E := P + Len;
+  while J + Sz <= E do
+  begin
+    if NPoc >= Length(Pocs) then SetLength(Pocs, NPoc * 2 + 4);
+    Pocs[NPoc].RS := FData[J];
+    if Sz = 7 then
+    begin
+      Pocs[NPoc].CS := FData[J + 1];
+      Pocs[NPoc].LYE := U16(FData, J + 2);
+      Pocs[NPoc].RE := FData[J + 4];
+      Pocs[NPoc].CE := FData[J + 5];
+      if Pocs[NPoc].CE = 0 then Pocs[NPoc].CE := 256;
+      Pocs[NPoc].Prog := FData[J + 6];
+    end
+    else
+    begin
+      Pocs[NPoc].CS := U16(FData, J + 1);
+      Pocs[NPoc].LYE := U16(FData, J + 3);
+      Pocs[NPoc].RE := FData[J + 5];
+      Pocs[NPoc].CE := U16(FData, J + 6);
+      if Pocs[NPoc].CE = 0 then Pocs[NPoc].CE := 16384;
+      Pocs[NPoc].Prog := FData[J + 8];
+    end;
+    if Pocs[NPoc].Prog > 4 then JpxFail('invalid progression order');
+    Inc(NPoc);
+    Inc(J, Sz);
   end;
 end;
 
@@ -1060,9 +1256,11 @@ var
           Cb.Free;
           Continue;
         end;
-        (* the precinct grid is anchored at 0 in the band's coordinates *)
-        PI_ := (Cb.X0 shr Rs.PWsub) - (B.X0 shr Rs.PWsub);
-        PJ := (Cb.Y0 shr Rs.PHsub) - (B.Y0 shr Rs.PHsub);
+        (* the precinct grid is anchored at 0 in the band's coordinates;
+           pdf18: numbered from the resolution's first precinct (a band
+           can start in the next one) *)
+        PI_ := (Cb.X0 shr Rs.PWsub) - (Rs.X0 shr Rs.PW);
+        PJ := (Cb.Y0 shr Rs.PHsub) - (Rs.Y0 shr Rs.PH);
         PNo := PI_ + PJ * Rs.NumWide;
         if (PNo < 0) or (PNo >= Rs.NumPrec) then
         begin
@@ -1098,6 +1296,7 @@ begin
     TC.Y1 := CeilDiv(T.Y1, FComps[C].YR);
     if T.CocT[C].Valid then TC.Cod := T.CocT[C] else TC.Cod := T.Cod;
     if T.QccT[C].Valid then TC.Qcd := T.QccT[C] else TC.Qcd := T.QcdT;
+    if C < Length(T.Roi) then TC.RoiShift := T.Roi[C];
     Cod := TC.Cod;
     if not Cod.Valid then JpxFail('no COD marker');
     if not TC.Qcd.Valid then JpxFail('no QCD marker');
@@ -1153,20 +1352,32 @@ begin
   end;
 end;
 
-(* B.12: the packet order of the tile (pdf.js's iterators; the position
-   orders step through precinct positions at the smallest precinct size
-   in the image grid) *)
+(* B.12: the packet order of the tile (pdf18: after B.12.1 - the
+   position orders step through the reference grid and take a precinct
+   where a component's resolution starts one; with POC, A.6.6, each
+   progression adds the packets not included before) *)
 procedure TJpxDecoder.BuildPackets(T: TJpxTile);
 var
-  Layers, MaxLev, C, R, L, P, K, PX, PY: Integer;
-  Rs: TJpxRes;
-  MaxPrec: TIntArray;
-  (* PCRL / CPRL sizes in the image scale *)
-  SzW, SzH: array of TIntArray;
-  CMinW, CMinH, CMaxWide, CMaxHigh: TIntArray;
-  MinW, MinH, MaxWide, MaxHigh, Scale: Integer;
-  procedure Add(AC, AR, AP, AL: Integer);
+  Layers, MaxLev, I, C, R: Integer;
+  Pocs: TJpxPocArray;
+  NPoc: Integer;
+  TCs: array of TJpxTileComp;
+  function Levels(AC: Integer): Integer;
   begin
+    Levels := TCs[AC].Cod.Levels;
+  end;
+  function ResOf(AC, AR: Integer): TJpxRes;
+  begin
+    ResOf := TJpxRes(TCs[AC].Res[AR]);
+  end;
+  procedure Add(AC, AR, AP, AL: Integer);
+  var
+    Rs: TJpxRes;
+  begin
+    Rs := ResOf(AC, AR);
+    (* each packet once, its layers in order *)
+    if Rs.LayNext[AP] <> AL then Exit;
+    Rs.LayNext[AP] := AL + 1;
     if T.NPackets >= Length(T.Packets) then SetLength(T.Packets, T.NPackets * 2 + 64);
     T.Packets[T.NPackets].C := AC;
     T.Packets[T.NPackets].R := AR;
@@ -1174,139 +1385,202 @@ var
     T.Packets[T.NPackets].L := AL;
     Inc(T.NPackets);
   end;
-  function Levels(AC: Integer): Integer;
+  (* 2^E as a 64-bit value, capped *)
+  function P2(E: Integer): Int64;
   begin
-    Levels := TJpxTileComp(T.Comps[AC]).Cod.Levels;
+    if E > 50 then E := 50;
+    if E < 0 then E := 0;
+    P2 := Int64(1) shl E;
   end;
-  function PrecIndex(APX, APY, AC, AR: Integer; AMinW, AMinH: Integer): Integer;
-  var
-    PosX, PosY: Integer;
-    Res: TJpxRes;
+  function CeilDiv64(A, B: Int64): Int64;
   begin
-    PrecIndex := -1;
-    PosX := APX * AMinW;
-    PosY := APY * AMinH;
-    if (SzW[AC][AR] <= 0) or (SzH[AC][AR] <= 0) then Exit;
-    if (PosX mod SzW[AC][AR] <> 0) or (PosY mod SzH[AC][AR] <> 0) then Exit;
-    Res := TJpxRes(TJpxTileComp(T.Comps[AC]).Res[AR]);
-    PrecIndex := (PosY div SzH[AC][AR]) * Res.NumWide + PosX div SzW[AC][AR];
-    if (PosY div SzH[AC][AR] >= Res.NumHigh) or (PosX div SzW[AC][AR] >= Res.NumWide) then PrecIndex := -1;
+    CeilDiv64 := (A + B - 1) div B;
   end;
-  procedure ImageScaleSizes;
-  var
-    CC, RR: Integer;
-    Rz: TJpxRes;
+  function FloorDivP2(A: Int64; E: Integer): Int64;
   begin
-    SetLength(SzW, FNComp);
-    SetLength(SzH, FNComp);
-    SetLength(CMinW, FNComp);
-    SetLength(CMinH, FNComp);
-    SetLength(CMaxWide, FNComp);
-    SetLength(CMaxHigh, FNComp);
-    MinW := MaxInt; MinH := MaxInt; MaxWide := 0; MaxHigh := 0;
-    for CC := 0 to FNComp - 1 do
-    begin
-      SetLength(SzW[CC], Levels(CC) + 1);
-      SetLength(SzH[CC], Levels(CC) + 1);
-      CMinW[CC] := MaxInt; CMinH[CC] := MaxInt; CMaxWide[CC] := 0; CMaxHigh[CC] := 0;
-      Scale := 1;
-      for RR := Levels(CC) downto 0 do
+    FloorDivP2 := A div P2(E);
+  end;
+  (* the precinct of (AC, AR) that starts at the reference grid point
+     (X, Y), or -1 *)
+  function PrecAt(X, Y: Int64; AC, AR: Integer): Integer;
+  var
+    Lev: Integer;
+    Rs: TJpxRes;
+    PI_, PJ: Int64;
+  begin
+    PrecAt := -1;
+    Rs := ResOf(AC, AR);
+    if (Rs.NumPrec = 0) or (Rs.X1 <= Rs.X0) or (Rs.Y1 <= Rs.Y0) then Exit;
+    Lev := Levels(AC) - AR;
+    if not ((Y mod (FComps[AC].YR * P2(Rs.PH + Lev)) = 0) or
+      ((Y = T.Y0) and ((Int64(Rs.Y0) * P2(Lev)) mod P2(Rs.PH + Lev) <> 0))) then Exit;
+    if not ((X mod (FComps[AC].XR * P2(Rs.PW + Lev)) = 0) or
+      ((X = T.X0) and ((Int64(Rs.X0) * P2(Lev)) mod P2(Rs.PW + Lev) <> 0))) then Exit;
+    PI_ := FloorDivP2(CeilDiv64(X, FComps[AC].XR * P2(Lev)), Rs.PW) - FloorDivP2(Rs.X0, Rs.PW);
+    PJ := FloorDivP2(CeilDiv64(Y, FComps[AC].YR * P2(Lev)), Rs.PH) - FloorDivP2(Rs.Y0, Rs.PH);
+    if (PI_ < 0) or (PJ < 0) or (PI_ >= Rs.NumWide) or (PJ >= Rs.NumHigh) then Exit;
+    PrecAt := Integer(PI_ + PJ * Rs.NumWide);
+  end;
+  (* the smallest precinct step in the reference grid of components
+     C0..C1 - 1 *)
+  procedure Steps(C0, C1: Integer; out DX, DY: Int64);
+  var
+    CC, RR, Lev: Integer;
+    Rs: TJpxRes;
+    V: Int64;
+  begin
+    DX := P2(40);
+    DY := P2(40);
+    for CC := C0 to C1 - 1 do
+      for RR := 0 to Levels(CC) do
       begin
-        Rz := TJpxRes(TJpxTileComp(T.Comps[CC]).Res[RR]);
-        SzW[CC][RR] := Scale * (1 shl Rz.PW);
-        SzH[CC][RR] := Scale * (1 shl Rz.PH);
-        CMinW[CC] := Min(CMinW[CC], SzW[CC][RR]);
-        CMinH[CC] := Min(CMinH[CC], SzH[CC][RR]);
-        CMaxWide[CC] := Max(CMaxWide[CC], Rz.NumWide);
-        CMaxHigh[CC] := Max(CMaxHigh[CC], Rz.NumHigh);
-        if Scale < (1 shl 24) then Scale := Scale * 2;
+        Rs := ResOf(CC, RR);
+        Lev := Levels(CC) - RR;
+        V := FComps[CC].XR * P2(Rs.PW + Lev);
+        if V < DX then DX := V;
+        V := FComps[CC].YR * P2(Rs.PH + Lev);
+        if V < DY then DY := V;
       end;
-      MinW := Min(MinW, CMinW[CC]);
-      MinH := Min(MinH, CMinH[CC]);
-      MaxWide := Max(MaxWide, CMaxWide[CC]);
-      MaxHigh := Max(MaxHigh, CMaxHigh[CC]);
+    if DX < 1 then DX := 1;
+    if DY < 1 then DY := 1;
+  end;
+  procedure Progression(Prog, R0, R1, C0, C1, LYE: Integer);
+  var
+    L, RR, CC, K: Integer;
+    X, Y, DX, DY: Int64;
+    Rs: TJpxRes;
+  begin
+    if R1 > MaxLev + 1 then R1 := MaxLev + 1;
+    if C1 > FNComp then C1 := FNComp;
+    if LYE > Layers then LYE := Layers;
+    if (R0 >= R1) or (C0 >= C1) or (LYE <= 0) then Exit;
+    case Prog of
+      0: (* LRCP *)
+        for L := 0 to LYE - 1 do
+          for RR := R0 to R1 - 1 do
+            for CC := C0 to C1 - 1 do
+              if RR <= Levels(CC) then
+              begin
+                Rs := ResOf(CC, RR);
+                for K := 0 to Rs.NumPrec - 1 do Add(CC, RR, K, L);
+              end;
+      1: (* RLCP *)
+        for RR := R0 to R1 - 1 do
+          for L := 0 to LYE - 1 do
+            for CC := C0 to C1 - 1 do
+              if RR <= Levels(CC) then
+              begin
+                Rs := ResOf(CC, RR);
+                for K := 0 to Rs.NumPrec - 1 do Add(CC, RR, K, L);
+              end;
+      2: (* RPCL *)
+        begin
+          Steps(C0, C1, DX, DY);
+          for RR := R0 to R1 - 1 do
+          begin
+            Y := T.Y0;
+            while Y < T.Y1 do
+            begin
+              X := T.X0;
+              while X < T.X1 do
+              begin
+                for CC := C0 to C1 - 1 do
+                  if RR <= Levels(CC) then
+                  begin
+                    K := PrecAt(X, Y, CC, RR);
+                    if K >= 0 then
+                      for L := 0 to LYE - 1 do Add(CC, RR, K, L);
+                  end;
+                X := X + DX - (X mod DX);
+              end;
+              Y := Y + DY - (Y mod DY);
+            end;
+          end;
+        end;
+      3: (* PCRL *)
+        begin
+          Steps(C0, C1, DX, DY);
+          Y := T.Y0;
+          while Y < T.Y1 do
+          begin
+            X := T.X0;
+            while X < T.X1 do
+            begin
+              for CC := C0 to C1 - 1 do
+                for RR := R0 to Min(R1 - 1, Levels(CC)) do
+                begin
+                  K := PrecAt(X, Y, CC, RR);
+                  if K >= 0 then
+                    for L := 0 to LYE - 1 do Add(CC, RR, K, L);
+                end;
+              X := X + DX - (X mod DX);
+            end;
+            Y := Y + DY - (Y mod DY);
+          end;
+        end;
+      4: (* CPRL *)
+        for CC := C0 to C1 - 1 do
+        begin
+          Steps(CC, CC + 1, DX, DY);
+          Y := T.Y0;
+          while Y < T.Y1 do
+          begin
+            X := T.X0;
+            while X < T.X1 do
+            begin
+              for RR := R0 to Min(R1 - 1, Levels(CC)) do
+              begin
+                K := PrecAt(X, Y, CC, RR);
+                if K >= 0 then
+                  for L := 0 to LYE - 1 do Add(CC, RR, K, L);
+              end;
+              X := X + DX - (X mod DX);
+            end;
+            Y := Y + DY - (Y mod DY);
+          end;
+        end;
+    else
+      JpxFail('unsupported progression order');
     end;
   end;
 begin
   Layers := Max(1, T.Cod.Layers);
+  SetLength(TCs, FNComp);
+  for C := 0 to FNComp - 1 do TCs[C] := TJpxTileComp(T.Comps[C]);
   MaxLev := 0;
   for C := 0 to FNComp - 1 do MaxLev := Max(MaxLev, Levels(C));
+  for C := 0 to FNComp - 1 do
+    for R := 0 to Levels(C) do
+    begin
+      SetLength(ResOf(C, R).LayNext, ResOf(C, R).NumPrec);
+      for I := 0 to ResOf(C, R).NumPrec - 1 do ResOf(C, R).LayNext[I] := 0;
+    end;
   T.NPackets := 0;
-  case T.Cod.Progression of
-    0: (* LRCP *)
-      for L := 0 to Layers - 1 do
-        for R := 0 to MaxLev do
-          for C := 0 to FNComp - 1 do
-            if R <= Levels(C) then
-            begin
-              Rs := TJpxRes(TJpxTileComp(T.Comps[C]).Res[R]);
-              for K := 0 to Rs.NumPrec - 1 do Add(C, R, K, L);
-            end;
-    1: (* RLCP *)
-      for R := 0 to MaxLev do
-        for L := 0 to Layers - 1 do
-          for C := 0 to FNComp - 1 do
-            if R <= Levels(C) then
-            begin
-              Rs := TJpxRes(TJpxTileComp(T.Comps[C]).Res[R]);
-              for K := 0 to Rs.NumPrec - 1 do Add(C, R, K, L);
-            end;
-    2: (* RPCL *)
-      begin
-        SetLength(MaxPrec, MaxLev + 1);
-        for R := 0 to MaxLev do
-        begin
-          MaxPrec[R] := 0;
-          for C := 0 to FNComp - 1 do
-            if R <= Levels(C) then
-              MaxPrec[R] := Max(MaxPrec[R], TJpxRes(TJpxTileComp(T.Comps[C]).Res[R]).NumPrec);
-        end;
-        for R := 0 to MaxLev do
-          for P := 0 to MaxPrec[R] - 1 do
-            for C := 0 to FNComp - 1 do
-              if R <= Levels(C) then
-              begin
-                Rs := TJpxRes(TJpxTileComp(T.Comps[C]).Res[R]);
-                if P < Rs.NumPrec then
-                  for L := 0 to Layers - 1 do Add(C, R, P, L);
-              end;
-      end;
-    3: (* PCRL *)
-      begin
-        ImageScaleSizes;
-        for PY := 0 to MaxHigh - 1 do
-          for PX := 0 to MaxWide - 1 do
-            for C := 0 to FNComp - 1 do
-              for R := 0 to Levels(C) do
-              begin
-                K := PrecIndex(PX, PY, C, R, MinW, MinH);
-                if K < 0 then Continue;
-                for L := 0 to Layers - 1 do Add(C, R, K, L);
-              end;
-      end;
-    4: (* CPRL *)
-      begin
-        ImageScaleSizes;
-        for C := 0 to FNComp - 1 do
-          for PY := 0 to CMaxHigh[C] - 1 do
-            for PX := 0 to CMaxWide[C] - 1 do
-              for R := 0 to Levels(C) do
-              begin
-                K := PrecIndex(PX, PY, C, R, CMinW[C], CMinH[C]);
-                if K < 0 then Continue;
-                for L := 0 to Layers - 1 do Add(C, R, K, L);
-              end;
-      end;
+  (* a tile's POC replaces the main header's *)
+  if T.NPoc > 0 then
+  begin
+    Pocs := T.Pocs;
+    NPoc := T.NPoc;
+  end
   else
-    JpxFail('unsupported progression order');
+  begin
+    Pocs := FPocs;
+    NPoc := FNPoc;
   end;
+  if NPoc = 0 then
+    Progression(T.Cod.Progression, 0, MaxLev + 1, 0, FNComp, Layers)
+  else
+    for I := 0 to NPoc - 1 do
+      Progression(Pocs[I].Prog, Pocs[I].RS, Pocs[I].RE, Pocs[I].CS, Pocs[I].CE, Pocs[I].LYE);
   T.NextPacket := 0;
 end;
 
-(* B.10: packet headers and bodies of a tile-part *)
-procedure TJpxDecoder.ParsePackets(T: TJpxTile; S, E: Integer);
+(* B.10: packet headers and bodies of a tile (pdf18: all its tile-parts;
+   the headers inline or packed in PPM / PPT, A.7.4 / A.7.5) *)
+procedure TJpxDecoder.ParsePackets(T: TJpxTile);
 var
-  Pos, BufSize: Integer;
+  Pos, BufSize, E, BPos, BEnd: Integer;
+  HD: TBytes;
   Buf: Int64;
   SkipNext: Boolean;
   Pk: TJpxPacket;
@@ -1353,7 +1627,7 @@ var
   begin
     while BufSize < Count do
     begin
-      if Pos < E then B := FData[Pos] else B := 0;
+      if Pos < E then B := HD[Pos] else B := 0;
       Inc(Pos);
       if SkipNext then
       begin
@@ -1383,16 +1657,21 @@ var
   function SkipMarker(V: Integer): Boolean;
   begin
     SkipMarker := False;
-    if (Pos >= 1) and (Pos < E) and (FData[Pos - 1] = $FF) and (FData[Pos] = V) then
+    if (Pos >= 1) and (Pos < E) and (HD[Pos - 1] = $FF) and (HD[Pos] = V) then
     begin
       Inc(Pos);
       SkipMarker := True;
     end
-    else if (Pos + 1 < E) and (FData[Pos] = $FF) and (FData[Pos + 1] = V) then
+    else if (Pos + 1 < E) and (HD[Pos] = $FF) and (HD[Pos + 1] = V) then
     begin
       Inc(Pos, 2);
       SkipMarker := True;
     end;
+  end;
+  (* an SOP marker segment in the body stream of packed headers *)
+  procedure SkipBodySop;
+  begin
+    if (BPos + 5 < BEnd) and (T.Data[BPos] = $FF) and (T.Data[BPos + 1] = $91) then Inc(BPos, 6);
   end;
   function CodingPasses: Integer;
   var
@@ -1407,7 +1686,19 @@ var
     CodingPasses := ReadBits(7) + 37;
   end;
 begin
-  Pos := S;
+  BEnd := T.DataLen;
+  if T.PackedHdr then
+  begin
+    HD := T.PHdr;
+    E := T.PHdrLen;
+  end
+  else
+  begin
+    HD := T.Data;
+    E := T.DataLen;
+  end;
+  Pos := 0;
+  BPos := 0;
   Buf := 0;
   BufSize := 0;
   SkipNext := False;
@@ -1416,7 +1707,11 @@ begin
   while (Pos < E) and (T.NextPacket < T.NPackets) do
   begin
     AlignToByte;
-    if Sop and SkipMarker($91) then Inc(Pos, 4);
+    if T.PackedHdr then
+    begin
+      if Sop then SkipBodySop;
+    end
+    else if Sop and SkipMarker($91) then Inc(Pos, 4);
     Pk := T.Packets[T.NextPacket];
     Inc(T.NextPacket);
     Rs := TJpxRes(TJpxTileComp(T.Comps[Pk.C]).Res[Pk.R]);
@@ -1428,6 +1723,7 @@ begin
       if Eph then SkipMarker($92);
       Continue;
     end;
+    (* the body follows the header in the same stream *)
     Cbs := Rs.PrecCbs[Pk.P];
     NQ := 0;
     for I := 0 to Cbs.Count - 1 do
@@ -1515,13 +1811,15 @@ begin
     end;
     AlignToByte;
     if Eph then SkipMarker($92);
+    if not T.PackedHdr then BPos := Pos;
     for I := 0 to NQ - 1 do
     begin
       Len := QLen[I];
-      if Pos + Len > E then Len := Max(0, E - Pos);
-      QCb[I].AddChunk(Pos, Pos + Len, QPasses[I]);
-      Inc(Pos, QLen[I]);
+      if BPos + Len > BEnd then Len := Max(0, BEnd - BPos);
+      QCb[I].AddChunk(BPos, BPos + Len, QPasses[I]);
+      if QLen[I] > BEnd - BPos then BPos := BEnd else Inc(BPos, QLen[I]);
     end;
+    if not T.PackedHdr then Pos := BPos;
   end;
 end;
 
@@ -1614,7 +1912,7 @@ begin
   end;
 end;
 
-procedure TJpxDecoder.DecodeBlock(Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
+procedure TJpxDecoder.DecodeBlock(const Src: TBytes; Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
   var Mag: TIntArray; var Sign, Bits: TByteArr; BW, BH: Integer);
 var
   M: TJpxBitModel;
@@ -1692,7 +1990,7 @@ begin
   for I := 0 to Cb.NChunks - 1 do
   begin
     J := Cb.CEnd[I] - Cb.CStart[I];
-    if J > 0 then Move(FData[Cb.CStart[I]], Enc[K], J);
+    if J > 0 then Move(Src[Cb.CStart[I]], Enc[K], J);
     Inc(K, J);
     Inc(Pass, Cb.CPasses[I]);
     if SegmentEnds(Cod, Pass - 1) or (I = Cb.NChunks - 1) then
@@ -2034,7 +2332,8 @@ var
   Rs: TJpxRes;
   B: TJpxBand;
   Cb: TJpxCb;
-  R, BI, CI, Bidx, Mu, Eps, Mb, LW, LH, Prec, BW, BH, Off, Row, K, Pos, J, Right, Bottom, Nb: Integer;
+  R, BI, CI, Bidx, Mu, Eps, Mb, LW, LH, Prec, BW, BH, Off, Row, K, Pos, J, Right, Bottom, Nb, Roi: Integer;
+  Q, RoiT: Int64;
   Delta, Corr, N: Double;
   Coef, LL: TSingleArray;
   LLW, LLH: Integer;
@@ -2078,6 +2377,11 @@ begin
       else Delta := Power(2, Prec + GainLog2[B.Kind] - Eps) * (1 + Mu / 2048);
       Mb := TC.Qcd.Guard + Eps - 1;
       if (Mb < 1) or (Mb > 30) then JpxFail('unsupported number of bit-planes');
+      (* pdf18: H.1, the max-shift ROI: the region's coefficients are
+         coded Roi planes higher *)
+      Roi := TC.RoiShift;
+      if Mb + Roi > 31 then JpxFail('unsupported region of interest shift');
+      RoiT := Int64(1) shl Roi;
       if Rev then Corr := 0 else Corr := 0.5;
       (* F.3.3: the position of the band's samples in the resolution *)
       if (B.Kind = BandHL) or (B.Kind = BandHH) then Right := 1 - (Rs.X0 and 1) else Right := Rs.X0 and 1;
@@ -2095,7 +2399,7 @@ begin
         SetLength(Sign, BW * BH);
         SetLength(Bits, 0);
         SetLength(Bits, BW * BH);
-        DecodeBlock(Cb, B.Kind, TC.Cod, Mb, Mag, Sign, Bits, BW, BH);
+        DecodeBlock(T.Data, Cb, B.Kind, TC.Cod, Mb + Roi, Mag, Sign, Bits, BW, BH);
         Off := (Cb.X0 - B.X0) + (Cb.Y0 - B.Y0) * (B.X1 - B.X0);
         Pos := 0;
         for J := 0 to BH - 1 do
@@ -2105,10 +2409,25 @@ begin
           begin
             if Mag[Pos] <> 0 then
             begin
-              N := (Mag[Pos] + Corr) * Delta;
+              Nb := Bits[Pos];
+              if Roi > 0 then
+              begin
+                (* the decoded magnitude over Mb + Roi planes, with half
+                   of the first missing plane, in half units (as
+                   OpenJPEG reconstructs it); at or above 2^Roi it is the
+                   region's, shifted back down *)
+                if Nb < Mb + Roi then
+                  Q := (Int64(Mag[Pos]) shl (Mb + Roi - Nb + 1)) + (Int64(1) shl (Mb + Roi - Nb))
+                else
+                  Q := (Int64(Mag[Pos]) shr (Nb - Mb - Roi)) * 2 + 1;
+                if Q >= RoiT then Q := Q shr Roi;
+                if Rev then N := Q shr 1 else N := Q * 0.5 * Delta;
+                Nb := Mb;
+              end
+              else
+                N := (Mag[Pos] + Corr) * Delta;
               if N > 1E12 then N := 1E12;
               if Sign[Pos] <> 0 then N := -N;
-              Nb := Bits[Pos];
               if Nb < Mb then N := N * Pow2[Mb - Nb];
               if B.Kind = BandLL then
               begin
@@ -2150,25 +2469,62 @@ begin
 end;
 
 procedure TJpxDecoder.Decode(const Data: TBytes);
+type
+  TWordArr = array of Word;
 var
-  I, J, C, X, Y, TW, TH, IW, IH, NC, Shift, MaxV, V, Ix: Integer;
-  P: Int64;
+  I, J, C, X, Y, IW, IH, NC, Shift, MaxV, V, K, NChan, O, Sx: Integer;
   T: TJpxTile;
+  TC: TJpxTileComp;
   Planes: array of TSingleArray;
   PW, PH: TIntArray;
   Y0, Y1, Y2, G, F: Double;
-  ColIx: TIntArray;
   Out_: TBytes;
   CodeS, CodeE: Integer;
+  (* pdf18: the components' planes over the whole image *)
+  CX0, CY0, CW, CH: TIntArray;
+  Plane8: array of TBytes;
+  PlaneIx: array of TWordArr;
+  IsIdx: array of Boolean;
+  ColIx: array of TIntArray;
+  SrcRow: TIntArray;
+  ChComp, ChPal, Order: TIntArray;
+  Used: array of Boolean;
   (* palette *)
   PalN, PalNE: Integer;
   PalBits: TIntArray;
-  Pal: array of TIntArray;
+  Pal: array of TIntArray;      (* 8-bit entries *)
   CmapComp, CmapType, CmapCol: TIntArray;
   NCmap: Integer;
+  (* pdf18: channel definitions *)
+  NCdef: Integer;
+  CdefCn, CdefTyp, CdefAsoc: TIntArray;
+  (* a palette entry of Bits bits (the top bit a sign), as 8 bits *)
+  function PalEntry(Bp, Bits: Integer; Sg: Boolean): Integer;
+  var
+    NB, KK: Integer;
+    R, Mx: Int64;
+  begin
+    NB := (Bits + 7) div 8;
+    R := 0;
+    for KK := 0 to NB - 1 do
+      if Bp + KK < Length(Data) then R := (R shl 8) or Data[Bp + KK] else R := R shl 8;
+    if Bits < 63 then R := R and ((Int64(1) shl Bits) - 1);
+    if Sg then
+    begin
+      (* two's complement, then offset by half the range *)
+      if (R and (Int64(1) shl (Bits - 1))) <> 0 then R := R - (Int64(1) shl Bits);
+      R := R + (Int64(1) shl (Bits - 1));
+    end;
+    Mx := (Int64(1) shl Bits) - 1;
+    if R < 0 then R := 0;
+    if R > Mx then R := Mx;
+    if Bits > 8 then R := R shr (Bits - 8)
+    else if Bits < 8 then R := (R * 255 + Mx div 2) div Mx;
+    PalEntry := Integer(R);
+  end;
   procedure ParseBoxes(S, E: Integer);
   var
-    Q, BL, BT, HS, K, JJ, Bp: Integer;
+    Q, BL, BT, HS, KK, JJ, Bp: Integer;
   begin
     Q := S;
     while Q + 8 <= E do
@@ -2196,23 +2552,16 @@ var
             PalN := Data[Q + HS + 2];
             if (PalNE < 1) or (PalNE > 1024) or (BL < HS + 3 + PalN) then JpxFail('invalid palette');
             SetLength(PalBits, PalN);
-            for K := 0 to PalN - 1 do PalBits[K] := (Data[Q + HS + 3 + K] and $7F) + 1;
+            for KK := 0 to PalN - 1 do PalBits[KK] := (Data[Q + HS + 3 + KK] and $7F) + 1;
             SetLength(Pal, PalN);
-            for K := 0 to PalN - 1 do SetLength(Pal[K], PalNE);
+            for KK := 0 to PalN - 1 do SetLength(Pal[KK], PalNE);
             Bp := Q + HS + 3 + PalN;
+            (* pdf18: entries of any depth up to 38 bits, signed ones *)
             for JJ := 0 to PalNE - 1 do
-              for K := 0 to PalN - 1 do
+              for KK := 0 to PalN - 1 do
               begin
-                if PalBits[K] <= 8 then
-                begin
-                  if Bp < Length(Data) then Pal[K][JJ] := Data[Bp];
-                  Inc(Bp);
-                end
-                else
-                begin
-                  Pal[K][JJ] := U16(Data, Bp) shr Max(0, Min(16, PalBits[K]) - 8);
-                  Inc(Bp, (PalBits[K] + 7) div 8);
-                end;
+                Pal[KK][JJ] := PalEntry(Bp, PalBits[KK], (Data[Q + HS + 3 + KK] and $80) <> 0);
+                Inc(Bp, (PalBits[KK] + 7) div 8);
               end;
           end;
         $636D6170:                                          (* cmap *)
@@ -2221,11 +2570,25 @@ var
             SetLength(CmapComp, NCmap);
             SetLength(CmapType, NCmap);
             SetLength(CmapCol, NCmap);
-            for K := 0 to NCmap - 1 do
+            for KK := 0 to NCmap - 1 do
             begin
-              CmapComp[K] := U16(Data, Q + HS + 4 * K);
-              CmapType[K] := Data[Q + HS + 4 * K + 2];
-              CmapCol[K] := Data[Q + HS + 4 * K + 3];
+              CmapComp[KK] := U16(Data, Q + HS + 4 * KK);
+              CmapType[KK] := Data[Q + HS + 4 * KK + 2];
+              CmapCol[KK] := Data[Q + HS + 4 * KK + 3];
+            end;
+          end;
+        $63646566:                                          (* pdf18: cdef *)
+          if BL >= HS + 2 then
+          begin
+            NCdef := Min(U16(Data, Q + HS), (BL - HS - 2) div 6);
+            SetLength(CdefCn, NCdef);
+            SetLength(CdefTyp, NCdef);
+            SetLength(CdefAsoc, NCdef);
+            for KK := 0 to NCdef - 1 do
+            begin
+              CdefCn[KK] := U16(Data, Q + HS + 2 + 6 * KK);
+              CdefTyp[KK] := U16(Data, Q + HS + 4 + 6 * KK);
+              CdefAsoc[KK] := U16(Data, Q + HS + 6 + 6 * KK);
             end;
           end;
         $6A703263:                                          (* jp2c *)
@@ -2238,12 +2601,69 @@ var
       Inc(Q, BL);
     end;
   end;
+  (* pdf18: I.5.3.6: colour channels by association, then opacity, then
+     the rest; False when the box does not describe the channels *)
+  function CdefOrder: Boolean;
+  var
+    KK, JJ, Best, N: Integer;
+  begin
+    CdefOrder := False;
+    if (NCdef = 0) or (NCdef > NChan) then Exit;
+    for KK := 0 to NCdef - 1 do
+      if CdefCn[KK] >= NChan then Exit;
+    SetLength(Order, NChan);
+    SetLength(Used, NChan);
+    for KK := 0 to NChan - 1 do Used[KK] := False;
+    N := 0;
+    (* colour channels, by Asoc *)
+    repeat
+      Best := -1;
+      for KK := 0 to NCdef - 1 do
+        if (CdefTyp[KK] = 0) and not Used[CdefCn[KK]] and (CdefAsoc[KK] >= 1) and (CdefAsoc[KK] < 65535) then
+          if (Best < 0) or (CdefAsoc[KK] < CdefAsoc[Best]) then Best := KK;
+      if Best >= 0 then
+      begin
+        Used[CdefCn[Best]] := True;
+        Order[N] := CdefCn[Best];
+        Inc(N);
+      end;
+    until Best < 0;
+    for KK := 0 to NCdef - 1 do
+      if (CdefTyp[KK] = 0) and not Used[CdefCn[KK]] then
+      begin
+        Used[CdefCn[KK]] := True;
+        Order[N] := CdefCn[KK];
+        Inc(N);
+      end;
+    for KK := 0 to NCdef - 1 do
+      if ((CdefTyp[KK] = 1) or (CdefTyp[KK] = 2)) and not Used[CdefCn[KK]] then
+      begin
+        Used[CdefCn[KK]] := True;
+        if Img.AlphaChannel < 0 then
+        begin
+          Img.AlphaChannel := N;
+          Img.AlphaPremultiplied := CdefTyp[KK] = 2;
+        end;
+        Order[N] := CdefCn[KK];
+        Inc(N);
+      end;
+    for JJ := 0 to NChan - 1 do
+      if not Used[JJ] then
+      begin
+        Order[N] := JJ;
+        Inc(N);
+      end;
+    CdefOrder := True;
+  end;
 begin
   FData := Data;
   PalN := 0;
   NCmap := 0;
+  NCdef := 0;
   CodeS := -1;
   CodeE := -1;
+  Img.AlphaChannel := -1;
+  Img.AlphaPremultiplied := False;
   if Length(Data) < 4 then JpxFail('no data');
   if U16(Data, 0) = $FF4F then
   begin
@@ -2259,7 +2679,32 @@ begin
   IH := FYsiz - FYOsiz;
   NC := FNComp;
   if Int64(IW) * IH * NC > 400 * 1000 * 1000 then JpxFail('image too large');
-  SetLength(Out_, Int64(IW) * IH * NC);
+  if not (ApplyPalette and (PalN > 0) and (NCmap > 0)) then NCmap := 0;
+  (* the components' own sample grids (B.2) *)
+  SetLength(CX0, NC);
+  SetLength(CY0, NC);
+  SetLength(CW, NC);
+  SetLength(CH, NC);
+  SetLength(Plane8, NC);
+  SetLength(PlaneIx, NC);
+  SetLength(IsIdx, NC);
+  for C := 0 to NC - 1 do
+  begin
+    CX0[C] := CeilDiv(FXOsiz, FComps[C].XR);
+    CY0[C] := CeilDiv(FYOsiz, FComps[C].YR);
+    CW[C] := Max(1, CeilDiv(FXsiz, FComps[C].XR) - CX0[C]);
+    CH[C] := Max(1, CeilDiv(FYsiz, FComps[C].YR) - CY0[C]);
+    IsIdx[C] := False;
+    for I := 0 to NCmap - 1 do
+      if (CmapComp[I] = C) and (CmapType[I] = 1) then IsIdx[C] := True;
+    if IsIdx[C] then
+    begin
+      SetLength(PlaneIx[C], Int64(CW[C]) * CH[C]);
+      FillChar(PlaneIx[C][0], Length(PlaneIx[C]) * SizeOf(Word), 0);
+    end
+    else
+      SetLength(Plane8[C], Int64(CW[C]) * CH[C]);
+  end;
   for I := 0 to FTiles.Count - 1 do
   begin
     T := TJpxTile(FTiles[I]);
@@ -2290,32 +2735,21 @@ begin
           Planes[2][J] := Y0 + 1.772 * Y1;
         end;
     end;
-    (* the DC level shift (G.1.2), 8 bits, into the image (subsampled
-       components repeated) *)
-    TW := T.X1 - T.X0;
-    TH := T.Y1 - T.Y0;
-    if (TW <= 0) or (TH <= 0) then Continue;
-    SetLength(ColIx, TW);
+    (* the DC level shift (G.1.2), into the component's plane *)
     for C := 0 to NC - 1 do
     begin
+      TC := TJpxTileComp(T.Comps[C]);
       Shift := FComps[C].Precision - 8;
       MaxV := (1 shl FComps[C].Precision) - 1;
-      for X := 0 to TW - 1 do
-        ColIx[X] := (CeilDiv(T.X0 + X + 1, FComps[C].XR) - 1) - TJpxTileComp(T.Comps[C]).X0;
-      for Y := 0 to TH - 1 do
+      for Y := 0 to PH[C] - 1 do
       begin
-        J := (CeilDiv(T.Y0 + Y + 1, FComps[C].YR) - 1) - TJpxTileComp(T.Comps[C]).Y0;
-        if (J < 0) or (J >= PH[C]) then Continue;
-        P := (Int64(T.Y0 - FYOsiz + Y) * IW + (T.X0 - FXOsiz)) * NC + C;
-        for X := 0 to TW - 1 do
+        J := TC.Y0 + Y - CY0[C];
+        if (J < 0) or (J >= CH[C]) then Continue;
+        for X := 0 to PW[C] - 1 do
         begin
-          Ix := ColIx[X];
-          if (Ix < 0) or (Ix >= PW[C]) then
-          begin
-            Inc(P, NC);
-            Continue;
-          end;
-          F := Planes[C][J * PW[C] + Ix];
+          K := TC.X0 + X - CX0[C];
+          if (K < 0) or (K >= CW[C]) then Continue;
+          F := Planes[C][Y * PW[C] + X];
           if not (F > -1E6) then F := -1E6;     (* NaN too *)
           if F > 1E6 then F := 1E6;
           V := Trunc(F + 1000000.5) - 1000000;   (* floor(F + 1/2), F >= -1E6 *)
@@ -2324,39 +2758,98 @@ begin
           Inc(V, 1 shl (FComps[C].Precision - 1));
           if V < 0 then V := 0;
           if V > MaxV then V := MaxV;
-          if Shift > 0 then V := V shr Shift
-          else if (Shift < 0) and ScaleLow then V := (V * 255 + MaxV div 2) div MaxV;
-          if (P >= 0) and (P < Length(Out_)) then Out_[P] := V;
-          Inc(P, NC);
+          if IsIdx[C] then
+          begin
+            PlaneIx[C][J * CW[C] + K] := Min(V, 65535);
+            Continue;
+          end;
+          if not ScaleLow then
+            (* pdf18: indices of an Indexed colour space as they are *)
+            V := Min(V, 255)
+          else if Shift > 0 then V := V shr Shift
+          else if Shift < 0 then V := (V * 255 + MaxV div 2) div MaxV;
+          Plane8[C][J * CW[C] + K] := V;
         end;
       end;
     end;
     Planes := nil;
   end;
-  (* a palette (pclr / cmap) *)
-  if ApplyPalette and (PalN > 0) and (NCmap > 0) then
+  (* the channels: the components, or the palette's (pclr / cmap) *)
+  if NCmap > 0 then
   begin
     Img.HasPalette := True;
-    Img.NComp := NCmap;
-    SetLength(Img.Data, Int64(IW) * IH * NCmap);
-    for J := 0 to IW * IH - 1 do
-      for I := 0 to NCmap - 1 do
-      begin
-        C := Min(NC - 1, CmapComp[I]);
-        V := Out_[Int64(J) * NC + C];
-        if (CmapType[I] = 1) and (CmapCol[I] < PalN) then
-        begin
-          V := Min(V, Length(Pal[CmapCol[I]]) - 1);
-          if V >= 0 then V := Pal[CmapCol[I]][V] else V := 0;
-        end;
-        Img.Data[Int64(J) * NCmap + I] := Min(255, Max(0, V));
-      end;
+    NChan := NCmap;
+    SetLength(ChComp, NChan);
+    SetLength(ChPal, NChan);
+    for I := 0 to NChan - 1 do
+    begin
+      ChComp[I] := Max(0, Min(NC - 1, CmapComp[I]));
+      if (CmapType[I] = 1) and (CmapCol[I] < PalN) and IsIdx[ChComp[I]] then ChPal[I] := CmapCol[I]
+      else ChPal[I] := -1;
+      (* a direct channel of an index component: its indices *)
+      if (ChPal[I] < 0) and IsIdx[ChComp[I]] then ChPal[I] := -2;
+    end;
   end
   else
   begin
-    Img.NComp := NC;
-    Img.Data := Out_;
+    NChan := NC;
+    SetLength(ChComp, NChan);
+    SetLength(ChPal, NChan);
+    for I := 0 to NChan - 1 do
+    begin
+      ChComp[I] := I;
+      ChPal[I] := -1;
+    end;
   end;
+  if not CdefOrder then
+  begin
+    SetLength(Order, NChan);
+    for I := 0 to NChan - 1 do Order[I] := I;
+  end;
+  (* the reference grid: each point takes the sample of its component
+     that covers it *)
+  SetLength(ColIx, NC);
+  SetLength(SrcRow, NC);
+  for C := 0 to NC - 1 do
+  begin
+    SetLength(ColIx[C], IW);
+    for X := 0 to IW - 1 do
+      ColIx[C][X] := Max(0, Min(CW[C] - 1, (CeilDiv(FXOsiz + X + 1, FComps[C].XR) - 1) - CX0[C]));
+  end;
+  SetLength(Out_, Int64(IW) * IH * NChan);
+  for Y := 0 to IH - 1 do
+  begin
+    for C := 0 to NC - 1 do
+      SrcRow[C] := Max(0, Min(CH[C] - 1, (CeilDiv(FYOsiz + Y + 1, FComps[C].YR) - 1) - CY0[C])) * CW[C];
+    for O := 0 to NChan - 1 do
+    begin
+      I := Order[O];
+      C := ChComp[I];
+      K := (Int64(Y) * IW) * NChan + O;
+      if ChPal[I] >= 0 then
+        for X := 0 to IW - 1 do
+        begin
+          Sx := PlaneIx[C][SrcRow[C] + ColIx[C][X]];
+          if Sx >= PalNE then Sx := PalNE - 1;
+          Out_[K] := Pal[ChPal[I]][Sx];
+          Inc(K, NChan);
+        end
+      else if ChPal[I] = -2 then
+        for X := 0 to IW - 1 do
+        begin
+          Out_[K] := Min(255, PlaneIx[C][SrcRow[C] + ColIx[C][X]]);
+          Inc(K, NChan);
+        end
+      else
+        for X := 0 to IW - 1 do
+        begin
+          Out_[K] := Plane8[C][SrcRow[C] + ColIx[C][X]];
+          Inc(K, NChan);
+        end;
+    end;
+  end;
+  Img.NComp := NChan;
+  Img.Data := Out_;
   Img.Width := IW;
   Img.Height := IH;
 end;
