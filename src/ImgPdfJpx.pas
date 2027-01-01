@@ -1787,7 +1787,6 @@ begin
                 (M.Flags[Idx + 2 * BW] = 0) and (M.Flags[Idx + 3 * BW] = 0) and (M.Neigh[Idx] = 0) and
                 (M.Neigh[Idx + BW] = 0) and (M.Neigh[Idx + 2 * BW] = 0) and (M.Neigh[Idx + 3 * BW] = 0);
               I1 := 0;
-              Row := I0;
               if AllEmpty then
               begin
                 if Dec.ReadBit(M.Cx, RunLengthCx) = 0 then
