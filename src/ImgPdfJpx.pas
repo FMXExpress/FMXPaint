@@ -1732,6 +1732,10 @@ end;
    as the end of the data does (C.3.5). The passes go down whole stripes
    of four written out: the rows of a last, shorter stripe that lie
    outside the code-block carry FOut (and $80), so no pass codes them.
+   jpx20: the flags and magnitudes are stored stripe by stripe, column
+   by column (the four samples of a stripe column next to each other,
+   a guard column at each side and a guard stripe above and below), so
+   that the neighbours are at fixed offsets but across stripes.
    The cleanup pass clears the coded bits of the plane as it goes. The
    same decisions as the pdf17 / pdf18 decoder, bit for bit. ---- *)
 
@@ -1742,26 +1746,30 @@ const
   FOut = $80000;
 
 type
+  (* jpx20: a raw segment's bits, one a byte (RawInit), and the next *)
   TJpxRawS = record
-    D: TBytes;
-    Pos, Last, C, Ct: Integer;
+    P: PByte;
+    Buf: ^TBytes;
   end;
 
   TJpxIntBuf = array[0..MaxInt div 8] of Integer;
   PJpxIntBuf = ^TJpxIntBuf;
+  (* jpx20: the work arrays (indices are never below the guard cells) *)
+  PJpxIntWin = PJpxIntBuf;
 
   (* the work arrays of one thread *)
   TJpxT1 = class
   public
     F, Mg: TIntArray;
+    RawBits: TBytes;   (* jpx20 *)
     Cap: Integer;
     procedure Need(N: Integer);
   end;
 
   (* the state of a code-block's decoding *)
   TJpxT1S = record
-    F, Mg: PJpxIntBuf;
-    St, BW, BH: Integer;          (* BH: rounded up to whole stripes *)
+    F, Mg: PJpxIntWin;
+    SS, BW, NS: Integer;          (* jpx20: the stripe stride, the width, the stripes *)
     Labels: PByteArray;
     VC: Boolean;
     Bp: PByte;
@@ -1779,6 +1787,8 @@ var
   JpxNextX: array[0..511] of Byte;
   (* the left shifts that set bit 7 of a byte (1..255) *)
   JpxRenorm: array[0..255] of Byte;
+  (* jpx20: the bits of a byte, most significant first, one a byte *)
+  JpxBitBytes: array[0..255] of Int64;
 
 const
   (* the refinement context by (first refinement) * 2 + (any significant
@@ -1810,6 +1820,17 @@ begin
     JpxNextX[I] := (JpxQe[St].NMps shl 1) or Mps;
     if JpxQe[St].Sw = 1 then JpxNextX[256 + I] := (JpxQe[St].NLps shl 1) or (1 - Mps)
     else JpxNextX[256 + I] := (JpxQe[St].NLps shl 1) or Mps;
+  end;
+  for I := 0 to 255 do
+  begin
+    JpxBitBytes[I] := 0;
+    for R := 0 to 7 do
+      if ((I shr (7 - R)) and 1) <> 0 then
+        {$IFDEF ENDIAN_BIG}
+        JpxBitBytes[I] := JpxBitBytes[I] or (Int64(1) shl (8 * (7 - R)));
+        {$ELSE}
+        JpxBitBytes[I] := JpxBitBytes[I] or (Int64(1) shl (8 * R));
+        {$ENDIF}
   end;
   JpxRenorm[0] := 8;
   for I := 1 to 255 do
@@ -1935,78 +1956,79 @@ begin
   Result := D;
 end;
 
-(* the raw bits of a bypass segment (D.6; bit stuffing after $FF: see
-   T1SigRaw) *)
-procedure RawInit(var R: TJpxRawS; const Data: TBytes; S, E: Integer);
-begin
-  R.D := Data;
-  R.Pos := S;
-  R.Last := E;
-  R.C := 0;
-  R.Ct := 0;
-end;
-
-(* the sample at Ix turns significant, negative when Neg = 1, with the
-   flag bits Vis; Up = the row above sees it *)
-procedure JpxSetSig(F, Mg: PJpxIntBuf; Ix, St: Integer; Up: Boolean; Neg, Vis: Integer); {$IFDEF FPC}inline;{$ENDIF}
+(* the raw bits of a bypass segment (D.6): after a byte $FF only the
+   seven low bits of the next are data (bit stuffing); past the end the
+   bits read as 1 (as bytes $FF would). jpx20: unstuffed here into one
+   byte a bit, followed by more 1 bits than the passes of NSamp samples
+   can read. *)
+procedure RawInit(var R: TJpxRawS; const Data: TBytes; S, E, NSamp: Integer);
 var
-  U: Integer;
+  K, B, Prev, Need: Integer;
+  Q: PByte;
 begin
-  if Up then
+  Need := (E - S) * 8 + 3 * NSamp + 24;
+  if Length(R.Buf^) < Need then SetLength(R.Buf^, Need);
+  Q := @R.Buf^[0];
+  R.P := Q;
+  Prev := 0;
+  for K := S to E - 1 do
   begin
-    U := Ix - St;
-    Inc(F^[U - 1], $10);
-    Inc(F^[U + 1], $10);
-    Inc(F^[U], $4004 + Neg * $4000);
+    B := Data[K];
+    if Prev = $FF then
+    begin
+      (* the seven bits 6..0, as the first seven of B shl 1 *)
+      B := B and $7F;
+      PInt64(Q)^ := JpxBitBytes[B shl 1];
+      Inc(Q, 7);
+    end
+    else
+    begin
+      PInt64(Q)^ := JpxBitBytes[B];
+      Inc(Q, 8);
+    end;
+    Prev := B;
   end;
-  U := Ix + St;
-  Inc(F^[U - 1], $10);
-  Inc(F^[U + 1], $10);
-  Inc(F^[U], $1004 + Neg * $1000);
-  Inc(F^[Ix - 1], $0401 + Neg * $0400);
-  Inc(F^[Ix + 1], $0101 + Neg * $0100);
-  F^[Ix] := F^[Ix] or ($80 or FFirst) or Vis or (Neg * FNeg);
-  Mg^[Ix] := 1;
+  FillChar(Q^, 3 * NSamp + 16, 1);
 end;
 
 (* D.3.1: significance propagation *)
 procedure T1SigPass(var S: TJpxT1S);
 var
   A, C, Qe: Cardinal;
-  Ct, X, D, V, Ix: Integer;
-  F: PJpxIntBuf;
+  Ct, X, D, V, I, U, Lw, Lps, N: Integer;
+  M: Cardinal;
+  Bp: PByte;
+  F: PJpxIntWin;
   Cxp, Cx: PByte;
   Labels: PByteArray;
-  Idx, L, St: Integer;
-  Mg: PJpxIntBuf;
-  St2, St3, BW, BH, I0, J: Integer;
+  L, SS: Integer;
+  Mg: PJpxIntWin;
+  BW, NS, I0, J: Integer;
   UpFirst: Boolean;
 begin
   F := S.F;
   Mg := S.Mg;
-  St := S.St;
-  St2 := 2 * St;
-  St3 := 3 * St;
+  SS := S.SS;
   BW := S.BW;
-  BH := S.BH;
+  NS := S.NS;
   Labels := S.Labels;
   UpFirst := not S.VC;
   Cx := @S.Cx[0];
   A := S.A;
   C := S.C;
   Ct := S.Ct;
+  Bp := S.Bp;
   I0 := 0;
-  while I0 < BH do
+  while I0 < NS do
   begin
-    Idx := (I0 + 1) * St;
-    for J := 0 to BW - 1 do
-    begin
-      Inc(Idx);
+    I := (I0 + 1) * SS;
+    J := I + 4 * BW;
+    repeat
+      Inc(I, 4);
       (* nothing to code in a column of no significant samples with no
          significant neighbours *)
-      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $FF) = 0 then Continue;
-      Ix := Idx;
-      V := F^[Ix];
+      if ((F^[I] or F^[I + 1] or F^[I + 2] or F^[I + 3]) and $FF) = 0 then Continue;
+      V := F^[I];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2016,7 +2038,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2028,15 +2078,56 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, UpFirst, (D xor (L shr 7)) and 1, FVisit);
+          D := (D xor (L shr 7)) and 1;
+          if UpFirst then
+          begin
+            U := I - SS + 3;
+            Inc(F^[U - 4], $10);
+            Inc(F^[U + 4], $10);
+            Inc(F^[U], $4004 + (D shl 14));
+          end;
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $1004 + (D shl 12));
+          Inc(F^[I - 4], $0401 + (D shl 10));
+          Inc(F^[I + 4], $0101 + (D shl 8));
+          F^[I] := F^[I] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I] := V or FVisit;
       end;
-      Ix := Idx + St;
-      V := F^[Ix];
+      V := F^[I + 1];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2046,7 +2137,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2058,15 +2177,52 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 4], $10);
+          Inc(F^[I + 4], $10);
+          Inc(F^[I], $4004 + (D shl 14));
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $1004 + (D shl 12));
+          Inc(F^[I - 3], $0401 + (D shl 10));
+          Inc(F^[I + 5], $0101 + (D shl 8));
+          F^[I + 1] := F^[I + 1] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 1] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 1] := V or FVisit;
       end;
-      Ix := Idx + St2;
-      V := F^[Ix];
+      V := F^[I + 2];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2076,7 +2232,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2088,15 +2272,52 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $4004 + (D shl 14));
+          Inc(F^[I - 1], $10);
+          Inc(F^[I + 7], $10);
+          Inc(F^[I + 3], $1004 + (D shl 12));
+          Inc(F^[I - 2], $0401 + (D shl 10));
+          Inc(F^[I + 6], $0101 + (D shl 8));
+          F^[I + 2] := F^[I + 2] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 2] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 2] := V or FVisit;
       end;
-      Ix := Idx + St3;
-      V := F^[Ix];
+      V := F^[I + 3];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2106,7 +2327,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2118,53 +2367,93 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, FVisit);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $4004 + (D shl 14));
+          U := I + SS;
+          Inc(F^[U - 4], $10);
+          Inc(F^[U + 4], $10);
+          Inc(F^[U], $1004 + (D shl 12));
+          Inc(F^[I - 1], $0401 + (D shl 10));
+          Inc(F^[I + 7], $0101 + (D shl 8));
+          F^[I + 3] := F^[I + 3] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 3] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 3] := V or FVisit;
       end;
-    end;
-    Inc(I0, 4);
+    until I >= J;
+    Inc(I0);
   end;
   S.A := A;
   S.C := C;
   S.Ct := Ct;
+  S.Bp := Bp;
 end;
 
 (* D.3.3: magnitude refinement *)
 procedure T1RefPass(var S: TJpxT1S);
 var
   A, C, Qe: Cardinal;
-  Ct, X, D, V, Ix: Integer;
-  F: PJpxIntBuf;
+  Ct, X, D, V, I, Lw, Lps, N: Integer;
+  M: Cardinal;
+  Bp: PByte;
+  F: PJpxIntWin;
   Cxp, Cx: PByte;
-  Idx, L, St: Integer;
-  Mg: PJpxIntBuf;
-  St2, St3, BW, BH, I0, J: Integer;
+  L, SS: Integer;
+  Mg: PJpxIntWin;
+  BW, NS, I0, J: Integer;
 begin
   F := S.F;
   Mg := S.Mg;
-  St := S.St;
-  St2 := 2 * St;
-  St3 := 3 * St;
+  SS := S.SS;
   BW := S.BW;
-  BH := S.BH;
+  NS := S.NS;
   Cx := @S.Cx[0];
   A := S.A;
   C := S.C;
   Ct := S.Ct;
+  Bp := S.Bp;
   I0 := 0;
-  while I0 < BH do
+  while I0 < NS do
   begin
-    Idx := (I0 + 1) * St;
-    for J := 0 to BW - 1 do
-    begin
-      Inc(Idx);
-      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $80) = 0 then Continue;
-      Ix := Idx;
-      V := F^[Ix];
+    I := (I0 + 1) * SS;
+    J := I + 4 * BW;
+    repeat
+      Inc(I, 4);
+      if ((F^[I] or F^[I + 1] or F^[I + 2] or F^[I + 3]) and $80) = 0 then Continue;
+      V := F^[I];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
         L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
@@ -2175,13 +2464,40 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        F^[I] := (V and not FFirst) or FVisit;
+        Mg^[I] := (Mg^[I] shl 1) or D;
       end;
-      Ix := Idx + St;
-      V := F^[Ix];
+      V := F^[I + 1];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
         L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
@@ -2192,13 +2508,40 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        F^[I + 1] := (V and not FFirst) or FVisit;
+        Mg^[I + 1] := (Mg^[I + 1] shl 1) or D;
       end;
-      Ix := Idx + St2;
-      V := F^[Ix];
+      V := F^[I + 2];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
         L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
@@ -2209,13 +2552,40 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        F^[I + 2] := (V and not FFirst) or FVisit;
+        Mg^[I + 2] := (Mg^[I + 2] shl 1) or D;
       end;
-      Ix := Idx + St3;
-      V := F^[Ix];
+      V := F^[I + 3];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
         L := JpxMrCx[((V shr 16) and 2) or Ord((V and $7F) <> 0)];
@@ -2226,17 +2596,46 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        F^[I + 3] := (V and not FFirst) or FVisit;
+        Mg^[I + 3] := (Mg^[I + 3] shl 1) or D;
       end;
-    end;
-    Inc(I0, 4);
+    until I >= J;
+    Inc(I0);
   end;
   S.A := A;
   S.C := C;
   S.Ct := Ct;
+  S.Bp := Bp;
 end;
 
 (* D.3.4: cleanup; the coded bits (FVisit) are cleared for the next
@@ -2247,36 +2646,37 @@ label
   Cl1, Cl2, Cl3;
 var
   A, C, Qe: Cardinal;
-  Ct, X, D, V, Ix: Integer;
-  F: PJpxIntBuf;
+  Ct, X, D, V, I, U, Lw, Lps, N: Integer;
+  M: Cardinal;
+  Bp: PByte;
+  F: PJpxIntWin;
   Cxp, Cx: PByte;
   Labels: PByteArray;
-  Idx, L, I1, St: Integer;
-  Mg: PJpxIntBuf;
-  St2, St3, BW, BH, I0, J: Integer;
+  L, I1, SS: Integer;
+  Mg: PJpxIntWin;
+  BW, NS, I0, J: Integer;
   UpFirst: Boolean;
 begin
   F := S.F;
   Mg := S.Mg;
-  St := S.St;
-  St2 := 2 * St;
-  St3 := 3 * St;
+  SS := S.SS;
   BW := S.BW;
-  BH := S.BH;
+  NS := S.NS;
   Labels := S.Labels;
   UpFirst := not S.VC;
   Cx := @S.Cx[0];
   A := S.A;
   C := S.C;
   Ct := S.Ct;
+  Bp := S.Bp;
   I0 := 0;
-  while I0 < BH do
+  while I0 < NS do
   begin
-    Idx := (I0 + 1) * St;
-    for J := 0 to BW - 1 do
-    begin
-      Inc(Idx);
-      if (F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) = 0 then
+    I := (I0 + 1) * SS;
+    J := I + 4 * BW;
+    repeat
+      Inc(I, 4);
+      if (F^[I] or F^[I + 1] or F^[I + 2] or F^[I + 3]) = 0 then
       begin
         Cxp := @Cx[RunLengthCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
         if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
@@ -2285,7 +2685,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D = 0 then Continue;
         Cxp := @Cx[UniformCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2295,7 +2723,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; I1 := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; I1 := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         Cxp := @Cx[UniformCx]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
         if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
@@ -2304,11 +2760,38 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         I1 := (I1 shl 1) or D;
-        Ix := Idx + I1 * St;
-        L := JpxSignLut[(F^[Ix] shr 8) and $FF];
+        L := JpxSignLut[(F^[I + I1] shr 8) and $FF];
         Cxp := @Cx[L and $1F]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
         if Integer(((C shr 16) - Qe) or (A - $8000)) >= 0 then
         begin
@@ -2316,18 +2799,102 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
-        JpxSetSig(F, Mg, Ix, St, (I1 <> 0) or UpFirst, (D xor (L shr 7)) and 1, 0);
+        D := (D xor (L shr 7)) and 1;
         case I1 of
-          0: goto Cl1;
-          1: goto Cl2;
-          2: goto Cl3;
+          0:
+            begin
+              if UpFirst then
+              begin
+                U := I - SS + 3;
+                Inc(F^[U - 4], $10);
+                Inc(F^[U + 4], $10);
+                Inc(F^[U], $4004 + (D shl 14));
+              end;
+              Inc(F^[I - 3], $10);
+              Inc(F^[I + 5], $10);
+              Inc(F^[I + 1], $1004 + (D shl 12));
+              Inc(F^[I - 4], $0401 + (D shl 10));
+              Inc(F^[I + 4], $0101 + (D shl 8));
+              F^[I] := F^[I] or ($80 or FFirst) or 0 or (D * FNeg);
+              Mg^[I] := 1;
+              goto Cl1;
+            end;
+          1:
+            begin
+              Inc(F^[I - 4], $10);
+              Inc(F^[I + 4], $10);
+              Inc(F^[I], $4004 + (D shl 14));
+              Inc(F^[I - 2], $10);
+              Inc(F^[I + 6], $10);
+              Inc(F^[I + 2], $1004 + (D shl 12));
+              Inc(F^[I - 3], $0401 + (D shl 10));
+              Inc(F^[I + 5], $0101 + (D shl 8));
+              F^[I + 1] := F^[I + 1] or ($80 or FFirst) or 0 or (D * FNeg);
+              Mg^[I + 1] := 1;
+              goto Cl2;
+            end;
+          2:
+            begin
+              Inc(F^[I - 3], $10);
+              Inc(F^[I + 5], $10);
+              Inc(F^[I + 1], $4004 + (D shl 14));
+              Inc(F^[I - 1], $10);
+              Inc(F^[I + 7], $10);
+              Inc(F^[I + 3], $1004 + (D shl 12));
+              Inc(F^[I - 2], $0401 + (D shl 10));
+              Inc(F^[I + 6], $0101 + (D shl 8));
+              F^[I + 2] := F^[I + 2] or ($80 or FFirst) or 0 or (D * FNeg);
+              Mg^[I + 2] := 1;
+              goto Cl3;
+            end;
+        else
+          begin
+            Inc(F^[I - 2], $10);
+            Inc(F^[I + 6], $10);
+            Inc(F^[I + 2], $4004 + (D shl 14));
+            U := I + SS;
+            Inc(F^[U - 4], $10);
+            Inc(F^[U + 4], $10);
+            Inc(F^[U], $1004 + (D shl 12));
+            Inc(F^[I - 1], $0401 + (D shl 10));
+            Inc(F^[I + 7], $0101 + (D shl 8));
+            F^[I + 3] := F^[I + 3] or ($80 or FFirst) or 0 or (D * FNeg);
+            Mg^[I + 3] := 1;
+          end;
         end;
         Continue;
       end;
-      Ix := Idx;
-      V := F^[Ix];
+      V := F^[I];
       if (V and ($80 or FVisit)) = 0 then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2337,7 +2904,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2349,16 +2944,57 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, UpFirst, (D xor (L shr 7)) and 1, 0);
+          D := (D xor (L shr 7)) and 1;
+          if UpFirst then
+          begin
+            U := I - SS + 3;
+            Inc(F^[U - 4], $10);
+            Inc(F^[U + 4], $10);
+            Inc(F^[U], $4004 + (D shl 14));
+          end;
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $1004 + (D shl 12));
+          Inc(F^[I - 4], $0401 + (D shl 10));
+          Inc(F^[I + 4], $0101 + (D shl 8));
+          F^[I] := F^[I] or ($80 or FFirst) or 0 or (D * FNeg);
+          Mg^[I] := 1;
         end;
       end
       else
-        F^[Ix] := V and not FVisit;
+        F^[I] := V and not FVisit;
     Cl1:
-      Ix := Idx + St;
-      V := F^[Ix];
+      V := F^[I + 1];
       if (V and ($80 or FVisit)) = 0 then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2368,7 +3004,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2380,16 +3044,53 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 4], $10);
+          Inc(F^[I + 4], $10);
+          Inc(F^[I], $4004 + (D shl 14));
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $1004 + (D shl 12));
+          Inc(F^[I - 3], $0401 + (D shl 10));
+          Inc(F^[I + 5], $0101 + (D shl 8));
+          F^[I + 1] := F^[I + 1] or ($80 or FFirst) or 0 or (D * FNeg);
+          Mg^[I + 1] := 1;
         end;
       end
       else
-        F^[Ix] := V and not FVisit;
+        F^[I + 1] := V and not FVisit;
     Cl2:
-      Ix := Idx + St2;
-      V := F^[Ix];
+      V := F^[I + 2];
       if (V and ($80 or FVisit)) = 0 then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2399,7 +3100,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2411,16 +3140,53 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $4004 + (D shl 14));
+          Inc(F^[I - 1], $10);
+          Inc(F^[I + 7], $10);
+          Inc(F^[I + 3], $1004 + (D shl 12));
+          Inc(F^[I - 2], $0401 + (D shl 10));
+          Inc(F^[I + 6], $0101 + (D shl 8));
+          F^[I + 2] := F^[I + 2] or ($80 or FFirst) or 0 or (D * FNeg);
+          Mg^[I + 2] := 1;
         end;
       end
       else
-        F^[Ix] := V and not FVisit;
+        F^[I + 2] := V and not FVisit;
     Cl3:
-      Ix := Idx + St3;
-      V := F^[Ix];
+      V := F^[I + 3];
       if (V and ($80 or FVisit)) = 0 then
       begin
         Cxp := @Cx[Labels^[V and $FF]]; X := Cxp^; Qe := JpxQeOf[X]; A := A - Qe;
@@ -2430,7 +3196,35 @@ begin
         end
         else
         begin
-          S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+          Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+          Cxp^ := JpxNextX[Lps * 256 + X];
+          M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+          if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+          if N <= Ct then
+          begin
+            A := A shl N; C := C shl N; Dec(Ct, N);
+          end
+          else
+            repeat
+              A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+              if Bp^ = $FF then
+              begin
+                if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                begin
+                  Inc(C, $FF00); Ct := 8;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                end;
+              end
+              else
+              begin
+                Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+              end;
+              if N < Ct then Lw := N else Lw := Ct;
+              A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+            until N = 0;
         end;
         if D <> 0 then
         begin
@@ -2442,342 +3236,243 @@ begin
           end
           else
           begin
-            S.A := A; S.C := C; S.Ct := Ct; D := MqSlowS(S, Cxp, Qe); A := S.A; C := S.C; Ct := S.Ct;
+            Lw := Ord((C shr 16) < Qe); Lps := Ord(A < Qe) xor Lw; D := (X and 1) xor Lps;
+            Cxp^ := JpxNextX[Lps * 256 + X];
+            M := Cardinal(Lw) - 1; C := C - ((Qe shl 16) and M); A := (A and M) or (Qe and not M);
+            if A >= $100 then N := JpxRenorm[A shr 8] else N := 8 + JpxRenorm[A];
+            if N <= Ct then
+            begin
+              A := A shl N; C := C shl N; Dec(Ct, N);
+            end
+            else
+              repeat
+                A := A shl Ct; C := C shl Ct; Dec(N, Ct);
+                if Bp^ = $FF then
+                begin
+                  if PByte(PAnsiChar(Bp) + 1)^ > $8F then
+                  begin
+                    Inc(C, $FF00); Ct := 8;
+                  end
+                  else
+                  begin
+                    Inc(Bp); Inc(C, Cardinal(Bp^) shl 9); Ct := 7;
+                  end;
+                end
+                else
+                begin
+                  Inc(Bp); Inc(C, Cardinal(Bp^) shl 8); Ct := 8;
+                end;
+                if N < Ct then Lw := N else Lw := Ct;
+                A := A shl Lw; C := C shl Lw; Dec(Ct, Lw); Dec(N, Lw);
+              until N = 0;
           end;
-          JpxSetSig(F, Mg, Ix, St, True, (D xor (L shr 7)) and 1, 0);
+          D := (D xor (L shr 7)) and 1;
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $4004 + (D shl 14));
+          U := I + SS;
+          Inc(F^[U - 4], $10);
+          Inc(F^[U + 4], $10);
+          Inc(F^[U], $1004 + (D shl 12));
+          Inc(F^[I - 1], $0401 + (D shl 10));
+          Inc(F^[I + 7], $0101 + (D shl 8));
+          F^[I + 3] := F^[I + 3] or ($80 or FFirst) or 0 or (D * FNeg);
+          Mg^[I + 3] := 1;
         end;
       end
       else
-        F^[Ix] := V and not FVisit;
-    end;
-    Inc(I0, 4);
+        F^[I + 3] := V and not FVisit;
+    until I >= J;
+    Inc(I0);
   end;
   S.A := A;
   S.C := C;
   S.Ct := Ct;
+  S.Bp := Bp;
 end;
 
 (* D.6: the raw (bypass) significance and refinement passes *)
 procedure T1SigRaw(var S: TJpxT1S; var R: TJpxRawS);
 var
-  F, Mg: PJpxIntBuf;
-  St, St2, St3, BW, BH, I0, J, Idx, Ix, V, D, RPos, RLast, RC, RCt, Prev: Integer;
-  RD: PByteArray;
+  F, Mg: PJpxIntWin;
+  SS, BW, NS, I0, J, I, U, V, D: Integer;
+  RB: PByte;
   UpFirst: Boolean;
 begin
   F := S.F;
   Mg := S.Mg;
-  St := S.St;
-  St2 := 2 * St;
-  St3 := 3 * St;
+  SS := S.SS;
   BW := S.BW;
-  BH := S.BH;
+  NS := S.NS;
   UpFirst := not S.VC;
-  RD := PByteArray(@R.D[0]);
-  RPos := R.Pos;
-  RLast := R.Last;
-  RC := R.C;
-  RCt := R.Ct;
+  RB := R.P;
   I0 := 0;
-  while I0 < BH do
+  while I0 < NS do
   begin
-    Idx := (I0 + 1) * St;
-    for J := 0 to BW - 1 do
-    begin
-      Inc(Idx);
-      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $FF) = 0 then Continue;
-      Ix := Idx;
-      V := F^[Ix];
+    I := (I0 + 1) * SS;
+    J := I + 4 * BW;
+    repeat
+      Inc(I, 4);
+      if ((F^[I] or F^[I + 1] or F^[I + 2] or F^[I + 3]) and $FF) = 0 then Continue;
+      V := F^[I];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
+        D := RB^;
+        Inc(RB);
         if D <> 0 then
         begin
-          if RCt = 0 then
+          D := RB^;
+          Inc(RB);
+          if UpFirst then
           begin
-            Prev := RC;
-            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-            Inc(RPos);
-            if Prev = $FF then
-            begin
-              RCt := 7;
-              RC := RC and $7F;
-            end
-            else
-              RCt := 8;
+            U := I - SS + 3;
+            Inc(F^[U - 4], $10);
+            Inc(F^[U + 4], $10);
+            Inc(F^[U], $4004 + (D shl 14));
           end;
-          Dec(RCt);
-          D := (RC shr RCt) and 1;
-          JpxSetSig(F, Mg, Ix, St, UpFirst, D, FVisit);
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $1004 + (D shl 12));
+          Inc(F^[I - 4], $0401 + (D shl 10));
+          Inc(F^[I + 4], $0101 + (D shl 8));
+          F^[I] := F^[I] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I] := V or FVisit;
       end;
-      Ix := Idx + St;
-      V := F^[Ix];
+      V := F^[I + 1];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
+        D := RB^;
+        Inc(RB);
         if D <> 0 then
         begin
-          if RCt = 0 then
-          begin
-            Prev := RC;
-            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-            Inc(RPos);
-            if Prev = $FF then
-            begin
-              RCt := 7;
-              RC := RC and $7F;
-            end
-            else
-              RCt := 8;
-          end;
-          Dec(RCt);
-          D := (RC shr RCt) and 1;
-          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+          D := RB^;
+          Inc(RB);
+          Inc(F^[I - 4], $10);
+          Inc(F^[I + 4], $10);
+          Inc(F^[I], $4004 + (D shl 14));
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $1004 + (D shl 12));
+          Inc(F^[I - 3], $0401 + (D shl 10));
+          Inc(F^[I + 5], $0101 + (D shl 8));
+          F^[I + 1] := F^[I + 1] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 1] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 1] := V or FVisit;
       end;
-      Ix := Idx + St2;
-      V := F^[Ix];
+      V := F^[I + 2];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
+        D := RB^;
+        Inc(RB);
         if D <> 0 then
         begin
-          if RCt = 0 then
-          begin
-            Prev := RC;
-            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-            Inc(RPos);
-            if Prev = $FF then
-            begin
-              RCt := 7;
-              RC := RC and $7F;
-            end
-            else
-              RCt := 8;
-          end;
-          Dec(RCt);
-          D := (RC shr RCt) and 1;
-          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+          D := RB^;
+          Inc(RB);
+          Inc(F^[I - 3], $10);
+          Inc(F^[I + 5], $10);
+          Inc(F^[I + 1], $4004 + (D shl 14));
+          Inc(F^[I - 1], $10);
+          Inc(F^[I + 7], $10);
+          Inc(F^[I + 3], $1004 + (D shl 12));
+          Inc(F^[I - 2], $0401 + (D shl 10));
+          Inc(F^[I + 6], $0101 + (D shl 8));
+          F^[I + 2] := F^[I + 2] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 2] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 2] := V or FVisit;
       end;
-      Ix := Idx + St3;
-      V := F^[Ix];
+      V := F^[I + 3];
       if Cardinal((V and $FF) - 1) < $7F then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
+        D := RB^;
+        Inc(RB);
         if D <> 0 then
         begin
-          if RCt = 0 then
-          begin
-            Prev := RC;
-            if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-            Inc(RPos);
-            if Prev = $FF then
-            begin
-              RCt := 7;
-              RC := RC and $7F;
-            end
-            else
-              RCt := 8;
-          end;
-          Dec(RCt);
-          D := (RC shr RCt) and 1;
-          JpxSetSig(F, Mg, Ix, St, True, D, FVisit);
+          D := RB^;
+          Inc(RB);
+          Inc(F^[I - 2], $10);
+          Inc(F^[I + 6], $10);
+          Inc(F^[I + 2], $4004 + (D shl 14));
+          U := I + SS;
+          Inc(F^[U - 4], $10);
+          Inc(F^[U + 4], $10);
+          Inc(F^[U], $1004 + (D shl 12));
+          Inc(F^[I - 1], $0401 + (D shl 10));
+          Inc(F^[I + 7], $0101 + (D shl 8));
+          F^[I + 3] := F^[I + 3] or ($80 or FFirst) or FVisit or (D * FNeg);
+          Mg^[I + 3] := 1;
         end
         else
-          F^[Ix] := V or FVisit;
+          F^[I + 3] := V or FVisit;
       end;
-    end;
-    Inc(I0, 4);
+    until I >= J;
+    Inc(I0);
   end;
-  R.Pos := RPos;
-  R.C := RC;
-  R.Ct := RCt;
+  R.P := RB;
 end;
 
 procedure T1RefRaw(var S: TJpxT1S; var R: TJpxRawS);
 var
-  F, Mg: PJpxIntBuf;
-  St, St2, St3, BW, BH, I0, J, Idx, Ix, V, D, RPos, RLast, RC, RCt, Prev: Integer;
-  RD: PByteArray;
+  F, Mg: PJpxIntWin;
+  SS, BW, NS, I0, J, I, V, D: Integer;
+  RB: PByte;
 begin
   F := S.F;
   Mg := S.Mg;
-  St := S.St;
-  St2 := 2 * St;
-  St3 := 3 * St;
+  SS := S.SS;
   BW := S.BW;
-  BH := S.BH;
-  RD := PByteArray(@R.D[0]);
-  RPos := R.Pos;
-  RLast := R.Last;
-  RC := R.C;
-  RCt := R.Ct;
+  NS := S.NS;
+  RB := R.P;
   I0 := 0;
-  while I0 < BH do
+  while I0 < NS do
   begin
-    Idx := (I0 + 1) * St;
-    for J := 0 to BW - 1 do
-    begin
-      Inc(Idx);
-      if ((F^[Idx] or F^[Idx + St] or F^[Idx + St2] or F^[Idx + St3]) and $80) = 0 then Continue;
-      Ix := Idx;
-      V := F^[Ix];
+    I := (I0 + 1) * SS;
+    J := I + 4 * BW;
+    repeat
+      Inc(I, 4);
+      if ((F^[I] or F^[I + 1] or F^[I + 2] or F^[I + 3]) and $80) = 0 then Continue;
+      V := F^[I];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        D := RB^;
+        Inc(RB);
+        F^[I] := (V and not FFirst) or FVisit;
+        Mg^[I] := (Mg^[I] shl 1) or D;
       end;
-      Ix := Idx + St;
-      V := F^[Ix];
+      V := F^[I + 1];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        D := RB^;
+        Inc(RB);
+        F^[I + 1] := (V and not FFirst) or FVisit;
+        Mg^[I + 1] := (Mg^[I + 1] shl 1) or D;
       end;
-      Ix := Idx + St2;
-      V := F^[Ix];
+      V := F^[I + 2];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        D := RB^;
+        Inc(RB);
+        F^[I + 2] := (V and not FFirst) or FVisit;
+        Mg^[I + 2] := (Mg^[I + 2] shl 1) or D;
       end;
-      Ix := Idx + St3;
-      V := F^[Ix];
+      V := F^[I + 3];
       if (V and ($80 or FVisit or FOut)) = $80 then
       begin
-        if RCt = 0 then
-        begin
-          Prev := RC;
-          if RPos < RLast then RC := RD^[RPos] else RC := $FF;
-          Inc(RPos);
-          if Prev = $FF then
-          begin
-            RCt := 7;
-            RC := RC and $7F;
-          end
-          else
-            RCt := 8;
-        end;
-        Dec(RCt);
-        D := (RC shr RCt) and 1;
-        F^[Ix] := (V and not FFirst) or FVisit;
-        Mg^[Ix] := (Mg^[Ix] shl 1) or D;
+        D := RB^;
+        Inc(RB);
+        F^[I + 3] := (V and not FFirst) or FVisit;
+        Mg^[I + 3] := (Mg^[I + 3] shl 1) or D;
       end;
-    end;
-    Inc(I0, 4);
+    until I >= J;
+    Inc(I0);
   end;
-  R.Pos := RPos;
-  R.C := RC;
-  R.Ct := RCt;
+  R.P := RB;
 end;
 
 (* the decoder at segment Seg (SegS / SegE: the segments in Enc, each
@@ -2798,8 +3493,15 @@ begin
     S1 := S0;
   end;
   UseRaw := Cod.Bypass and (P >= 10) and (P mod 3 <> 0);
-  if UseRaw then RawInit(Raw, Enc, S0, S1)
+  if UseRaw then RawInit(Raw, Enc, S0, S1, S.BW * 4 * S.NS)
   else MqInitS(S, @Enc[S0]);
+end;
+
+(* jpx20: the index of row Y, column X of a code-block in the work arrays
+   (SS = 4 (width + 2)) *)
+function JpxT1Ix(Y, X, SS: Integer): Integer;
+begin
+  Result := ((Y shr 2) + 1) * SS + 4 * (X + 1) + (Y and 3);
 end;
 
 procedure JpxResetCx(var S: TJpxT1S);
@@ -2812,17 +3514,18 @@ begin
   S.Cx[RunLengthCx] := 3 shl 1;
 end;
 
-(* decodes a code-block into W's padded arrays (stride BW + 2: Mg, and
-   F's bit 18 the sign), and Nb: the bit-planes known of each
-   significant sample, in an unpadded BW x BH array *)
+(* decodes a code-block into W's padded arrays (jpx20: stripe by stripe,
+   see JpxT1Ix: Mg, and F's bit 18 the sign), and the bit-planes known of
+   each significant sample: NbB, one fewer where NbSig and the sample's
+   FVisit is clear (jpx20: no longer an array) *)
 procedure JpxDecodeBlock(const Src: TBytes; Cb: TJpxCb; Kind: Integer; const Cod: TJpxCodingStyle; Mb: Integer;
-  W: TJpxT1; var Nb: TByteArr; BW, BH: Integer);
+  W: TJpxT1; out NbB: Integer; out NbSig: Boolean; BW, BH: Integer);
 var
   S: TJpxT1S;
-  F, Mg: PJpxIntBuf;
+  F, Mg: PJpxIntWin;
   Raw: TJpxRawS;
-  St, Total, I, J, K, Pass, PassType, NPass, Seg, D, Idx, Plane, PLast,
-    LastType, BH4: Integer;
+  SS, NS, Total, I, J, K, Pass, PassType, NPass, Seg, D, Plane, PLast,
+    LastType: Integer;
   Enc: TBytes;
   UseRaw, VC: Boolean;
   SegS, SegE: TIntArray;
@@ -2835,21 +3538,23 @@ begin
     S.Labels := @LLAndLHLabels[0];
   end;
   VC := Cod.VCausal;
-  St := BW + 2;
-  BH4 := (BH + 3) and not 3;
-  W.Need(St * (BH4 + 2));
-  F := @W.F[0];
-  Mg := @W.Mg[0];
+  SS := 4 * (BW + 2);
+  NS := (BH + 3) shr 2;
+  W.Need(SS * (NS + 2));
+  F := PJpxIntWin(@W.F[0]);
+  Mg := PJpxIntWin(@W.Mg[0]);
   (* the rows of the last stripe outside the block: never coded *)
-  for I := BH + 1 to BH4 do
-    for J := 1 to BW do F^[I * St + J] := $80 or FOut;
+  for I := BH to 4 * NS - 1 do
+    for J := 0 to BW - 1 do F^[JpxT1Ix(I, J, SS)] := $80 or FOut;
   S.F := F;
   S.Mg := Mg;
-  S.St := St;
+  S.SS := SS;
   S.BW := BW;
-  S.BH := BH4;
+  S.NS := NS;
   S.VC := VC;
   JpxResetCx(S);
+  Raw.Buf := @W.RawBits;
+  Raw.P := nil;
   (* the data, and the codeword segments: chunks are concatenated; a
      segment closes after a chunk whose last pass ends one, and is
      followed by $FF $FF *)
@@ -2888,6 +3593,8 @@ begin
   (* at most 3 (Mb - zero bit-planes) - 2 passes carry data (corrupt
      counts would overflow the magnitudes) *)
   if NPass > 3 * (Mb - Cb.ZeroBP) - 2 then NPass := 3 * (Mb - Cb.ZeroBP) - 2;
+  NbB := 0;
+  NbSig := False;
   if NPass <= 0 then Exit;
   Seg := 0;
   UseRaw := False;
@@ -2932,21 +3639,8 @@ begin
   end;
   (* the bit-planes known: those down to the last pass's; after a
      significance pass, one fewer for the samples it did not code *)
-  for I := 0 to BH - 1 do
-  begin
-    Idx := (I + 1) * St + 1;
-    K := I * BW;
-    for J := 0 to BW - 1 do
-    begin
-      if Mg^[Idx] <> 0 then
-      begin
-        if (LastType = 0) and ((F^[Idx] and FVisit) = 0) then Nb[K] := Mb - PLast - 1
-        else Nb[K] := Mb - PLast;
-      end;
-      Inc(Idx);
-      Inc(K);
-    end;
-  end;
+  NbB := Mb - PLast;
+  NbSig := LastType = 0;
 end;
 
 (* ---- Annex F: the inverse wavelet transforms (pdf18: in place, the
@@ -3328,8 +4022,6 @@ end;
 
 const
   GainLog2: array[0..3] of Integer = (0, 1, 1, 2);
-  (* jpx19: by (significant) + 2 * (negative) *)
-  JpxSgnF: array[0..3] of Double = (0, 1, 0, -1);
 
 type
   TJpxBandJob = record
@@ -3363,7 +4055,9 @@ procedure JpxBlockGroup(Ctx: Pointer; Group: Integer);
 var
   Jb: PJpxTileJob;
   W: TJpxT1;
-  Nb: TByteArr;
+  NbB: Integer;
+  NbSig: Boolean;
+  CFp: PJpxSglBuf;
   JI, BW, BH, St, Off, Row, J, K, Pos, N_, Idx: Integer;
   Cb: TJpxCb;
   B: TJpxBand;
@@ -3380,7 +4074,6 @@ var
   Neg: Boolean;
 begin
   Jb := PJpxTileJob(Ctx);
-  Nb := nil;
   Pow2[0] := 1;
   for K := 1 to 31 do Pow2[K] := Pow2[K - 1] * 2;
   W := TJpxT1.Create;
@@ -3398,9 +4091,8 @@ begin
       Roi := Bj^.Roi;
       Mbt := Mb + Roi;
       RoiT := Int64(1) shl Roi;
-      if Length(Nb) < BW * BH then SetLength(Nb, BW * BH);
-      JpxDecodeBlock(Jb^.Src, Cb, B.Kind, Bj^.Cod, Mbt, W, Nb, BW, BH);
-      St := BW + 2;
+      JpxDecodeBlock(Jb^.Src, Cb, B.Kind, Bj^.Cod, Mbt, W, NbB, NbSig, BW, BH);
+      St := 4 * (BW + 2);
       BandW := B.X1 - B.X0;
       if Bj^.Rev then
       begin
@@ -3440,7 +4132,7 @@ begin
           begin
             if Step = 1 then Dst := (Row + J) * BandW + Col0
             else Dst := 2 * (Row + J) * Bj^.LW + 2 * Col0 + Bj^.Right + Bj^.Bottom;
-            Idx := (J + 1) * St + 1;
+            Idx := JpxT1Ix(J, 0, St);
             Pos := J * BW;
             (* every sample is written: those not significant (Mg 0)
                as the 0 the array holds; the sign by a mask / a factor *)
@@ -3448,28 +4140,40 @@ begin
               for K := 0 to BW - 1 do
               begin
                 V := Mgp^[Idx];
-                N_ := Nb[Pos];
+                N_ := NbB;
+                if NbSig and ((Fp^[Idx] and FVisit) = 0) then Dec(N_);
                 if (N_ < Mb) and (V <> 0) then V := V shl (Mb - N_);
                 if V > $3FFFFFFF then V := $3FFFFFFF;
                 Sg := -((Fp^[Idx] shr 18) and 1);
                 CI[Dst] := (Integer(V) xor Sg) - Sg;
-                Inc(Idx);
+                Inc(Idx, 4);
                 Inc(Pos);
                 Inc(Dst, Step);
               end
             else
+            begin
+              (* jpx20: 0 for a sample not significant (as N * 0), else
+                 N or -N (as N * 1, N * -1) *)
+              CFp := PJpxSglBuf(@CF[0]);
               for K := 0 to BW - 1 do
               begin
                 M := Mgp^[Idx];
-                N := (M + Corr) * Delta;
-                if N > 1E12 then N := 1E12;
-                N_ := Nb[Pos];
-                if (N_ < Mb) and (M <> 0) then N := N * Pow2[Mb - N_];
-                CF[Dst] := N * JpxSgnF[Ord(M <> 0) + ((Fp^[Idx] shr 17) and 2)];
-                Inc(Idx);
-                Inc(Pos);
+                if M = 0 then
+                  CFp^[Dst] := 0
+                else
+                begin
+                  N := (M + Corr) * Delta;
+                  if N > 1E12 then N := 1E12;
+                  N_ := NbB;
+                  if NbSig and ((Fp^[Idx] and FVisit) = 0) then Dec(N_);
+                  if N_ < Mb then N := N * Pow2[Mb - N_];
+                  if (Fp^[Idx] and FNeg) <> 0 then N := -N;
+                  CFp^[Dst] := N;
+                end;
+                Inc(Idx, 4);
                 Inc(Dst, Step);
               end;
+            end;
           end;
           Continue;
         end;
@@ -3479,12 +4183,13 @@ begin
       for J := 0 to BH - 1 do
       begin
         Row := Off div BandW;
-        Idx := (J + 1) * St + 1;
+        Idx := JpxT1Ix(J, 0, St);
         for K := 0 to BW - 1 do
         begin
           if W.Mg[Idx] <> 0 then
           begin
-            N_ := Nb[Pos];
+            N_ := NbB;
+            if NbSig and ((W.F[Idx] and FVisit) = 0) then Dec(N_);
             Neg := (W.F[Idx] and FNeg) <> 0;
             if Roi > 0 then
             begin
@@ -3541,7 +4246,7 @@ begin
           end;
           Inc(Off);
           Inc(Pos);
-          Inc(Idx);
+          Inc(Idx, 4);
         end;
         Inc(Off, BandW - BW);
       end;
