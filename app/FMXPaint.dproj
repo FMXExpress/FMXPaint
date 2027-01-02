@@ -209,6 +209,7 @@
         <DCCReference Include="..\src\ImgJson.pas"/>
         <DCCReference Include="..\src\ImgAi.pas"/>
         <DCCReference Include="..\src\ImgAiReplicate.pas"/>
+        <DCCReference Include="..\src\ImgSse.pas"/>
         <DCCReference Include="..\src\ImgAgent.pas"/>
         <DCCReference Include="..\src\ImgMarkdown.pas"/>
         <DCCReference Include="..\src\ImgOnnx.pas"/>
@@ -296,6 +297,7 @@
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>
         <DCCReference Include="FPMarkdown.pas"/>
+        <DCCReference Include="FPMenuNative.pas"/>
         <DCCReference Include="..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\src\ImgPsdText.pas"/>

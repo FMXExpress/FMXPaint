@@ -49,7 +49,7 @@ interface
 
 uses
   SysUtils, Classes, Contnrs, ImgCore, ImgJson, ImgMacro, ImgIcc, ImgAi,
-  ImgAiReplicate;
+  ImgAiReplicate, ImgSse;
 
 type
   EAgentError = class(Exception);
@@ -136,6 +136,8 @@ type
   end;
 
   TAgentSession = class;
+  (* chat21: a piece of the answer as it streams in (on the turn's thread) *)
+  TAgentDeltaEvent = procedure(Sender: TAgentSession; const Delta: string) of object;
   TAgentEvent = procedure(Sender: TAgentSession; Kind: TAgentEventKind; const Text: string;
     Status: TAgentToolStatus) of object;
   (* runs one call; returns the output for the model *)
@@ -151,6 +153,8 @@ type
     FHistory: TJsonNode;        (* input items after the system message *)
     FTools: TAgentToolList;
     FSteps: Integer;
+    FStreamed: Boolean;          (* chat21: the last reply came as an event stream *)
+    procedure StreamDelta(const Delta: string);   (* chat21 *)
     procedure Event(Kind: TAgentEventKind; const Text: string; Status: TAgentToolStatus = tsOk);
     function DoDispatch(const Call: TAgentToolCall; out Status: TAgentToolStatus;
       out Summary: string): string;
@@ -164,6 +168,11 @@ type
     OnEvent: TAgentEvent;
     OnDispatch: TAgentDispatch;
     Usage: TAgentUsage;            (* tokens the gateway reported *)
+    (* ---- chat21: "stream": true; the answer text arrives through
+       OnDelta while it is written (ImgSse); a gateway that answers with
+       plain JSON is read as before ---- *)
+    Stream: Boolean;
+    OnDelta: TAgentDeltaEvent;
     constructor Create(ATransport: TAiTransport; OwnsTransport: Boolean = True);
     destructor Destroy; override;
     (* forgets the conversation *)
@@ -177,6 +186,7 @@ type
     property Tools: TAgentToolList read FTools;      (* rebuild with Tools.Build *)
     property Steps: Integer read FSteps;             (* requests in the last turn *)
     property Transport: TAiTransport read FTransport;
+    property LastStreamed: Boolean read FStreamed;   (* chat21 *)
   end;
 
 (* 'effect.gaussian-blur' -> 'effect_gaussian-blur' (^[a-zA-Z0-9_-]{1,64}$) *)
@@ -1585,7 +1595,12 @@ begin
   Result.Add('tools', FTools.ToJson);
   Result.AddStr('tool_choice', 'auto');
   Result.AddBool('store', False);
-  Result.AddBool('stream', False);
+  Result.AddBool('stream', Stream); (* chat21 *)
+end;
+
+procedure TAgentSession.StreamDelta(const Delta: string);
+begin
+  if Assigned(OnDelta) then OnDelta(Self, Delta);
 end;
 
 procedure TAgentSession.Event(Kind: TAgentEventKind; const Text: string; Status: TAgentToolStatus);
@@ -1621,9 +1636,11 @@ var
   I, J: Integer;
   St: TAgentToolStatus;
   U: TJsonNode;
+  Sse: TResponsesStream; (* chat21 *)
 begin
   Info := '';
   FSteps := 0;
+  Sse := nil;
   FHistory.Add(MessageItem('user', 'input_text', UserText));
   if FTools.Count = 0 then FTools.Build;
   Url := Endpoint;
@@ -1642,12 +1659,25 @@ begin
     Inc(FSteps);
     Event(aeRequest, 'step ' + IntToStr(FSteps));
     Body := BuildRequest;
-    Req := TAiHttpRequest.Create('POST', Url);
+    (* ---- chat21: a streamed request feeds the event assembler ---- *)
+    FreeAndNil(Sse);
+    FStreamed := False;
+    if Stream then
+    begin
+      Sse := TResponsesStream.Create;
+      Sse.OnTextDelta := StreamDelta;
+      Req := TAiStreamRequest.Create('POST', Url);
+      TAiStreamRequest(Req).OnData := Sse.Feed;
+    end
+    else
+      Req := TAiHttpRequest.Create('POST', Url);
+    (* ---- end chat21 ---- *)
     Resp := nil;
     Reply := nil;
     try
       Req.SetHeader('Content-Type', 'application/json');
-      Req.SetHeader('Accept', 'application/json');
+      if Stream then Req.SetHeader('Accept', 'text/event-stream, application/json') (* chat21 *)
+      else Req.SetHeader('Accept', 'application/json');
       if Token <> '' then Req.SetHeader('Authorization', 'Bearer ' + Token);
       Req.Body := JsonToBytes(Body);
       Req.TimeoutMs := TimeoutMs;
@@ -1664,7 +1694,15 @@ begin
         Event(aeError, Info);
         Exit(aoError);
       end;
-      Reply := JsonTryParse(Resp.BodyText);
+      (* ---- chat21: the events assembled, else the body as JSON ---- *)
+      if Sse <> nil then
+      begin
+        Sse.Finish;
+        Reply := Sse.Reply;
+        FStreamed := Reply <> nil;
+      end;
+      if Reply = nil then Reply := JsonTryParse(Resp.BodyText);
+      (* ---- end chat21 ---- *)
       if not AgentParseReply(Reply, Text, Calls, Err) then
       begin
         Info := 'The gateway''s reply could not be used: ' + Err;
@@ -1723,6 +1761,7 @@ begin
       Reply.Free;
       Resp.Free;
       Req.Free;
+      FreeAndNil(Sse); (* chat21 *)
     end;
   end;
 end;

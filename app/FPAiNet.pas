@@ -5,6 +5,9 @@ unit FPAiNet;
   - THttpAiTransport: ImgAiReplicate's transport on System.Net.HttpClient
     (WinHTTP on Windows). A transfer is aborted as soon as the job is
     cancelled. HTTPS_PROXY / HTTP_PROXY from the environment are honoured.
+    chat21: a TAiStreamRequest (ImgSse) gets its body passed on as it
+    arrives (the agent's streamed answers), and runs asynchronously so
+    that Stop cancels it at once, even while the server is silent.
   - the Replicate API token, stored encrypted for the current Windows user
     with DPAPI (CryptProtectData) in <settings>\AI\replicate.token; never in
     plain text, never logged. REPLICATE_API_TOKEN in the environment wins.
@@ -15,11 +18,13 @@ unit FPAiNet;
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Net.HttpClient, System.Net.URLClient, System.NetConsts,
-  ImgCore, ImgAi, ImgAiReplicate;
+  System.SysUtils, System.Classes, System.Types, System.Net.HttpClient, System.Net.URLClient, System.NetConsts,
+  ImgCore, ImgAi, ImgAiReplicate, ImgSse;
 
 type
   THttpAiTransport = class(TAiTransport)
+  private
+    function SendStream(Req: TAiStreamRequest; Job: TAiJob): TAiHttpResponse; (* chat21 *)
   public
     function Send(Req: TAiHttpRequest; Job: TAiJob): TAiHttpResponse; override;
   end;
@@ -72,13 +77,14 @@ type
   TAbortWatch = class
   public
     Job: TAiJob;
+    Stop: Boolean;   (* chat21: abort whatever the job (left behind) *)
     procedure OnData(const Sender: TObject; AContentLength, AReadCount: Int64; var AAbort: Boolean);
   end;
 
 procedure TAbortWatch.OnData(const Sender: TObject; AContentLength, AReadCount: Int64;
   var AAbort: Boolean);
 begin
-  if (Job <> nil) and Job.Cancelled then AAbort := True;
+  if Stop or ((Job <> nil) and Job.Cancelled) then AAbort := True;
 end;
 
 function ProxyFromEnv: string;
@@ -109,6 +115,7 @@ var
   W: TAbortWatch;
   Name, Value: string;
 begin
+  if Req is TAiStreamRequest then Exit(SendStream(TAiStreamRequest(Req), Job)); (* chat21 *)
   Result := TAiHttpResponse.Create;
   C := THTTPClient.Create;
   Body := nil;
@@ -172,6 +179,185 @@ begin
     C.Free;
   end;
 end;
+
+(* ---- chat21: streamed responses ---- *)
+
+type
+  (* the body as it arrives: kept in Mem and handed to Sink *)
+  TTeeStream = class(TStream)
+  private
+    FLock: TObject;
+  public
+    Mem: TMemoryStream;
+    Sink: TAiDataProc;
+    constructor Create(ASink: TAiDataProc);
+    destructor Destroy; override;
+    (* no more data goes to Sink (the caller is leaving) *)
+    procedure Detach;
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+constructor TTeeStream.Create(ASink: TAiDataProc);
+begin
+  inherited Create;
+  FLock := TObject.Create;
+  Mem := TMemoryStream.Create;
+  Sink := ASink;
+end;
+
+destructor TTeeStream.Destroy;
+begin
+  Mem.Free;
+  FLock.Free;
+  inherited;
+end;
+
+procedure TTeeStream.Detach;
+begin
+  TMonitor.Enter(FLock);
+  try
+    Sink := nil;
+  finally
+    TMonitor.Exit(FLock);
+  end;
+end;
+
+function TTeeStream.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := Mem.Read(Buffer, Count);
+end;
+
+function TTeeStream.Write(const Buffer; Count: Longint): Longint;
+begin
+  TMonitor.Enter(FLock);
+  try
+    Result := Mem.Write(Buffer, Count);
+    if (Count > 0) and Assigned(Sink) then
+    try
+      Sink(Buffer, Count);
+    except
+      (* the reader's problem must not break the transfer *)
+    end;
+  finally
+    TMonitor.Exit(FLock);
+  end;
+end;
+
+function TTeeStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  Result := Mem.Seek(Offset, Origin);
+end;
+
+function THttpAiTransport.SendStream(Req: TAiStreamRequest; Job: TAiJob): TAiHttpResponse;
+var
+  C: THTTPClient;
+  Body: TMemoryStream;
+  Tee: TTeeStream;
+  H: TNetHeaders;
+  I, P, N: Integer;
+  R: IHTTPResponse;
+  AR: IAsyncResult;
+  W: TAbortWatch;
+  Name, Value: string;
+  T0: UInt64;
+  Abandoned: Boolean;
+begin
+  Result := TAiHttpResponse.Create;
+  C := THTTPClient.Create;
+  Body := nil;
+  Tee := TTeeStream.Create(Req.OnData);
+  W := TAbortWatch.Create;
+  Abandoned := False;
+  try
+    W.Job := Job;
+    C.OnReceiveData := W.OnData;
+    C.ConnectionTimeout := 30000;
+    if Req.TimeoutMs > 0 then C.ResponseTimeout := Req.TimeoutMs else C.ResponseTimeout := 120000;
+    C.HandleRedirects := True;
+    AiApplyProxy(C, Req.Url);
+    N := 0;
+    SetLength(H, Req.Headers.Count);
+    for I := 0 to Req.Headers.Count - 1 do
+    begin
+      P := Pos(':', Req.Headers[I]);
+      if P = 0 then Continue;
+      Name := Trim(Copy(Req.Headers[I], 1, P - 1));
+      Value := Trim(Copy(Req.Headers[I], P + 1, MaxInt));
+      if SameText(Name, 'User-Agent') then
+      begin
+        C.UserAgent := Value;
+        Continue;
+      end;
+      if SameText(Name, 'Content-Type') then C.ContentType := Value;
+      H[N] := TNameValuePair.Create(Name, Value);
+      Inc(N);
+    end;
+    SetLength(H, N);
+    if Length(Req.Body) > 0 then
+    begin
+      Body := TMemoryStream.Create;
+      Body.WriteBuffer(Req.Body[0], Length(Req.Body));
+      Body.Position := 0;
+    end;
+    try
+      AR := C.BeginExecute(Req.Method, Req.Url, Body, Tee, H);
+      (* waits here, not inside the client: a Stop is seen within 20 ms *)
+      while not AR.IsCompleted do
+      begin
+        if (Job <> nil) and Job.Cancelled then Break;
+        Sleep(20);
+      end;
+      if not AR.IsCompleted then
+      begin
+        AR.Cancel;
+        T0 := TThread.GetTickCount64;
+        while not AR.IsCompleted and (TThread.GetTickCount64 < T0 + 2000) do Sleep(20);
+        if not AR.IsCompleted then
+        begin
+          (* the client does not let go: it is left to finish on its own
+             (client, streams and watch stay allocated for it), and
+             nothing more of it reaches the caller *)
+          Abandoned := True;
+          W.Stop := True;
+          W.Job := nil;   (* the job is freed before the client lets go *)
+          Tee.Detach;
+          Result.Status := 0;
+          Result.Error := 'Cancelled';
+          Exit;
+        end;
+      end;
+      R := THTTPClient.EndAsyncHTTP(AR);
+      Result.Status := R.StatusCode;
+      for I := 0 to High(R.Headers) do
+        Result.Headers.Add(R.Headers[I].Name + ': ' + R.Headers[I].Value);
+      SetLength(Result.Body, Tee.Mem.Size);
+      if Tee.Mem.Size > 0 then Move(Tee.Mem.Memory^, Result.Body[0], Tee.Mem.Size);
+    except
+      on E: Exception do
+      begin
+        Result.Status := 0;
+        if (Job <> nil) and Job.Cancelled then
+          Result.Error := 'Cancelled'
+        else
+          Result.Error := 'Network error: ' + E.Message;
+        Result.TimedOut := Pos('time', LowerCase(E.Message)) > 0;
+      end;
+    end;
+  finally
+    if not Abandoned then
+    begin
+      R := nil;
+      AR := nil;
+      W.Free;
+      Tee.Free;
+      Body.Free;
+      C.Free;
+    end;
+  end;
+end;
+(* ---- end chat21 ---- *)
 
 { token (DPAPI) }
 
