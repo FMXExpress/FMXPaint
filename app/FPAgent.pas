@@ -281,6 +281,22 @@ type
     procedure FocusInput;
   end;
 
+  TAgentColumn = class;
+
+  (* chat21: the column's left edge, dragged to resize it (the column's own
+     child, so no alignment order between siblings can put it elsewhere) *)
+  TColumnGrip = class(TRectangle)
+  private
+    FColumn: TAgentColumn;
+    FDragging: Boolean;
+    FDownX, FStartW, FMaxW: Single;
+  protected
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Single); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure Paint; override;
+  end;
+
   (* the column at the far right: the conversation, or a thin strip *)
   TAgentColumn = class(TRectangle)
   private
@@ -288,7 +304,7 @@ type
     FForm: TCommonCustomForm;
     FPanel: TAgentPanel;
     FStrip: TRectangle;
-    FSplitter: TSplitter;
+    FGrip: TColumnGrip;
     FOpen: Boolean;
     FAuto: Boolean;           (* collapsed because the window got too small *)
     FOpenWidth: Single;
@@ -298,7 +314,7 @@ type
     procedure TickTimer(Sender: TObject);
     procedure StripClick(Sender: TObject);
     procedure ColumnResize(Sender: TObject);
-    procedure SplitterUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure GripDone;
     function CanvasWidth: Single;
   public
     constructor CreateColumn(AForm: TCommonCustomForm; AHost: TFPHost);
@@ -1200,6 +1216,7 @@ end;
 
 const
   StripW = 22;
+  GripW = 7;            (* the column's resize grip: its hit area *)
   MinCanvas = 360;      (* the image gets at least this much of the width *)
   MinColumn = 220;
 
@@ -1217,6 +1234,11 @@ begin
   FSavedWidth := FOpenWidth;
   FOpen := ReadSetting('ColumnOpen', '1') <> '0';
   FSavedOpen := FOpen;
+  FGrip := TColumnGrip.Create(Self);
+  FGrip.FColumn := Self;
+  FGrip.Parent := Self;
+  FGrip.Align := TAlignLayout.Left;
+  FGrip.Width := GripW;
   FPanel := TAgentPanel.CreatePanel(Self, AHost);
   FPanel.Parent := Self;
   FPanel.Align := TAlignLayout.Client;
@@ -1246,6 +1268,12 @@ begin
   L.TextSettings.HorzAlign := TTextAlign.Center;
   L.HitTest := False;
   OnResize := ColumnResize;
+  FGrip.Fill.Color := Fill.Color;
+  FGrip.Stroke.Kind := TBrushKind.None;
+  FGrip.HitTest := True;
+  FGrip.Cursor := crSizeWE;
+  FGrip.Hint := 'Drag to resize the agent column';
+  FGrip.ShowHint := True;
   FTick := TTimer.Create(Self);
   FTick.Interval := 400;
   FTick.OnTimer := TickTimer;
@@ -1278,7 +1306,7 @@ begin
   FOpen := AOpen;
   FPanel.Visible := AOpen;
   FStrip.Visible := not AOpen;
-  if FSplitter <> nil then FSplitter.Visible := AOpen;
+  FGrip.Visible := AOpen;
   if AOpen then Width := FOpenWidth else Width := StripW;
   if not Auto then
   begin
@@ -1319,15 +1347,71 @@ begin
   if FOpen and (Width >= MinColumn) then FOpenWidth := Width;
 end;
 
-procedure TAgentColumn.SplitterUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
-  X, Y: Single);
+(* a drag of the grip ended: the width kept (agent.ini ColumnWidth) *)
+procedure TAgentColumn.GripDone;
 begin
   if FOpen then
   begin
     if Width < MinColumn then Width := MinColumn;
     FOpenWidth := Width;
   end;
+  FAuto := False;
   SaveState;
+end;
+
+{ TColumnGrip }
+
+procedure TColumnGrip.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+var
+  Room: Single;
+begin
+  inherited;
+  if Button <> TMouseButton.mbLeft then Exit;
+  FDragging := True;
+  FDownX := LocalToAbsolute(PointF(X, Y)).X;
+  FStartW := FColumn.Width;
+  (* the image keeps at least MinCanvas of the width *)
+  Room := FColumn.CanvasWidth - MinCanvas;
+  FMaxW := Max(FStartW, FStartW + Room);
+  Capture;
+end;
+
+procedure TColumnGrip.MouseMove(Shift: TShiftState; X, Y: Single);
+var
+  W: Single;
+begin
+  inherited;
+  if not FDragging then Exit;
+  (* in form coordinates: the grip itself moves with the column's edge *)
+  W := FStartW + FDownX - LocalToAbsolute(PointF(X, Y)).X;
+  W := EnsureRange(W, MinColumn, Max(MinColumn, FMaxW));
+  if Abs(W - FColumn.Width) >= 1 then FColumn.Width := Round(W);
+end;
+
+procedure TColumnGrip.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  inherited;
+  if not FDragging then Exit;
+  FDragging := False;
+  ReleaseCapture;
+  FColumn.GripDone;
+end;
+
+(* a line along the edge and a dotted handle in the middle, like a splitter *)
+procedure TColumnGrip.Paint;
+var
+  I: Integer;
+  CX, CY: Single;
+begin
+  inherited;
+  Canvas.Fill.Kind := TBrushKind.Solid;
+  Canvas.Fill.Color := $FFC4C8CE;
+  Canvas.FillRect(RectF(0, 0, 1, Height), 0, 0, AllCorners, AbsoluteOpacity);
+  Canvas.Fill.Color := $FF7C828A;
+  CX := Width / 2;
+  CY := Height / 2;
+  for I := -1 to 1 do
+    Canvas.FillEllipse(RectF(CX - 1.5, CY + I * 5 - 1.5, CX + 1.5, CY + I * 5 + 1.5), AbsoluteOpacity);
 end;
 
 procedure TAgentColumn.SaveState;
@@ -1359,12 +1443,6 @@ begin
   GColumn := TAgentColumn.CreateColumn(Form, Host);
   GColumn.Parent := Form;
   GColumn.Align := TAlignLayout.Right;
-  GColumn.FSplitter := TSplitter.Create(Form);
-  GColumn.FSplitter.Parent := Form;
-  GColumn.FSplitter.Align := TAlignLayout.Right;
-  GColumn.FSplitter.Width := 4;
-  GColumn.FSplitter.MinSize := MinColumn;
-  GColumn.FSplitter.OnMouseUp := GColumn.SplitterUp;
   (* a strip until the window has its size: the image's first zoom to fit
      is worked out while the form still has its default size, and the
      column would leave it no room; CheckFit (the bar follows the window's
