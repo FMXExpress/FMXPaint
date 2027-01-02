@@ -4,8 +4,8 @@ unit ImgAgent;
   FMXPaint - the agent: a language model edits the open image by calling
   FMXPaint's own commands.
 
-  The model is reached through a PasClaw gateway (or any server speaking
-  the OpenAI Responses API) at POST <base>/v1/responses, with the tools
+  The model is reached through any server speaking the OpenAI Responses
+  API (a PasClaw gateway, for example) at POST <base>/v1/responses, with the tools
   supplied by this client. With client tools the gateway does not run its
   own tool loop: it calls the model once and hands back "function_call"
   output items, which we run and answer with "function_call_output" items
@@ -49,7 +49,7 @@ interface
 
 uses
   SysUtils, Classes, Contnrs, ImgCore, ImgJson, ImgMacro, ImgIcc, ImgAi,
-  ImgAiReplicate;
+  ImgAiReplicate, ImgSse;
 
 type
   EAgentError = class(Exception);
@@ -136,6 +136,8 @@ type
   end;
 
   TAgentSession = class;
+  (* chat21: a piece of the answer as it streams in (on the turn's thread) *)
+  TAgentDeltaEvent = procedure(Sender: TAgentSession; const Delta: string) of object;
   TAgentEvent = procedure(Sender: TAgentSession; Kind: TAgentEventKind; const Text: string;
     Status: TAgentToolStatus) of object;
   (* runs one call; returns the output for the model *)
@@ -151,6 +153,12 @@ type
     FHistory: TJsonNode;        (* input items after the system message *)
     FTools: TAgentToolList;
     FSteps: Integer;
+    FStreamed: Boolean;          (* chat21: the last reply came as an event stream *)
+    FNoStreamUrl: string;        (* chat21: a gateway found not to stream *)
+    FTryPlain: Boolean;          (* chat21: this request again, without "stream" *)
+    FLastStatus: Integer;        (* chat21 *)
+    function Streaming: Boolean;
+    procedure StreamDelta(const Delta: string);   (* chat21 *)
     procedure Event(Kind: TAgentEventKind; const Text: string; Status: TAgentToolStatus = tsOk);
     function DoDispatch(const Call: TAgentToolCall; out Status: TAgentToolStatus;
       out Summary: string): string;
@@ -164,6 +172,11 @@ type
     OnEvent: TAgentEvent;
     OnDispatch: TAgentDispatch;
     Usage: TAgentUsage;            (* tokens the gateway reported *)
+    (* ---- chat21: "stream": true; the answer text arrives through
+       OnDelta while it is written (ImgSse); a gateway that answers with
+       plain JSON is read as before ---- *)
+    Stream: Boolean;
+    OnDelta: TAgentDeltaEvent;
     constructor Create(ATransport: TAiTransport; OwnsTransport: Boolean = True);
     destructor Destroy; override;
     (* forgets the conversation *)
@@ -177,6 +190,14 @@ type
     property Tools: TAgentToolList read FTools;      (* rebuild with Tools.Build *)
     property Steps: Integer read FSteps;             (* requests in the last turn *)
     property Transport: TAiTransport read FTransport;
+    property LastStreamed: Boolean read FStreamed;   (* chat21 *)
+    (* chat21: the gateway at BaseUrl refused "stream": true (an HTTP error
+       the same request without it did not get): requests to it are no
+       longer streamed in this session *)
+    property StreamRefusedBy: string read FNoStreamUrl;
+    (* chat21: the HTTP status that ended the last turn with aoError (0 = the
+       gateway was not reached or did not answer); -1 = no HTTP error *)
+    property LastHttpStatus: Integer read FLastStatus;
   end;
 
 (* 'effect.gaussian-blur' -> 'effect_gaussian-blur' (^[a-zA-Z0-9_-]{1,64}$) *)
@@ -1478,7 +1499,7 @@ begin
   if Resp.Status = 401 then
     Result := Result + ' (check the gateway token in Agent Settings)'
   else if Resp.Status = 404 then
-    Result := Result + ' (is the gateway URL right? It should be the address of "pasclaw gateway")';
+    Result := Result + ' (is the gateway URL right? It should be the base address of an OpenAI-compatible gateway, e.g. http://127.0.0.1:8088 or .../v1)';
 end;
 
 function AgentDefaultSystemPrompt: string;
@@ -1585,7 +1606,37 @@ begin
   Result.Add('tools', FTools.ToJson);
   Result.AddStr('tool_choice', 'auto');
   Result.AddBool('store', False);
-  Result.AddBool('stream', False);
+  Result.AddBool('stream', Streaming); (* chat21 *)
+end;
+
+(* ---- chat21 ---- *)
+function TAgentSession.Streaming: Boolean;
+begin
+  Result := Stream and not FTryPlain and not SameText(FNoStreamUrl, Endpoint);
+end;
+
+(* an HTTP error that may mean "no streaming here": the request is worth
+   one more try without "stream" (not for auth, rate limits, time-outs or
+   server faults, which the plain request would meet as well) *)
+function StreamRefusal(Resp: TAiHttpResponse): Boolean;
+var
+  B: string;
+begin
+  case Resp.Status of
+    400, 404, 405, 406, 415, 422, 501: Result := True;
+    401, 403, 408, 429: Result := False;
+  else
+    begin
+      B := LowerCase(Resp.BodyText);
+      Result := (Resp.Status >= 400) and (Resp.Status < 500) and (Pos('stream', B) > 0);
+    end;
+  end;
+end;
+(* ---- end chat21 ---- *)
+
+procedure TAgentSession.StreamDelta(const Delta: string);
+begin
+  if Assigned(OnDelta) then OnDelta(Self, Delta);
 end;
 
 procedure TAgentSession.Event(Kind: TAgentEventKind; const Text: string; Status: TAgentToolStatus);
@@ -1621,9 +1672,13 @@ var
   I, J: Integer;
   St: TAgentToolStatus;
   U: TJsonNode;
+  Sse: TResponsesStream; (* chat21 *)
 begin
   Info := '';
   FSteps := 0;
+  Sse := nil;
+  FTryPlain := False;
+  FLastStatus := -1;
   FHistory.Add(MessageItem('user', 'input_text', UserText));
   if FTools.Count = 0 then FTools.Build;
   Url := Endpoint;
@@ -1642,12 +1697,25 @@ begin
     Inc(FSteps);
     Event(aeRequest, 'step ' + IntToStr(FSteps));
     Body := BuildRequest;
-    Req := TAiHttpRequest.Create('POST', Url);
+    (* ---- chat21: a streamed request feeds the event assembler ---- *)
+    FreeAndNil(Sse);
+    FStreamed := False;
+    if Streaming then
+    begin
+      Sse := TResponsesStream.Create;
+      Sse.OnTextDelta := StreamDelta;
+      Req := TAiStreamRequest.Create('POST', Url);
+      TAiStreamRequest(Req).OnData := Sse.Feed;
+    end
+    else
+      Req := TAiHttpRequest.Create('POST', Url);
+    (* ---- end chat21 ---- *)
     Resp := nil;
     Reply := nil;
     try
       Req.SetHeader('Content-Type', 'application/json');
-      Req.SetHeader('Accept', 'application/json');
+      if Sse <> nil then Req.SetHeader('Accept', 'text/event-stream, application/json') (* chat21 *)
+      else Req.SetHeader('Accept', 'application/json');
       if Token <> '' then Req.SetHeader('Authorization', 'Bearer ' + Token);
       Req.Body := JsonToBytes(Body);
       Req.TimeoutMs := TimeoutMs;
@@ -1658,13 +1726,36 @@ begin
         Info := 'Stopped.';
         Exit(aoCancelled);
       end;
+      (* ---- chat21: streaming refused: the same step once more without it ---- *)
+      if (Sse <> nil) and ((Resp.Status < 200) or (Resp.Status > 299)) and StreamRefusal(Resp) then
+      begin
+        FTryPlain := True;
+        Dec(FSteps);
+        Continue;
+      end;
+      if FTryPlain then
+      begin
+        (* it worked without: this gateway does not stream *)
+        if (Resp.Status >= 200) and (Resp.Status <= 299) then FNoStreamUrl := Endpoint;
+        FTryPlain := False;
+      end;
+      (* ---- end chat21 ---- *)
       if (Resp.Status < 200) or (Resp.Status > 299) then
       begin
+        FLastStatus := Resp.Status; (* chat21 *)
         Info := AgentHttpErrorText(Url, Resp);
         Event(aeError, Info);
         Exit(aoError);
       end;
-      Reply := JsonTryParse(Resp.BodyText);
+      (* ---- chat21: the events assembled, else the body as JSON ---- *)
+      if Sse <> nil then
+      begin
+        Sse.Finish;
+        Reply := Sse.Reply;
+        FStreamed := Reply <> nil;
+      end;
+      if Reply = nil then Reply := JsonTryParse(Resp.BodyText);
+      (* ---- end chat21 ---- *)
       if not AgentParseReply(Reply, Text, Calls, Err) then
       begin
         Info := 'The gateway''s reply could not be used: ' + Err;
@@ -1723,6 +1814,7 @@ begin
       Reply.Free;
       Resp.Free;
       Req.Free;
+      FreeAndNil(Sse); (* chat21 *)
     end;
   end;
 end;

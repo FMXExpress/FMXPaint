@@ -126,6 +126,8 @@ type
     FPropVal: array[0..40] of TLabel;
     FSizeTrack: TTrackBar;
     FToolPanel: TRectangle;
+    FToolScroll: TVertScrollBox; (* layout21: the toolbox's content, scrolls on short windows *)
+    FToolContentH: Single;       (* layout21 *)
     FToolBtns: array[TFPTool] of TSpeedButton;
     FPrimarySw, FSecondarySw: TRectangle;
     FComboColor: TComboColorBox;
@@ -248,6 +250,10 @@ type
     procedure BuildPropBar;
     procedure BuildRightPanel;
     procedure BuildStatusBar;
+    (* ---- layout21: the toolbox scrolls, the status bar fits its width ---- *)
+    procedure ToolPanelResize(Sender: TObject);
+    procedure StatusResize(Sender: TObject);
+    (* ---- end layout21 ---- *)
     function AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
       AShortCut: TShortCut = 0): TMenuItem;
     procedure MenuDispatch(Sender: TObject);
@@ -513,7 +519,9 @@ uses
   (* ---- end fxpsd ---- *)
   FPMaskProps, (* maskfeather: mask density and feather *)
   FPShapeProps, (* shapeedit: a shape's fill and stroke *)
-  ImgShadowHigh, FPShadowHigh; (* adjmore: Shadows/Highlights *)
+  ImgShadowHigh, FPShadowHigh, (* adjmore: Shadows/Highlights *)
+  FPMenuNative, (* chat21: greyed native menu items *)
+  FPAgent, FPMarkdown; (* chat21: the agent's prompt bar and column; answer selection *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -880,6 +888,7 @@ begin
   BuildStatusBar;
   BuildRecIndicator;
   BuildPropBar;
+  AgentBuildUi(FHost, Self); (* chat21: prompt bar (bottom) + agent column (far right) *)
   StartMark('TMainForm.Create: status bar, prop bar'); (* start20 *)
   BuildToolbox;
   StartMark('TMainForm.Create: BuildToolbox'); (* start20 *)
@@ -989,7 +998,8 @@ begin
   (* a shortcut typed into a text field edits the text, not the image: the
      menu command arrives just after KeyDown recorded the key *)
   if (FEditKeySC <> 0) and (TMenuItem(Sender).ShortCut = FEditKeySC) and
-    (TThread.GetTickCount - FEditKeyTick < 1000) and TextInputFocused then
+    (TThread.GetTickCount - FEditKeyTick < 1000) and (TextInputFocused or
+    ((Focused <> nil) and (Focused.GetObject is TMdView))) then (* chat21 *)
   begin
     ForwardEditShortcut(FEditKeySC);
     FEditKeySC := 0;
@@ -1096,6 +1106,7 @@ begin
   if not GMenuDirty then Exit;
   GMenuDirty := False;
   if (F.FMenu <> nil) and (F.FMenu.Parent <> nil) then F.FMenu.RecreateOSMenu;
+  MenuSyncGrey(F, F.FMenu); (* chat21: the rebuilt native items greyed again *)
 end;
 (* ---- end start20 ---- *)
 
@@ -1161,6 +1172,7 @@ begin
   for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
   (* ---- end labmix ---- *)
   MenuBatchDone(Self); (* start20: one native rebuild for the captions *)
+  MenuSyncGrey(Self, FMenu); (* chat21: disabled items greyed in the native menu (FPMenuNative) *)
   if StartLogOn then (* start20: FMXPAINT_STARTLOG=1 also times these updates *)
   begin
     StartMark(Format('UpdateCommandStates %.1f ms', [StartLogMs - T0]));
@@ -1453,6 +1465,13 @@ begin
   FProgress.Max := 100;
   FProgress.Visible := False;
   FLblMsg := L(800, 460);
+  (* ---- layout21: lay the labels out to the bar's width (StatusResize) ---- *)
+  FLblMsg.WordWrap := False;
+  FLblMsg.Trimming := TTextTrimming.Character;
+  FLblColor.WordWrap := False;
+  FLblMem.WordWrap := False;
+  FStatus.OnResize := StatusResize;
+  (* ---- end layout21 ---- *)
 end;
 
 procedure TMainForm.BuildToolbox;
@@ -1545,7 +1564,66 @@ begin
   FComboColor.Hint := 'Quick primary colour';
   FComboColor.ShowHint := True;
   FComboColor.OnChange := ComboColorChange;
+  (* ---- layout21: the content moves into a vertical scroll box, so on a
+     short window the toolbox ends above the prompt bar and the status bar
+     (it used to paint past its own bottom edge, over them) and the rest of
+     its tools are a scroll away; the panel widens by the scroll bar while
+     one is needed, so it never covers the second column of buttons *)
+  FToolContentH := Y + 62 + 24 + 6;
+  FToolScroll := TVertScrollBox.Create(Self);
+  FToolScroll.Parent := FToolPanel;
+  FToolScroll.Align := TAlignLayout.Client;
+  while FToolPanel.ChildrenCount > 1 do
+  begin
+    if FToolPanel.Children[0] = FToolScroll then
+      FToolPanel.Children[1].Parent := FToolScroll
+    else
+      FToolPanel.Children[0].Parent := FToolScroll;
+  end;
+  FToolPanel.OnResize := ToolPanelResize;
+  (* ---- end layout21 ---- *)
 end;
+
+(* ---- layout21 ---- *)
+procedure TMainForm.ToolPanelResize(Sender: TObject);
+var
+  W: Single;
+begin
+  if FToolScroll = nil then Exit;
+  W := 76;
+  if FToolPanel.Height < FToolContentH then W := 76 + 12;
+  if Abs(FToolPanel.Width - W) > 0.5 then FToolPanel.Width := W;
+end;
+
+(* the status bar's fields from the left; the message takes what is left,
+   and on a narrow window the undo memory and then the colour readout give
+   way to it (they used to sit at fixed places past the window's edge) *)
+procedure TMainForm.StatusResize(Sender: TObject);
+const
+  MinMsg = 200;
+var
+  W, X: Single;
+  ShowMem, ShowColor: Boolean;
+begin
+  if (FStatus = nil) or (FLblMsg = nil) then Exit;
+  W := FStatus.Width;
+  ShowColor := True;
+  ShowMem := True;
+  (* fixed part: size 8..128, zoom 130..200, pos 205..305, colour 310..500,
+     memory 505..645, progress 650..790, message from 800 *)
+  if W - 800 < MinMsg then ShowMem := False;
+  if W - 800 + 145 < MinMsg then ShowColor := False;
+  FLblMem.Visible := ShowMem;
+  FColorDot.Visible := ShowColor;
+  FLblColor.Visible := ShowColor;
+  X := 310;
+  if ShowColor then X := 505;
+  if ShowMem then X := X + 145;
+  FProgress.Position.X := X;
+  X := X + 150;
+  FLblMsg.SetBounds(X, 2, Max(40, W - X - 8), 20);
+end;
+(* ---- end layout21 ---- *)
 
 procedure TMainForm.BuildPropBar;
 begin
@@ -3402,10 +3480,24 @@ begin
   O := Focused.GetObject;
   while (O <> nil) and not ((O is TCustomEdit) or (O is TCustomMemo)) do
   begin
-    if O is TCommonCustomForm then Exit;
+    if O is TCommonCustomForm then
+    begin
+      O := nil; (* chat21: TMdView below *)
+      Break;
+    end;
     O := O.Parent;
   end;
-  if O = nil then Exit;
+  if O = nil then
+  begin
+    (* ---- chat21: an agent answer (TMdView) selects and copies ---- *)
+    if Focused.GetObject is TMdView then
+      case SC of
+        scCtrl or vkA: TMdView(Focused.GetObject).SelectAll;
+        scCtrl or vkC: TMdView(Focused.GetObject).CopySelection;
+      end;
+    (* ---- end chat21 ---- *)
+    Exit;
+  end;
   if O is TCustomEdit then
     case SC of
       scCtrl or vkA: TCustomEdit(O).SelectAll;
@@ -3473,8 +3565,12 @@ var
 
 begin
   FRowSettle := False;
-  (* guides workstream: remember editing keys typed into a text field *)
-  if TextInputFocused then
+  (* guides workstream: remember editing keys typed into a text field;
+     chat21: and Ctrl+A / Ctrl+C in an agent answer (TMdView), whose other
+     keys stay the image's *)
+  if TextInputFocused or ((Focused <> nil) and (Focused.GetObject is TMdView) and
+    ((EditingShortcutOf(Key, Shift) = scCtrl or vkA) or ((EditingShortcutOf(Key, Shift) = scCtrl or vkC) and
+    TMdView(Focused.GetObject).HasSelection))) then
   begin
     FEditKeySC := EditingShortcutOf(Key, Shift);
     FEditKeyTick := TThread.GetTickCount;
