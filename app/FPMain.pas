@@ -126,6 +126,8 @@ type
     FPropVal: array[0..40] of TLabel;
     FSizeTrack: TTrackBar;
     FToolPanel: TRectangle;
+    FToolScroll: TVertScrollBox; (* layout21: the toolbox's content, scrolls on short windows *)
+    FToolContentH: Single;       (* layout21 *)
     FToolBtns: array[TFPTool] of TSpeedButton;
     FPrimarySw, FSecondarySw: TRectangle;
     FComboColor: TComboColorBox;
@@ -248,6 +250,10 @@ type
     procedure BuildPropBar;
     procedure BuildRightPanel;
     procedure BuildStatusBar;
+    (* ---- layout21: the toolbox scrolls, the status bar fits its width ---- *)
+    procedure ToolPanelResize(Sender: TObject);
+    procedure StatusResize(Sender: TObject);
+    (* ---- end layout21 ---- *)
     function AddMenu(Parent: TFmxObject; const ACaption: string; Handler: TNotifyEvent;
       AShortCut: TShortCut = 0): TMenuItem;
     procedure MenuDispatch(Sender: TObject);
@@ -1459,6 +1465,13 @@ begin
   FProgress.Max := 100;
   FProgress.Visible := False;
   FLblMsg := L(800, 460);
+  (* ---- layout21: lay the labels out to the bar's width (StatusResize) ---- *)
+  FLblMsg.WordWrap := False;
+  FLblMsg.Trimming := TTextTrimming.Character;
+  FLblColor.WordWrap := False;
+  FLblMem.WordWrap := False;
+  FStatus.OnResize := StatusResize;
+  (* ---- end layout21 ---- *)
 end;
 
 procedure TMainForm.BuildToolbox;
@@ -1551,7 +1564,66 @@ begin
   FComboColor.Hint := 'Quick primary colour';
   FComboColor.ShowHint := True;
   FComboColor.OnChange := ComboColorChange;
+  (* ---- layout21: the content moves into a vertical scroll box, so on a
+     short window the toolbox ends above the prompt bar and the status bar
+     (it used to paint past its own bottom edge, over them) and the rest of
+     its tools are a scroll away; the panel widens by the scroll bar while
+     one is needed, so it never covers the second column of buttons *)
+  FToolContentH := Y + 62 + 24 + 6;
+  FToolScroll := TVertScrollBox.Create(Self);
+  FToolScroll.Parent := FToolPanel;
+  FToolScroll.Align := TAlignLayout.Client;
+  while FToolPanel.ChildrenCount > 1 do
+  begin
+    if FToolPanel.Children[0] = FToolScroll then
+      FToolPanel.Children[1].Parent := FToolScroll
+    else
+      FToolPanel.Children[0].Parent := FToolScroll;
+  end;
+  FToolPanel.OnResize := ToolPanelResize;
+  (* ---- end layout21 ---- *)
 end;
+
+(* ---- layout21 ---- *)
+procedure TMainForm.ToolPanelResize(Sender: TObject);
+var
+  W: Single;
+begin
+  if FToolScroll = nil then Exit;
+  W := 76;
+  if FToolPanel.Height < FToolContentH then W := 76 + 12;
+  if Abs(FToolPanel.Width - W) > 0.5 then FToolPanel.Width := W;
+end;
+
+(* the status bar's fields from the left; the message takes what is left,
+   and on a narrow window the undo memory and then the colour readout give
+   way to it (they used to sit at fixed places past the window's edge) *)
+procedure TMainForm.StatusResize(Sender: TObject);
+const
+  MinMsg = 200;
+var
+  W, X: Single;
+  ShowMem, ShowColor: Boolean;
+begin
+  if (FStatus = nil) or (FLblMsg = nil) then Exit;
+  W := FStatus.Width;
+  ShowColor := True;
+  ShowMem := True;
+  (* fixed part: size 8..128, zoom 130..200, pos 205..305, colour 310..500,
+     memory 505..645, progress 650..790, message from 800 *)
+  if W - 800 < MinMsg then ShowMem := False;
+  if W - 800 + 145 < MinMsg then ShowColor := False;
+  FLblMem.Visible := ShowMem;
+  FColorDot.Visible := ShowColor;
+  FLblColor.Visible := ShowColor;
+  X := 310;
+  if ShowColor then X := 505;
+  if ShowMem then X := X + 145;
+  FProgress.Position.X := X;
+  X := X + 150;
+  FLblMsg.SetBounds(X, 2, Max(40, W - X - 8), 20);
+end;
+(* ---- end layout21 ---- *)
 
 procedure TMainForm.BuildPropBar;
 begin
