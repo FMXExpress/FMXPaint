@@ -269,6 +269,9 @@ type
     FSend: TButton;
     FStatus: TLabel;
     FLineH: Single;
+    FPrompt: TText;   (* layout21: own hint text where TMemo draws no TextPrompt *)
+    procedure UpdatePrompt; (* layout21 *)
+    procedure InputResize(Sender: TObject); (* layout21 *)
     procedure SendClick(Sender: TObject);
     procedure InputKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char; Shift: TShiftState);
     procedure InputChange(Sender: TObject);
@@ -1047,6 +1050,9 @@ end;
 const
   BarPad = 5;
   BarMaxLines = 4;
+  AgentPromptHint = 'Ask the agent to change the image... (Ctrl+K; Enter sends, ' +
+    'Shift+Enter adds a line)'; (* layout21: one place for the hint *)
+  PromptInsetX = 4; PromptInsetY = 3; (* layout21: where the memo's text starts *)
 
 constructor TAgentPromptBar.CreateBar(AOwner: TComponent; AHost: TFPHost);
 begin
@@ -1077,8 +1083,26 @@ begin
   FInput.Align := TAlignLayout.Client;
   FInput.Margins.Rect := RectF(BarPad, BarPad, 2, BarPad);
   FInput.WordWrap := True;
-  FInput.TextPrompt := 'Ask the agent to change the image... (Ctrl+K; Enter sends, ' +
-    'Shift+Enter adds a line)';
+  (* ---- layout21: the hint. FMXLinux's TMemo does not draw TextPrompt,
+     so there the bar draws its own: a TText over the memo's text area,
+     in the memo's font at the prompt's grey, shown while the memo is
+     empty. Elsewhere TextPrompt, as before. *)
+{$IFDEF LINUX}
+  FPrompt := TText.Create(Self);
+  FPrompt.Parent := Self;   (* after the memo, so drawn over it *)
+  FPrompt.HitTest := False;
+  FPrompt.Locked := True;
+  FPrompt.Stored := False;
+  FPrompt.WordWrap := False;
+  FPrompt.Trimming := TTextTrimming.Character;
+  FPrompt.TextSettings.HorzAlign := TTextAlign.Leading;
+  FPrompt.TextSettings.VertAlign := TTextAlign.Leading;
+  FPrompt.Text := AgentPromptHint;
+  FInput.OnResize := InputResize;
+{$ELSE}
+  FInput.TextPrompt := AgentPromptHint;
+{$ENDIF}
+  (* ---- end layout21 ---- *)
   FInput.ShowScrollBars := False;
   FInput.OnKeyDown := InputKeyDown;
   FInput.OnChangeTracking := InputChange;
@@ -1094,6 +1118,7 @@ var
   H, W: Single;
   N: Integer;
 begin
+  UpdatePrompt; (* layout21 *)
   W := FInput.Width - 12;
   if W < 40 then W := Max(200, Width - 160);
   TL := TTextLayoutManager.DefaultTextLayout.Create;
@@ -1121,6 +1146,25 @@ begin
     Height := H;
   end;
 end;
+
+(* ---- layout21: the drawn hint follows the memo's font and its text ---- *)
+procedure TAgentPromptBar.UpdatePrompt;
+begin
+  if FPrompt = nil then Exit;
+  FPrompt.Font.Assign(FInput.TextSettings.Font);
+  (* TextPrompt's look: the text colour at half strength *)
+  FPrompt.Color := (FInput.TextSettings.FontColor and $00FFFFFF) or $80000000;
+  FPrompt.Visible := FInput.Text = '';
+  (* over the memo's first line, where its text starts *)
+  FPrompt.SetBounds(FInput.Position.X + PromptInsetX, FInput.Position.Y + PromptInsetY,
+    Max(0, FInput.Width - 2 * PromptInsetX), Max(0, FInput.Height - 2 * PromptInsetY));
+end;
+
+procedure TAgentPromptBar.InputResize(Sender: TObject);
+begin
+  UpdatePrompt;
+end;
+(* ---- end layout21 ---- *)
 
 procedure TAgentPromptBar.SetStatus(const S: string);
 var
