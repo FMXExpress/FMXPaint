@@ -799,42 +799,77 @@ begin
 end;
 
 (* ---- start20: native menu changes in one batch ----
-   Under FMX on Windows, each change of a live menu item's Text, and each
-   item added or removed, rebuilds the whole native menu (about 37 ms under
-   Wine); Enabled changes are applied in place and cost nothing. Taking the
-   menu bar off the form (FMenu.Parent := nil, under 1 ms) and putting it
-   back (one native build, about 18 ms under Wine) makes any number of
-   such changes cost one build. On Linux (FMXLinux) Text and Enabled are
-   changed in place, an added item costs about 6 ms and putting the bar
-   back about 13 ms, so the bar is only taken off there for three or more
-   added or removed items. TMainMenu.BeginUpdate / the items' BeginUpdate
-   do not hold these rebuilds back (measured), hence the detach. *)
+   Under FMX on Windows, each change of a live menu item's Text rebuilds
+   the whole native menu (about 37 ms under Wine; so does each item added
+   to a live submenu), while Enabled changes are applied in place. An item
+   taken out of its parent and put back at its place (TFmxObject.Parent /
+   InsertObject) does not touch the native menu at all: changes made to it
+   meanwhile are invisible until the native menu is rebuilt. So a batch
+   takes each item out while its caption (or a submenu while its items)
+   changes, puts it back, and rebuilds the native menu once at the end
+   (RecreateOSMenu), only if something changed. On Linux (FMXLinux)
+   captions change in place, so nothing is taken out there.
+   Measured and rejected: TMenuItem.BeginUpdate, and overriding
+   DoTextChanged / SetText, do not hold the rebuilds back; taking the
+   TMainMenu itself off the form and back duplicates the native menu bar
+   under FMX on Windows. *)
 const
 {$IFDEF MSWINDOWS}
   MenuTextRebuilds = True;   (* a Text change rebuilds the native menu *)
-  MenuItemsDetachAt = 1;     (* items added or removed that make a detach worth it *)
 {$ELSE}
   MenuTextRebuilds = False;
-  MenuItemsDetachAt = 3;
 {$ENDIF}
 
-var
-  GMenuDetached: Boolean = False;
+type
+  TMenuOut = record
+    Item: TMenuItem;     (* the item taken out, nil when none *)
+    Host: TFmxObject;    (* its parent *)
+    Index: Integer;      (* its place there *)
+  end;
 
-(* takes the menu bar off the form until MenuReattach (no-op if it is
-   already off, or not on yet: BuildMenu puts it on at its end) *)
-procedure MenuDetach(F: TMainForm);
+var
+  GMenuDirty: Boolean = False; (* the native menu needs its rebuild *)
+
+(* takes P out of its parent *)
+procedure MenuTakeOut(P: TMenuItem; var O: TMenuOut);
 begin
-  if GMenuDetached or (F.FMenu = nil) or (F.FMenu.Parent <> F) then Exit;
-  F.FMenu.Parent := nil;
-  GMenuDetached := True;
+  O.Item := nil;
+  if (P = nil) or (P.Parent = nil) then Exit;
+  O.Host := P.Parent;
+  O.Index := P.Index;
+  O.Item := P;
+  P.Parent := nil;
 end;
 
-procedure MenuReattach(F: TMainForm);
+(* puts it back at its place (the native menu is not told) *)
+procedure MenuPutBack(var O: TMenuOut);
 begin
-  if not GMenuDetached then Exit;
-  GMenuDetached := False;
-  F.FMenu.Parent := F;
+  if O.Item = nil then Exit;
+  O.Host.InsertObject(O.Index, O.Item);
+  O.Item := nil;
+  GMenuDirty := True;
+end;
+
+(* a live item's caption, held for the batch's rebuild on Windows *)
+procedure MenuSetText(It: TMenuItem; const S: string);
+var
+  O: TMenuOut;
+begin
+  O.Item := nil;
+  if MenuTextRebuilds then MenuTakeOut(It, O);
+  try
+    It.Text := S;
+  finally
+    MenuPutBack(O);
+  end;
+end;
+
+(* the batch's one native rebuild, when anything was held *)
+procedure MenuBatchDone(F: TMainForm);
+begin
+  if not GMenuDirty then Exit;
+  GMenuDirty := False;
+  if (F.FMenu <> nil) and (F.FMenu.Parent <> nil) then F.FMenu.RecreateOSMenu;
 end;
 (* ---- end start20 ---- *)
 
@@ -874,12 +909,9 @@ begin
   (* Undo / Redo keep the step name in the caption *)
   if HasDoc and T.Undo.CanUndo then US := '&Undo ' + T.Undo.UndoDescription else US := '&Undo';
   if HasDoc and T.Undo.CanRedo then RS := '&Redo ' + T.Undo.RedoDescription else RS := '&Redo';
-  (* start20: a caption change rebuilds the native menu: both in one build *)
-  if MenuTextRebuilds and ((FUndoItem.Text <> US) or (FRedoItem.Text <> RS)) then MenuDetach(Self);
-  try
-  if FUndoItem.Text <> US then FUndoItem.Text := US;
+  if FUndoItem.Text <> US then MenuSetText(FUndoItem, US); (* start20: see MenuTakeOut *)
   SetEn(FUndoItem, HasDoc and T.Undo.CanUndo);
-  if FRedoItem.Text <> RS then FRedoItem.Text := RS;
+  if FRedoItem.Text <> RS then MenuSetText(FRedoItem, RS); (* start20 *)
   SetEn(FRedoItem, HasDoc and T.Undo.CanRedo);
   for I := 0 to High(FCmds) do
   begin
@@ -902,9 +934,7 @@ begin
   (* ---- labmix ---- Image > Mode > Working Space: the current one checked *)
   for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
   (* ---- end labmix ---- *)
-  finally
-    MenuReattach(Self); (* start20: the native menu built once *)
-  end;
+  MenuBatchDone(Self); (* start20: one native rebuild for the captions *)
   if StartLogOn then (* start20: FMXPAINT_STARTLOG=1 also times these updates *)
   begin
     StartMark(Format('UpdateCommandStates %.1f ms', [StartLogMs - T0]));
@@ -2195,48 +2225,39 @@ end;
 
 procedure TMainForm.RebuildRecentMenu;
 var
-  I, Texts, Items: Integer;
+  I, Changes: Integer;
   It: TMenuItem;
   S: string;
   T0: Double; (* start20 *)
-
-  function RecentCaption(Index: Integer): string;
-  begin
-    RecentCaption := Format('&%d  %s', [(Index + 1) mod 10, FRecent[Index]]);
-  end;
-
+  MOut: TMenuOut;
 begin
   if FRecentMenu = nil then Exit;
   T0 := StartLogMs;
   (* ---- start20: the items are kept and only what changed is assigned;
-     when that would rebuild the native menu (see MenuDetach) the bar is
-     taken off for the changes, so it is built once. The "(empty)" line
-     is the one item with Tag -1 (no handler). ---- *)
-  Texts := 0;
-  Items := 0;
+     on Windows the submenu is taken out while it changes and the native
+     menu is rebuilt once at the end (see MenuTakeOut); elsewhere it is
+     rebuilt once after any change, as the code before did. The "(empty)"
+     line is the one item with Tag -1 (no handler). ---- *)
+  Changes := 0;
   if FRecent.Count = 0 then
   begin
-    if (FRecentMenu.ItemsCount <> 1) or (FRecentMenu.Items[0].Tag >= 0) then
-      Items := FRecentMenu.ItemsCount + 1;
+    if (FRecentMenu.ItemsCount <> 1) or (FRecentMenu.Items[0].Tag >= 0) then Changes := 2;
   end
   else
   begin
-    I := FRecentMenu.ItemsCount;
-    if (I > 0) and (FRecentMenu.Items[0].Tag < 0) then
-    begin
-      Inc(Items); (* the "(empty)" line goes *)
-      Dec(I);
-    end;
-    Inc(Items, Abs(FRecent.Count - I));
+    if (FRecentMenu.ItemsCount > 0) and (FRecentMenu.Items[0].Tag < 0) then Changes := 2;
+    Inc(Changes, Abs(FRecent.Count - FRecentMenu.ItemsCount));
     for I := 0 to FRecent.Count - 1 do
-      if (I < FRecentMenu.ItemsCount) and (FRecentMenu.Items[I].Tag >= 0)
-        and (FRecentMenu.Items[I].Text <> RecentCaption(I)) then Inc(Texts);
+      if (I < FRecentMenu.ItemsCount)
+        and (FRecentMenu.Items[I].Text <> Format('&%d  %s', [(I + 1) mod 10, FRecent[I]])) then
+        Inc(Changes);
   end;
-  if (MenuTextRebuilds and (Texts > 0)) or (Items >= MenuItemsDetachAt) then MenuDetach(Self);
+  MOut.Item := nil;
+  if MenuTextRebuilds and (Changes > 0) then MenuTakeOut(FRecentMenu, MOut);
   try
     if FRecent.Count = 0 then
     begin
-      if Items > 0 then
+      if Changes > 0 then
       begin
         while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
         It := AddMenu(FRecentMenu, '(empty)', nil);
@@ -2251,7 +2272,7 @@ begin
         FRecentMenu.Items[FRecentMenu.ItemsCount - 1].Free;
       for I := 0 to FRecent.Count - 1 do
       begin
-        S := RecentCaption(I);
+        S := Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]);
         if I < FRecentMenu.ItemsCount then
         begin
           It := FRecentMenu.Items[I];
@@ -2263,11 +2284,13 @@ begin
       end;
     end;
   finally
-    MenuReattach(Self);
+    MenuPutBack(MOut);
   end;
+  if Changes > 0 then GMenuDirty := True;
+  MenuBatchDone(Self);
   if StartLogOn then
   begin
-    StartMark(Format('RebuildRecentMenu %.1f ms (%d captions, %d items changed)', [StartLogMs - T0, Texts, Items]));
+    StartMark(Format('RebuildRecentMenu %.1f ms (%d changes)', [StartLogMs - T0, Changes]));
     StartLogFlush;
   end;
   (* ---- end start20 ---- *)
