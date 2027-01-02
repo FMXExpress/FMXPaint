@@ -1560,6 +1560,8 @@ type
     FUrl, FToken, FModel: TEdit;
     FSteps: TSpinBox;
     FInfo: TLabel;
+    FFirst: TEdit;      (* chat21: the field that gets the focus *)
+    procedure DlgShow(Sender: TObject);
     procedure TestClick(Sender: TObject);
     procedure RemoveTokenClick(Sender: TObject);
     procedure UpdateInfo;
@@ -1611,8 +1613,15 @@ begin
   UpdateInfo;
   (* chat21: the URL is filled in (the default, or the saved one); on first
      use the token is what is missing *)
-  if FirstUse and (LoadGatewayToken(FromEnv) = '') then ActiveControl := FToken
-  else ActiveControl := FUrl;
+  if FirstUse and (LoadGatewayToken(FromEnv) = '') then FFirst := FToken
+  else FFirst := FUrl;
+  (* not ActiveControl: under FMXLinux the dialog then crashes once closed *)
+  OnShow := DlgShow;
+end;
+
+procedure TAgentSettingsDlg.DlgShow(Sender: TObject);
+begin
+  if (FFirst <> nil) and FFirst.CanFocus then FFirst.SetFocus;
 end;
 
 procedure TAgentSettingsDlg.UpdateInfo;
