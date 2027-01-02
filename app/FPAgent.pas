@@ -11,7 +11,10 @@ unit FPAgent;
   a model vendor directly. This unit adds
   - the dockable "Agent" panel (View > Panels > Agent, View > Agent): the
     transcript with one row per tool call, the input box, Send, Stop,
-    Undo agent changes (everything since the turn started) and New
+    Undo agent changes (everything since the turn started) and New;
+    the model's answers are drawn as Markdown (FPMarkdown: headings, lists,
+    code, tables, links that open in the browser); right-click a row to
+    copy it
   - the worker thread: network calls run there; every tool call runs on
     the UI thread (TThread.Synchronize) through the host's command
     runner, so it is one undo step and records into a macro being
@@ -30,8 +33,8 @@ uses
   System.IniFiles,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Graphics, FMX.StdCtrls, FMX.Edit,
   FMX.Layouts, FMX.Memo, FMX.Memo.Types, FMX.Objects, FMX.ScrollBox, FMX.SpinBox,
-  FMX.TextLayout,
-  ImgCore, ImgMacro, ImgUndo, ImgAi, ImgAiReplicate, ImgAgent,
+  FMX.TextLayout, FMX.Menus, System.Generics.Collections,
+  ImgCore, ImgMarkdown, FPMarkdown, ImgMacro, ImgUndo, ImgAi, ImgAiReplicate, ImgAgent,
   FPDialogs, FPPlugins, FPAiNet;
 
 procedure CmdAgentPanel(Host: TFPHost);
@@ -194,10 +197,35 @@ end;
 type
   TRowKind = (rkUser, rkAssistant, rkTool, rkError, rkInfo);
 
+  (* one transcript row: its box and either a label or a Markdown view *)
+  TAgentRow = class
+  public
+    Kind: TRowKind;
+    Text: string;       (* as shown (a tool row with its mark) *)
+    Box: TRectangle;
+    Lbl: TLabel;
+    Md: TMdView;
+  end;
+
   TAgentPanel = class(TLayout)
   private
     FHost: TFPHost;
     FScroll: TVertScrollBox;
+    FRowList: TObjectList<TAgentRow>;
+    FMenu: TPopupMenu;
+    FMenuRow: TAgentRow;
+    FMenuCode: string;
+    FMiCopy, FMiCopyText, FMiCopyCode: TMenuItem;
+  private
+    procedure RowResize(Sender: TObject);
+    procedure MeasureRow(Row: TAgentRow; W: Single);
+    procedure RowMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+    procedure MdContext(Sender: TObject; const X, Y: Single);
+    procedure ShowRowMenu(Row: TAgentRow; Ctl: TControl; X, Y: Single; const Code: string);
+    procedure MenuCopy(Sender: TObject);
+    procedure MenuCopyText(Sender: TObject);
+    procedure MenuCopyCode(Sender: TObject);
+  private
     FInput: TMemo;
     FSend, FStop, FUndo, FNew, FSettings: TButton;
     FStatus: TLabel;
@@ -455,6 +483,21 @@ var
 begin
   inherited Create(AOwner);
   FHost := AHost;
+  FRowList := TObjectList<TAgentRow>.Create(True);
+  FMenu := TPopupMenu.Create(Self);
+  FMenu.Parent := Self;
+  FMiCopy := TMenuItem.Create(FMenu);
+  FMiCopy.Text := 'Copy';
+  FMiCopy.OnClick := MenuCopy;
+  FMenu.AddObject(FMiCopy);
+  FMiCopyText := TMenuItem.Create(FMenu);
+  FMiCopyText.Text := 'Copy as plain text';
+  FMiCopyText.OnClick := MenuCopyText;
+  FMenu.AddObject(FMiCopyText);
+  FMiCopyCode := TMenuItem.Create(FMenu);
+  FMiCopyCode.Text := 'Copy code block';
+  FMiCopyCode.OnClick := MenuCopyCode;
+  FMenu.AddObject(FMiCopyCode);
   Top := TLayout.Create(Self);
   Top.Parent := Self;
   Top.Align := TAlignLayout.Top;
@@ -508,6 +551,7 @@ destructor TAgentPanel.Destroy;
 begin
   if GPanel = Self then GPanel := nil;
   inherited;
+  FRowList.Free;
 end;
 
 procedure TAgentPanel.SetStatus(const S: string);
@@ -528,7 +572,9 @@ end;
 
 procedure TAgentPanel.ClearRows;
 begin
+  FMenuRow := nil;
   FScroll.Content.DeleteChildren;
+  FRowList.Clear;
   FRows := 0;
 end;
 
@@ -538,11 +584,15 @@ var
   L: TLabel;
   S: string;
   C: TAlphaColor;
-  H: Single;
-  TL: TTextLayout;
+  Row: TAgentRow;
 begin
   Inc(FRows);
+  Row := TAgentRow.Create;
+  Row.Kind := Kind;
+  FRowList.Add(Row);
   R := TRectangle.Create(FScroll);
+  Row.Box := R;
+  R.TagObject := Row;
   R.Parent := FScroll;
   R.Align := TAlignLayout.Top;
   R.Position.Y := 1E7 + FRows;   (* after every earlier row *)
@@ -550,8 +600,27 @@ begin
   R.Stroke.Kind := TBrushKind.None;
   R.XRadius := 3;
   R.YRadius := 3;
-  R.HitTest := False;
+  (* ---- ui20 ---- takes the right click (Copy) *)
+  R.HitTest := True;
+  R.OnMouseUp := RowMouseUp;
+  if Kind = rkAssistant then
+  begin
+    (* the model's answer, drawn as Markdown *)
+    R.Fill.Color := $FFFFFFFF;
+    Row.Text := Text;
+    Row.Md := TMdView.Create(R);
+    Row.Md.Parent := R;
+    Row.Md.Align := TAlignLayout.Client;
+    Row.Md.Margins.Rect := RectF(6, 5, 6, 4);
+    Row.Md.SetMarkdown(Text);
+    Row.Md.OnContext := MdContext;
+    Row.Md.TagObject := Row;
+  end
+  else
+  begin
+  (* ---- end ui20 ---- *)
   L := TLabel.Create(R);
+  Row.Lbl := L;
   L.Parent := R;
   L.Align := TAlignLayout.Client;
   L.Margins.Rect := RectF(5, 3, 5, 3);
@@ -570,7 +639,6 @@ begin
         L.TextSettings.Font.Style := [TFontStyle.fsBold];
         C := $FF123A6E;
       end;
-    rkAssistant: R.Fill.Color := $FFFFFFFF;
     rkTool:
       begin
         R.Fill.Kind := TBrushKind.None;
@@ -607,24 +675,100 @@ begin
   end;
   L.TextSettings.FontColor := C;
   L.Text := S;
-  (* height from the wrapped text *)
-  TL := TTextLayoutManager.DefaultTextLayout.Create;
-  try
-    TL.BeginUpdate;
-    TL.Font.Assign(L.TextSettings.Font);
-    TL.WordWrap := True;
-    TL.MaxSize := PointF(Max(120, FScroll.Width - 34), 100000);
-    TL.Text := S;
-    TL.EndUpdate;
-    H := TL.TextHeight;
-  finally
-    TL.Free;
-  end;
-  R.Height := Ceil(H) + 10;
+  Row.Text := S;
+  end; (* ui20 *)
+  (* height from the wrapped text; again whenever the panel's width changes *)
+  MeasureRow(Row, Max(120, FScroll.Width - 34 + 10));
+  R.OnResize := RowResize;
   FScroll.ViewportPosition := PointF(0, 1E7);
   FScroll.RealignContent;
   FScroll.ViewportPosition := PointF(0, Max(0, FScroll.ContentBounds.Height - FScroll.Height));
 end;
+
+(* ---- ui20 ---- rows: measured at their box's width, right-click Copy *)
+
+(* W: the row box's width *)
+procedure TAgentPanel.MeasureRow(Row: TAgentRow; W: Single);
+var
+  TL: TTextLayout;
+  H: Single;
+begin
+  if Row.Md <> nil then
+    H := Row.Md.NeededHeight(W - 12) + 9
+  else
+  begin
+    TL := TTextLayoutManager.DefaultTextLayout.Create;
+    try
+      TL.BeginUpdate;
+      TL.Font.Assign(Row.Lbl.TextSettings.Font);
+      TL.WordWrap := True;
+      TL.MaxSize := PointF(Max(110, W - 10), 100000);
+      TL.Text := Row.Text;
+      TL.EndUpdate;
+      H := Ceil(TL.TextHeight) + 10;
+    finally
+      TL.Free;
+    end;
+  end;
+  if Abs(Row.Box.Height - H) > 0.5 then Row.Box.Height := H;
+end;
+
+procedure TAgentPanel.RowResize(Sender: TObject);
+var
+  R: TRectangle;
+begin
+  R := Sender as TRectangle;
+  if (R.TagObject is TAgentRow) and (R.Width > 60) then MeasureRow(TAgentRow(R.TagObject), R.Width);
+end;
+
+procedure TAgentPanel.ShowRowMenu(Row: TAgentRow; Ctl: TControl; X, Y: Single; const Code: string);
+var
+  P: TPointF;
+begin
+  FMenuRow := Row;
+  FMenuCode := Code;
+  FMiCopyText.Visible := Row.Md <> nil;
+  FMiCopyCode.Visible := Code <> '';
+  if Row.Md <> nil then FMiCopy.Text := 'Copy (Markdown)' else FMiCopy.Text := 'Copy';
+  P := Ctl.LocalToScreen(PointF(X, Y));
+  FMenu.Popup(P.X, P.Y);
+end;
+
+procedure TAgentPanel.RowMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState;
+  X, Y: Single);
+var
+  R: TRectangle;
+begin
+  R := Sender as TRectangle;
+  if (Button = TMouseButton.mbRight) and (R.TagObject is TAgentRow) then
+    ShowRowMenu(TAgentRow(R.TagObject), R, X, Y, '');
+end;
+
+procedure TAgentPanel.MdContext(Sender: TObject; const X, Y: Single);
+var
+  V: TMdView;
+begin
+  V := Sender as TMdView;
+  if V.TagObject is TAgentRow then ShowRowMenu(TAgentRow(V.TagObject), V, X, Y, V.CodeAt(X, Y));
+end;
+
+procedure TAgentPanel.MenuCopy(Sender: TObject);
+begin
+  if (FMenuRow <> nil) and (FRowList.IndexOf(FMenuRow) >= 0) then MdCopyText(FMenuRow.Text);
+end;
+
+procedure TAgentPanel.MenuCopyText(Sender: TObject);
+begin
+  if (FMenuRow <> nil) and (FRowList.IndexOf(FMenuRow) >= 0) and (FMenuRow.Md <> nil) then
+    MdCopyText(FMenuRow.Md.PlainText);
+end;
+
+procedure TAgentPanel.MenuCopyCode(Sender: TObject);
+begin
+  if FMenuCode <> '' then MdCopyText(FMenuCode);
+end;
+
+(* ---- end ui20 ---- *)
 
 procedure TAgentPanel.SendClick(Sender: TObject);
 var

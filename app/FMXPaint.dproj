@@ -68,6 +68,7 @@
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
+        <DCCReference Include="..\src\ImgStartLog.pas"/>
         <DCCReference Include="..\src\ImgCore.pas"/>
         <DCCReference Include="..\src\ImgMask.pas"/>
         <DCCReference Include="..\src\ImgFilters.pas"/>
@@ -209,6 +210,7 @@
         <DCCReference Include="..\src\ImgAi.pas"/>
         <DCCReference Include="..\src\ImgAiReplicate.pas"/>
         <DCCReference Include="..\src\ImgAgent.pas"/>
+        <DCCReference Include="..\src\ImgMarkdown.pas"/>
         <DCCReference Include="..\src\ImgOnnx.pas"/>
         <DCCReference Include="FPBridge.pas"/>
         <DCCReference Include="FPCanvas.pas"/>
@@ -293,6 +295,7 @@
         <DCCReference Include="FPAiNet.pas"/>
         <DCCReference Include="FPAi.pas"/>
         <DCCReference Include="FPAgent.pas"/>
+        <DCCReference Include="FPMarkdown.pas"/>
         <DCCReference Include="..\src\ImgEngineData.pas"/>
         <DCCReference Include="..\src\ImgTextLayer.pas"/>
         <DCCReference Include="..\src\ImgPsdText.pas"/>

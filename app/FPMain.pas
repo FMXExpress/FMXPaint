@@ -17,6 +17,7 @@ uses
   FMX.ListBox, FMX.Layouts, FMX.Edit, FMX.SpinBox, FMX.Colors, FMX.Objects,
   FMX.TabControl, FMX.Dialogs, FMX.DialogService, FMX.Platform, FMX.Surfaces,
   FMX.Memo, FMX.Clipboard,
+  System.Generics.Defaults, FMX.TextLayout, (* ui20: thumbnail cache comparer, tab header width *)
   ImgCore, ImgFilters, ImgMask, ImgPaint, ImgUndo, ImgFile, ImgGif, ImgTransform,
   ImgBrushPresets, ImgChannels, ImgWebP, ImgAvif, FPBridge, FPCanvas, FPTools, FPDialogs, FPBrushPanel, FPPlugins,
   ImgMacro, FPMacro,
@@ -36,6 +37,33 @@ type
     KnownW, KnownH: Integer; (* size the view last fitted; a feature module may resize the doc *)
     destructor Destroy; override;
   end;
+
+  (* ---- ui20 ---- an image tab's header with a close button at its right
+     end: a click on the x (or a middle click anywhere on the header) asks
+     OnCloseRequest to close the tab, without activating it first *)
+  TDocTabItem = class(TTabItem)
+  private
+    FHot, FDown: Boolean;
+    FTextObj: TControl;
+    FOnCloseRequest: TNotifyEvent;
+    function CloseRect: TRectF;
+    procedure RequestClose;
+    procedure FitWidth;
+  protected
+    function GetDefaultStyleLookupName: string; override;
+    procedure ApplyStyle; override;
+    procedure FreeStyle; override;
+    procedure DoTextChanged; override;
+    procedure AfterPaint; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Single); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
+    procedure DoMouseLeave; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    property OnCloseRequest: TNotifyEvent read FOnCloseRequest write FOnCloseRequest;
+  end;
+  (* ---- end ui20 ---- *)
 
   (* what a command needs before its menu item / button is enabled *)
   TCmdNeed = (cnDoc, cnSelection, cnMergeDown, cnTwoObjects, cnForward, cnBackward,
@@ -272,6 +300,8 @@ type
     procedure BrushPresetMsg(Sender: TObject; const S: string);
     (* events *)
     procedure TabsChange(Sender: TObject);
+    procedure TabCloseRequest(Sender: TObject); (* ui20 *)
+    procedure ForgetDocThumbs(D: TImgDocument); (* ui20 *)
     procedure DocChanged(Sender: TObject);
     procedure UndoChanged(Sender: TObject);
     procedure UiTick(Sender: TObject);
@@ -471,6 +501,7 @@ var
 implementation
 
 uses
+  ImgStartLog, (* start20: start-up timing log *)
   FPAdjust, (* adjustment layers *)
   FPPdfSvg, (* PDF / SVG import and export *)
   ImgBlend, ImgLayers, ImgPsdLayers, (* layers: groups, masks, clipping, PSD *)
@@ -585,6 +616,186 @@ begin
   inherited;
 end;
 
+(* ---- ui20 ---------- TDocTabItem ---------- *)
+
+const
+  TabCloseSize = 16;     (* the x's hover box *)
+  TabCloseGap = 5;       (* from the header's right edge *)
+  TabTextPad = 9;        (* around the title *)
+  TabHeaderHeight = 24;
+
+constructor TDocTabItem.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  (* sized here: the title's width plus the x; the style's own auto size
+     leaves the header 0 px tall once AutoSize is off *)
+  AutoSize := False;
+  Height := TabHeaderHeight;
+end;
+
+function TDocTabItem.GetDefaultStyleLookupName: string;
+begin
+  Result := 'tabitemstyle';
+end;
+
+procedure TDocTabItem.ApplyStyle;
+var
+  O: TFmxObject;
+begin
+  inherited;
+  FTextObj := nil;
+  O := FindStyleResource('text');
+  if O is TControl then
+  begin
+    FTextObj := TControl(O);
+    (* the style's wide margins give way to a fixed pad; the title stays
+       clear of the x *)
+    FTextObj.Margins.Left := TabTextPad;
+    FTextObj.Margins.Right := TabTextPad + TabCloseSize + TabCloseGap - 4;
+  end;
+  FitWidth;
+end;
+
+procedure TDocTabItem.FreeStyle;
+begin
+  FTextObj := nil;
+  inherited;
+end;
+
+procedure TDocTabItem.DoTextChanged;
+begin
+  inherited;
+  FitWidth;
+end;
+
+procedure TDocTabItem.FitWidth;
+var
+  TL: TTextLayout;
+  W: Single;
+begin
+  TL := TTextLayoutManager.DefaultTextLayout.Create;
+  try
+    TL.BeginUpdate;
+    TL.Font.Assign(ResultingTextSettings.Font);
+    TL.WordWrap := False;
+    TL.MaxSize := PointF(10000, 1000);
+    TL.Text := Text;
+    TL.EndUpdate;
+    W := TL.TextWidth;
+  finally
+    TL.Free;
+  end;
+  (* the style's own padding around its text object, about 12 px a side *)
+  W := Ceil(W) + 2 * TabTextPad + TabCloseSize + TabCloseGap - 4 + 24;
+  if Abs(Width - W) > 0.5 then Width := W;
+  if Abs(Height - TabHeaderHeight) > 0.5 then Height := TabHeaderHeight;
+end;
+
+function TDocTabItem.CloseRect: TRectF;
+var
+  Y: Single;
+begin
+  Y := (Height - TabCloseSize) / 2;
+  Result := RectF(Width - TabCloseGap - TabCloseSize, Y, Width - TabCloseGap, Y + TabCloseSize);
+end;
+
+procedure TDocTabItem.AfterPaint;
+var
+  R: TRectF;
+  C: TPointF;
+  D: Single;
+begin
+  inherited;
+  R := CloseRect;
+  if FHot then
+  begin
+    Canvas.Fill.Kind := TBrushKind.Solid;
+    if FDown then Canvas.Fill.Color := $FFB8B8B8 else Canvas.Fill.Color := $FFD6D6D6;
+    Canvas.FillRect(R, 3, 3, AllCorners, AbsoluteOpacity);
+  end;
+  C := R.CenterPoint;
+  D := 3.5;
+  Canvas.Stroke.Kind := TBrushKind.Solid;
+  Canvas.Stroke.Thickness := 1.4;
+  Canvas.Stroke.Cap := TStrokeCap.Round;
+  if FHot then Canvas.Stroke.Color := $FF202020 else Canvas.Stroke.Color := $FF707070;
+  Canvas.DrawLine(PointF(C.X - D, C.Y - D), PointF(C.X + D, C.Y + D), AbsoluteOpacity);
+  Canvas.DrawLine(PointF(C.X + D, C.Y - D), PointF(C.X - D, C.Y + D), AbsoluteOpacity);
+end;
+
+procedure TDocTabItem.RequestClose;
+var
+  Me: TDocTabItem;
+begin
+  (* closing frees this header: do it once the mouse event has returned *)
+  Me := Self;
+  TThread.ForceQueue(nil,
+    procedure
+    begin
+      if Assigned(Me.FOnCloseRequest) then Me.FOnCloseRequest(Me);
+    end);
+end;
+
+procedure TDocTabItem.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if Button = TMouseButton.mbMiddle then
+  begin
+    RequestClose;
+    Exit;
+  end;
+  if (Button = TMouseButton.mbLeft) and CloseRect.Contains(PointF(X, Y)) then
+  begin
+    (* not inherited: the x does not switch tabs *)
+    FDown := True;
+    FHot := True;
+    Capture;
+    Repaint;
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TDocTabItem.MouseMove(Shift: TShiftState; X, Y: Single);
+var
+  H: Boolean;
+begin
+  inherited;
+  H := CloseRect.Contains(PointF(X, Y));
+  if H <> FHot then
+  begin
+    FHot := H;
+    (* the hint belongs to the x, not the whole header *)
+    if H then Hint := 'Close (Ctrl+W); middle-click closes too' else Hint := '';
+    ShowHint := H;
+    Repaint;
+  end;
+end;
+
+procedure TDocTabItem.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if FDown then
+  begin
+    FDown := False;
+    ReleaseCapture;
+    Repaint;
+    if (Button = TMouseButton.mbLeft) and CloseRect.Contains(PointF(X, Y)) then RequestClose;
+    Exit;
+  end;
+  inherited;
+end;
+
+procedure TDocTabItem.DoMouseLeave;
+begin
+  inherited;
+  if FHot and not FDown then
+  begin
+    FHot := False;
+    Repaint;
+  end;
+end;
+
+(* ---- end ui20 ---- *)
+
 (* ---------- TThumbCache ---------- *)
 
 constructor TThumbCache.Create;
@@ -603,7 +814,9 @@ end;
 
 constructor TMainForm.Create(AOwner: TComponent);
 begin
+  StartMark('TMainForm.Create: begin'); (* start20 *)
   inherited CreateNew(AOwner);
+  StartMark('TMainForm.Create: CreateNew'); (* start20 *)
   TDialogService.PreferredMode := TDialogService.TPreferredMode.Sync;
   Caption := AppTitle;
   Width := 1280;
@@ -622,7 +835,23 @@ begin
   FLastColor := MakePixel(255, 200, 0);
   FBgKind := 0; FNewW := 800; FNewH := 600;
   FXformQuality := rqBicubic;
-  FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues]);
+  (* ---- ui20 ---- keyed by identity: a key may be an object that undo or a
+     closed image has freed, and the default comparer would call its virtual
+     GetHashCode (the access violation when closing images) *)
+  FThumbs := TObjectDictionary<TImgObject, TThumbCache>.Create([doOwnsValues],
+    TEqualityComparer<TImgObject>.Construct(
+      function(const L, R: TImgObject): Boolean
+      begin
+        Result := Pointer(L) = Pointer(R);
+      end,
+      function(const V: TImgObject): Integer
+      var
+        U: UInt64;
+      begin
+        U := UInt64(NativeUInt(Pointer(V)));
+        Result := Integer(Cardinal(U shr 4) xor Cardinal(U shr 36));
+      end));
+  (* ---- end ui20 ---- *)
   FThumbSize := 48;
   FRowPress := -1;
   FRowGap := -1;
@@ -641,15 +870,21 @@ begin
       SelectTool(ltText);
     end;
   (* ---- end livetext ---- *)
+  StartMark('TMainForm.Create: fields and hooks'); (* start20 *)
   LoadRecent;
   LoadSettings;
   LoadGuidePrefs(SettingsFileName); (* rulers, guides, grid, marquee options *)
+  StartMark('TMainForm.Create: settings loaded'); (* start20 *)
   BuildMenu;
+  StartMark('TMainForm.Create: BuildMenu'); (* start20 *)
   BuildStatusBar;
   BuildRecIndicator;
   BuildPropBar;
+  StartMark('TMainForm.Create: status bar, prop bar'); (* start20 *)
   BuildToolbox;
+  StartMark('TMainForm.Create: BuildToolbox'); (* start20 *)
   BuildRightPanel;
+  StartMark('TMainForm.Create: BuildRightPanel'); (* start20 *)
   FTabs := TTabControl.Create(Self);
   FTabs.Parent := Self;
   FTabs.Align := TAlignLayout.Client;
@@ -660,9 +895,17 @@ begin
   FUiTimer.Enabled := True;
   SelectTool(ltPaint);
   RefreshSwatches;
+  StartMark('TMainForm.Create: tabs, tool, swatches'); (* start20 *)
   AddDocument(TImgDocument.Create(800, 600, clWhitePx), '');
+  StartMark('TMainForm.Create: first document'); (* start20 *)
   OpenCommandLineFiles;
   UpdateCommandStates;
+  (* ---- start20: the palette, history and status refreshes the first
+     document asked for are done now, so the first paint of the window
+     already shows them; left to the first UiTick they changed the layout
+     just after that paint and the whole window was painted again ---- *)
+  UiTick(nil);
+  StartMark('TMainForm.Create: done'); (* start20 *)
 end;
 
 (* files passed on the command line (Explorer "Open with", drag onto the exe) *)
@@ -781,13 +1024,89 @@ begin
   Result := It;
 end;
 
+(* ---- start20: native menu changes in one batch ----
+   Under FMX on Windows, each change of a live menu item's Text rebuilds
+   the whole native menu (about 37 ms under Wine; so does each item added
+   to a live submenu), while Enabled changes are applied in place. An item
+   taken out of its parent and put back at its place (TFmxObject.Parent /
+   InsertObject) does not touch the native menu at all: changes made to it
+   meanwhile are invisible until the native menu is rebuilt. So a batch
+   takes each item out while its caption (or a submenu while its items)
+   changes, puts it back, and rebuilds the native menu once at the end
+   (RecreateOSMenu), only if something changed. On Linux (FMXLinux)
+   captions change in place, so nothing is taken out there.
+   Measured and rejected: TMenuItem.BeginUpdate, and overriding
+   DoTextChanged / SetText, do not hold the rebuilds back; taking the
+   TMainMenu itself off the form and back duplicates the native menu bar
+   under FMX on Windows. *)
+const
+{$IFDEF MSWINDOWS}
+  MenuTextRebuilds = True;   (* a Text change rebuilds the native menu *)
+{$ELSE}
+  MenuTextRebuilds = False;
+{$ENDIF}
+
+type
+  TMenuOut = record
+    Item: TMenuItem;     (* the item taken out, nil when none *)
+    Host: TFmxObject;    (* its parent *)
+    Index: Integer;      (* its place there *)
+  end;
+
+var
+  GMenuDirty: Boolean = False; (* the native menu needs its rebuild *)
+
+(* takes P out of its parent *)
+procedure MenuTakeOut(P: TMenuItem; var O: TMenuOut);
+begin
+  O.Item := nil;
+  if (P = nil) or (P.Parent = nil) then Exit;
+  O.Host := P.Parent;
+  O.Index := P.Index;
+  O.Item := P;
+  P.Parent := nil;
+end;
+
+(* puts it back at its place (the native menu is not told) *)
+procedure MenuPutBack(var O: TMenuOut);
+begin
+  if O.Item = nil then Exit;
+  O.Host.InsertObject(O.Index, O.Item);
+  O.Item := nil;
+  GMenuDirty := True;
+end;
+
+(* a live item's caption, held for the batch's rebuild on Windows *)
+procedure MenuSetText(It: TMenuItem; const S: string);
+var
+  O: TMenuOut;
+begin
+  O.Item := nil;
+  if MenuTextRebuilds then MenuTakeOut(It, O);
+  try
+    It.Text := S;
+  finally
+    MenuPutBack(O);
+  end;
+end;
+
+(* the batch's one native rebuild, when anything was held *)
+procedure MenuBatchDone(F: TMainForm);
+begin
+  if not GMenuDirty then Exit;
+  GMenuDirty := False;
+  if (F.FMenu <> nil) and (F.FMenu.Parent <> nil) then F.FMenu.RecreateOSMenu;
+end;
+(* ---- end start20 ---- *)
+
 procedure TMainForm.UpdateCommandStates;
 var
   T: TDocTab;
   D: TImgDocument;
   HasDoc, HasSel, CanXf, E: Boolean;
   AI, N, I: Integer;
-  S: string;
+  US, RS: string; (* start20 *)
+  T0: Double; (* start20 *)
 
   procedure SetEn(C: TControl; Value: Boolean);
   begin
@@ -797,6 +1116,7 @@ var
 begin
   FNeedCmds := False;
   if FUndoItem = nil then Exit;
+  T0 := StartLogMs; (* start20 *)
   T := Current;
   HasDoc := T <> nil;
   D := nil;
@@ -813,11 +1133,11 @@ begin
     N := D.Count;
   end;
   (* Undo / Redo keep the step name in the caption *)
-  if HasDoc and T.Undo.CanUndo then S := '&Undo ' + T.Undo.UndoDescription else S := '&Undo';
-  if FUndoItem.Text <> S then FUndoItem.Text := S;
+  if HasDoc and T.Undo.CanUndo then US := '&Undo ' + T.Undo.UndoDescription else US := '&Undo';
+  if HasDoc and T.Undo.CanRedo then RS := '&Redo ' + T.Undo.RedoDescription else RS := '&Redo';
+  if FUndoItem.Text <> US then MenuSetText(FUndoItem, US); (* start20: see MenuTakeOut *)
   SetEn(FUndoItem, HasDoc and T.Undo.CanUndo);
-  if HasDoc and T.Undo.CanRedo then S := '&Redo ' + T.Undo.RedoDescription else S := '&Redo';
-  if FRedoItem.Text <> S then FRedoItem.Text := S;
+  if FRedoItem.Text <> RS then MenuSetText(FRedoItem, RS); (* start20 *)
   SetEn(FRedoItem, HasDoc and T.Undo.CanRedo);
   for I := 0 to High(FCmds) do
   begin
@@ -840,6 +1160,12 @@ begin
   (* ---- labmix ---- Image > Mode > Working Space: the current one checked *)
   for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
   (* ---- end labmix ---- *)
+  MenuBatchDone(Self); (* start20: one native rebuild for the captions *)
+  if StartLogOn then (* start20: FMXPAINT_STARTLOG=1 also times these updates *)
+  begin
+    StartMark(Format('UpdateCommandStates %.1f ms', [StartLogMs - T0]));
+    StartLogFlush;
+  end;
 end;
 
 procedure TMainForm.BuildMenu;
@@ -852,7 +1178,11 @@ var
   It: TMenuItem;
 begin
   FMenu := TMainMenu.Create(Self);
-  FMenu.Parent := Self;
+  (* ---- start20: the menu gets its form only once it is complete. A
+     TMainMenu on a form rebuilds the whole native menu for every item
+     added or changed, which made start-up quadratic in the ~700 items
+     (about 6 s under Wine); off the form, the items are plain objects and
+     the native menu is built once. ---- *)
 
   M := AddMenu(FMenu, '&File', nil);
   AddMenu(M, '&New...', CmdNew, scCtrl or Ord('N'));
@@ -1090,6 +1420,7 @@ begin
   M := AddMenu(FMenu, '&Help', nil);
   AddMenu(M, '&About FMXPaint...', CmdAbout);
   AddPluginItems(M, 'Help');
+  FMenu.Parent := Self; (* start20: now the native menu is built, once *)
 end;
 
 procedure TMainForm.BuildStatusBar;
@@ -1302,7 +1633,8 @@ begin
   FBrushPanel.OnMessage := BrushPresetMsg;
   FBrushPanel.SetColor(FTools.Primary);
   FBrushPanel.LoadPresets;
-  FBrushPanel.Build;
+  (* start20: the Brushes tab builds its rows (a rendered preview per
+     preset) when it is first shown, in BottomTabsChange *)
   BuildPluginPanels;
   FBottomTabs.ActiveTab := FHistTab;
   FBottomTabs.OnChange := BottomTabsChange;
@@ -1787,7 +2119,10 @@ begin
   Result.Undo := TUndoStack.Create(D);
   Result.Undo.OnChange := UndoChanged;
   D.OnChange := DocChanged;
-  Result.Tab := TTabItem.Create(FTabs);
+  (* ---- ui20 ---- a header with a close button *)
+  Result.Tab := TDocTabItem.Create(FTabs);
+  TDocTabItem(Result.Tab).OnCloseRequest := TabCloseRequest;
+  (* ---- end ui20 ---- *)
   Result.Tab.Parent := FTabs;
   Result.Tab.Text := Result.Title;
   Result.Tab.TagObject := Result;
@@ -1853,30 +2188,75 @@ begin
   end;
 end;
 
+(* ---- ui20 ---- closes any tab, the active one or not. T leaves FDocs
+   and the neighbour is made active BEFORE the header is freed, so the tab
+   control's OnChange (and the RefreshAll it runs) never sees a half-freed
+   tab, and the thumbnail cache forgets T's objects while they still exist. *)
 function TMainForm.CloseTab(T: TDocTab): Boolean;
 var
   Idx: Integer;
+  WasActive: Boolean;
+  Next: TDocTab;
 begin
   Result := False;
-  if T = nil then Exit;
-  FTabs.ActiveTab := T.Tab;
-  if not ConfirmSave(T) then Exit;
-  FTools.Detach;
-  Idx := FDocs.IndexOf(T);
-  T.Doc.OnChange := nil;
-  ReleaseDocChannels(T.Doc);
-  T.Tab.TagObject := nil;
-  T.Tab.Free;
-  FDocs.Delete(Idx); (* frees doc + undo *)
-  if FDocs.Count > 0 then
+  if (T = nil) or (FDocs.IndexOf(T) < 0) then Exit;
+  WasActive := Current = T;
+  if T.Doc.Modified and not WasActive then
   begin
-    FTabs.ActiveTab := FDocs[Min(Idx, FDocs.Count - 1)].Tab;
-    ActivateTab(Current);
+    (* show the image the save question is about *)
+    FTabs.ActiveTab := T.Tab;
+    WasActive := Current = T;
+  end;
+  if not ConfirmSave(T) then Exit;
+  Idx := FDocs.IndexOf(T);
+  if Idx < 0 then Exit;
+  if WasActive then
+  begin
+    if Idx + 1 < FDocs.Count then Next := FDocs[Idx + 1]
+    else if Idx > 0 then Next := FDocs[Idx - 1]
+    else Next := nil;
+    FTools.Detach;
+  end
+  else
+    Next := Current;
+  T.Doc.OnChange := nil;
+  ForgetDocThumbs(T.Doc);
+  ReleaseDocChannels(T.Doc);
+  FDocs.Extract(T);
+  T.Tab.TagObject := nil;
+  if (Next <> nil) and (FTabs.ActiveTab <> Next.Tab) then
+    FTabs.ActiveTab := Next.Tab; (* OnChange activates it *)
+  T.Tab.Free;
+  T.Free; (* frees doc + undo *)
+  if Next <> nil then
+  begin
+    if FTabs.ActiveTab <> Next.Tab then FTabs.ActiveTab := Next.Tab;
+    ActivateTab(Next);
   end
   else
     ActivateTab(nil);
   Result := True;
 end;
+
+procedure TMainForm.TabCloseRequest(Sender: TObject);
+var
+  T: TDocTab;
+begin
+  for T in FDocs do
+    if T.Tab = Sender then
+    begin
+      CloseTab(T);
+      Exit;
+    end;
+end;
+
+procedure TMainForm.ForgetDocThumbs(D: TImgDocument);
+var
+  I: Integer;
+begin
+  for I := 0 to D.Count - 1 do FThumbs.Remove(D[I]);
+end;
+(* ---- end ui20 ---- *)
 
 function TMainForm.SaveTab(T: TDocTab; SaveAs: Boolean): Boolean;
 var
@@ -2119,23 +2499,75 @@ end;
 
 procedure TMainForm.RebuildRecentMenu;
 var
-  I: Integer;
+  I, Changes: Integer;
   It: TMenuItem;
+  S: string;
+  T0: Double; (* start20 *)
+  MOut: TMenuOut;
 begin
   if FRecentMenu = nil then Exit;
-  while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
+  T0 := StartLogMs;
+  (* ---- start20: the items are kept and only what changed is assigned;
+     on Windows the submenu is taken out while it changes and the native
+     menu is rebuilt once at the end (see MenuTakeOut); elsewhere it is
+     rebuilt once after any change, as the code before did. The "(empty)"
+     line is the one item with Tag -1 (no handler). ---- *)
+  Changes := 0;
   if FRecent.Count = 0 then
   begin
-    It := AddMenu(FRecentMenu, '(empty)', nil);
-    It.Enabled := False;
+    if (FRecentMenu.ItemsCount <> 1) or (FRecentMenu.Items[0].Tag >= 0) then Changes := 2;
   end
   else
+  begin
+    if (FRecentMenu.ItemsCount > 0) and (FRecentMenu.Items[0].Tag < 0) then Changes := 2;
+    Inc(Changes, Abs(FRecent.Count - FRecentMenu.ItemsCount));
     for I := 0 to FRecent.Count - 1 do
+      if (I < FRecentMenu.ItemsCount)
+        and (FRecentMenu.Items[I].Text <> Format('&%d  %s', [(I + 1) mod 10, FRecent[I]])) then
+        Inc(Changes);
+  end;
+  MOut.Item := nil;
+  if MenuTextRebuilds and (Changes > 0) then MenuTakeOut(FRecentMenu, MOut);
+  try
+    if FRecent.Count = 0 then
     begin
-      It := AddMenu(FRecentMenu, Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]), CmdRecent);
-      It.TagString := FRecent[I];
+      if Changes > 0 then
+      begin
+        while FRecentMenu.ItemsCount > 0 do FRecentMenu.Items[0].Free;
+        It := AddMenu(FRecentMenu, '(empty)', nil);
+        It.Enabled := False;
+      end;
+    end
+    else
+    begin
+      if (FRecentMenu.ItemsCount > 0) and (FRecentMenu.Items[0].Tag < 0) then
+        FRecentMenu.Items[0].Free;
+      while FRecentMenu.ItemsCount > FRecent.Count do
+        FRecentMenu.Items[FRecentMenu.ItemsCount - 1].Free;
+      for I := 0 to FRecent.Count - 1 do
+      begin
+        S := Format('&%d  %s', [(I + 1) mod 10, FRecent[I]]);
+        if I < FRecentMenu.ItemsCount then
+        begin
+          It := FRecentMenu.Items[I];
+          if It.Text <> S then It.Text := S;
+        end
+        else
+          It := AddMenu(FRecentMenu, S, CmdRecent);
+        It.TagString := FRecent[I];
+      end;
     end;
-  if FMenu <> nil then FMenu.RecreateOSMenu;
+  finally
+    MenuPutBack(MOut);
+  end;
+  if Changes > 0 then GMenuDirty := True;
+  MenuBatchDone(Self);
+  if StartLogOn then
+  begin
+    StartMark(Format('RebuildRecentMenu %.1f ms (%d changes)', [StartLogMs - T0, Changes]));
+    StartLogFlush;
+  end;
+  (* ---- end start20 ---- *)
 end;
 
 (* ---------- events ---------- *)
@@ -5209,6 +5641,7 @@ var
   P: TFPPanel;
 begin
   if FBottomTabs.ActiveTab = nil then Exit;
+  if FBottomTabs.ActiveTab = FBrushTab then FBrushPanel.Build; (* start20: built on first show *)
   for I := 0 to High(FPanelTabs) do
     if FPanelTabs[I] = FBottomTabs.ActiveTab then
     begin

@@ -90,6 +90,8 @@ type
     procedure SetColor(const C: TPixel);
     (* compares the current brush with the applied preset ("(modified)") *)
     procedure CheckModified;
+    (* creates the rows; later calls do nothing (start20: the owner calls it
+       when the panel is first shown) *)
     procedure Build;
     property Presets: TBrushPresetList read FPresets;
     property Selected: TBrushPreset read FSelected;
@@ -159,6 +161,7 @@ procedure TBrushPanel.Build;
 var
   Bar: TLayout;
 begin
+  if FList <> nil then Exit; (* start20: built once, when the tab is first shown *)
   FInfo := TLabel.Create(Self);
   FInfo.Parent := Self;
   FInfo.Align := TAlignLayout.Top;

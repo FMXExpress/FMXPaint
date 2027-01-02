@@ -108,9 +108,17 @@ uses
 const
   EncN = 65536;
 
+type
+  TLin32DecTab = array[0..65535] of Double;
+  PLin32DecTab = ^TLin32DecTab;
+  TLin32EncTab = array[0..EncN] of Double;
+  PLin32EncTab = ^TLin32EncTab;
+
 var
-  GDec: array[0..65535] of Double;
-  GEnc: array[0..EncN] of Double;
+  (* start20: built on first use (DecTab / EncTab), not at start-up *)
+  GDecP: PLin32DecTab = nil;
+  GEncP: PLin32EncTab = nil;
+  GTabLock: TMultiReadExclusiveWriteSynchronizer = nil;
   GBlender: TLinBlender = nil;
   GLock: TMultiReadExclusiveWriteSynchronizer = nil;
 
@@ -126,17 +134,93 @@ begin
   else Result := 1.055 * Power(V, 1 / 2.4) - 0.055;
 end;
 
+(* ---- start20: publication of lazily built tables ----
+   The writer fills a table, then LazyFullBarrier, then stores the
+   pointer (release); a reader that loads a non-nil pointer calls
+   LazyAcquire before it reads through it (acquire). On x86 / x86-64 the
+   hardware keeps loads in order, so LazyAcquire is empty there (the load
+   of the table depends on the load of the pointer, so the compiler cannot
+   hoist it either); on ARM / AArch64 and other targets it is a full
+   barrier. FPC: ReadWriteBarrier; Delphi: an interlocked operation, which
+   is a full fence on every Delphi target. *)
+procedure LazyFullBarrier;
+{$IFNDEF FPC}
+var
+  Fence: Integer;
+{$ENDIF}
+begin
+{$IFDEF FPC}
+  ReadWriteBarrier;
+{$ELSE}
+  Fence := 0;
+  AtomicCmpExchange(Fence, 0, 0);
+{$ENDIF}
+end;
+
+procedure LazyAcquire; inline;
+begin
+{$IF not (defined(CPUX86) or defined(CPUX64) or defined(CPUI386) or defined(CPUX86_64))}
+  LazyFullBarrier;
+{$IFEND}
+end;
+(* ---- end start20 ---- *)
+
+(* start20: both tables, once, under a lock; each is filled before its
+   pointer is published *)
 procedure BuildTables;
 var
   I: Integer;
+  D: PLin32DecTab;
+  E: PLin32EncTab;
 begin
-  for I := 0 to 65535 do GDec[I] := Lin32DecodeExact(I / 65535);
-  for I := 0 to EncN do GEnc[I] := Lin32EncodeExact(I / EncN);
+  GTabLock.BeginWrite;
+  try
+    if GEncP = nil then
+    begin
+      New(E);
+      for I := 0 to EncN do E^[I] := Lin32EncodeExact(I / EncN);
+      LazyFullBarrier; (* release: the table before its pointer *)
+      GEncP := E;
+    end;
+    if GDecP = nil then
+    begin
+      New(D);
+      for I := 0 to 65535 do D^[I] := Lin32DecodeExact(I / 65535);
+      LazyFullBarrier; (* release *)
+      GDecP := D;
+    end;
+  finally
+    GTabLock.EndWrite;
+  end;
+end;
+
+function DecTab: PLin32DecTab;
+begin
+  Result := GDecP;
+  if Result = nil then
+  begin
+    BuildTables; (* under the lock: its release is the acquire here *)
+    Result := GDecP;
+  end
+  else
+    LazyAcquire;
+end;
+
+function EncTab: PLin32EncTab;
+begin
+  Result := GEncP;
+  if Result = nil then
+  begin
+    BuildTables;
+    Result := GEncP;
+  end
+  else
+    LazyAcquire;
 end;
 
 function Lin32Dec16(V: Word): Double;
 begin
-  Result := GDec[V];
+  Result := DecTab^[V];
 end;
 
 function Lin32Decode(V: Double): Double;
@@ -149,7 +233,7 @@ begin
   begin
     I := Round(V * 65535);
     (* only 8-bit and 16-bit values reach here; anything else is exact *)
-    if Abs(I - V * 65535) < 1e-6 then Result := GDec[I]
+    if Abs(I - V * 65535) < 1e-6 then Result := DecTab^[I]
     else Result := Lin32DecodeExact(V);
   end;
 end;
@@ -158,6 +242,7 @@ function Lin32Encode(V: Double): Double;
 var
   F: Double;
   I: Integer;
+  E: PLin32EncTab;
 begin
   if V <= 0 then Result := 0
   else if V >= 1 then Result := 1
@@ -167,7 +252,11 @@ begin
     F := V * EncN;
     I := Trunc(F);
     if I >= EncN then Result := 1
-    else Result := GEnc[I] + (GEnc[I + 1] - GEnc[I]) * (F - I);
+    else
+    begin
+      E := EncTab; (* start20 *)
+      Result := E^[I] + (E^[I + 1] - E^[I]) * (F - I);
+    end;
   end;
 end;
 
@@ -341,7 +430,7 @@ end;
 function Lin32Show16(V: Word; Scale: Double): Word;
 begin
   if not (Scale > 1) then Result := V
-  else Result := Lin32Enc16(GDec[V] * Scale);
+  else Result := Lin32Enc16(DecTab^[V] * Scale);
 end;
 
 function Lin32ShowTable(Scale: Double): PLin32Show;
@@ -400,12 +489,15 @@ end;
 
 initialization
   GLock := TMultiReadExclusiveWriteSynchronizer.Create;
-  BuildTables;
+  GTabLock := TMultiReadExclusiveWriteSynchronizer.Create; (* start20: tables on first use *)
   RegisterFxpChunk('HDRS', SaveHdrChunk, LoadHdrChunk); (* compose2 *)
 
 finalization
   FreeScaled; (* compose2 *)
   FreeAndNil(GBlender);
   FreeAndNil(GLock);
+  if GDecP <> nil then Dispose(GDecP); (* start20 *)
+  if GEncP <> nil then Dispose(GEncP);
+  FreeAndNil(GTabLock);
 
 end.
