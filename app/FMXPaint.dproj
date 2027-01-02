@@ -68,6 +68,9 @@
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
+        <RcCompile Include="FMXPaintVer.rc">
+            <Form>FMXPaintVer.res</Form>
+        </RcCompile>
         <DCCReference Include="..\src\ImgStartLog.pas"/>
         <DCCReference Include="..\src\ImgCore.pas"/>
         <DCCReference Include="..\src\ImgMask.pas"/>

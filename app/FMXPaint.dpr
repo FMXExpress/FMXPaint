@@ -6,6 +6,10 @@ program FMXPaint;
 
 {$IFDEF FPC}{$MODE DELPHI}{$ENDIF}
 
+{$IFDEF MSWINDOWS}
+{$R 'FMXPaintVer.res' 'FMXPaintVer.rc'} (* version resource, read by the installer *)
+{$ENDIF}
+
 uses
   System.StartUpCopy,
   ImgStartLog in '..\src\ImgStartLog.pas', (* start20: first, so its time stamp is the start of unit initialization *)
