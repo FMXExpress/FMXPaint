@@ -1677,7 +1677,7 @@ begin
     FInfo.Text := 'A token is stored (encrypted for your Windows user). It is sent as ' +
       '"Authorization: Bearer".'
   else
-    FInfo.Text := 'No token: fine for a gateway on this computer without gateway.token.';
+    FInfo.Text := 'No token: fine for a local gateway that doesn''t need one; a hosted API needs its key.';
 end;
 
 procedure TAgentSettingsDlg.RemoveTokenClick(Sender: TObject);
