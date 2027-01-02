@@ -63,6 +63,7 @@ type
     FShowObjectBox: Boolean;
     FToolOwnsMouse: Boolean;
     FFitPending: Boolean;
+    FAutoFit: Boolean; (* fitted by RequestFit and not zoomed or scrolled since: refit on resize *)
     FTransformActive: Boolean;
     FOnOverlay: TOverlayEvent;
     FOnViewMouseDown: TViewMouseEvent;
@@ -532,6 +533,7 @@ end;
 procedure TFPView.BarChange(Sender: TObject);
 begin
   if FUpdatingBars then Exit;
+  FAutoFit := False;
   FScrollX := FHBar.Value;
   FScrollY := FVBar.Value;
   ClampScroll;
@@ -541,7 +543,9 @@ end;
 procedure TFPView.Resize;
 begin
   inherited;
-  if FFitPending and (Width > BarSize * 3) and (Height > BarSize * 3) then
+  (* a newly opened image keeps fitting while the window and panels settle
+     (start-up, the agent column opening), until the user zooms or scrolls *)
+  if (FFitPending or FAutoFit) and (Width > BarSize * 3) and (Height > BarSize * 3) then
     RequestFit
   else
     UpdateBars;
@@ -557,6 +561,7 @@ begin
   FFitPending := False;
   ZoomFit;
   if FZoom > 1 then ZoomActual;
+  FAutoFit := True;
 end;
 
 procedure TFPView.SetZoomValue(Z: Single);
@@ -569,6 +574,7 @@ var
   D: TPointF;
 begin
   NewZoom := EnsureRange(NewZoom, MinZoom, MaxZoom);
+  FAutoFit := False;
   if FDoc = nil then
   begin
     FZoom := NewZoom;
@@ -639,6 +645,7 @@ var
   Z, CX, CY: Single;
 begin
   if (FDoc = nil) or (R.Width <= 0) or (R.Height <= 0) then Exit;
+  FAutoFit := False;
   VR := ViewRect;
   Z := Min(VR.Width / R.Width, VR.Height / R.Height);
   Z := EnsureRange(Z, MinZoom, MaxZoom);
@@ -659,6 +666,7 @@ end;
 
 procedure TFPView.ScrollBy(DX, DY: Single);
 begin
+  FAutoFit := False;
   FScrollX := FScrollX + DX;
   FScrollY := FScrollY + DY;
   UpdateBars;
@@ -676,6 +684,7 @@ end;
 procedure TFPView.PanTo(const ScreenPt: TPointF);
 begin
   if not FPanning then Exit;
+  FAutoFit := False;
   FScrollX := FPanScroll.X - (ScreenPt.X - FPanStart.X);
   FScrollY := FPanScroll.Y - (ScreenPt.Y - FPanStart.Y);
   UpdateBars;
