@@ -11,3 +11,5 @@ app/Win64/
 # test output folders (TestPdf / TestSvg)
 pdftest/
 svgtest/
+installer/Output/
+app/FMXPaintVer.res
