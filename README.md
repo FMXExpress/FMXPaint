@@ -12,6 +12,24 @@ The engine (`src/`) has no UI dependencies and builds with both
 **Free Pascal 3.2** (`{$MODE DELPHI}`) and **Delphi**. The application
 (`app/`) is an FMX program built with Delphi for **Windows (Win32 / Win64)**.
 
+## Download
+
+Windows 10 or later, 64-bit: get the latest release from
+[Releases](https://github.com/FMXExpress/FMXPaint/releases/latest).
+
+- **Setup** (`FMXPaint-<version>-win64-setup.zip`): unzip it and run the
+  setup. It installs for your user without admin rights (or for all users
+  if you choose), adds a Start menu entry, an optional desktop icon and an
+  uninstaller.
+- **Portable** (`FMXPaint-<version>-win64-portable.zip`): unzip
+  `FMXPaint.exe` anywhere and run it. Settings are still kept per user in
+  `%APPDATA%\FMXPaint`.
+
+The downloads aren't code-signed, so Windows SmartScreen may warn the
+first time: choose **More info → Run anyway**. `SHA256SUMS.txt` on the
+release has the checksums. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Screenshots
 
 ![FMXPaint main window: a layered document with groups, layer masks, layer effects, a smart object and adjustment layers in the Objects panel](docs/screenshots/main-window.png)
@@ -350,6 +368,14 @@ See [docs/components.md](docs/components.md).
 
 **Application**: open `app/FMXPaint.dproj` in RAD Studio and build Win32
 or Win64 (Release).
+
+**Release**: build Win64 Release, then
+`installer/make-release.sh <FMXPaint.exe> <out dir>` makes the setup with
+Inno Setup (`installer/FMXPaint.iss`; under Wine by default, or pass the
+path of a Windows `ISCC.exe`) and the setup and portable zips with
+`SHA256SUMS.txt`. `installer/publish-release.sh <out dir> <commit>` checks
+them and publishes the GitHub release with `gh`. The version comes from
+`app/FMXPaintVer.rc`.
 
 **Engine tests** (Free Pascal):
 ```bash
