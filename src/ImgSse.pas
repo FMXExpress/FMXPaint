@@ -11,7 +11,7 @@ unit ImgSse;
     may end anywhere, inside a line, between CR and LF, or inside a UTF-8
     sequence (a line is decoded only once it is complete).
   - TResponsesStream: assembles an OpenAI Responses API stream
-    (POST /v1/responses with "stream": true, as the PasClaw gateway sends
+    (POST /v1/responses with "stream": true, as OpenAI-compatible gateways such as PasClaw's send
     it) into the reply object the non-streamed route would have returned,
     and hands each piece of answer text to OnTextDelta as it comes:
       response.output_text.delta            text (OnTextDelta)

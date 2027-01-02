@@ -4,8 +4,8 @@ unit ImgAgent;
   FMXPaint - the agent: a language model edits the open image by calling
   FMXPaint's own commands.
 
-  The model is reached through a PasClaw gateway (or any server speaking
-  the OpenAI Responses API) at POST <base>/v1/responses, with the tools
+  The model is reached through any server speaking the OpenAI Responses
+  API (a PasClaw gateway, for example) at POST <base>/v1/responses, with the tools
   supplied by this client. With client tools the gateway does not run its
   own tool loop: it calls the model once and hands back "function_call"
   output items, which we run and answer with "function_call_output" items
@@ -1499,7 +1499,7 @@ begin
   if Resp.Status = 401 then
     Result := Result + ' (check the gateway token in Agent Settings)'
   else if Resp.Status = 404 then
-    Result := Result + ' (is the gateway URL right? It should be the address of "pasclaw gateway")';
+    Result := Result + ' (is the gateway URL right? It should be the base address of an OpenAI-compatible gateway, e.g. http://127.0.0.1:8088 or .../v1)';
 end;
 
 function AgentDefaultSystemPrompt: string;

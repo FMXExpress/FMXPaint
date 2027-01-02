@@ -6,9 +6,9 @@ unit FPAgent;
   FMXPaint's own commands.
 
   The engine is ImgAgent (tools from the macro registry, the loop, the
-  confirmation policy). The model is reached through the user's PasClaw
-  gateway (POST <gateway>/v1/responses with client-supplied tools), never
-  a model vendor directly. This unit adds
+  confirmation policy). The model is reached through any gateway that
+  speaks the OpenAI Responses API (POST <gateway>/v1/responses with
+  client-supplied tools), such as PasClaw's. This unit adds
   - chat21: the "Ask the agent" prompt bar along the bottom of the window
     (Ctrl+K; Enter sends, Shift+Enter adds a line, Esc back to the image;
     Send / Stop and the agent's status at its right) and the agent column
@@ -1620,12 +1620,12 @@ begin
   inherited CreateDlg('Agent Settings', 560, 350);
   Y := 12;
   if FirstUse then (* chat21 *)
-    WrapLabel(Self, 'The agent is not set up yet. It talks to your PasClaw gateway (pasclaw ' +
-      'gateway): enter its address and token. Your message is sent when you save.', 16, Y, 528, 40)
+    WrapLabel(Self, 'The agent is not set up yet. It talks to an OpenAI-compatible gateway ' +
+      '(Responses API): enter its address and token. Your message is sent when you save.', 16, Y, 528, 40)
   else
-  WrapLabel(Self, 'The Agent panel talks to your PasClaw gateway (pasclaw gateway), which ' +
-    'passes FMXPaint''s commands to the model it is configured with. Nothing is sent to a model ' +
-    'vendor directly.', 16, Y, 528, 40);
+  WrapLabel(Self, 'The agent talks to an OpenAI-compatible gateway (Responses API, ' +
+    '/v1/responses), which passes FMXPaint''s commands to the model it is configured with, ' +
+    'for example a local PasClaw gateway.', 16, Y, 528, 40);
   Y := Y + 48;
   AddLabel('Gateway URL', 16, Y + 2, 100);
   FUrl := AddEdit(120, Y, 424, SettingUrl);
