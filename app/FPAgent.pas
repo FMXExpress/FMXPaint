@@ -112,6 +112,27 @@ begin
   Result := AiLoadSecret(GatewayTokenFile, 'PASCLAW_GATEWAY_TOKEN', FromEnv);
 end;
 
+(* ---- chat21: "set up" = Agent Settings was saved once, or a gateway
+   token is there (stored, or PASCLAW_GATEWAY_TOKEN); before that the
+   first message opens Agent Settings ---- *)
+function AgentConfigured: Boolean;
+var
+  Ini: TMemIniFile;
+  FromEnv: Boolean;
+begin
+  Ini := TMemIniFile.Create(IniName);
+  try
+    Result := Ini.ValueExists('Agent', 'GatewayUrl');
+  finally
+    Ini.Free;
+  end;
+  if not Result then Result := LoadGatewayToken(FromEnv) <> '';
+end;
+
+(* Agent Settings; True when saved. FirstUse: opened by the first message *)
+function AgentSettingsDialog(FirstUse: Boolean): Boolean; forward;
+(* ---- end chat21 ---- *)
+
 (* ====================================================================== *)
 (* small dialogs                                                          *)
 (* ====================================================================== *)
@@ -212,6 +233,7 @@ type
     Box: TRectangle;
     Lbl: TLabel;
     Md: TMdView;
+    Btn: TButton;       (* chat21: "Settings..." in a connection error's row *)
   end;
 
   (* ---- chat21: the conversation, in the agent column ---- *)
@@ -251,6 +273,9 @@ type
     constructor CreatePanel(AOwner: TComponent; AHost: TFPHost);
     destructor Destroy; override;
     function AddRow(Kind: TRowKind; const Text: string; Status: TAgentToolStatus = tsOk): TAgentRow;
+    (* chat21: an error row with a "Settings..." button *)
+    procedure AddSettingsError(const Text: string);
+    procedure ErrorSettingsClick(Sender: TObject);
     procedure ClearRows;
     procedure SetStatus(const S: string);
     procedure UpdateButtons;
@@ -269,6 +294,7 @@ type
     FSend: TButton;
     FStatus: TLabel;
     FLineH: Single;
+    FLast: string;        (* chat21: the last message sent *)
     procedure SendClick(Sender: TObject);
     procedure InputKeyDown(Sender: TObject; var Key: Word; var KeyChar: Char; Shift: TShiftState);
     procedure InputChange(Sender: TObject);
@@ -279,6 +305,7 @@ type
     procedure SetStatus(const S: string);
     procedure UpdateButtons;
     procedure FocusInput;
+    procedure RestoreLast;   (* chat21 *)
   end;
 
   TAgentColumn = class;
@@ -335,6 +362,7 @@ type
     Text: string;
     Outcome: TAgentOutcome;
     Info: string;
+    Raised: Boolean;   (* chat21: the request raised (e.g. a malformed URL) *)
   end;
 
   TAgentController = class
@@ -407,7 +435,8 @@ begin
     on E: Exception do
     begin
       Outcome := aoError;
-      Info := E.Message;
+      Info := 'The request failed: ' + E.Message;
+      Raised := True; (* chat21 *)
     end;
   end;
 end;
@@ -607,7 +636,11 @@ begin
       aoDone: if W.Info = '' then GPanel.AddRow(rkInfo, '(no answer)');
       aoCancelled: GPanel.AddRow(rkInfo, 'Stopped.');
       aoStepCap: GPanel.AddRow(rkError, W.Info);
-      aoError: GPanel.AddRow(rkError, W.Info);
+      (* chat21: not reached, or the token/URL refused: a way to fix it *)
+      aoError:
+        if W.Raised or (FSession.LastHttpStatus = 0) or (FSession.LastHttpStatus = 401) or
+          (FSession.LastHttpStatus = 403) or (FSession.LastHttpStatus = 404) then GPanel.AddSettingsError(W.Info)
+        else GPanel.AddRow(rkError, W.Info);
     end;
   end;
   if FTurnApplied > 0 then
@@ -944,6 +977,7 @@ begin
       TL.Free;
     end;
   end;
+  if Row.Btn <> nil then H := H + 30;   (* chat21 *)
   if Abs(Row.Box.Height - H) > 0.5 then Row.Box.Height := H;
 end;
 
@@ -1034,6 +1068,39 @@ procedure TAgentPanel.SettingsClick(Sender: TObject);
 begin
   CmdAgentSettings(FHost);
 end;
+
+(* ---- chat21 ---- *)
+procedure TAgentPanel.AddSettingsError(const Text: string);
+var
+  Row: TAgentRow;
+  B: TButton;
+begin
+  Row := AddRow(rkError, Text);
+  B := TButton.Create(Row.Box);
+  Row.Btn := B;
+  B.Parent := Row.Box;
+  B.Align := TAlignLayout.None;
+  B.Anchors := [TAnchorKind.akLeft, TAnchorKind.akBottom];
+  B.Text := 'Settings...';
+  B.Hint := 'Check the gateway URL and token (Agent Settings)';
+  B.ShowHint := True;
+  B.OnClick := ErrorSettingsClick;
+  Row.Lbl.Margins.Bottom := 33;
+  MeasureRow(Row, Row.Box.Width);
+  B.SetBounds(5, Row.Box.Height - 30, 92, 26);
+  ScrollToEnd;
+end;
+
+(* saved: the message that failed goes back into an empty prompt bar *)
+procedure TAgentPanel.ErrorSettingsClick(Sender: TObject);
+begin
+  if AgentSettingsDialog(False) then
+  begin
+    if GBar <> nil then GBar.RestoreLast;
+    SetStatus('Settings saved. Enter sends the message again.');
+  end;
+end;
+(* ---- end chat21 ---- *)
 
 procedure TAgentPanel.CollapseClick(Sender: TObject);
 begin
@@ -1154,6 +1221,17 @@ begin
   if FInput.CanFocus then FInput.SetFocus;
 end;
 
+procedure TAgentPromptBar.RestoreLast;
+begin
+  if (Trim(FInput.Text) = '') and (FLast <> '') then
+  begin
+    FInput.Text := FLast;
+    FInput.GoToTextEnd;
+    Fit;
+  end;
+  FocusInput;
+end;
+
 procedure TAgentPromptBar.SendClick(Sender: TObject);
 var
   T: string;
@@ -1166,6 +1244,20 @@ begin
   end;
   T := Trim(FInput.Text);
   if T = '' then Exit;
+  (* ---- chat21: not set up yet: Agent Settings first; Cancel keeps the
+     text in the bar ---- *)
+  if not AgentConfigured then
+  begin
+    if not AgentSettingsDialog(True) then
+    begin
+      SetStatus('The agent is not set up yet (Agent Settings).');
+      FocusInput;
+      Exit;
+    end;
+    SetStatus('');
+  end;
+  FLast := T;
+  (* ---- end chat21 ---- *)
   FInput.Text := '';
   Fit;
   if GColumn <> nil then GColumn.SetOpen(True);   (* sending opens the column *)
@@ -1203,6 +1295,7 @@ procedure TAgentPromptBar.InputChange(Sender: TObject);
 begin
   Fit;
 end;
+
 
 procedure TAgentPromptBar.BarResize(Sender: TObject);
 begin
@@ -1471,17 +1564,22 @@ type
     procedure RemoveTokenClick(Sender: TObject);
     procedure UpdateInfo;
   public
-    constructor CreateIt;
+    constructor CreateIt(FirstUse: Boolean = False);
     procedure Save;
   end;
 
-constructor TAgentSettingsDlg.CreateIt;
+constructor TAgentSettingsDlg.CreateIt(FirstUse: Boolean);
 var
   Y: Single;
   B: TButton;
+  FromEnv: Boolean;
 begin
   inherited CreateDlg('Agent Settings', 560, 350);
   Y := 12;
+  if FirstUse then (* chat21 *)
+    WrapLabel(Self, 'The agent is not set up yet. It talks to your PasClaw gateway (pasclaw ' +
+      'gateway): enter its address and token. Your message is sent when you save.', 16, Y, 528, 40)
+  else
   WrapLabel(Self, 'The Agent panel talks to your PasClaw gateway (pasclaw gateway), which ' +
     'passes FMXPaint''s commands to the model it is configured with. Nothing is sent to a model ' +
     'vendor directly.', 16, Y, 528, 40);
@@ -1511,6 +1609,10 @@ begin
   B.OnClick := TestClick;
   AddOkCancel('Save');
   UpdateInfo;
+  (* chat21: the URL is filled in (the default, or the saved one); on first
+     use the token is what is missing *)
+  if FirstUse and (LoadGatewayToken(FromEnv) = '') then ActiveControl := FToken
+  else ActiveControl := FUrl;
 end;
 
 procedure TAgentSettingsDlg.UpdateInfo;
@@ -1576,21 +1678,28 @@ begin
   end;
 end;
 
-procedure CmdAgentSettings(Host: TFPHost);
+function AgentSettingsDialog(FirstUse: Boolean): Boolean;
 var
   D: TAgentSettingsDlg;
 begin
-  D := TAgentSettingsDlg.CreateIt;
+  Result := False;
+  D := TAgentSettingsDlg.CreateIt(FirstUse);
   try
     if D.Execute then
     try
       D.Save;
+      Result := True;
     except
       on E: Exception do AskUser('Agent Settings', 'The settings could not be saved: ' + E.Message, ['OK']);
     end;
   finally
     D.Free;
   end;
+end;
+
+procedure CmdAgentSettings(Host: TFPHost);
+begin
+  AgentSettingsDialog(False); (* chat21 *)
 end;
 
 procedure CmdNothing(Host: TFPHost);

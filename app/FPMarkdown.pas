@@ -37,7 +37,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes, System.Math,
   System.Generics.Collections,
-  FMX.Types, FMX.Controls, FMX.Graphics, FMX.Platform,
+  FMX.Types, FMX.Controls, FMX.Graphics, FMX.Platform, FMX.Layouts,
   ImgMarkdown;
 
 type
@@ -127,6 +127,15 @@ type
     FInk: TAlphaColor;
     FBold: Boolean;
     FPlain: Boolean;
+    (* a drag past the edge of the scroll box the view is in scrolls it *)
+    FAutoTimer: TTimer;
+    FAbsMouse: TPointF;
+    FAutoLast: UInt64;   (* the last step's time: the speed is per second *)
+    procedure DragTo(X, Y: Single);
+    function ScrollHost: TCustomScrollBox;
+    function AutoScrollSpeed: Single;
+    procedure AutoScrollCheck;
+    procedure AutoScrollTick(Sender: TObject);
     function RunText(I: Integer): string;
     function RunRect(I: Integer): TRectF;
     function RunFont(I: Integer): TMdFontSpec;
@@ -1604,10 +1613,105 @@ begin
   if I >= 0 then Result := FCodes[I].Source else Result := '';
 end;
 
+(* ---- chat21: drag selection and auto-scroll ---- *)
+procedure TMdView.DragTo(X, Y: Single);
+var
+  P: TMdPos;
+begin
+  P := PosAt(X, Y);
+  if P.Run >= 0 then
+  begin
+    if not FHasSel or (P.Run <> FSelB.Run) or (P.Ch <> FSelB.Ch) then
+    begin
+      FSelB := P;
+      FHasSel := True;
+      Repaint;
+    end;
+  end;
+end;
+
+function TMdView.ScrollHost: TCustomScrollBox;
+var
+  O: TFmxObject;
+begin
+  Result := nil;
+  O := Parent;
+  while O <> nil do
+  begin
+    if O is TCustomScrollBox then Exit(TCustomScrollBox(O));
+    O := O.Parent;
+  end;
+end;
+
+(* pixels per second: 0 inside the scroll box; past its top or bottom edge
+   faster the further the pointer is *)
+function TMdView.AutoScrollSpeed: Single;
+var
+  SB: TCustomScrollBox;
+  P: TPointF;
+  D: Single;
+begin
+  Result := 0;
+  SB := ScrollHost;
+  if SB = nil then Exit;
+  P := SB.AbsoluteToLocal(FAbsMouse);
+  if P.Y < 0 then D := -P.Y
+  else if P.Y > SB.Height then D := P.Y - SB.Height
+  else Exit;
+  Result := Min(2400, 120 + D * 14);
+  if P.Y < 0 then Result := -Result;
+end;
+
+procedure TMdView.AutoScrollCheck;
+begin
+  if AutoScrollSpeed = 0 then
+  begin
+    if FAutoTimer <> nil then FAutoTimer.Enabled := False;
+    Exit;
+  end;
+  if FAutoTimer = nil then
+  begin
+    FAutoTimer := TTimer.Create(Self);
+    FAutoTimer.Interval := 25;
+    FAutoTimer.OnTimer := AutoScrollTick;
+  end;
+  if not FAutoTimer.Enabled then FAutoLast := TThread.GetTickCount64;
+  FAutoTimer.Enabled := True;
+end;
+
+(* also while the mouse is held still outside: the view moves under it *)
+procedure TMdView.AutoScrollTick(Sender: TObject);
+var
+  SB: TCustomScrollBox;
+  V: Single;
+  P: TPointF;
+  MaxY, Y: Single;
+  Now: UInt64;
+  Ms: Single;
+begin
+  V := AutoScrollSpeed;
+  Now := TThread.GetTickCount64;
+  Ms := Min(100, Now - FAutoLast);   (* a stalled message loop does not jump *)
+  FAutoLast := Now;
+  SB := ScrollHost;
+  if not FSelecting or not FDragged or (V = 0) or (SB = nil) then
+  begin
+    FAutoTimer.Enabled := False;
+    Exit;
+  end;
+  MaxY := Max(0, SB.ContentBounds.Height - SB.Height);
+  Y := EnsureRange(SB.ViewportPosition.Y + V * Ms / 1000, 0, MaxY);
+  if Abs(Y - SB.ViewportPosition.Y) >= 0.5 then
+    SB.ViewportPosition := PointF(SB.ViewportPosition.X, Y);
+  (* the selection follows the point under the pointer *)
+  P := AbsoluteToLocal(FAbsMouse);
+  DragTo(P.X, P.Y);
+end;
+(* ---- end chat21 ---- *)
+
 procedure TMdView.MouseMove(Shift: TShiftState; X, Y: Single);
 var
   L, Cp: Integer;
-  P: TMdPos;
 begin
   inherited;
   FMouse := PointF(X, Y);
@@ -1617,16 +1721,9 @@ begin
     if not FDragged and ((Abs(X - FDown.X) > 3) or (Abs(Y - FDown.Y) > 3)) then FDragged := True;
     if FDragged then
     begin
-      P := PosAt(X, Y);
-      if P.Run >= 0 then
-      begin
-        if not FHasSel or (P.Run <> FSelB.Run) or (P.Ch <> FSelB.Ch) then
-        begin
-          FSelB := P;
-          FHasSel := True;
-          Repaint;
-        end;
-      end;
+      FAbsMouse := LocalToAbsolute(PointF(X, Y));
+      DragTo(X, Y);
+      AutoScrollCheck;
     end;
     Exit;
   end;
@@ -1716,6 +1813,7 @@ begin
   inherited;
   (* ---- chat21 ---- *)
   WasDrag := FDragged;
+  if FAutoTimer <> nil then FAutoTimer.Enabled := False;
   if FSelecting then
   begin
     FSelecting := False;
