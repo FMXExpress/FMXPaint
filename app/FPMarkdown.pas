@@ -18,7 +18,18 @@ unit FPMarkdown;
   FMXPaint uses under Wine, so bold and code would vanish there), markers
   and task boxes are drawn as shapes (no glyph the font may lack), tables
   size their columns from their text, code blocks do not wrap and scroll
-  sideways (drag, or Shift + wheel), FMXPaint's chat colours.
+  sideways (Shift + wheel, or a horizontal wheel), FMXPaint's chat colours.
+
+  chat21: text selection. Every drawn run of text (a word, a space, a
+  list number, a line of a code block) is a TMdRun in reading order, with
+  the separator that goes before it in a copy (nothing, a space where a
+  line wrapped, a line end, a blank line between blocks, a tab between
+  table cells, the bullet of a list item). A drag selects from run to run
+  across lines and blocks; a double click selects a word, a triple click
+  its block; Shift + click extends; Ctrl+A (the view focused) selects the
+  whole answer and Ctrl+C copies the selection as plain text. The
+  selection is painted in the system's highlight colour under the text.
+  A simple click still follows a link or presses a code block's Copy.
 *)
 
 interface
@@ -70,6 +81,20 @@ type
     Style: TFontStyles;
   end;
 
+  (* ---- chat21: selection ---- *)
+  TMdRun = record
+    Code: Boolean;      (* a line of a code block, else a piece *)
+    Index: Integer;     (* FPieces index, or FCodes index *)
+    Line: Integer;      (* the code line *)
+    Block: Integer;     (* the block it belongs to (triple click) *)
+    Sep: string;        (* put before it in a copy, after an earlier run *)
+  end;
+
+  TMdPos = record
+    Run: Integer;
+    Ch: Integer;        (* characters of the run before the position *)
+  end;
+
   TMdView = class(TControl)
   private
     FSource: string;
@@ -84,12 +109,36 @@ type
     FHoverLink: Integer;
     FHoverCopy: Integer;
     FCopied: Integer;
-    FDragCode: Integer;
-    FDragX, FDragScroll: Single;
     FDown: TPointF;
     FMouse: TPointF;
     FOnLink: TMdLinkEvent;
     FOnContext: TMdContextEvent;
+    (* ---- chat21: selection ---- *)
+    FRuns: TList<TMdRun>;
+    FCurBlock: Integer;
+    FFirstSep: string;   (* the separator of the next Flow's first run *)
+    FSelA, FSelB: TMdPos;
+    FHasSel: Boolean;
+    FSelecting: Boolean;
+    FDragged: Boolean;
+    FClicks: Integer;
+    FLastClick: Cardinal;
+    FLastClickPos: TPointF;
+    FInk: TAlphaColor;
+    FBold: Boolean;
+    FPlain: Boolean;
+    function RunText(I: Integer): string;
+    function RunRect(I: Integer): TRectF;
+    function RunFont(I: Integer): TMdFontSpec;
+    function RunX(I, Ch: Integer): Single;
+    function PosAt(X, Y: Single): TMdPos;
+    function PosLess(const A, B: TMdPos): Boolean;
+    procedure SelOrdered(out A, B: TMdPos);
+    procedure SelectWordAt(const P: TMdPos);
+    procedure SelectBlockAt(const P: TMdPos);
+    procedure AddRun(Code: Boolean; Index, Line: Integer; const Sep: string);
+    procedure PaintSelection(CodeIdx: Integer);
+    (* ---- end chat21 ---- *)
     procedure Build(W: Single);
     function FontIndex(const Family: string; Size: Single; Style: TFontStyles): Integer;
     function Flow(const Spans: TMdSpans; X, Y, W, Size: Single; Bold: Boolean;
@@ -108,6 +157,7 @@ type
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single); override;
     procedure MouseWheel(Shift: TShiftState; WheelDelta: Integer; var Handled: Boolean); override;
     procedure DoMouseLeave; override;
+    procedure KeyDown(var Key: Word; var KeyChar: WideChar; Shift: TShiftState); override; (* chat21 *)
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -117,6 +167,16 @@ type
     (* the code block at a point ('' = none), the answer as plain text *)
     function CodeAt(X, Y: Single): string;
     function PlainText: string;
+    (* ---- chat21: selection ---- *)
+    (* plain text drawn as one paragraph (line ends kept), in Color *)
+    procedure SetPlain(const S: string; Color: TAlphaColor; Bold: Boolean);
+    procedure SelectAll;
+    procedure ClearSelection;
+    function HasSelection: Boolean;
+    (* the selection as plain text ('' = none) *)
+    function SelectedText: string;
+    procedure CopySelection;
+    (* ---- end chat21 ---- *)
     property Source: string read FSource;
     property OnLink: TMdLinkEvent read FOnLink write FOnLink;
     property OnContext: TMdContextEvent read FOnContext write FOnContext;
@@ -125,6 +185,8 @@ type
 (* the system browser (or mail program) for an http(s) / mailto address *)
 procedure MdOpenUrl(const Url: string);
 procedure MdCopyText(const S: string);
+(* chat21: the system's selection colour *)
+function MdSelectionColor: TAlphaColor;
 
 implementation
 
@@ -324,13 +386,16 @@ begin
   FPrims := TList<TMdPrim>.Create;
   FLinks := TList<string>.Create;
   FFonts := TList<TMdFontSpec>.Create;
+  FRuns := TList<TMdRun>.Create; (* chat21 *)
+  FInk := TextInk;
   FLaidW := -1;
   FHoverLink := -1;
   FHoverCopy := -1;
   FCopied := -1;
-  FDragCode := -1;
   HitTest := True;
   ClipChildren := True;
+  CanFocus := True; (* chat21: Ctrl+A / Ctrl+C *)
+  TabStop := False;
 end;
 
 destructor TMdView.Destroy;
@@ -339,6 +404,7 @@ begin
   FPrims.Free;
   FLinks.Free;
   FFonts.Free;
+  FRuns.Free; (* chat21 *)
   inherited;
 end;
 
@@ -346,13 +412,39 @@ procedure TMdView.SetMarkdown(const S: string);
 begin
   FSource := S;
   FBlocks := MdParse(S);
+  FPlain := False;
   FLaidW := -1;
   Repaint;
 end;
 
+(* ---- chat21 ---- *)
+procedure TMdView.SetPlain(const S: string; Color: TAlphaColor; Bold: Boolean);
+var
+  B: TMdBlock;
+  Sp: TMdSpan;
+begin
+  FSource := S;
+  B := Default(TMdBlock);
+  B.Kind := mbParagraph;
+  B.Text := S;
+  Sp := Default(TMdSpan);
+  Sp.Kind := mkText;
+  Sp.Text := StringReplace(StringReplace(S, #13#10, #10, [rfReplaceAll]), #13, #10, [rfReplaceAll]);
+  SetLength(B.Spans, 1);
+  B.Spans[0] := Sp;
+  SetLength(FBlocks, 1);
+  FBlocks[0] := B;
+  FInk := Color;
+  FBold := Bold;
+  FPlain := True;
+  FLaidW := -1;
+  Repaint;
+end;
+(* ---- end chat21 ---- *)
+
 function TMdView.PlainText: string;
 begin
-  Result := MdPlainText(FBlocks);
+  if FPlain then Result := FSource else Result := MdPlainText(FBlocks);
 end;
 
 function TMdView.NeededHeight(W: Single): Single;
@@ -418,6 +510,8 @@ var
   LineX, LineTop, BaseH: Single;
   I, J, K, Start: Integer;
   GroupW: Single;
+  FirstRun: Boolean;   (* chat21 *)
+  LineSep: string;     (* chat21: before the next line's first run *)
 
   procedure AddAtom(const T: string; F: Integer; C: TAlphaColor; L: Integer; Cd, St: Boolean; Kd: Integer);
   var
@@ -434,7 +528,7 @@ var
     Atoms.Add(A);
   end;
 
-  procedure EndLine;
+  procedure EndLine(const NextSep: string);
   var
     N: Integer;
     P: TMdPiece;
@@ -452,7 +546,17 @@ var
       (* bottoms together: the fonts' baselines come out close enough *)
       P.R.Offset(Shift, LineTop + H - P.R.Bottom);
       FPieces.Add(P);
+      (* chat21: the run and what goes before it in a copy *)
+      if N = 0 then
+      begin
+        if FirstRun then AddRun(False, FPieces.Count - 1, 0, FFirstSep)
+        else AddRun(False, FPieces.Count - 1, 0, LineSep);
+        FirstRun := False;
+      end
+      else
+        AddRun(False, FPieces.Count - 1, 0, '');
     end;
+    LineSep := NextSep;
     Line.Clear;
     LineTop := LineTop + H;
     LineX := X;
@@ -495,12 +599,12 @@ var
       TW := MeasureW(FFonts[A.Font], T);
       if (LineX + TW > X + W) and (LineX > X) then
       begin
-        EndLine;
+        EndLine('');
         Continue;
       end;
       Place(A, T, TW);
       P0 := P1;
-      if P0 <= Length(A.Text) then EndLine;
+      if P0 <= Length(A.Text) then EndLine('');
     end;
   end;
 
@@ -512,6 +616,8 @@ var
   T, Piece: string;
   P: Integer;
 begin
+  FirstRun := True;
+  LineSep := ' ';
   Atoms := TList<TAtom>.Create;
   Line := TList<TMdPiece>.Create;
   try
@@ -579,7 +685,7 @@ begin
       case Atoms[I].Kind of
         2:
           begin
-            EndLine;
+            EndLine(#10);
             Inc(I);
           end;
         1:
@@ -606,20 +712,22 @@ begin
               LineX := Line[Line.Count - 1].R.Left;
               Line.Delete(Line.Count - 1);
             end;
-            EndLine;
+            EndLine(' ');
           end;
           for K := Start to I - 1 do
             if Atoms[K].W > W then PlaceBroken(Atoms[K])
             else
             begin
-              if (LineX + Atoms[K].W > X + W + 0.5) and (LineX > X) then EndLine;
+              if (LineX + Atoms[K].W > X + W + 0.5) and (LineX > X) then EndLine('');
               Place(Atoms[K], Atoms[K].Text, Atoms[K].W);
             end;
         end;
       end;
     end;
-    if (Line.Count > 0) or (LineTop = Y) then EndLine;
+    if (Line.Count > 0) or (LineTop = Y) then EndLine('');
     Result := LineTop - Y;
+    (* chat21: an empty Flow leaves its separator to the next one *)
+    if not FirstRun then FFirstSep := '';
   finally
     Line.Free;
     Atoms.Free;
@@ -685,6 +793,9 @@ var
   Mark: string;
   CB: TMdCodeBox;
   TopY: Single;
+  RunStart: Integer;   (* chat21 *)
+  Rn: TMdRun;          (* chat21 *)
+  S0: string;          (* chat21 *)
 
   function Spacing(const B, PrevB: TMdBlock): Single;
   begin
@@ -701,6 +812,7 @@ begin
   FPieces.Clear;
   FPrims.Clear;
   FLinks.Clear;
+  FRuns.Clear; (* chat21 *)
   SetLength(FCodes, 0);
   FHoverLink := -1;
   FHoverCopy := -1;
@@ -714,11 +826,22 @@ begin
     Top := Y;
     X := Min(Blk.Quote, 8) * QuoteStep + Blk.Indent * IndentStep;
     if X > W - 40 then X := Max(0, W - 40);
-    AvailW := W - X;
-    if Blk.Quote > 0 then Ink := QuoteInk else Ink := TextInk;
+    AvailW := W - X - 2; (* chat21: room for measuring error *)
+    if Blk.Quote > 0 then Ink := QuoteInk else Ink := FInk;
+    (* ---- chat21: what goes before the block's first run in a copy ---- *)
+    FCurBlock := I;
+    if Prev < 0 then FFirstSep := ''
+    else if (Blk.Kind = mbItem) and (FBlocks[Prev].Kind = mbItem) and not Blk.Gap then FFirstSep := #10
+    else FFirstSep := #10#10;
+    if (Blk.Kind = mbItem) and not Blk.Ordered then
+      FFirstSep := FFirstSep + StringOfChar(' ', 2 * Blk.Indent) + MdBulletGlyph(Blk.Indent) + ' ';
+    if (Blk.Kind = mbItem) and (Blk.Task > 0) then FFirstSep := FFirstSep + MdTaskGlyph(Blk.Task = 2) + ' ';
+    if Prev < 0 then FFirstSep := TrimLeft(FFirstSep);
+    RunStart := FRuns.Count;
+    (* ---- end chat21 ---- *)
     case Blk.Kind of
       mbParagraph:
-        Y := Y + Flow(Blk.Spans, X, Y, AvailW, BodySize, False, Ink, maNone);
+        Y := Y + Flow(Blk.Spans, X, Y, AvailW, BodySize, FBold, Ink, maNone);
       mbHeading:
         begin
           if Blk.Quote = 0 then Ink := HeadInk;
@@ -765,6 +888,21 @@ begin
             Pc.Code := False;
             Pc.Strike := False;
             FPieces.Add(Pc);
+            (* ---- chat21: the number is read before the item's text ---- *)
+            if Prev < 0 then S0 := '' else if (FBlocks[Prev].Kind = mbItem) and not Blk.Gap then S0 := #10
+            else S0 := #10#10;
+            Rn := Default(TMdRun);
+            Rn.Index := FPieces.Count - 1;
+            Rn.Block := I;
+            Rn.Sep := S0 + StringOfChar(' ', 2 * Blk.Indent);
+            FRuns.Insert(RunStart, Rn);
+            if FRuns.Count > RunStart + 1 then
+            begin
+              Rn := FRuns[RunStart + 1];
+              Rn.Sep := ' ';
+              FRuns[RunStart + 1] := Rn;
+            end;
+            (* ---- end chat21 ---- *)
           end
           else if Blk.Task = 0 then
             case Blk.Indent mod 3 of
@@ -810,6 +948,11 @@ begin
           AddPrim(pkFrame, CB.Box, CodeBorder, 4);
           AddPrim(pkLine, RectF(X, Y + CodeHeadH, W, Y + CodeHeadH), CodeBorder);
           FCodes := FCodes + [CB];
+          (* ---- chat21: one run per line ---- *)
+          for C := 0 to High(CB.Lines) do
+            if C = 0 then AddRun(True, High(FCodes), C, FFirstSep)
+            else AddRun(True, High(FCodes), C, #10);
+          (* ---- end chat21 ---- *)
           Y := CB.Box.Bottom;
         end;
       mbTable:
@@ -856,6 +999,11 @@ begin
             begin
               if C <= High(Blk.Rows[R]) then
               begin
+                (* ---- chat21: cells by tabs, rows by line ends ---- *)
+                if (R = 0) and (C = 0) then (* FFirstSep as it is *)
+                else if C = 0 then FFirstSep := #10
+                else FFirstSep := #9;
+                (* ---- end chat21 ---- *)
                 if C <= High(Blk.Aligns) then CI := Ord(Blk.Aligns[C]) else CI := 0;
                 CellH := Flow(Blk.Rows[R][C], CX + CellPad, Y + 4, Cols[C] - 2 * CellPad, BodySize,
                   R = 0, Ink, TMdAlign(CI));
@@ -900,6 +1048,360 @@ begin
   FHeight := Ceil(Y) + 2;
   FLaidW := W;
 end;
+
+
+(* ---------------------------------------------------------------------- *)
+(* chat21: selection                                                      *)
+(* ---------------------------------------------------------------------- *)
+
+function MdSelectionColor: TAlphaColor;
+{$IFDEF MSWINDOWS}
+var
+  C: DWORD;
+{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  C := GetSysColor(COLOR_HIGHLIGHT);
+  (* a COLORREF is $00BBGGRR; drawn see-through under the text *)
+  Result := $66000000 or ((C and $FF) shl 16) or (C and $FF00) or ((C shr 16) and $FF);
+  {$ELSE}
+  Result := $663584E4;   (* GTK's (Adwaita's) selection blue *)
+  {$ENDIF}
+end;
+
+procedure TMdView.AddRun(Code: Boolean; Index, Line: Integer; const Sep: string);
+var
+  R: TMdRun;
+begin
+  R.Code := Code;
+  R.Index := Index;
+  R.Line := Line;
+  R.Block := FCurBlock;
+  R.Sep := Sep;
+  FRuns.Add(R);
+end;
+
+function TMdView.RunText(I: Integer): string;
+var
+  R: TMdRun;
+begin
+  R := FRuns[I];
+  if R.Code then Result := FCodes[R.Index].Lines[R.Line]
+  else Result := FPieces[R.Index].Text;
+end;
+
+function TMdView.RunFont(I: Integer): TMdFontSpec;
+begin
+  if FRuns[I].Code then
+  begin
+    Result.Family := GCodeFamily;
+    Result.Size := BodySize - 1;
+    Result.Style := [];
+  end
+  else
+    Result := FFonts[FPieces[FRuns[I].Index].Font];
+end;
+
+function TMdView.RunRect(I: Integer): TRectF;
+var
+  R: TMdRun;
+  CB: TMdCodeBox;
+  X, Y: Single;
+begin
+  R := FRuns[I];
+  if R.Code then
+  begin
+    CB := FCodes[R.Index];
+    X := CB.Body.Left + CodePad - CB.ScrollX;
+    Y := CB.Body.Top + CodePad + R.Line * CB.LineH;
+    Result := RectF(X, Y, X + MeasureW(RunFont(I), CB.Lines[R.Line]), Y + CB.LineH);
+  end
+  else
+    Result := FPieces[R.Index].R;
+end;
+
+function TMdView.RunX(I, Ch: Integer): Single;
+var
+  T: string;
+begin
+  T := RunText(I);
+  if Ch <= 0 then Exit(RunRect(I).Left);
+  if Ch >= Length(T) then Exit(RunRect(I).Right);
+  Result := RunRect(I).Left + MeasureW(RunFont(I), Copy(T, 1, Ch));
+end;
+
+function TMdView.PosAt(X, Y: Single): TMdPos;
+var
+  I, Best, C, N: Integer;
+  R: TRectF;
+  Dy, Dx, Score, BestScore, Cw: Single;
+  T: string;
+begin
+  Result.Run := -1;
+  Result.Ch := 0;
+  Best := -1;
+  BestScore := 1E30;
+  for I := 0 to FRuns.Count - 1 do
+  begin
+    R := RunRect(I);
+    if Y < R.Top then Dy := R.Top - Y else if Y > R.Bottom then Dy := Y - R.Bottom else Dy := 0;
+    if X < R.Left then Dx := R.Left - X else if X > R.Right then Dx := X - R.Right else Dx := 0;
+    Score := Dy * 10000 + Dx;
+    if Score < BestScore then
+    begin
+      BestScore := Score;
+      Best := I;
+    end;
+  end;
+  if Best < 0 then Exit;
+  Result.Run := Best;
+  T := RunText(Best);
+  R := RunRect(Best);
+  N := Length(T);
+  if (N = 0) or (X <= R.Left) then Exit;
+  if X >= R.Right then
+  begin
+    Result.Ch := N;
+    Exit;
+  end;
+  if FRuns[Best].Code then
+  begin
+    (* a monospaced line: by the width of one character *)
+    Cw := Max(1, R.Width / N);
+    Result.Ch := EnsureRange(Round((X - R.Left) / Cw), 0, N);
+    Exit;
+  end;
+  for C := 1 to N do
+    if X < (RunX(Best, C - 1) + RunX(Best, C)) / 2 then
+    begin
+      Result.Ch := C - 1;
+      Exit;
+    end;
+  Result.Ch := N;
+end;
+
+function TMdView.PosLess(const A, B: TMdPos): Boolean;
+begin
+  Result := (A.Run < B.Run) or ((A.Run = B.Run) and (A.Ch < B.Ch));
+end;
+
+procedure TMdView.SelOrdered(out A, B: TMdPos);
+begin
+  if PosLess(FSelB, FSelA) then
+  begin
+    A := FSelB;
+    B := FSelA;
+  end
+  else
+  begin
+    A := FSelA;
+    B := FSelB;
+  end;
+  (* the runs may have changed since (a streamed answer grows) *)
+  if A.Run >= FRuns.Count then A.Run := FRuns.Count - 1;
+  if B.Run >= FRuns.Count then
+  begin
+    B.Run := FRuns.Count - 1;
+    if B.Run >= 0 then B.Ch := Length(RunText(B.Run));
+  end;
+end;
+
+function TMdView.HasSelection: Boolean;
+begin
+  Result := FHasSel and (FRuns.Count > 0) and
+    ((FSelA.Run <> FSelB.Run) or (FSelA.Ch <> FSelB.Ch));
+end;
+
+procedure TMdView.ClearSelection;
+begin
+  if FHasSel then
+  begin
+    FHasSel := False;
+    Repaint;
+  end;
+end;
+
+procedure TMdView.SelectAll;
+begin
+  Build(Width);
+  if FRuns.Count = 0 then Exit;
+  FSelA.Run := 0;
+  FSelA.Ch := 0;
+  FSelB.Run := FRuns.Count - 1;
+  FSelB.Ch := Length(RunText(FSelB.Run));
+  FHasSel := True;
+  Repaint;
+end;
+
+function WordCh(C: Char): Boolean;
+begin
+  Result := not CharInSet(C, [' ', #9, '.', ',', ';', ':', '!', '?', '(', ')', '[', ']',
+    '{', '}', '"', '''', '<', '>', '/', '\', '=', '+', '*', '|']);
+end;
+
+(* a word: the runs around P that are not spaces and join without a gap *)
+procedure TMdView.SelectWordAt(const P: TMdPos);
+var
+  A, B: Integer;
+  T: string;
+  C0, C1: Integer;
+
+  function IsSpace(I: Integer): Boolean;
+  begin
+    Result := Trim(RunText(I)) = '';
+  end;
+
+begin
+  if (P.Run < 0) or (P.Run >= FRuns.Count) then Exit;
+  if FRuns[P.Run].Code then
+  begin
+    (* in a code line: the letters and digits around the position *)
+    T := RunText(P.Run);
+    C0 := Min(P.Ch, Length(T));
+    C1 := C0;
+    while (C0 > 0) and WordCh(T[C0]) do Dec(C0);
+    while (C1 < Length(T)) and WordCh(T[C1 + 1]) do Inc(C1);
+    FSelA.Run := P.Run;
+    FSelA.Ch := C0;
+    FSelB.Run := P.Run;
+    FSelB.Ch := C1;
+    FHasSel := True;
+    Repaint;
+    Exit;
+  end;
+  A := P.Run;
+  B := P.Run;
+  if not IsSpace(A) then
+  begin
+    while (A > 0) and not FRuns[A - 1].Code and not IsSpace(A - 1) and (FRuns[A].Sep = '') do Dec(A);
+    while (B < FRuns.Count - 1) and not FRuns[B + 1].Code and not IsSpace(B + 1) and
+      (FRuns[B + 1].Sep = '') do Inc(B);
+  end;
+  FSelA.Run := A;
+  FSelA.Ch := 0;
+  FSelB.Run := B;
+  FSelB.Ch := Length(RunText(B));
+  FHasSel := True;
+  Repaint;
+end;
+
+procedure TMdView.SelectBlockAt(const P: TMdPos);
+var
+  A, B, Blk: Integer;
+begin
+  if (P.Run < 0) or (P.Run >= FRuns.Count) then Exit;
+  Blk := FRuns[P.Run].Block;
+  A := P.Run;
+  B := P.Run;
+  while (A > 0) and (FRuns[A - 1].Block = Blk) do Dec(A);
+  while (B < FRuns.Count - 1) and (FRuns[B + 1].Block = Blk) do Inc(B);
+  FSelA.Run := A;
+  FSelA.Ch := 0;
+  FSelB.Run := B;
+  FSelB.Ch := Length(RunText(B));
+  FHasSel := True;
+  Repaint;
+end;
+
+function TMdView.SelectedText: string;
+var
+  A, B: TMdPos;
+  I, C0, C1: Integer;
+  T: string;
+  SB: TStringBuilder;
+begin
+  Result := '';
+  if not HasSelection then Exit;
+  Build(Width);
+  SelOrdered(A, B);
+  if (A.Run < 0) or (B.Run < 0) then Exit;
+  (* all of it: the whole answer's own plain text *)
+  if (A.Run = 0) and (A.Ch = 0) and (B.Run = FRuns.Count - 1) and (B.Ch >= Length(RunText(B.Run))) then
+    Exit(PlainText);
+  SB := TStringBuilder.Create;
+  try
+    for I := A.Run to B.Run do
+    begin
+      T := RunText(I);
+      if I = A.Run then C0 := A.Ch else C0 := 0;
+      if I = B.Run then C1 := B.Ch else C1 := Length(T);
+      if I > A.Run then SB.Append(FRuns[I].Sep);
+      if C1 > C0 then SB.Append(Copy(T, C0 + 1, C1 - C0));
+    end;
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TMdView.CopySelection;
+var
+  S: string;
+begin
+  S := SelectedText;
+  if S <> '' then MdCopyText(S);
+end;
+
+(* the highlight under the selected runs: the pieces (CodeIdx = -1) or
+   the lines of one code block (clipped by the caller) *)
+procedure TMdView.PaintSelection(CodeIdx: Integer);
+var
+  A, B: TMdPos;
+  I, C0, C1: Integer;
+  R: TRectF;
+  X0, X1: Single;
+begin
+  if not HasSelection then Exit;
+  SelOrdered(A, B);
+  if (A.Run < 0) or (B.Run < 0) then Exit;
+  Canvas.Fill.Kind := TBrushKind.Solid;
+  Canvas.Fill.Color := MdSelectionColor;
+  for I := A.Run to B.Run do
+  begin
+    if FRuns[I].Code then
+    begin
+      if FRuns[I].Index <> CodeIdx then Continue;
+    end
+    else if CodeIdx >= 0 then
+      Continue;
+    R := RunRect(I);
+    if I = A.Run then C0 := A.Ch else C0 := 0;
+    if I = B.Run then C1 := B.Ch else C1 := MaxInt;
+    X0 := RunX(I, C0);
+    X1 := RunX(I, C1);
+    (* a selected empty code line shows a sliver *)
+    if (X1 - X0 < 1) and FRuns[I].Code and (I <> B.Run) then X1 := X0 + 4;
+    if X1 > X0 then Canvas.FillRect(RectF(X0, R.Top, X1, R.Bottom), 0, 0, AllCorners, AbsoluteOpacity);
+  end;
+end;
+
+procedure TMdView.KeyDown(var Key: Word; var KeyChar: WideChar; Shift: TShiftState);
+begin
+  if (Shift * [ssCtrl, ssAlt, ssShift] = [ssCtrl]) and ((Key = vkA) or (KeyChar = 'a') or
+    (KeyChar = 'A') or (KeyChar = #1)) then
+  begin
+    SelectAll;
+    Key := 0;
+    KeyChar := #0;
+    Exit;
+  end;
+  if (Shift * [ssCtrl, ssAlt, ssShift] = [ssCtrl]) and ((Key = vkC) or (Key = vkInsert) or
+    (KeyChar = 'c') or (KeyChar = 'C') or (KeyChar = #3)) and HasSelection then
+  begin
+    CopySelection;
+    Key := 0;
+    KeyChar := #0;
+    Exit;
+  end;
+  if (Key = vkEscape) and HasSelection then
+  begin
+    ClearSelection;
+    Key := 0;
+    Exit;
+  end;
+  inherited;
+end;
+(* ---- end chat21 ---- *)
 
 procedure TMdView.Paint;
 var
@@ -978,6 +1480,8 @@ begin
     end;
   end;
   (* inline code shading, then the text *)
+  PaintSelection(-1); (* chat21 *)
+  Canvas.Fill.Kind := TBrushKind.Solid;
   Canvas.Fill.Color := CodeBack;
   for I := 0 to FPieces.Count - 1 do
     if FPieces[I].Code then
@@ -1038,6 +1542,7 @@ begin
     St := Canvas.SaveState;
     try
       Canvas.IntersectClipRect(CB.Body);
+      PaintSelection(I); (* chat21 *)
       Canvas.Fill.Color := TextInk;
       Y := CB.Body.Top + CodePad;
       for S in CB.Lines do
@@ -1102,17 +1607,30 @@ end;
 procedure TMdView.MouseMove(Shift: TShiftState; X, Y: Single);
 var
   L, Cp: Integer;
-  M: Single;
+  P: TMdPos;
 begin
   inherited;
   FMouse := PointF(X, Y);
-  if FDragCode >= 0 then
+  (* ---- chat21: a drag selects ---- *)
+  if FSelecting then
   begin
-    M := Max(0, FCodes[FDragCode].ContentW + 2 * CodePad - FCodes[FDragCode].Body.Width);
-    FCodes[FDragCode].ScrollX := EnsureRange(FDragScroll - (X - FDragX), 0, M);
-    Repaint;
+    if not FDragged and ((Abs(X - FDown.X) > 3) or (Abs(Y - FDown.Y) > 3)) then FDragged := True;
+    if FDragged then
+    begin
+      P := PosAt(X, Y);
+      if P.Run >= 0 then
+      begin
+        if not FHasSel or (P.Run <> FSelB.Run) or (P.Ch <> FSelB.Ch) then
+        begin
+          FSelB := P;
+          FHasSel := True;
+          Repaint;
+        end;
+      end;
+    end;
     Exit;
   end;
+  (* ---- end chat21 ---- *)
   L := LinkAt(X, Y);
   Cp := CopyAt(X, Y);
   if (L <> FHoverLink) or (Cp <> FHoverCopy) then
@@ -1123,7 +1641,6 @@ begin
       FHoverCopy := Cp;
       Repaint;
     end;
-    if (L >= 0) or (Cp >= 0) then Cursor := crHandPoint else Cursor := crDefault;
     if L >= 0 then
     begin
       Hint := FLinks[L];
@@ -1137,44 +1654,82 @@ begin
     else
       Hint := '';
   end;
+  if (L >= 0) or (Cp >= 0) then Cursor := crHandPoint else Cursor := crIBeam; (* chat21 *)
 end;
 
 procedure TMdView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 var
-  I: Integer;
+  P: TMdPos;
+  Now_: Cardinal;
 begin
   inherited;
   FDown := PointF(X, Y);
-  if Button = TMouseButton.mbLeft then
+  (* ---- chat21: selection ---- *)
+  if Button <> TMouseButton.mbLeft then Exit;
+  if CanFocus and not IsFocused then SetFocus;
+  if CopyAt(X, Y) >= 0 then Exit;
+  Build(Width);
+  P := PosAt(X, Y);
+  Now_ := TThread.GetTickCount;
+  if ssDouble in Shift then
   begin
-    I := CodeIndexAt(X, Y);
-    if (I >= 0) and (CopyAt(X, Y) < 0) and FCodes[I].Body.Contains(PointF(X, Y)) and
-      (FCodes[I].ContentW + 2 * CodePad > FCodes[I].Body.Width) then
-    begin
-      FDragCode := I;
-      FDragX := X;
-      FDragScroll := FCodes[I].ScrollX;
-      Capture;
-    end;
+    FClicks := 2;
+    FLastClick := Now_;
+    FLastClickPos := PointF(X, Y);
+    SelectWordAt(P);
+    Exit;
   end;
+  if (FClicks = 2) and (Now_ - FLastClick < 600) and (Abs(X - FLastClickPos.X) < 5) and
+    (Abs(Y - FLastClickPos.Y) < 5) then
+  begin
+    FClicks := 3;
+    SelectBlockAt(P);
+    Exit;
+  end;
+  FClicks := 1;
+  FLastClick := Now_;
+  FLastClickPos := PointF(X, Y);
+  if (ssShift in Shift) and FHasSel and (P.Run >= 0) then
+  begin
+    FSelB := P;
+    Repaint;
+  end
+  else
+  begin
+    if HasSelection then Repaint;
+    (* an empty selection: the anchor for a later Shift+click *)
+    FSelA := P;
+    FSelB := P;
+    FHasSel := P.Run >= 0;
+  end;
+  FSelecting := True;
+  FDragged := ssShift in Shift;
+  Capture;
+  (* ---- end chat21 ---- *)
 end;
 
 procedure TMdView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Single);
 var
   L, Cp: Integer;
+  WasDrag: Boolean;
 begin
   inherited;
-  if FDragCode >= 0 then
+  (* ---- chat21 ---- *)
+  WasDrag := FDragged;
+  if FSelecting then
   begin
-    FDragCode := -1;
+    FSelecting := False;
+    FDragged := False;
     ReleaseCapture;
   end;
+  (* ---- end chat21 ---- *)
   if Button = TMouseButton.mbRight then
   begin
     if Assigned(FOnContext) then FOnContext(Self, X, Y);
     Exit;
   end;
-  if (Button <> TMouseButton.mbLeft) or (Abs(X - FDown.X) > 4) or (Abs(Y - FDown.Y) > 4) then Exit;
+  if (Button <> TMouseButton.mbLeft) or WasDrag or (FClicks > 1) or (ssShift in Shift) or
+    (Abs(X - FDown.X) > 4) or (Abs(Y - FDown.Y) > 4) then Exit;
   Cp := CopyAt(X, Y);
   if Cp >= 0 then
   begin
@@ -1197,7 +1752,7 @@ var
   P: TPointF;
 begin
   inherited;
-  if Handled or not (ssShift in Shift) then Exit;
+  if Handled or not ((ssShift in Shift) or (ssHorizontal in Shift)) then Exit;
   P := FMouse;
   I := CodeIndexAt(P.X, P.Y);
   if I < 0 then Exit;

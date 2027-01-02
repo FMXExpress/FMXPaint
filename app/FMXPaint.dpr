@@ -158,6 +158,7 @@ uses
   ImgJson in '..\src\ImgJson.pas',
   ImgAi in '..\src\ImgAi.pas',
   ImgAiReplicate in '..\src\ImgAiReplicate.pas',
+  ImgSse in '..\src\ImgSse.pas', (* chat21 *)
   ImgAgent in '..\src\ImgAgent.pas',
   ImgMarkdown in '..\src\ImgMarkdown.pas', (* ui20 *)
   ImgOnnx in '..\src\ImgOnnx.pas',
@@ -199,6 +200,7 @@ uses
   FPAi in 'FPAi.pas',
   FPAgent in 'FPAgent.pas',
   FPMarkdown in 'FPMarkdown.pas', (* ui20 *)
+  FPMenuNative in 'FPMenuNative.pas', (* chat21 *)
   (* ---- livetext ---- *)
   ImgEngineData in '..\src\ImgEngineData.pas',
   ImgTextLayer in '..\src\ImgTextLayer.pas',

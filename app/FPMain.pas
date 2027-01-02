@@ -513,7 +513,9 @@ uses
   (* ---- end fxpsd ---- *)
   FPMaskProps, (* maskfeather: mask density and feather *)
   FPShapeProps, (* shapeedit: a shape's fill and stroke *)
-  ImgShadowHigh, FPShadowHigh; (* adjmore: Shadows/Highlights *)
+  ImgShadowHigh, FPShadowHigh, (* adjmore: Shadows/Highlights *)
+  FPMenuNative, (* chat21: greyed native menu items *)
+  FPAgent, FPMarkdown; (* chat21: the agent's prompt bar and column; answer selection *)
 
 type
   (* TFPHost for the feature modules: forwards to the main form *)
@@ -880,6 +882,7 @@ begin
   BuildStatusBar;
   BuildRecIndicator;
   BuildPropBar;
+  AgentBuildUi(FHost, Self); (* chat21: prompt bar (bottom) + agent column (far right) *)
   StartMark('TMainForm.Create: status bar, prop bar'); (* start20 *)
   BuildToolbox;
   StartMark('TMainForm.Create: BuildToolbox'); (* start20 *)
@@ -989,7 +992,8 @@ begin
   (* a shortcut typed into a text field edits the text, not the image: the
      menu command arrives just after KeyDown recorded the key *)
   if (FEditKeySC <> 0) and (TMenuItem(Sender).ShortCut = FEditKeySC) and
-    (TThread.GetTickCount - FEditKeyTick < 1000) and TextInputFocused then
+    (TThread.GetTickCount - FEditKeyTick < 1000) and (TextInputFocused or
+    ((Focused <> nil) and (Focused.GetObject is TMdView))) then (* chat21 *)
   begin
     ForwardEditShortcut(FEditKeySC);
     FEditKeySC := 0;
@@ -1096,6 +1100,7 @@ begin
   if not GMenuDirty then Exit;
   GMenuDirty := False;
   if (F.FMenu <> nil) and (F.FMenu.Parent <> nil) then F.FMenu.RecreateOSMenu;
+  MenuSyncGrey(F, F.FMenu); (* chat21: the rebuilt native items greyed again *)
 end;
 (* ---- end start20 ---- *)
 
@@ -1161,6 +1166,7 @@ begin
   for I := 0 to High(FPlugItems) do MixingCheckItem(FHost, FPlugItems[I].Item, GetCommand(FPlugItems[I].Item.Tag));
   (* ---- end labmix ---- *)
   MenuBatchDone(Self); (* start20: one native rebuild for the captions *)
+  MenuSyncGrey(Self, FMenu); (* chat21: disabled items greyed in the native menu (FPMenuNative) *)
   if StartLogOn then (* start20: FMXPAINT_STARTLOG=1 also times these updates *)
   begin
     StartMark(Format('UpdateCommandStates %.1f ms', [StartLogMs - T0]));
@@ -3402,10 +3408,24 @@ begin
   O := Focused.GetObject;
   while (O <> nil) and not ((O is TCustomEdit) or (O is TCustomMemo)) do
   begin
-    if O is TCommonCustomForm then Exit;
+    if O is TCommonCustomForm then
+    begin
+      O := nil; (* chat21: TMdView below *)
+      Break;
+    end;
     O := O.Parent;
   end;
-  if O = nil then Exit;
+  if O = nil then
+  begin
+    (* ---- chat21: an agent answer (TMdView) selects and copies ---- *)
+    if Focused.GetObject is TMdView then
+      case SC of
+        scCtrl or vkA: TMdView(Focused.GetObject).SelectAll;
+        scCtrl or vkC: TMdView(Focused.GetObject).CopySelection;
+      end;
+    (* ---- end chat21 ---- *)
+    Exit;
+  end;
   if O is TCustomEdit then
     case SC of
       scCtrl or vkA: TCustomEdit(O).SelectAll;
@@ -3473,8 +3493,12 @@ var
 
 begin
   FRowSettle := False;
-  (* guides workstream: remember editing keys typed into a text field *)
-  if TextInputFocused then
+  (* guides workstream: remember editing keys typed into a text field;
+     chat21: and Ctrl+A / Ctrl+C in an agent answer (TMdView), whose other
+     keys stay the image's *)
+  if TextInputFocused or ((Focused <> nil) and (Focused.GetObject is TMdView) and
+    ((EditingShortcutOf(Key, Shift) = scCtrl or vkA) or ((EditingShortcutOf(Key, Shift) = scCtrl or vkC) and
+    TMdView(Focused.GetObject).HasSelection))) then
   begin
     FEditKeySC := EditingShortcutOf(Key, Shift);
     FEditKeyTick := TThread.GetTickCount;
