@@ -618,6 +618,108 @@ begin
   end;
 end;
 
+
+(* ---------------------------------------------------------------- *)
+(* a gateway that refuses "stream": true                             *)
+(* ---------------------------------------------------------------- *)
+
+function StreamFlag(Fake: TFakeTransport; I: Integer): Boolean;
+var
+  B: TJsonNode;
+begin
+  B := JsonParse(Fake[I].BodyText);
+  try
+    Result := B.GetBool('stream', False);
+  finally
+    B.Free;
+  end;
+end;
+
+procedure TestFallback;
+const
+  Plain = '{"id":"r","status":"completed","output":[{"type":"message","role":"assistant",' +
+    '"content":[{"type":"output_text","text":"plain answer"}]}]}';
+var
+  Fake: TStreamFake;
+  S: TAgentSession;
+  E: TLoopEvents;
+  Info: string;
+  Outc: TAgentOutcome;
+  C, St: Integer;
+  Codes: array[0..6] of Integer;
+begin
+  (* each refusing status: one retry without "stream", then remembered *)
+  Codes[0] := 400; Codes[1] := 404; Codes[2] := 405; Codes[3] := 415;
+  Codes[4] := 422; Codes[5] := 501; Codes[6] := 409;
+  for C := 0 to High(Codes) do
+  begin
+    St := Codes[C];
+    Fake := TStreamFake.Create;
+    Fake.Chunk := 7;
+    if St = 409 then
+      Fake.AddText('POST', '/v1/responses', St, '{"error":{"message":"Streaming is not supported"}}', 1)
+    else
+      Fake.AddText('POST', '/v1/responses', St, '{"error":{"message":"bad request"}}', 1);
+    Fake.AddText('POST', '/v1/responses', 200, Plain, 2, 'Content-Type: application/json');
+    S := TAgentSession.Create(Fake);
+    E := TLoopEvents.Create;
+    try
+      S.Stream := True;
+      S.OnEvent := E.OnEvent;
+      S.OnDelta := E.OnDelta;
+      Outc := S.RunTurn('hello', nil, Info);
+      Check((Outc = aoDone) and (Info = 'plain answer'), Format('fallback %d: answered (%s)', [St, Info]));
+      Check(Fake.Count = 2, Format('fallback %d: two requests', [St]));
+      Check(StreamFlag(Fake, 0) and not StreamFlag(Fake, 1), Format('fallback %d: streamed, then not', [St]));
+      Check(Contains(Fake[1].Headers, 'application/json') and not Contains(Fake[1].Headers, 'event-stream'),
+        Format('fallback %d: the retry asks for JSON', [St]));
+      Check(S.Steps = 1, Format('fallback %d: still one step', [St]));
+      Check(S.LastHttpStatus = -1, Format('fallback %d: no HTTP error left', [St]));
+      Check(S.StreamRefusedBy <> '', Format('fallback %d: remembered', [St]));
+      Outc := S.RunTurn('again', nil, Info);
+      Check((Outc = aoDone) and (Fake.Count = 3) and not StreamFlag(Fake, 2),
+        Format('fallback %d: the next turn does not stream', [St]));
+    finally
+      E.Free;
+      S.Free;
+    end;
+  end;
+  (* auth, rate limit, server faults: no retry *)
+  Codes[0] := 401; Codes[1] := 403; Codes[2] := 429; Codes[3] := 500; Codes[4] := 502;
+  Codes[5] := 503; Codes[6] := 408;
+  for C := 0 to High(Codes) do
+  begin
+    St := Codes[C];
+    Fake := TStreamFake.Create;
+    Fake.AddText('POST', '/v1/responses', St, '{"error":{"message":"no stream for you"}}', 1);
+    Fake.AddText('POST', '/v1/responses', 200, Plain, 1, 'Content-Type: application/json');
+    S := TAgentSession.Create(Fake);
+    try
+      S.Stream := True;
+      Outc := S.RunTurn('hello', nil, Info);
+      Check((Outc = aoError) and (Fake.Count = 1), Format('no fallback on %d', [St]));
+      Check(S.LastHttpStatus = St, Format('no fallback on %d: LastHttpStatus', [St]));
+      Check(S.StreamRefusedBy = '', Format('no fallback on %d: not remembered', [St]));
+    finally
+      S.Free;
+    end;
+  end;
+  (* refused, and the plain request fails too: the error, nothing remembered *)
+  Fake := TStreamFake.Create;
+  Fake.AddText('POST', '/v1/responses', 400, '{"error":{"message":"unknown model"}}', 2);
+  S := TAgentSession.Create(Fake);
+  try
+    S.Stream := True;
+    Outc := S.RunTurn('hello', nil, Info);
+    Check((Outc = aoError) and (Fake.Count = 2), 'fallback: both fail -> error after one retry');
+    Check(Contains(Info, 'unknown model'), 'fallback: the gateway''s message shown (' + Info + ')');
+    Check(S.StreamRefusedBy = '', 'fallback: both fail -> not remembered');
+    Check(S.LastHttpStatus = 400, 'fallback: both fail -> LastHttpStatus 400');
+  finally
+    S.Free;
+  end;
+end;
+
 (* ---------------------------------------------------------------- *)
 (* undo: CanRedo                                                     *)
 (* ---------------------------------------------------------------- *)
@@ -664,6 +766,7 @@ begin
   TestSse;
   TestResponses;
   TestLoop;
+  TestFallback;
   TestRedo;
   WriteLn(Format('TestChat21: %d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then Halt(1);

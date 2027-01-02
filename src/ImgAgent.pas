@@ -154,6 +154,10 @@ type
     FTools: TAgentToolList;
     FSteps: Integer;
     FStreamed: Boolean;          (* chat21: the last reply came as an event stream *)
+    FNoStreamUrl: string;        (* chat21: a gateway found not to stream *)
+    FTryPlain: Boolean;          (* chat21: this request again, without "stream" *)
+    FLastStatus: Integer;        (* chat21 *)
+    function Streaming: Boolean;
     procedure StreamDelta(const Delta: string);   (* chat21 *)
     procedure Event(Kind: TAgentEventKind; const Text: string; Status: TAgentToolStatus = tsOk);
     function DoDispatch(const Call: TAgentToolCall; out Status: TAgentToolStatus;
@@ -187,6 +191,13 @@ type
     property Steps: Integer read FSteps;             (* requests in the last turn *)
     property Transport: TAiTransport read FTransport;
     property LastStreamed: Boolean read FStreamed;   (* chat21 *)
+    (* chat21: the gateway at BaseUrl refused "stream": true (an HTTP error
+       the same request without it did not get): requests to it are no
+       longer streamed in this session *)
+    property StreamRefusedBy: string read FNoStreamUrl;
+    (* chat21: the HTTP status that ended the last turn with aoError (0 = the
+       gateway was not reached or did not answer); -1 = no HTTP error *)
+    property LastHttpStatus: Integer read FLastStatus;
   end;
 
 (* 'effect.gaussian-blur' -> 'effect_gaussian-blur' (^[a-zA-Z0-9_-]{1,64}$) *)
@@ -1595,8 +1606,33 @@ begin
   Result.Add('tools', FTools.ToJson);
   Result.AddStr('tool_choice', 'auto');
   Result.AddBool('store', False);
-  Result.AddBool('stream', Stream); (* chat21 *)
+  Result.AddBool('stream', Streaming); (* chat21 *)
 end;
+
+(* ---- chat21 ---- *)
+function TAgentSession.Streaming: Boolean;
+begin
+  Result := Stream and not FTryPlain and not SameText(FNoStreamUrl, Endpoint);
+end;
+
+(* an HTTP error that may mean "no streaming here": the request is worth
+   one more try without "stream" (not for auth, rate limits, time-outs or
+   server faults, which the plain request would meet as well) *)
+function StreamRefusal(Resp: TAiHttpResponse): Boolean;
+var
+  B: string;
+begin
+  case Resp.Status of
+    400, 404, 405, 406, 415, 422, 501: Result := True;
+    401, 403, 408, 429: Result := False;
+  else
+    begin
+      B := LowerCase(Resp.BodyText);
+      Result := (Resp.Status >= 400) and (Resp.Status < 500) and (Pos('stream', B) > 0);
+    end;
+  end;
+end;
+(* ---- end chat21 ---- *)
 
 procedure TAgentSession.StreamDelta(const Delta: string);
 begin
@@ -1641,6 +1677,8 @@ begin
   Info := '';
   FSteps := 0;
   Sse := nil;
+  FTryPlain := False;
+  FLastStatus := -1;
   FHistory.Add(MessageItem('user', 'input_text', UserText));
   if FTools.Count = 0 then FTools.Build;
   Url := Endpoint;
@@ -1662,7 +1700,7 @@ begin
     (* ---- chat21: a streamed request feeds the event assembler ---- *)
     FreeAndNil(Sse);
     FStreamed := False;
-    if Stream then
+    if Streaming then
     begin
       Sse := TResponsesStream.Create;
       Sse.OnTextDelta := StreamDelta;
@@ -1676,7 +1714,7 @@ begin
     Reply := nil;
     try
       Req.SetHeader('Content-Type', 'application/json');
-      if Stream then Req.SetHeader('Accept', 'text/event-stream, application/json') (* chat21 *)
+      if Sse <> nil then Req.SetHeader('Accept', 'text/event-stream, application/json') (* chat21 *)
       else Req.SetHeader('Accept', 'application/json');
       if Token <> '' then Req.SetHeader('Authorization', 'Bearer ' + Token);
       Req.Body := JsonToBytes(Body);
@@ -1688,8 +1726,23 @@ begin
         Info := 'Stopped.';
         Exit(aoCancelled);
       end;
+      (* ---- chat21: streaming refused: the same step once more without it ---- *)
+      if (Sse <> nil) and ((Resp.Status < 200) or (Resp.Status > 299)) and StreamRefusal(Resp) then
+      begin
+        FTryPlain := True;
+        Dec(FSteps);
+        Continue;
+      end;
+      if FTryPlain then
+      begin
+        (* it worked without: this gateway does not stream *)
+        if (Resp.Status >= 200) and (Resp.Status <= 299) then FNoStreamUrl := Endpoint;
+        FTryPlain := False;
+      end;
+      (* ---- end chat21 ---- *)
       if (Resp.Status < 200) or (Resp.Status > 299) then
       begin
+        FLastStatus := Resp.Status; (* chat21 *)
         Info := AgentHttpErrorText(Url, Resp);
         Event(aeError, Info);
         Exit(aoError);
